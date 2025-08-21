@@ -395,3 +395,5 @@ option('strict_rust_lints', type: 'boolean', value: false,
 
 option('ltm_angle_prefix', type: 'string', value: '', description: 'ANGLE checkout or prefix to build the ANGLE renderer against')
 option('ltm_angle_only', type: 'boolean', value: false, description: 'Build with only the ANGLE renderer (no CGL; automatic on non-macOS hosts)')
+option('wasm64_32bit_address_limit', type: 'boolean', value: false,
+       description: 'Restrict wasm64 address space to 32-bit (default is to use the whole 64-bit range).')
