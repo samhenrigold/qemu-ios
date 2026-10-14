@@ -1242,6 +1242,11 @@ host_gles = dependency('appleframeworks',
                        modules: ['OpenGLES', 'Foundation', 'IOSurface',
                                  'CoreFoundation'],
                        required: false)
+# --disable-opengl leaves the GLES bridge out (gles-host-stub.c), as a host without GL does.
+if get_option('opengl').disabled()
+  host_opengl = not_found
+  host_gles = not_found
+endif
 # The ANGLE renderer: on macOS beside CGL (chosen per boot with -M ...,gl-renderer=angle) unless
 # -Dltm_angle_only=true is set; on Linux/Windows (where Apple OpenGL/OpenGLES frameworks do not exist)
 # it builds standalone as the sole GL renderer. It needs ANGLE's headers to build and opens libEGL
