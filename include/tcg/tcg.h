@@ -223,6 +223,11 @@ typedef TCGv_i64 TCGv_vaddr;
 #define TCG_CALL_NO_SIDE_EFFECTS    0x0004
 /* Helper is G_NORETURN.  */
 #define TCG_CALL_NO_RETURN          0x0008
+/*
+ * Helper neither reads nor writes a pinned global (tcg_global_pin_i32), and
+ * stores them itself before anything that could (the probe stub's miss path).
+ */
+#define TCG_CALL_NO_READ_PINNED     0x0010
 
 /* convenience version of most used call flags */
 #define TCG_CALL_NO_RWG         TCG_CALL_NO_READ_GLOBALS
@@ -279,6 +284,12 @@ typedef struct TCGTemp {
     unsigned int mem_allocated:1;
     unsigned int temp_allocated:1;
     unsigned int temp_subindex:2;
+    /*
+     * A global that lives in host register reg from TB to TB, its slot
+     * holding its value only where mem_coherent says so (tcg_global_pin_i32).
+     */
+    unsigned int pinned:1;
+    unsigned int pinned_reg:8;
 
     int64_t val;
     struct TCGTemp *mem_base;

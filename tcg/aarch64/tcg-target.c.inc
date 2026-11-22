@@ -3489,6 +3489,53 @@ static void tcg_target_init(TCGContext *s)
     tcg_regset_set_reg(s->reserved_regs, TCG_VEC_TMP0);
 }
 
+/*
+ * Homes for pinned globals (tcg_global_pin_i32): callee-saved, so they
+ * survive helper calls, and saved by the prologue for the C caller. The
+ * prologue loads them from env, and the epilogue and the probe stub's miss
+ * path store them, in slots of NOPs that tcg_target_pin fills in.
+ */
+#define TCG_TARGET_NB_PINNED 9
+static const TCGReg tcg_target_pinned_regs[TCG_TARGET_NB_PINNED] = {
+    TCG_REG_X20, TCG_REG_X21, TCG_REG_X22, TCG_REG_X23, TCG_REG_X24,
+    TCG_REG_X25, TCG_REG_X26, TCG_REG_X27, TCG_REG_X28,
+};
+enum { PIN_LOAD, PIN_STORE, PIN_PROBE_STORE, PIN_SLOTS };
+static tcg_insn_unit *pin_slots[PIN_SLOTS];
+
+static void tcg_out_pin_slots(TCGContext *s, int which)
+{
+    pin_slots[which] = s->code_ptr;
+    for (int i = 0; i < TCG_TARGET_NB_PINNED; i++) {
+        tcg_out32(s, NOP);
+    }
+}
+
+/* Fill slot K: load or store REG from env + OFS. False if OFS is too far. */
+static bool tcg_target_pin(TCGContext *s, int k, TCGReg reg, intptr_t ofs)
+{
+    tcg_insn_unit *save = s->code_ptr;
+
+    if (ofs < 0 || ofs >= 4096 * 4 || (ofs & 3) || !pin_slots[PIN_PROBE_STORE]) {
+        return false;
+    }
+    qemu_thread_jit_write();
+    for (int which = 0; which < PIN_SLOTS; which++) {
+        tcg_insn_unit *p = pin_slots[which] + k;
+
+        s->code_ptr = p;
+        if (which == PIN_LOAD) {
+            tcg_out_ld(s, TCG_TYPE_I32, reg, TCG_AREG0, ofs);
+        } else {
+            tcg_out_st(s, TCG_TYPE_I32, reg, TCG_AREG0, ofs);
+        }
+        tcg_debug_assert(s->code_ptr == p + 1);
+        flush_idcache_range((uintptr_t)tcg_splitwx_to_rx(p), (uintptr_t)p, 4);
+    }
+    s->code_ptr = save;
+    return true;
+}
+
 /* Saving pairs: (X19, X20) .. (X27, X28), (X29(fp), X30(lr)).  */
 #define PUSH_SIZE  ((30 - 19 + 1) * 8)
 
@@ -3582,6 +3629,8 @@ static void tcg_out_lookup_tb_probe(TCGContext *s)
             tcg_debug_assert(ok);
         }
     }
+    /* helper_lookup_tb_ptr may longjmp out (a prefetch abort, a breakpoint). */
+    tcg_out_pin_slots(s, PIN_PROBE_STORE);
     offset = tcg_pcrel_diff(s, helper) >> 2;
     if (offset == sextract64(offset, 0, 26)) {
         tcg_out_insn(s, 3206, B, offset);
@@ -3642,6 +3691,7 @@ static void tcg_target_qemu_prologue(TCGContext *s)
     }
 
     tcg_out_mov(s, TCG_TYPE_PTR, TCG_AREG0, tcg_target_call_iarg_regs[0]);
+    tcg_out_pin_slots(s, PIN_LOAD);
     tcg_out_insn(s, 3207, BR, tcg_target_call_iarg_regs[1]);
 
     /*
@@ -3655,6 +3705,7 @@ static void tcg_target_qemu_prologue(TCGContext *s)
     /* TB epilogue */
     tb_ret_addr = tcg_splitwx_to_rx(s->code_ptr);
     tcg_out_bti(s, BTI_J);
+    tcg_out_pin_slots(s, PIN_STORE);
 
     /* Remove TCG locals stack space.  */
     tcg_out_insn(s, 3401, ADDI, TCG_TYPE_I64, TCG_REG_SP, TCG_REG_SP,

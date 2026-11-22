@@ -2086,6 +2086,74 @@ TCGv_i32 tcg_global_mem_new_i32(TCGv_ptr reg, intptr_t off, const char *name)
     return temp_tcgv_i32(ts);
 }
 
+#ifndef TCG_TARGET_NB_PINNED
+#define TCG_TARGET_NB_PINNED 0
+#endif
+
+static int tcg_nb_pinned;
+static void temp_sync(TCGContext *s, TCGTemp *ts, TCGRegSet allocated_regs,
+                      TCGRegSet preferred_regs, int free_or_dead);
+
+/*
+ * Keep V, a global with its slot in env, in a host register of its own from
+ * TB to TB (TCG_TARGET_NB_PINNED). The prologue loads it and the epilogue
+ * stores it; between them its slot is stored only where something outside
+ * the generated code may look: a helper call that reads globals, a qemu_ld/st
+ * slow path (TCG_TARGET_LDST_LIVE) and the jump cache probe's miss. Call it
+ * before anything is translated and before any vCPU thread copies
+ * tcg_init_ctx. False where the backend has no such register left.
+ */
+bool tcg_global_pin_i32(TCGv_i32 v)
+{
+#if TCG_TARGET_NB_PINNED
+    TCGContext *s = tcg_ctx;
+    TCGTemp *ts = tcgv_i32_temp(v);
+    TCGReg reg;
+
+    QEMU_BUILD_BUG_ON(!TCG_TARGET_LDST_LIVE);
+    if (!tcg_use_softmmu || tcg_nb_pinned == TCG_TARGET_NB_PINNED) {
+        return false;
+    }
+    tcg_debug_assert(s == &tcg_init_ctx && ts->kind == TEMP_GLOBAL &&
+                     !ts->pinned && !ts->indirect_reg &&
+                     ts->mem_base->reg == TCG_AREG0);
+    reg = tcg_target_pinned_regs[tcg_nb_pinned];
+    if (!tcg_target_pin(s, tcg_nb_pinned, reg, ts->mem_offset)) {
+        return false;
+    }
+    tcg_nb_pinned++;
+    ts->pinned = 1;
+    ts->pinned_reg = reg;
+    tcg_regset_set_reg(s->reserved_regs, reg);
+    return true;
+#else
+    return false;
+#endif
+}
+
+/* Store the pinned globals whose slots are stale. */
+static void sync_pinned(TCGContext *s, TCGRegSet allocated_regs)
+{
+    for (int i = 0; tcg_nb_pinned && i < s->nb_globals; i++) {
+        if (s->temps[i].pinned) {
+            temp_sync(s, &s->temps[i], allocated_regs, 0, 0);
+        }
+    }
+}
+
+/* Reload the pinned globals from their slots, after a helper may write them. */
+static void load_pinned(TCGContext *s)
+{
+    for (int i = 0; tcg_nb_pinned && i < s->nb_globals; i++) {
+        TCGTemp *ts = &s->temps[i];
+
+        if (ts->pinned) {
+            tcg_out_ld(s, ts->type, ts->reg, ts->mem_base->reg, ts->mem_offset);
+            ts->mem_coherent = 1;
+        }
+    }
+}
+
 TCGv_i64 tcg_global_mem_new_i64(TCGv_ptr reg, intptr_t off, const char *name)
 {
     TCGTemp *ts = tcg_global_mem_new_internal(reg, off, name, TCG_TYPE_I64);
@@ -2700,6 +2768,7 @@ static void tcg_reg_alloc_start(TCGContext *s)
 {
     int i, n;
 
+    memset(s->reg_to_temp, 0, sizeof(s->reg_to_temp));
     for (i = 0, n = s->nb_temps; i < n; i++) {
         TCGTemp *ts = &s->temps[i];
         TCGTempVal val = TEMP_VAL_MEM;
@@ -2712,6 +2781,13 @@ static void tcg_reg_alloc_start(TCGContext *s)
             val = TEMP_VAL_REG;
             break;
         case TEMP_GLOBAL:
+            if (ts->pinned) {
+                /* In its register, its slot as the last TB left it. */
+                val = TEMP_VAL_REG;
+                ts->reg = ts->pinned_reg;
+                ts->mem_coherent = 0;
+                s->reg_to_temp[ts->reg] = ts;
+            }
             break;
         case TEMP_EBB:
             val = TEMP_VAL_DEAD;
@@ -2724,8 +2800,6 @@ static void tcg_reg_alloc_start(TCGContext *s)
         }
         ts->val_type = val;
     }
-
-    memset(s->reg_to_temp, 0, sizeof(s->reg_to_temp));
 }
 
 static char *tcg_get_arg_str_ptr(TCGContext *s, char *buf, int buf_size,
@@ -3730,7 +3804,8 @@ static void la_func_end(TCGContext *s, int ng, int nt)
     int i;
 
     for (i = 0; i < ng; ++i) {
-        s->temps[i].state = TS_DEAD | TS_MEM;
+        /* A pinned global is live wherever globals sync: in its register. */
+        s->temps[i].state = s->temps[i].pinned ? 0 : TS_DEAD | TS_MEM;
         la_reset_pref(&s->temps[i]);
     }
     for (i = ng; i < nt; ++i) {
@@ -3753,7 +3828,7 @@ static void la_bb_end(TCGContext *s, int ng, int nt)
         case TEMP_FIXED:
         case TEMP_GLOBAL:
         case TEMP_TB:
-            state = TS_DEAD | TS_MEM;
+            state = ts->pinned ? 0 : TS_DEAD | TS_MEM;
             break;
         case TEMP_EBB:
         case TEMP_CONST:
@@ -3774,7 +3849,7 @@ static void la_global_sync(TCGContext *s, int ng)
 
     for (i = 0; i < ng; ++i) {
         int state = s->temps[i].state;
-        s->temps[i].state = state | TS_MEM;
+        s->temps[i].state = s->temps[i].pinned ? 0 : state | TS_MEM;
         if (state == TS_DEAD) {
             /* If the global was previously dead, reset prefs.  */
             la_reset_pref(&s->temps[i]);
@@ -3799,6 +3874,14 @@ static void la_ldst_live(TCGContext *s, TCGOp *op, int ng)
         TCGTemp *ts = &s->temps[i];
         bool output = false;
 
+        if (ts->pinned) {
+            /* The slow path stores it from its register. */
+            if (ts->state == TS_DEAD) {
+                ts->state = 0;
+                la_reset_pref(ts);
+            }
+            continue;
+        }
         for (int k = 0; k < def->nb_oargs; k++) {
             output |= arg_temp(op->args[k]) == ts;
         }
@@ -3850,7 +3933,7 @@ static void la_global_kill(TCGContext *s, int ng)
     int i;
 
     for (i = 0; i < ng; i++) {
-        s->temps[i].state = TS_DEAD | TS_MEM;
+        s->temps[i].state = s->temps[i].pinned ? 0 : TS_DEAD | TS_MEM;
         la_reset_pref(&s->temps[i]);
     }
 }
@@ -3957,6 +4040,28 @@ static void assert_carry_dead(TCGContext *s)
     tcg_debug_assert(!s->carry_live);
 }
 
+/*
+ * liveness analysis: OP is mov P, T with P pinned and T a temp that PREV
+ * computes and nothing else reads. P lives in its own register, so the mov
+ * is a real one: have PREV compute P instead.
+ */
+static bool la_fold_pinned_mov(TCGContext *s, TCGOp *op, TCGOp *prev)
+{
+    TCGTemp *d = arg_temp(op->args[0]), *t = arg_temp(op->args[1]);
+    const TCGOpDef *def = &tcg_op_defs[prev->opc];
+
+    if (!d->pinned || t->kind != TEMP_EBB || t->state != TS_DEAD ||
+        t->type != d->type || prev->opc == INDEX_op_call ||
+        def->nb_oargs != 1 || arg_temp(prev->args[0]) != t ||
+        ((def->flags & (TCG_OPF_BB_END | TCG_OPF_SIDE_EFFECTS)) &&
+         !(prev->opc == INDEX_op_qemu_ld && op_ldst_live(prev->opc)))) {
+        return false;
+    }
+    prev->args[0] = temp_arg(d);
+    tcg_op_remove(s, op);
+    return true;
+}
+
 /* Liveness analysis : update the opc_arg_life array to tell if a
    given input arguments is dead. Instructions updating dead
    temporaries are removed. */
@@ -3985,6 +4090,11 @@ liveness_pass_1(TCGContext *s)
         TCGOpcode opc = op->opc;
         const TCGOpDef *def;
         const TCGArgConstraint *args_ct;
+
+        if (opc == INDEX_op_mov && op_prev &&
+            la_fold_pinned_mov(s, op, op_prev)) {
+            continue;
+        }
 
         switch (opc) {
         case INDEX_op_call:
@@ -4647,6 +4757,10 @@ static void temp_free_or_dead(TCGContext *s, TCGTemp *ts, int free_or_dead)
     case TEMP_FIXED:
         return;
     case TEMP_GLOBAL:
+        if (ts->pinned) {
+            return;
+        }
+        /* fall through */
     case TEMP_TB:
         new_type = TEMP_VAL_MEM;
         break;
@@ -4897,7 +5011,8 @@ static void temp_save(TCGContext *s, TCGTemp *ts, TCGRegSet allocated_regs)
 {
     /* The liveness analysis already ensures that globals are back
        in memory. Keep an tcg_debug_assert for safety. */
-    tcg_debug_assert(ts->val_type == TEMP_VAL_MEM || temp_readonly(ts));
+    tcg_debug_assert(ts->val_type == TEMP_VAL_MEM || temp_readonly(ts) ||
+                     (ts->pinned && ts->reg == ts->pinned_reg));
 }
 
 /* save globals to their canonical location and assume they can be
@@ -4923,6 +5038,7 @@ static void sync_globals(TCGContext *s, TCGRegSet allocated_regs)
         TCGTemp *ts = &s->temps[i];
         tcg_debug_assert(ts->val_type != TEMP_VAL_REG
                          || ts->kind == TEMP_FIXED
+                         || ts->pinned
                          || ts->mem_coherent);
     }
 }
@@ -4954,6 +5070,10 @@ static void tcg_reg_alloc_bb_end(TCGContext *s, TCGRegSet allocated_regs)
     }
 
     save_globals(s, allocated_regs);
+    for (int i = 0; tcg_nb_pinned && i < s->nb_globals; i++) {
+        /* Another way into the next block may have left the slot stale. */
+        s->temps[i].mem_coherent &= !s->temps[i].pinned;
+    }
 }
 
 /*
@@ -4994,6 +5114,15 @@ static void tcg_reg_alloc_do_movi(TCGContext *s, TCGTemp *ots,
 {
     /* ENV should not be modified.  */
     tcg_debug_assert(!temp_readonly(ots));
+
+    if (ots->pinned) {
+        tcg_out_movi(s, ots->type, ots->reg, val);
+        ots->mem_coherent = 0;
+        if (NEED_SYNC_ARG(0)) {
+            temp_sync(s, ots, s->reserved_regs, preferred_regs, 0);
+        }
+        return;
+    }
 
     /* The movi is not explicitly generated here.  */
     set_temp_val_nonreg(s, ots, TEMP_VAL_CONST);
@@ -5050,7 +5179,7 @@ static void tcg_reg_alloc_mov(TCGContext *s, const TCGOp *op)
     tcg_debug_assert(ts->val_type == TEMP_VAL_REG);
     ireg = ts->reg;
 
-    if (IS_DEAD_ARG(0)) {
+    if (IS_DEAD_ARG(0) && !ots->pinned) {
         /* mov to a non-saved dead register makes no sense (even with
            liveness analysis disabled). */
         tcg_debug_assert(NEED_SYNC_ARG(0));
@@ -5065,7 +5194,8 @@ static void tcg_reg_alloc_mov(TCGContext *s, const TCGOp *op)
         return;
     }
 
-    if (IS_DEAD_ARG(1) && ts->kind != TEMP_FIXED) {
+    if (IS_DEAD_ARG(1) && ts->kind != TEMP_FIXED && !ts->pinned &&
+        !ots->pinned) {
         /*
          * The mov can be suppressed.  Kill input first, so that it
          * is unlinked from reg_to_temp, then set the output to the
@@ -5096,6 +5226,10 @@ static void tcg_reg_alloc_mov(TCGContext *s, const TCGOp *op)
             set_temp_val_nonreg(s, ts, TEMP_VAL_MEM);
             ots->mem_coherent = 1;
             return;
+        }
+        if (IS_DEAD_ARG(1)) {
+            /* A dead input moved into a pinned output's register. */
+            temp_dead(s, ts);
         }
     }
     set_temp_val_reg(s, ots, oreg);
@@ -5240,19 +5374,39 @@ static TCGLdstLive *ldst_live_now(TCGContext *s, TCGRegSet outputs)
     for (int i = 0; i < s->nb_globals; i++) {
         TCGTemp *ts = &s->temps[i];
 
+        /*
+         * A pinned output's own register holds its old value until the
+         * access is done, whether or not the output is in it (one that
+         * isn't, a constraint's, is moved there after).
+         */
         if (ts->kind == TEMP_GLOBAL && ts->val_type == TEMP_VAL_REG &&
-            !ts->mem_coherent && !tcg_regset_test_reg(outputs, ts->reg)) {
+            !ts->mem_coherent &&
+            (ts->pinned || !tcg_regset_test_reg(outputs, ts->reg))) {
             /* No indirect globals: their base may not be in a register. */
             tcg_debug_assert(!ts->indirect_reg &&
                              ts->mem_base->kind == TEMP_FIXED);
             l->sync[l->nsync].type = ts->type;
-            l->sync[l->nsync].reg = ts->reg;
+            l->sync[l->nsync].reg = ts->pinned ? ts->pinned_reg : ts->reg;
             l->sync[l->nsync].base = ts->mem_base->reg;
             l->sync[l->nsync].ofs = ts->mem_offset;
             l->nsync++;
         }
     }
     return l;
+}
+
+/* Whether REG holds one of OP's register inputs. */
+static bool reg_is_input(const TCGOp *op, const TCGArg *new_args,
+                         const int *const_args, TCGReg reg)
+{
+    const TCGOpDef *def = &tcg_op_defs[op->opc];
+
+    for (int i = def->nb_oargs; i < def->nb_oargs + def->nb_iargs; i++) {
+        if (!const_args[i] && new_args[i] == reg) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static void tcg_reg_alloc_op(TCGContext *s, const TCGOp *op)
@@ -5355,7 +5509,7 @@ static void tcg_reg_alloc_op(TCGContext *s, const TCGOp *op)
                  * dead after the instruction, we must allocate a new
                  * register and move it.
                  */
-                if (temp_readonly(ts) || !IS_DEAD_ARG(i)
+                if (temp_readonly(ts) || ts->pinned || !IS_DEAD_ARG(i)
                     || args_ct[arg_ct->alias_index].newreg) {
                     allocate_new_reg = true;
                 } else if (ts->val_type == TEMP_VAL_REG) {
@@ -5400,7 +5554,7 @@ static void tcg_reg_alloc_op(TCGContext *s, const TCGOp *op)
                 i_preferred_regs = output_pref(op, arg_ct->alias_index);
                 if (IS_DEAD_ARG(i1) &&
                     IS_DEAD_ARG(i2) &&
-                    !temp_readonly(ts) &&
+                    !temp_readonly(ts) && !ts->pinned &&
                     ts->val_type == TEMP_VAL_REG &&
                     ts->reg < TCG_TARGET_NB_REGS - 1 &&
                     tcg_regset_test_reg(i_required_regs, reg) &&
@@ -5409,7 +5563,7 @@ static void tcg_reg_alloc_op(TCGContext *s, const TCGOp *op)
                     (ts2
                      ? ts2->val_type == TEMP_VAL_REG &&
                        ts2->reg == reg + 1 &&
-                       !temp_readonly(ts2)
+                       !temp_readonly(ts2) && !ts2->pinned
                      : s->reg_to_temp[reg + 1] == NULL)) {
                     break;
                 }
@@ -5436,7 +5590,7 @@ static void tcg_reg_alloc_op(TCGContext *s, const TCGOp *op)
             i_preferred_regs = output_pref(op, arg_ct->alias_index);
 
             if (IS_DEAD_ARG(i) &&
-                !temp_readonly(ts) &&
+                !temp_readonly(ts) && !ts->pinned &&
                 ts->val_type == TEMP_VAL_REG &&
                 reg > 0 &&
                 s->reg_to_temp[reg - 1] == NULL &&
@@ -5458,7 +5612,8 @@ static void tcg_reg_alloc_op(TCGContext *s, const TCGOp *op)
              * If an aliased input is not dead after the instruction,
              * we must allocate a new register and move it.
              */
-            if (arg_ct->ialias && (!IS_DEAD_ARG(i) || temp_readonly(ts))) {
+            if (arg_ct->ialias &&
+                (!IS_DEAD_ARG(i) || temp_readonly(ts) || ts->pinned)) {
                 TCGRegSet t_allocated_regs = i_allocated_regs;
 
                 /*
@@ -5540,7 +5695,7 @@ static void tcg_reg_alloc_op(TCGContext *s, const TCGOp *op)
             }
             for (k = 0; k < nb_oargs; k++) {
                 ts = arg_temp(op->args[k]);
-                if (ts->kind == TEMP_GLOBAL) {
+                if (ts->kind == TEMP_GLOBAL && !ts->pinned) {
                     temp_sync(s, ts, i_allocated_regs, 0, 0);
                 }
             }
@@ -5575,6 +5730,12 @@ static void tcg_reg_alloc_op(TCGContext *s, const TCGOp *op)
             case 0: /* not paired */
                 if (arg_ct->oalias && !const_args[arg_ct->alias_index]) {
                     reg = new_args[arg_ct->alias_index];
+                } else if (ts->pinned &&
+                           tcg_regset_test_reg(arg_ct->regs, ts->pinned_reg) &&
+                           !(arg_ct->newreg &&
+                             reg_is_input(op, new_args, const_args,
+                                          ts->pinned_reg))) {
+                    reg = ts->pinned_reg;
                 } else if (arg_ct->newreg) {
                     reg = tcg_reg_alloc(s, arg_ct->regs,
                                         i_allocated_regs | o_allocated_regs,
@@ -5624,7 +5785,7 @@ static void tcg_reg_alloc_op(TCGContext *s, const TCGOp *op)
     }
 
     if (op_ldst_live(op->opc)) {
-        ldst_live = ldst_live_now(s, o_allocated_regs);
+        ldst_live = ldst_live_now(s, o_allocated_regs & ~s->reserved_regs);
         /* Those only the slow path needs die once it has their registers. */
         for (i = 0; i < MIN(s->nb_globals, 64); i++) {
             if (op->ldst_dying & (1ull << i)) {
@@ -5949,6 +6110,10 @@ static void tcg_reg_alloc_op(TCGContext *s, const TCGOp *op)
         /* ENV should not be modified.  */
         tcg_debug_assert(!temp_readonly(ts));
 
+        if (ts->pinned && ts->reg != ts->pinned_reg) {
+            tcg_out_mov(s, ts->type, ts->pinned_reg, ts->reg);
+            set_temp_val_reg(s, ts, ts->pinned_reg);
+        }
         if (NEED_SYNC_ARG(i)) {
             temp_sync(s, ts, o_allocated_regs, 0, IS_DEAD_ARG(i));
         } else if (IS_DEAD_ARG(i)) {
@@ -6088,6 +6253,9 @@ static void tcg_reg_alloc_call(TCGContext *s, TCGOp *op)
     } else {
         save_globals(s, allocated_regs);
     }
+    if (!(info->flags & (TCG_CALL_NO_READ_GLOBALS | TCG_CALL_NO_READ_PINNED))) {
+        sync_pinned(s, allocated_regs);
+    }
 
     /*
      * If the ABI passes a pointer to the returned struct as the first
@@ -6103,6 +6271,10 @@ static void tcg_reg_alloc_call(TCGContext *s, TCGOp *op)
     }
 
     tcg_out_call(s, tcg_call_func(op), info);
+    if (!(info->flags & (TCG_CALL_NO_READ_GLOBALS | TCG_CALL_NO_WRITE_GLOBALS |
+                         TCG_CALL_NO_READ_PINNED | TCG_CALL_NO_RETURN))) {
+        load_pinned(s);
+    }
 
     /* Assign output registers and emit moves if needed.  */
     switch (info->out_kind) {
@@ -6149,6 +6321,11 @@ static void tcg_reg_alloc_call(TCGContext *s, TCGOp *op)
     /* Flush or discard output registers as needed. */
     for (i = 0; i < nb_oargs; i++) {
         TCGTemp *ts = arg_temp(op->args[i]);
+        if (ts->pinned && ts->val_type == TEMP_VAL_REG &&
+            ts->reg != ts->pinned_reg) {
+            tcg_out_mov(s, ts->type, ts->pinned_reg, ts->reg);
+            set_temp_val_reg(s, ts, ts->pinned_reg);
+        }
         if (NEED_SYNC_ARG(i)) {
             temp_sync(s, ts, s->reserved_regs, 0, IS_DEAD_ARG(i));
         } else if (IS_DEAD_ARG(i)) {

@@ -77,6 +77,22 @@ void arm_translate_init(void)
     cpu_exclusive_val = tcg_global_mem_new_i64(tcg_env,
         offsetof(CPUARMState, exclusive_val), "exclusive_val");
 
+#ifndef TARGET_AARCH64
+    /*
+     * qemu-system-arm's guests are AArch32 only, so env->regs is all of
+     * their core registers and only helpers and cpu_exec switch banks:
+     * keep the most used ones in host registers from TB to TB, where the
+     * backend can. An AArch64 CPU's A32 code shares its TBs' machinery with
+     * A64 code, whose state is xregs, so qemu-system-aarch64 pins none.
+     */
+    static const int pinned[] = { 0, 1, 2, 3, 4, 5, 7, 13, 14 };
+
+    for (i = 0; i < ARRAY_SIZE(pinned) && tcg_global_pin_i32(cpu_R[pinned[i]]);
+         i++) {
+        /* tcg_global_pin_i32 says when there's no room left */
+    }
+#endif
+
     a64_translate_init();
 }
 
