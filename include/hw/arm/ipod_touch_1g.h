@@ -201,6 +201,8 @@ typedef struct IPodTouch1GMachineState {
     bool kbd_cmd, kbd_shift;
 
     char *usb_tcp_addr;              /* host bridge (usbmuxd-qemu) host:port, empty = no link */
+    bool usb_attached;               /* "usb-attached": the cable, to the PMU and the OTG core */
+    struct synopsys_usb_state *usb_otg;
     QEMUTimer *pwroff_timer;         /* system_powerdown: the hold-and-slide gesture */
     int pwroff_phase, pwroff_step;
 

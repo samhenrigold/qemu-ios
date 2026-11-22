@@ -241,6 +241,35 @@ static void restored_phy_signal(void)
     close(peer); close(listener); qtest_quit(q); unlink(state);
 }
 
+/*
+ * The 1G's cable, pulled and plugged at run time (usb-attached): the core's
+ * session-valid comparators follow it, the link to the host bridge drops on
+ * the pull and is dialled again on the plug, and transfers resume.
+ */
+static void n45_cable_replug(void)
+{
+    int fd, listener;
+    uint8_t setup[8] = { 0x80, 6, 0, 1, 0, 0, 18, 0 }, byte;
+    const uint32_t sessions = (1u << 18) | (1u << 19);
+    n45 = true;
+    QTestState *q = start_board(&fd, &listener, false);
+    g_assert_cmphex(qtest_readl(q, OTG) & sessions, ==, sessions);
+    qtest_qmp_assert_success(q, "{'execute':'qom-set','arguments':{'path':'/machine',"
+                             "'property':'usb-attached','value':false}}");
+    g_assert_cmphex(qtest_readl(q, OTG) & sessions, ==, 0);
+    g_assert_cmpint(recv(fd, &byte, 1, 0), ==, 0);   /* the bridge sees the cable go */
+    close(fd);
+    qtest_qmp_assert_success(q, "{'execute':'qom-set','arguments':{'path':'/machine',"
+                             "'property':'usb-attached','value':true}}");
+    g_assert_cmphex(qtest_readl(q, OTG) & sessions, ==, sessions);
+    fd = accept_peer(listener);
+    arm_out(q);
+    g_assert_cmpint(xfer(fd, 0, 1, setup, sizeof(setup)), ==, sizeof(setup));
+    close(fd); close(listener);
+    qtest_quit(q);
+    n45 = false;
+}
+
 static void n45_transfer(void)
 {
     n45 = true;
@@ -275,6 +304,7 @@ int main(int argc, char **argv)
     qtest_add_func("/ipod/usbotg/late-ep0-reply-after-reset", late_ep0_reply_after_reset);
     qtest_add_func("/ipod/usbphy/n45-reset-transfers-and-pending-core-irq", n45_transfer);
     qtest_add_func("/ipod/usbphy/n45-restored-physical-reset-signal", n45_restore);
+    qtest_add_func("/ipod/usbotg/n45-cable-replug", n45_cable_replug);
     result = g_test_run();
     unlink(rom); unlink(rom1g); unlink(nor); rmdir(nand);
     g_free(rom); g_free(rom1g); g_free(nor); g_free(nand);

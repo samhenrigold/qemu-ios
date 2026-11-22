@@ -1038,7 +1038,11 @@ static void n45_machine_init(MachineState *machine)
     /* usb-tcp-addr: the host bridge (usbmuxd-qemu) the device-mode core talks to, as on the 2G */
     dev = ipod_touch_init_usb_otg(n45_irq(s, N45_USB_OTG_IRQ), (uint32_t *)s5l8900_usb_hwcfg);
     DeviceState *usb_otg_dev = dev;
-    synopsys_usb_set_tcp_addr(S5L8900USBOTG(dev), s->usb_tcp_addr);
+    s->usb_otg = S5L8900USBOTG(dev);
+    synopsys_usb_set_tcp_addr(s->usb_otg, s->usb_tcp_addr);
+    /* No bridge, no cable: the PMU and the core's session comparators agree from power-on. */
+    s->usb_attached &= (s->usb_tcp_addr && s->usb_tcp_addr[0]) || getenv("IT_USB_TCP");
+    s->usb_otg->cable_attached = s->usb_attached;
     sysbus_realize(SYS_BUS_DEVICE(dev), &error_fatal);
     memory_region_add_subregion(sysmem, N45_USBOTG_BASE, &S5L8900USBOTG(dev)->iomem);
     dev = qdev_new("ipodtouch.usbphys");
@@ -1102,7 +1106,7 @@ static void n45_machine_init(MachineState *machine)
         qdev_prop_set_uint8(DEVICE(pmu), "backlight-enable-bit", 0x01);
         qdev_prop_set_uint8(DEVICE(pmu), "backlight-level-reg", 0);
         qdev_prop_set_uint8(DEVICE(pmu), "backlight-led-reg", 0x28);   /* LEDOUT, reported, not rendered */
-        PCF50633(pmu)->usb_cable = (s->usb_tcp_addr && s->usb_tcp_addr[0]) || getenv("IT_USB_TCP");
+        PCF50633(pmu)->usb_cable = s->usb_attached;
         i2c_slave_realize_and_unref(pmu, i2c[s->board->pmu_i2c], &error_fatal);
         qdev_connect_gpio_out(DEVICE(pmu), 0, qdev_get_gpio_in(DEVICE(s->sysic), 0x55));
     }
@@ -1229,6 +1233,24 @@ static void n45_set_usb_wrangler_quirk(Object *obj, Visitor *v, const char *name
                                        void *opaque, Error **errp)
 {
     visit_type_bool(v, name, &IPOD_TOUCH_1G_MACHINE(obj)->usb_wrangler_quirk, errp);
+}
+
+static bool n45_get_usb_attached(Object *obj, Error **errp)
+{
+    return IPOD_TOUCH_1G_MACHINE(obj)->usb_attached;
+}
+
+/* Plug or pull the cable at run time: the PMU's USBPRES|USBOK and its USBINS/USBREM event, and the
+ * core's session-valid bits and its link to the host bridge (dropped on pull, redialled on plug). */
+static void n45_set_usb_attached(Object *obj, bool value, Error **errp)
+{
+    IPodTouch1GMachineState *s = IPOD_TOUCH_1G_MACHINE(obj);
+
+    s->usb_attached = value;
+    if (s->pmu) {
+        pcf50633_set_usb_cable(s->pmu, value);
+        synopsys_usb_set_cable(s->usb_otg, value);
+    }
 }
 
 static void n45_get_tvout_workaround(Object *obj, Visitor *v, const char *name,
@@ -1420,6 +1442,10 @@ static void n45_instance_init(Object *obj)
     object_property_set_description(obj, "display-sleeping",
         "Guest-controlled LCD backlight is off; not PMU standby or shutdown");
     IPOD_TOUCH_1G_MACHINE(obj)->usb_wrangler_quirk = true;
+    IPOD_TOUCH_1G_MACHINE(obj)->usb_attached = true;
+    object_property_add_bool(obj, "usb-attached", n45_get_usb_attached, n45_set_usb_attached);
+    object_property_set_description(obj, "usb-attached",
+        "The cable is in (default on while usb-tcp-addr names a host); settable at run time to plug/unplug");
     IPOD_TOUCH_1G_MACHINE(obj)->wifi = true;
     guest_pkg_init(&IPOD_TOUCH_1G_MACHINE(obj)->pkg, obj);
     object_property_add_str(obj, "gles-rejects", n45_get_gles_rejects, NULL);

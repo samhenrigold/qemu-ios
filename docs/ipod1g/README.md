@@ -65,7 +65,9 @@ copy it. SpringBoard configures at about 60 s of guest time; `screendump` then. 
 Cmd+L power (headless: QMP `input-send-event` for taps).
 
 Machine properties: `bootrom`, `iboot`, `nand`, `nand-overlay`, `usb-tcp-addr` (host:port of
-usbmuxd-qemu's QEMU backend, else `IT_USB_TCP`; empty = no cable), `usb-wrangler-quirk` (bool, default
+usbmuxd-qemu's QEMU backend, else `IT_USB_TCP`; empty = no cable), `usb-attached` (bool, default on while there
+is a host bridge; settable at run time: the PMU's cable level and USBINS/USBREM event, the OTG core's session-valid
+bits, and the bridge link dropped on a pull and redialled on a plug), `usb-wrangler-quirk` (bool, default
 on: the phyRegistered guard, see debts), `tvout-workaround=<paddr>` (default off), `guest-package`,
 `gles-debug`, `wifi` (bool, default on: the 88W8686; off = an empty SDIO slot), `wifi-mac` (the card's EEPROM
 MAC, the unit identity's; FirmwareKit's device.lock.json `machine` carries it; unset = 00:1b:63:45:1e:01 on every
