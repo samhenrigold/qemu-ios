@@ -640,6 +640,14 @@ static void cdma_run(S5L8930CDMAState *s, int ch)
             len -= transferred;
         } else {
             len = c->remain;
+            /* A channel stalled inside a segment resumes with BC, which the
+             * guest can write (CH_REMAIN) before its next go: hold it to what
+             * a descriptor may carry, as cdma_post_load does. Past 4 GiB less
+             * the AES carry, aes_feed's buffer size wrapped. */
+            if (len > CDMA_MAX_SEGMENT) {
+                error = 2;
+                break;
+            }
         }
         if (fed || (to_device && dev_fifo && cdma_src(s, dev))) {
             /* Take what the device has (or has room for); stall (still running) for the rest. */

@@ -17,6 +17,11 @@
  *     sleep check, LightTouchMac issue 83); 3.2 polls its AES pair (0x180,
  *     0x80) and panics on an interrupt ("CDMA M2M unexpected interrupt").
  *
+ *   - A channel stalled inside a segment resumes with the byte count the
+ *     guest may have rewritten (CH_REMAIN); one past the segment limit is a
+ *     channel error, not a 4 GiB transfer into the AES engine (whose buffer
+ *     size wrapped: a host heap overflow from three register writes).
+ *
  * Mutations: bypass the AES-256 file layer and the protected read/write
  * assertions fail; ignore an IV descriptor and the captured-IV assertions fail;
  * apply the AES-128 media transform and the clear-page assertions fail.
@@ -278,7 +283,31 @@ static void check_uart_receive(uint64_t base, unsigned ports, unsigned port,
     free(s);
 }
 
+static uint32_t no_avail(void *o, hwaddr a, bool td) { (void)o; (void)a; (void)td; return 0; }
+static void check_resume_length(void) {
+    S5L8930CDMAState *s = calloc(1, sizeof *s);
+    s->num_channels = S5L8930_CDMA_CHANNELS;
+    s5l8930_cdma_set_source((DeviceState *)s, FIFO_A, 4, no_avail, NULL);
+    /* 15 bytes into AES context 1 on a memory channel leave a carry */
+    wr32(DESC, 0); wr32(DESC + 4, DESC_DATA | DESC_LAST | DESC_AES); wr32(DESC + 8, SRC); wr32(DESC + 12, 15);
+    setup_chan(s, 1, 0, 0, DESC);
+    CW(CHREG(1, CH_CTRL), CTRL_GO | (1 << 8));
+    assert(s->aes[1].carry_len == 15);
+    /* a device FIFO with no room stalls the channel inside its segment */
+    wr32(DESC + 12, 16);
+    setup_chan(s, 1, SET_TO_DEVICE, FIFO_A, DESC);
+    CW(CHREG(1, CH_CTRL), CTRL_GO);
+    assert(s->ch[1].in_seg && s->ch[1].remain == 16);
+    /* back on the AES context with a rewritten count: an error, nothing transferred */
+    CW(CHREG(1, CH_FIFO), 0); CW(CHREG(1, CH_SETTINGS), 0);
+    CW(CHREG(1, CH_REMAIN), 0xfffffff8);
+    CW(CHREG(1, CH_CTRL), CTRL_GO | (1 << 8));
+    assert((s->ch[1].ctrl & ST_ERROR) && s->ch[1].error == 2 && s->aes[1].carry_len == 15);
+    free(s);
+}
+
 int main(void) {
+    check_resume_length();
     check_uart_receive(S5L8930_UART_BASE(0), 6, 0, 1, false);
     check_uart_receive(S5L8930_UART_BASE(0), 6, 0, 2, false);
     check_uart_receive(0x32500000, 7, 3, 5, true); /* native N42 UART3 / CDMA16 */
