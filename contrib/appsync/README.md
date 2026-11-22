@@ -1,9 +1,18 @@
 # AppSync: automatic decrypted-app installation
 
 One fat armv6+armv7 dylib, injected only into the **installation service**, lets
-compatible decrypted IPAs install on emulated iOS 2.x-6.x. Symbols are resolved
-by name; no firmware-specific offsets, Substrate installation, user-selected
-hook, or third-party package installation is needed.
+compatible decrypted IPAs install on emulated iOS 2.x-9.x (the catalog's rows
+with it run 2.1.1 to 7.1.2). Symbols are resolved by name; no firmware-specific
+offsets, Substrate installation, user-selected hook, or third-party package
+installation is needed.
+
+iOS 10 is not covered: an install there fails in installd's MICodeSigningVerifier
+(0xe800801c), so LightTouchMac refuses installs on 10.x
+(`FirmwareCatalog.Entry.managesApps`). 14G61's installd imports
+MISValidateSignatureAndCopyInfo itself, as the older ones do, so the hooks here
+are the right ones; what differs is that its kernel enforces code signing, which
+decides whether dyld loads this library at all, and then whether the installed
+app may run (amfid, page hashes). iPhone OS 1.x has no installation service.
 
 - 3.0+ uses installd's launchd job.
 - 2.x uses Lockbot's mobile_installation_proxy service. Lockbot ignores
@@ -48,6 +57,9 @@ bash contrib/appsync/build.sh
 bash contrib/appsync/test-hooks.sh
 ```
 
+The gate runs the second as `tests/guest-package/appsync-hooks-test.sh`, beside
+the parser's slice tests (`tests/slice/appsync-*.c`).
+
 The armv6 slice uses the 3.1.3 SDK, classic relocations (`LEGACY_LINK=1`), no
 LC_DYLD_INFO_ONLY, and r9 reserved for the 2.x thread pointer. The armv7 slice uses
 the 3.2 SDK. Both link with undefined dynamic lookup for host CF/Security/MIS
@@ -60,14 +72,17 @@ appropriate service.
 The native test uses real CoreFoundation objects under ASan/UBSan to check
 original metadata preservation, Copy ownership, exact certificate scope, and
 installation-process scope. Guest acceptance requires actual installation and
-foreground launch, plus an AppSync-disabled control where practical. See
-LightTouchMac's docs/appsync-cleanup.md for this change's acceptance results.
+foreground launch, plus an AppSync-disabled control where practical:
+LightTouchMac's `sessions single BASE --launch` installs and launches
+`contrib/it-harness`'s app on each row.
 
 ## Limits
 
 The IPA executable must be decrypted (cryptid 0), match the device architecture,
-and use frameworks that its firmware actually provides. FairPlay decryption is
-outside this component. Kernel code-signing policy belongs to the emulator's
+and use frameworks that its firmware actually provides. LightTouchMac reads the
+first two from the binary and refuses the install before it uploads (`AppBinary`);
+the dylib itself accepts either, and such an app would die at launch. FairPlay
+decryption is outside this component. Kernel code-signing policy belongs to the emulator's
 boot recipe; the dylib does not modify the kernel or re-sign system binaries.
 
 Modern installation services can supply a bundle directory to the metadata
