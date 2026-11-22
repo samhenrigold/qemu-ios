@@ -267,6 +267,9 @@ static uint32_t fmc_fifo_pop(S5L8900FMCState *s)
         if (s->fmdnum % FMC_BYTES_PER_PAGE == 0) {
             s->cur_bank_reading++;
             if (s->cur_bank_reading >= FMC_MAX_LIST) {
+                /* Stay one past the list: FMDNUM is the guest's to rewrite,
+                 * and a pop inside a page would index the lists with it. */
+                s->cur_bank_reading = FMC_MAX_LIST;
                 qemu_log_mask(LOG_GUEST_ERROR, "[fmc] page list overrun\n");
                 return 0;
             }
@@ -276,7 +279,7 @@ static uint32_t fmc_fifo_pop(S5L8900FMCState *s)
         if (page_offset == 0) {
             page_offset = FMC_BYTES_PER_PAGE;
         }
-        if (s->cur_bank_reading >= 0) {
+        if (s->cur_bank_reading >= 0 && s->cur_bank_reading < FMC_MAX_LIST) {
             s5l8900_fmc_buffer_page(s, s->pages_to_read[s->cur_bank_reading]);
         }
         read_val = ((uint32_t *)s->page_buffer)[(FMC_BYTES_PER_PAGE - page_offset) / 4];
