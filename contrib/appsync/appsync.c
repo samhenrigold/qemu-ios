@@ -98,6 +98,11 @@ static unsigned be32(const unsigned char *p) {
     return (unsigned)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3];
 }
 
+// Load commands are the app's to lay out: a cmdsize that isn't a multiple of 4 leaves the next one unaligned.
+static unsigned le32(const unsigned char *p) {
+    return (unsigned)p[3] << 24 | p[2] << 16 | p[1] << 8 | p[0];
+}
+
 /* Fat apps may put ARM64 first (Pages 2.0 does). This emulator's installd
  * needs the supported 32-bit ARM slice's signing metadata. */
 static long appsync_arm32_slice(const unsigned char *header, unsigned size) {
@@ -183,12 +188,13 @@ static void executable_signature_info(CFStringRef path, CFStringRef *ident, CFTy
     }
     unsigned sigoff = 0, siglen = 0;
     if (n >= 28 && be32(h) == 0xcefaedfe) {   // little-endian 32-bit Mach-O
-        unsigned ncmds = *(unsigned *)(h + 16), off = 28;
+        unsigned ncmds = le32(h + 16), off = 28;
         for (unsigned i = 0; i < ncmds && off + 16 <= (unsigned)n; i++) {
-            unsigned *lc = (unsigned *)(h + off);
-            if (lc[0] == 0x1d) { sigoff = lc[2]; siglen = lc[3]; break; }
-            if (lc[1] < 8 || lc[1] > (unsigned)n - off) break;   /* no wrap past the header read */
-            off += lc[1];
+            const unsigned char *lc = h + off;
+            unsigned size = le32(lc + 4);
+            if (le32(lc) == 0x1d) { sigoff = le32(lc + 8); siglen = le32(lc + 12); break; }
+            if (size < 8 || size > (unsigned)n - off) break;   /* no wrap past the header read */
+            off += size;
         }
     }
     unsigned char *b = siglen >= 12 && siglen < (1u << 24) ? malloc(siglen) : 0;
