@@ -453,7 +453,7 @@ static bool jpeg_parse(const uint8_t *p, size_t n, JpegFrame *f)
             f->restart = len >= 4 ? (p[s] << 8) | p[s + 1] : 0;
             break;
         case 0xda:                                          /* SOS: one interleaved scan of every component */
-            if (!frame || p[s] != f->ncomp) {
+            if (!frame || len < 6 + 2 * f->ncomp || p[s] != f->ncomp) {
                 return false;
             }
             for (unsigned c = 0; c < f->ncomp; c++) {
