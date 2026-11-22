@@ -9,13 +9,15 @@ QEMU="${QEMU:-$ROOT/build/qemu-system-arm}"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/barerom.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
-# image RAM SIZE OUT: the program for a board with RAM at RAM, as a SIZE-byte bootrom
+# image RAM SIZE OUT [BASE]: the program for a board with RAM at RAM, as a SIZE-byte bootrom (loaded at BASE instead
+# of 0 if given); CC_TARGET and CC_EXTRA change the clang target (armv6k-none-eabi) and add its options
 image() {
-    clang --target=armv6k-none-eabi -c -DRAM="$1" -x assembler-with-cpp "$SRC" -o "$TMP/rom.o" ||
+    clang --target="${CC_TARGET:-armv6k-none-eabi}" -c -DRAM="$1" ${CC_EXTRA:-} -x assembler-with-cpp "$SRC" -o "$TMP/rom.o" ||
         return 1
     # .text, with the branches to its own labels resolved (clang leaves R_ARM_CALL/JUMP24 for a linker)
-    python3 -I - "$TMP/rom.o" "$3" <<'PY' || return 1
+    python3 -I - "$TMP/rom.o" "$3" "${4:-0}" <<'PY' || return 1
 import struct, sys
+base = int(sys.argv[3], 0)
 d = open(sys.argv[1], 'rb').read()
 shoff, = struct.unpack_from('<I', d, 0x20)
 shentsize, shnum, shstrndx = struct.unpack_from('<HHH', d, 0x2e)
@@ -32,8 +34,8 @@ for s in secs:
             kind = info & 0xff
             assert kind in (0x02, 0x0a, 0x1c, 0x1d) and shndx == ti, 'unexpected relocation'
             insn, = struct.unpack_from('<I', text, off)
-            if kind == 0x02:  # R_ARM_ABS32: .text is at 0
-                struct.pack_into('<I', text, off, (insn + value) & 0xffffffff)
+            if kind == 0x02:  # R_ARM_ABS32: .text is at base
+                struct.pack_into('<I', text, off, (insn + value + base) & 0xffffffff)
             elif kind == 0x0a:  # R_ARM_THM_CALL: bl to Thumb, blx to ARM
                 hi, lo = insn & 0xffff, insn >> 16
                 sg, j1, j2 = hi >> 10 & 1, lo >> 13 & 1, lo >> 11 & 1
