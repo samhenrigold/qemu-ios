@@ -7,6 +7,7 @@
  */
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "qobject/qdict.h"
 #include "qemu/bswap.h"
 
 #define RAM 0x08000000ULL
@@ -44,6 +45,14 @@ static void remove_image(char *dir)
     unlink(geometry);
     g_assert_cmpint(rmdir(dir), ==, 0);
     g_free(dir);
+}
+
+/* The N45 (eight banks) on the store, waiting for a migration. */
+static QTestState *start_incoming(const char *dir)
+{
+    return qtest_initf("-machine iPod-Touch-1G,bootrom=%s,iboot=%s,nand=%s,wifi=off "
+                       "-drive if=pflash,format=raw,file=%s -display none -audio driver=none -incoming defer",
+                       rom, rom, dir, nor);
 }
 
 /* The N45 (eight banks) on the store; the sections' addresses and the transfer block set up. */
@@ -203,6 +212,55 @@ static void program_count_outside_page(void)
     remove_image(dir);
 }
 
+static void wait_migration(QTestState *q)
+{
+    for (unsigned i = 0; i < 5000; i++) {
+        QDict *reply = qtest_qmp(q, "{'execute':'query-migrate'}");
+        const char *status = qdict_get_try_str(qdict_get_qdict(reply, "return"), "status");
+        bool complete = status && !strcmp(status, "completed");
+        g_assert_false(status && !strcmp(status, "failed"));
+        qobject_unref(reply);
+        if (complete) {
+            return;
+        }
+        g_usleep(1000);
+    }
+    g_assert_not_reached();
+}
+
+/* A snapshot keeps the ADM's sections and the FMC's state: the 1.x flash driver writes the sections' addresses once,
+ * at its start, so a restored machine whose ADM forgot them read every later command block from address 0 and its
+ * guest's NAND I/O stopped. Here nothing writes them after the restore, and a page reads and programs as before. */
+static void restored_sections(void)
+{
+    char *dir = image_store(8);
+    g_autofree char *state = NULL;
+    g_autofree char *uri = NULL;
+    uint8_t ones[PAGE], twos[PAGE], meta[12] = { 7, 6, 5, 4 };
+    int fd = g_file_open_tmp("fmc-state-XXXXXX", &state, NULL);
+    memset(ones, 0x3c, sizeof(ones));
+    memset(twos, 0x0f, sizeof(twos));
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    uri = g_strdup_printf("file:%s", state);
+
+    QTestState *q = start(dir);
+    program(q, 3, 11, ones, meta);
+    qtest_qmp_assert_success(q, "{'execute':'migrate','arguments':{'uri':%s}}", uri);
+    wait_migration(q);
+    qtest_quit(q);
+
+    q = start_incoming(dir);
+    qtest_qmp_assert_success(q, "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    wait_migration(q);
+    assert_page(q, 3, 11, 0x3c, meta);
+    program(q, 3, 12, twos, meta);
+    assert_page(q, 3, 12, 0x0f, meta);
+    qtest_quit(q);
+    unlink(state);
+    remove_image(dir);
+}
+
 static void expect_startup_failure(const char *machine, const char *error_text)
 {
     g_autofree char *drive = g_strdup_printf("if=pflash,format=raw,file=%s", nor);
@@ -252,6 +310,7 @@ int main(int argc, char **argv)
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("/ipod/fmc/image-store", image_store_program_erase_reopen);
     qtest_add_func("/ipod/fmc/program-count-outside-page", program_count_outside_page);
+    qtest_add_func("/ipod/fmc/restored-sections", restored_sections);
     qtest_add_func("/ipod/fmc/image-store-refuses-overlay", image_store_refuses_overlay);
     qtest_add_func("/ipod/fmc/image-store-refuses-other-geometry", image_store_refuses_other_geometry);
     result = g_test_run();

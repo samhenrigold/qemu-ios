@@ -3,6 +3,7 @@
  */
 #include "hw/arm/s5l8900_fmc.h"
 #include "hw/core/qdev-properties.h"
+#include "migration/vmstate.h"
 #include "qemu/log.h"
 #include "qemu/error-report.h"
 #include "qapi/error.h"
@@ -464,10 +465,56 @@ static const Property s5l8900_fmc_properties[] = {
     DEFINE_PROP_UINT32("banks", S5L8900FMCState, banks, FMC_NUM_BANKS),
 };
 
+/* A list the ADM queued, a page half through the FIFO and the page buffered: a snapshot taken between an ADM command
+ * and its last FIFO word resumes it. The store itself is the NAND image or overlay on disk. */
+static int s5l8900_fmc_post_load(void *opaque, int version_id)
+{
+    S5L8900FMCState *s = opaque;
+
+    if (s->prog_count > FMC_MAX_LIST || s->prog_index > s->prog_count || s->prog_pad > FMC_PROGRAM_PAD ||
+        s->cur_bank_reading < -1 || s->cur_bank_reading > FMC_MAX_LIST) {
+        return -EINVAL;
+    }
+    return 0;
+}
+
+static const VMStateDescription vmstate_s5l8900_fmc = {
+    .name = "s5l8900.fmc",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .post_load = s5l8900_fmc_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(fmctrl0, S5L8900FMCState),
+        VMSTATE_UINT32(fmctrl1, S5L8900FMCState),
+        VMSTATE_UINT32(fmaddr0, S5L8900FMCState),
+        VMSTATE_UINT32(fmaddr1, S5L8900FMCState),
+        VMSTATE_UINT32(fmanum, S5L8900FMCState),
+        VMSTATE_UINT32(fmdnum, S5L8900FMCState),
+        VMSTATE_UINT32(rsctrl, S5L8900FMCState),
+        VMSTATE_UINT32(cmd, S5L8900FMCState),
+        VMSTATE_BOOL(reading_spare, S5L8900FMCState),
+        VMSTATE_UINT8_ARRAY(page_buffer, S5L8900FMCState, FMC_BYTES_PER_PAGE),
+        VMSTATE_UINT8_ARRAY(page_spare_buffer, S5L8900FMCState, FMC_BYTES_PER_SPARE),
+        VMSTATE_INT32(buffered_bank, S5L8900FMCState),
+        VMSTATE_INT32(buffered_page, S5L8900FMCState),
+        VMSTATE_BOOL(reading_multiple_pages, S5L8900FMCState),
+        VMSTATE_INT32(cur_bank_reading, S5L8900FMCState),
+        VMSTATE_UINT32_ARRAY(banks_to_read, S5L8900FMCState, FMC_MAX_LIST),
+        VMSTATE_UINT32_ARRAY(pages_to_read, S5L8900FMCState, FMC_MAX_LIST),
+        VMSTATE_BOOL(is_writing, S5L8900FMCState),
+        VMSTATE_UINT32(prog_count, S5L8900FMCState),
+        VMSTATE_UINT32(prog_index, S5L8900FMCState),
+        VMSTATE_UINT32(prog_pad, S5L8900FMCState),
+        VMSTATE_UINT8_2DARRAY(prog_spares, S5L8900FMCState, FMC_MAX_LIST, FMC_META_BYTES),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static void s5l8900_fmc_class_init(ObjectClass *oc, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(oc);
     dc->realize = s5l8900_fmc_realize;
+    dc->vmsd = &vmstate_s5l8900_fmc;
     device_class_set_legacy_reset(dc, s5l8900_fmc_reset);
     device_class_set_props(dc, s5l8900_fmc_properties);
 }

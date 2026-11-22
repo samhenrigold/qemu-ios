@@ -10,6 +10,7 @@
 #include "qemu/osdep.h"
 #include "hw/arm/s5l8900_adm.h"
 #include "hw/core/qdev-properties.h"
+#include "migration/vmstate.h"
 #include "qapi/error.h"
 #include "qemu/log.h"
 #include "trace.h"
@@ -310,10 +311,28 @@ static void s5l8900_adm_init(Object *obj)
     sysbus_init_irq(sbd, &s->irq);
 }
 
+/* The sections' addresses are written once, at the flash driver's start: lost, every later command reads its block
+ * from address 0 and the restored guest's NAND I/O stops. */
+static const VMStateDescription vmstate_s5l8900_adm = {
+    .name = "s5l8900.adm",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(code_sec_addr, S5L8900ADMState),
+        VMSTATE_UINT32(data1_sec_addr, S5L8900ADMState),
+        VMSTATE_UINT32(data2_sec_addr, S5L8900ADMState),
+        VMSTATE_UINT32(data3_sec_addr, S5L8900ADMState),
+        VMSTATE_UINT32_ARRAY(result, S5L8900ADMState, 4),
+        VMSTATE_UINT32(tf, S5L8900ADMState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static void s5l8900_adm_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
     dc->realize = s5l8900_adm_realize;
+    dc->vmsd = &vmstate_s5l8900_adm;
     device_class_set_legacy_reset(dc, s5l8900_adm_reset);
     device_class_set_props(dc, s5l8900_adm_properties);
 }

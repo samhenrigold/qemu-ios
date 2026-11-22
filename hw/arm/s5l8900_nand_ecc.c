@@ -9,6 +9,7 @@
 #include "hw/core/sysbus.h"
 #include "hw/core/irq.h"
 #include "hw/arm/s5l8900_nand_ecc.h"
+#include "migration/vmstate.h"
 
 static uint64_t s5l8900_nand_ecc_read(void *opaque, hwaddr addr, unsigned size)
 {
@@ -69,9 +70,22 @@ static void s5l8900_nand_ecc_reset(DeviceState *d)
     qemu_irq_lower(s->irq);
 }
 
+static const VMStateDescription vmstate_s5l8900_nand_ecc = {
+    .name = "s5l8900.nandecc",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(data_addr, S5L8900NandECCState),
+        VMSTATE_UINT32(ecc_addr, S5L8900NandECCState),
+        VMSTATE_UINT32(setup, S5L8900NandECCState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static void s5l8900_nand_ecc_class_init(ObjectClass *oc, const void *data)
 {
     device_class_set_legacy_reset(DEVICE_CLASS(oc), s5l8900_nand_ecc_reset);
+    DEVICE_CLASS(oc)->vmsd = &vmstate_s5l8900_nand_ecc;
 }
 
 static const TypeInfo s5l8900_nand_ecc_info = {
