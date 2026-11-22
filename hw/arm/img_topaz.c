@@ -445,6 +445,10 @@ static void topaz_finalize(Object *obj)
 static int topaz_post_load(void *opaque, int version_id)
 {
     IMGTopazState *s = opaque;
+    /* What topaz_commands and topaz_encode index and allocate by, held to what the FIFO and SETVIDEO allow. */
+    if (s->command_count > G_N_ELEMENTS(s->commands) || s->source_count > G_N_ELEMENTS(s->sources) ||
+        s->width > 4096 || s->height > 4096 || ((s->width | s->height) & 1) || !s->width != !s->height)
+        return -EINVAL;
     /* Rebuild host-only codec state with a keyframe after migration. */
     topaz_h264_free(s->encoder);
     s->encoder = NULL;
