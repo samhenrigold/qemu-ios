@@ -163,8 +163,11 @@ static inline void pl192_mask_priority(PL192State *s)
     s->stack_i = IT_IDX("pl192", s->stack_i, PL192_PRIO_LEVELS + 1);
     if (s->current == PL192_DAISY_IRQ) {
         s->priority = s->daisy_priority;
-    } else {
+    } else if (s->current < PL192_INT_SOURCES) {
         s->priority = s->vect_priority[s->current];
+    } else {
+        /* NO_IRQ: a daisy child whose source was masked after it raised. It masks nothing, as at reset. */
+        s->priority = PL192_PRIO_LEVELS;
     }
     s->priority_stack[s->stack_i] = s->priority;
     s->irq_stack[s->stack_i] = s->current;

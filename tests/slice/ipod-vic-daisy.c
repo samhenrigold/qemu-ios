@@ -74,5 +74,13 @@ int main(void) {
         pl192_irq_handler(&one, 5, 1); assert(line);
         pl192_irq_handler(&one, 5, 0); assert(!line);
     }
+    /* A child that raised and then had its source masked (SWPRIORITYMASK 0 selects nothing, and the child, already
+     * at NO_IRQ, lowers nothing) is acknowledged through the parent at NO_IRQ: it takes the reset priority, where
+     * it read vect_priority[33], past the array. */
+    init(&parent); init(&child); parent.irq = &irq; parent.fiq = &fiq; child.daisy = &parent;
+    pl192_irq_handler(&child, 22, 1); assert(irq);
+    child.sw_priority_mask = 0; pl192_update(&child); assert(irq);
+    pl192_irq_ack(&parent);
+    assert(child.current == PL192_NO_IRQ && child.priority == PL192_PRIO_LEVELS);
     puts("PASS: daisy IRQ acknowledges the child vector and restores nested priorities");
 }
