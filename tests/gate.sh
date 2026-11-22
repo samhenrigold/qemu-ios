@@ -10,13 +10,16 @@
 # QEMU=... selects the emulator (default build/qemu-system-arm); the qtests come from the same build directory.
 # Boots of prepared devices are LightTouchMac's (tests/sessions: `sessions single` and the Release plan's prepare
 # matrix), not this gate's.
-# One line per check, PASS/FAIL with seconds; exit 1 if anything FAILs. Logs under OUT (default mktemp).
+# One line per check, PASS/FAIL with seconds; exit 1 if anything FAILs. Logs under OUT, or a new directory in TMPDIR
+# that is removed when nothing failed.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TIER="${1:---quick}"
-case "$TIER" in --quick|--models|--all) ;; *) sed -n '2,13p' "$0"; exit 2 ;; esac
+case "$TIER" in --quick|--models|--all) ;; *) sed -n '2,14p' "$0"; exit 2 ;; esac
 export QEMU="${QEMU:-$ROOT/build/qemu-system-arm}"
-export OUT="${OUT:-$(mktemp -d /tmp/gate.XXXXXX)}"
+OWN_OUT=0
+[ -n "${OUT:-}" ] || { OUT="$(mktemp -d "${TMPDIR:-/tmp}/gate.XXXXXX")" && OWN_OUT=1; }
+export OUT
 JOBS="${JOBS:-4}"
 export TIMEOUT="$(command -v timeout || true)"   # coreutils; without it a hung check hangs the gate
 cd "$ROOT"
@@ -48,5 +51,7 @@ fi
 
 echo "== $TIER"
 sort -k3 "$OUT/results"
-printf '%d passed, %d failed; logs in %s\n' "$(grep -c '^PASS' "$OUT/results")" "$(grep -c '^FAIL' "$OUT/results")" "$OUT"
-! grep -q '^FAIL' "$OUT/results"
+failed=$(grep -c '^FAIL' "$OUT/results")
+printf '%d passed, %d failed; ' "$(grep -c '^PASS' "$OUT/results")" "$failed"
+if [ "$failed" = 0 ] && [ "$OWN_OUT" = 1 ]; then rm -rf "$OUT"; echo "logs removed (OUT= keeps them)"; else echo "logs in $OUT"; fi
+[ "$failed" = 0 ]

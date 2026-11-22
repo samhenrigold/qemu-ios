@@ -1,0 +1,30 @@
+#!/bin/bash
+# tests/gate.sh on a made-up tree: its own log directory, made in TMPDIR, goes when nothing failed and stays when
+# something did or OUT= was given.
+set -u
+T="$(mktemp -d "${TMPDIR:-/tmp}/gate-test.XXXXXX")"
+trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/tree/tests/slice" "$T/tree/tests/shell" "$T/tree/contrib/gles-public" "$T/tmp"
+cp "$(dirname "$0")/../gate.sh" "$T/tree/tests/"
+# the slice runner stand-in: each check's file is the shell it runs
+printf '#!/bin/bash\nsource "$1"\n' > "$T/tree/tests/slice/run.sh"
+echo 'exit 0' > "$T/tree/contrib/gles-public/gligen.sh"
+echo 'exit 0' > "$T/tree/tests/shell/noop-test.sh"
+echo 'exit 0' > "$T/tree/tests/slice/pass.c"
+chmod +x "$T/tree/tests/slice/run.sh"
+failed=0
+check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; failed=1; fi; }
+
+out="$(env -u OUT TMPDIR="$T/tmp" bash "$T/tree/tests/gate.sh" --quick)"; status=$?
+check "nothing failed: exit 0" '[ $status = 0 ]'
+check "the summary says the logs went" 'grep -q "^3 passed, 0 failed; logs removed" <<<"$out"'
+check "its own log directory, in TMPDIR, is gone" '[ -z "$(ls "$T/tmp")" ]'
+
+mkdir "$T/given"
+OUT="$T/given" TMPDIR="$T/tmp" bash "$T/tree/tests/gate.sh" --quick > /dev/null
+check "OUT= keeps the logs" '[ -f "$T/given/results" ]'
+
+echo 'exit 1' > "$T/tree/tests/slice/fail.c"
+out="$(env -u OUT TMPDIR="$T/tmp" bash "$T/tree/tests/gate.sh" --quick)"; status=$?
+check "a failure: exit 1, the logs kept in TMPDIR" '[ $status = 1 ] && grep -q "1 failed; logs in $T/tmp/gate\." <<<"$out" && [ -n "$(ls "$T/tmp")" ]'
+exit $failed
