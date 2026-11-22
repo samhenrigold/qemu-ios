@@ -141,7 +141,22 @@ struct VXDH264 {
     uint32_t key[2];                 /* SPS0, PIC0's size fields of the open stream */
     GByteArray *sps, *pps;           /* what the decoder has */
     GPtrArray *pending;              /* the current picture's slices, Annex B */
+    size_t pending_bytes;
 };
+
+/*
+ * The most one picture's slices may be: a slice for every macroblock of the largest picture H.264 has (level 5.1's
+ * 36864), and more bytes than its largest coded picture (High at level 5.1, 300 Mbit). Past either, the guest isn't
+ * sending a picture, and what it sent is dropped rather than held for a last slice.
+ */
+#define VXD_PICTURE_SLICES 36864
+#define VXD_PICTURE_BYTES ((size_t)64 << 20)
+
+static void pending_clear(VXDH264 *h)
+{
+    g_ptr_array_set_size(h->pending, 0);
+    h->pending_bytes = 0;
+}
 
 static void params_init(VXDH264 *h)
 {
@@ -527,8 +542,13 @@ int vxd_h264_decode(VXDH264 *h, const VXDSlice *sl, VXDPicture *pic)
      * new PPS within a picture). ponytail: a picture whose last slice never comes is dropped.
      */
     if (!((sl->slice1 >> 16) & 0x7f7f)) {
-        g_ptr_array_set_size(h->pending, 0);
+        pending_clear(h);
     }
+    if (h->pending->len >= VXD_PICTURE_SLICES || h->pending_bytes + len > VXD_PICTURE_BYTES) {
+        pending_clear(h);
+        return -1;
+    }
+    h->pending_bytes += len;
     GByteArray *annexb = g_byte_array_sized_new(len + 4);
     g_byte_array_append(annexb, (const uint8_t *)"\0\0\0\1", 4);
     g_byte_array_append(annexb, sl->nal, len);
@@ -562,11 +582,11 @@ int vxd_h264_decode(VXDH264 *h, const VXDSlice *sl, VXDPicture *pic)
     for (unsigned i = 0; i < h->pending->len; i++) {
         GByteArray *nal = h->pending->pdata[i];
         if (vxd_send(h, nal->data, nal->len, sl->tag) < 0) {
-            g_ptr_array_set_size(h->pending, 0);
+            pending_clear(h);
             return -1;
         }
     }
-    g_ptr_array_set_size(h->pending, 0);
+    pending_clear(h);
     return vxd_h264_next(h, pic);
 }
 

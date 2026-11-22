@@ -2,7 +2,8 @@
  * fields AppleVXD375Framework programs and where the shift register starts) with no SPS or PPS, must come out
  * byte-identical to the stream's own decode. So must they when each slice's buffer goes on past its NAL with a start
  * code and another stream's SPS and PPS (another size): the decoder gets only the slice NAL, and the parameters the host
- * writes for it, never NALs the guest put after it.
+ * writes for it, never NALs the guest put after it. And a guest that sends a picture's slices without its last one is
+ * refused once they pass what any picture holds, rather than held for that last slice with no bound.
  *
  * Links the patched FFmpeg (scripts/configure-patched-ffmpeg writes build/ffmpeg-pkgconfig): stock FFmpeg ends a
  * picture at every slice in chunk mode.
@@ -50,6 +51,10 @@ static size_t unescape(const uint8_t *n, size_t len, uint8_t *out, size_t *raw)
     }
     return k;
 }
+
+/* A slice that doesn't start its picture, as the guest gave it (stream a's first), for flood(). */
+static VXDSlice later;
+static uint8_t *later_nal;
 
 /* The SPS and PPS a stream opens with, as the stream has them: 00 00 00 01, SPS, a start code, PPS. */
 static const uint8_t *params_of(const uint8_t *data, size_t *len)
@@ -172,6 +177,10 @@ static void run(const char *name, const uint8_t *data, size_t size, const uint8_
                 .tag = pictures_given,
             };
             pictures_given += last;
+            if (!later_nal && first) {
+                later = sl;
+                later.nal = later_nal = g_memdup2(nal, len);
+            }
             VXDPicture pic;
             int got = vxd_h264_decode(h, &sl, &pic);
             slices++;
@@ -200,6 +209,27 @@ static void run(const char *name, const uint8_t *data, size_t size, const uint8_
     g_ptr_array_unref(frames);
 }
 
+/* The same slice, padded to 4 MiB inside its NAL, never its picture's last: 16 are held (64 MiB), the 17th refused. */
+static void flood(void)
+{
+    enum { PAD = 4 << 20 };
+    VXDH264 *h = vxd_h264_new();
+    uint8_t *nal = g_malloc(PAD);
+    memset(nal, 0xff, PAD);
+    memcpy(nal, later_nal, later.len);
+    VXDSlice sl = later;
+    sl.nal = nal;
+    sl.len = PAD;
+    sl.last = false;
+    VXDPicture pic;
+    for (int i = 0; i < 16; i++) assert(vxd_h264_decode(h, &sl, &pic) == 0);
+    assert(vxd_h264_decode(h, &sl, &pic) < 0);
+    assert(vxd_h264_decode(h, &sl, &pic) == 0);   /* dropped: it starts again */
+    printf("a: a picture's slices past 64 MiB are refused\n");
+    vxd_h264_free(h);
+    g_free(nal);
+}
+
 int main(void)
 {
     size_t a_len, c_len;
@@ -210,5 +240,7 @@ int main(void)
         run("c", stream_c, sizeof(stream_c), bad ? a_sps : NULL, bad ? a_len : 0);
         run("d", stream_d, sizeof(stream_d), bad ? c_sps : NULL, bad ? c_len : 0);
     }
+    flood();
+    g_free(later_nal);
     return 0;
 }
