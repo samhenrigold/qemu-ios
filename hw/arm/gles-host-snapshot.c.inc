@@ -557,7 +557,8 @@ static void snap_put_textures(SnapW *w)
             glGetTexLevelParameteriv(target, lvl, GL_TEXTURE_HEIGHT, &ht);
             glGetTexLevelParameteriv(target, lvl, GL_TEXTURE_INTERNAL_FORMAT, &ifmt);
             if (wd <= 0 || ht <= 0) break;
-            g_autofree uint8_t *px = g_malloc((size_t)wd * ht * 4);
+            /* zeroed: a level GL can't read as RGBA (depth) leaves it as it was */
+            g_autofree uint8_t *px = g_malloc0((size_t)wd * ht * 4);
             glGetIntegerv(GL_PACK_ALIGNMENT, &unpack);
             glPixelStorei(GL_PACK_ALIGNMENT, 1);
             glGetTexImage(target, lvl, GL_RGBA, GL_UNSIGNED_BYTE, px);
