@@ -471,6 +471,17 @@ void tlb_flush(CPUState *cpu)
     tlb_flush_by_mmuidx(cpu, ALL_MMUIDX_BITS);
 }
 
+void tlb_invalidate_self(CPUState *cpu)
+{
+    assert_cpu_is_self(cpu);
+    qemu_spin_lock(&cpu->neg.tlb.c.lock);
+    for (int mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
+        tlb_mmu_flush_locked(&cpu->neg.tlb.d[mmu_idx], cpu_tlb_fast(cpu, mmu_idx));
+    }
+    cpu->tlb_parked->valid = false;
+    qemu_spin_unlock(&cpu->neg.tlb.c.lock);
+}
+
 void tlb_flush_switch_context(CPUState *cpu, uint64_t key)
 {
     assert_cpu_is_self(cpu);

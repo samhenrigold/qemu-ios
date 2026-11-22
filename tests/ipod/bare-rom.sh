@@ -3,7 +3,7 @@
 # for the iPod touch 2G (ARM1176, RAM at 0x08000000) and the iPad (Cortex-A8, RAM at 0x40000000), runs it as each
 # one's bootrom, prints PASS/FAIL per check and exits 1 on any FAIL (`board` runs one). The program prints each
 # check's letter on the semihosting console, lowercase if it passed, then 'E'. Needs clang with the ARM target
-# (Xcode's has it) and python3.
+# (Xcode's has it) and python3. BARE_ARGS adds options to every run (split on spaces).
 QEMU="${QEMU:-$ROOT/build/qemu-system-arm}"
 [ -x "$QEMU" ] || { echo "FAIL no emulator at $QEMU: build it or set QEMU="; exit 1; }
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/barerom.XXXXXX")"
@@ -64,7 +64,7 @@ board() {
     fi
     ${TIMEOUT:+$TIMEOUT 60} "$QEMU" -M "$2,bootrom=$TMP/$1.rom$5" -display none -monitor none -serial none -nic none \
         -audio driver=none -semihosting-config enable=on,target=native,chardev=sh -chardev "file,id=sh,path=$out" \
-        </dev/null >/dev/null 2>&1
+        ${BARE_ARGS:-} </dev/null >/dev/null 2>&1
     local got; got="$(head -c 64 "$out" 2>/dev/null | tr -d '\n')"
     case "$got" in *E) ;; *) echo "FAIL $1: the program didn't finish (output '$got')"; fail=1; return ;; esac
     while read -r letters what; do

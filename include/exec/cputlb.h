@@ -131,6 +131,17 @@ void tlb_flush_page_all_cpus_synced(CPUState *src, vaddr addr);
 void tlb_flush(CPUState *cpu);
 
 /**
+ * tlb_invalidate_self:
+ * @cpu: the current CPU
+ *
+ * Empty the TLB of the current CPU at once, from inside one of its own
+ * accesses: no table is resized or freed, so the entry of the access in
+ * flight stays valid, and the TB jump cache is kept. A tlb_flush() queued
+ * with it does the rest when the CPU leaves its TB.
+ */
+void tlb_invalidate_self(CPUState *cpu);
+
+/**
  * tlb_flush_switch_context:
  * @cpu: CPU whose TLB should be flushed, which must be the current CPU
  * @key: identifies the guest address space being switched to (e.g. ASID)
@@ -283,6 +294,9 @@ static inline void tlb_flush_page_all_cpus_synced(CPUState *src, vaddr addr)
 {
 }
 static inline void tlb_flush(CPUState *cpu)
+{
+}
+static inline void tlb_invalidate_self(CPUState *cpu)
 {
 }
 static inline void tlb_flush_switch_context(CPUState *cpu, uint64_t key)

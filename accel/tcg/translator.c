@@ -208,17 +208,24 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
     /*
      * Manage can_do_io for the translation block: set to false before
      * the first insn and set to true before the last insn.
+     * qemu-ios: only under icount, where an access must see the insn
+     * count exact.  Without it can_do_io stays true (cpu_exec sets it
+     * around every TB), an access mid-TB runs where it is, and a map
+     * change it makes reaches the rest of the TB through tcg_commit's
+     * tlb_invalidate_self.
      */
-    if (db->num_insns == 1) {
-        tcg_debug_assert(first_insn_start == db->insn_start);
-    } else {
-        tcg_debug_assert(first_insn_start != db->insn_start);
-        tcg_ctx->emit_before_op = first_insn_start;
-        set_can_do_io(db, false);
+    if (cflags & CF_USE_ICOUNT) {
+        if (db->num_insns == 1) {
+            tcg_debug_assert(first_insn_start == db->insn_start);
+        } else {
+            tcg_debug_assert(first_insn_start != db->insn_start);
+            tcg_ctx->emit_before_op = first_insn_start;
+            set_can_do_io(db, false);
+        }
+        tcg_ctx->emit_before_op = db->insn_start;
+        set_can_do_io(db, true);
+        tcg_ctx->emit_before_op = NULL;
     }
-    tcg_ctx->emit_before_op = db->insn_start;
-    set_can_do_io(db, true);
-    tcg_ctx->emit_before_op = NULL;
 
     /* May be used by disas_log or plugin callbacks. */
     tb->size = db->pc_next - db->pc_first;

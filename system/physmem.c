@@ -3098,6 +3098,14 @@ static void tcg_commit(MemoryListener *listener)
      * all of the tcg machinery for run-on is initialized: thus halt_cond.
      */
     if (cpu->halt_cond) {
+        /*
+         * qemu-ios: a device access of this CPU's own that changed its map,
+         * now in the middle of a TB (can_do_io is icount's only): the rest
+         * of the TB must not use the old map's TLB entries.
+         */
+        if (qemu_cpu_is_self(cpu)) {
+            tlb_invalidate_self(cpu);
+        }
         async_run_on_cpu(cpu, tcg_commit_cpu, RUN_ON_CPU_HOST_PTR(cpuas));
     } else {
         tcg_commit_cpu(cpu, RUN_ON_CPU_HOST_PTR(cpuas));
