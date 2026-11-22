@@ -70,6 +70,11 @@ static bool memory_region_is_ram(MemoryRegion *mr) { return mr == &fake_ram; }
 static void memory_region_set_log(MemoryRegion *mr, bool on, unsigned client) {}
 static ram_addr_t memory_region_get_ram_addr(MemoryRegion *mr) { return 0; }
 static void *qemu_map_ram_ptr(void *block, ram_addr_t at) { return ram + at; }
+/* one RAM block, ram[] */
+typedef struct RAMBlock RAMBlock;
+static RAMBlock *qemu_ram_block_from_host(void *ptr, bool round, ram_addr_t *offset) { return NULL; }
+static ram_addr_t qemu_ram_get_offset(const RAMBlock *rb) { return 0; }
+static ram_addr_t qemu_ram_get_used_length(const RAMBlock *rb) { return sizeof(ram); }
 static bool physical_memory_get_dirty_flag(ram_addr_t at, unsigned client)
 { return memcmp(ram + at, seen + at, TARGET_PAGE_SIZE) != 0; }
 /* the writeback's stores to a surface's pages: dirty here is "differs from seen", already exact */

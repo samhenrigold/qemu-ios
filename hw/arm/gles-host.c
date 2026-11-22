@@ -5404,14 +5404,29 @@ uint64_t gles_host_ram_gen(uint64_t addr, uint64_t len)
     return gen;
 }
 
+/* Where the RAM block holding RAM offset `ram` ends: blocks can lie back to back in the offsets. */
+static ram_addr_t gles_ram_block_end(ram_addr_t ram)
+{
+    ram_addr_t offset, end;
+
+    WITH_RCU_READ_LOCK_GUARD() {
+        RAMBlock *rb = qemu_ram_block_from_host(qemu_map_ram_ptr(NULL, ram), false, &offset);
+        end = qemu_ram_get_offset(rb) + qemu_ram_get_used_length(rb);
+    }
+    return end;
+}
+
 /* Whether any of `s`'s pages was written since its texture was uploaded. */
 static bool gles_surface_changed(GLESSurface *s)
 {
     bool changed = !s->npages;
 
     for (unsigned i = 0, j; i < s->npages; i = j) {
-        /* one bitmap scan per physically contiguous run */
-        for (j = i + 1; j < s->npages && s->pages[j] == s->pages[j - 1] + TARGET_PAGE_SIZE; j++) {
+        /* one bitmap scan per physically contiguous run, inside one RAM block: a clear may not cross one (the
+         * guest can map DRAM's last page and the next block's first at consecutive addresses) */
+        ram_addr_t end = gles_ram_block_end(s->pages[i]);
+        for (j = i + 1; j < s->npages && s->pages[j] == s->pages[j - 1] + TARGET_PAGE_SIZE && s->pages[j] < end;
+             j++) {
         }
         bool any = false;
 
