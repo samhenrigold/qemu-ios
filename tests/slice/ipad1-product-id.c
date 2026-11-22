@@ -4,7 +4,7 @@
  * zero, as the IPSW DT reserves it, the iPhone 4 has no gyro and CoreLocation's orientation detector never starts.
  * Host only: the 11D257 DeviceTree.bin from the n90 decrypt cache (~/Developer/qemu-ios-files/n90/11D257/dec/, or
  * 10B329's), edited by the machine's own kboot step, must carry the product-id that build's iBoot for n90ap holds
- * just ahead of "DEVICEINFOBBT". Missing images skip.
+ * just ahead of "DEVICEINFOBBT". Missing images skip; with none, the check exits 77 (tests/gate.sh's SKIP).
  *
  * Mutations (each fails this test): no product_id on the N90 board, the kboot step not editing the DT, a wrong byte.
  *
@@ -116,5 +116,9 @@ int main(void)
         free(iboot), free(dt);
     }
     printf("%u builds checked\n", seen);
+    if (!seen) {
+        printf("SKIP: no decrypted n90 iBoot and DeviceTree under ~/Developer/qemu-ios-files/n90/<build>/dec\n");
+        return 77;
+    }
     return 0;
 }

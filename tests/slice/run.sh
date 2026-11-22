@@ -14,7 +14,8 @@
 #                                          $ANGLE in CFLAGS the ANGLE checkout tests/ipad1/angle-slice.sh names)
 #   VARIANT ...                            build and run once per VARIANT line, with these flags added
 # The slices go, in directive order, into GROUP.h (default slice.h) for the test to #include. PATH is relative to
-# the tree. The check passes when it builds and every run exits 0 (UBSan halts on the first report).
+# the tree. The check passes when it builds and every run exits 0 (UBSan halts on the first report); a run that exits
+# 77 found none of the local images it checks, which tests/gate.sh shows as SKIP.
 set -euo pipefail -f   # -f: directive words are never globs
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 TEST="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"

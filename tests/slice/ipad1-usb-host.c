@@ -5,7 +5,8 @@
  * port off a usb-ehci-port1 node with port-type 2, a dock port left unpowered in device mode. Either way the keyboard
  * never enumerates (n81ap 10B500: EHCI untouched; with the criteria alone, port power cleared mid-reset).
  * Host only: the DeviceTree.bin of n81 10B500 and n90 11D257 / 10B329 from the decrypt caches
- * (~/Developer/qemu-ios-files/<board>/<build>/dec/), edited by the machine's own kboot step. Missing images skip.
+ * (~/Developer/qemu-ios-files/<board>/<build>/dec/), edited by the machine's own kboot step. Missing images skip;
+ * with none, the check exits 77 (tests/gate.sh's SKIP).
  *
  * Mutations (each fails this test): no criteria edit, criteria 0x4, no port-type edit, port-type 2.
  *
@@ -101,5 +102,9 @@ int main(void)
         free(dt);
     }
     printf("%u builds checked\n", seen);
+    if (!seen) {
+        printf("SKIP: no decrypted DeviceTree under ~/Developer/qemu-ios-files/<board>/<build>/dec\n");
+        return 77;
+    }
     return 0;
 }
