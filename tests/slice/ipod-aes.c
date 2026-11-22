@@ -2,7 +2,8 @@
  * and custom-key requests must encrypt/decrypt a stream split into segments the
  * way 3.1.3's AppleS5L8900XAES feeds them (IRQ 0x27, GO=3), blocks straddling
  * segment boundaries included. With aes-uid=engine, UID and short GID
- * operations run through the engine with stand-in keys.
+ * operations run through the engine with stand-in keys. A key type that names
+ * no key transforms nothing.
  *
  * SLICE include/hw/arm/ipod_touch_aes.h define AES_|key_uid|key_gid_standin
  * SLICE include/hw/arm/ipod_touch_aes.h typedef AESKeyType IPodTouchAESState
@@ -193,5 +194,12 @@ int main(void) {
  check(0x0ff290ac,AESCustom,128,true,false);
  engine();
  mode_readback();
+ { /* A key type that names no key, on the schedule a reset (or a resume) leaves: all zero, which AES_cbc_encrypt
+    * ran on past the key and off the heap. It completes without a transfer. */
+  IPodTouchAESState s={.keytype=3,.insize=16,.inaddr=0x1000,.outaddr=0x2000};
+  writes=0;
+  ipod_touch_aes_write(&s,AES_GO,1,4);
+  assert(!writes && s.outsize==16 && s.status==15);
+ }
  puts("PASS: three narrowly preserved boot payloads; unrelated size, source, UID and fourth custom operation decrypt correctly");
 }

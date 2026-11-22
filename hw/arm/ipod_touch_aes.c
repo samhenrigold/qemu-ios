@@ -711,6 +711,7 @@ static void ipod_touch_aes_write(void *opaque, hwaddr offset, uint64_t value, un
             cpu_physical_memory_read(aesop->inaddr, inbuf,
                                      MIN(aesop->insize, IT_AES_GID_BLOB_SIZE));
 
+            bool keyed = true;
             switch(aesop->keytype) {
                     case AESGID:
                         break;         
@@ -719,6 +720,11 @@ static void ipod_touch_aes_write(void *opaque, hwaddr offset, uint64_t value, un
                         break;
                     case AESCustom:
                         AES_set_decrypt_key((uint8_t *)(&aesop->custkey[4]), 0x10 * 8, &aesop->decryptKey);
+                        break;
+                    default:
+                        /* No such key: the schedule is an earlier request's, or none (all zero from reset or a
+                         * resume, which AES_cbc_encrypt runs past). The request completes, its output untouched. */
+                        keyed = false;
                         break;
             }
 
@@ -764,7 +770,7 @@ static void ipod_touch_aes_write(void *opaque, hwaddr offset, uint64_t value, un
                     memcpy(buf, blob->plain, MIN(aesop->insize, (uint32_t)IT_AES_GID_BLOB_SIZE));
                 }
             }
-            else {
+            else if (keyed) {
                 aes_legacy_dma(aesop, AES_DECRYPT);
             }
 
