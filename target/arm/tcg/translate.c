@@ -1325,6 +1325,19 @@ static void gen_goto_ptr(void)
     tcg_gen_lookup_and_goto_ptr();
 }
 
+/* May this TB's exits use the jump cache probe, or chain to another page? */
+static bool use_goto_ptr_probe(DisasContext *s)
+{
+    TranslationBlock *tb = s->base.tb;
+
+    return !(tb_cflags(tb) & (CF_COUNT_MASK | CF_NO_GOTO_TB | CF_NO_GOTO_PTR |
+                              CF_SINGLE_STEP | CF_NOIRQ | CF_BP_PAGE |
+                              CF_STEP_ATOMIC | CF_USE_ICOUNT | CF_MEMI_ONLY)) &&
+           !s->ss_active && !(tb->cs_base >> 32) &&
+           !arm_dc_feature(s, ARM_FEATURE_M) &&
+           QTAILQ_EMPTY(&current_cpu->breakpoints);
+}
+
 /*
  * The next TB's lookup for an exit that leaves the CPU state as this TB found
  * it but for the PC, the Thumb bit and the IT bits: a branch, a call or a
@@ -1343,12 +1356,7 @@ static void gen_goto_ptr_probe(DisasContext *s)
     TCGv_i32 cs, t;
     TCGv_i64 pc64, cs64;
 
-    if ((cf & (CF_COUNT_MASK | CF_NO_GOTO_TB | CF_NO_GOTO_PTR |
-               CF_SINGLE_STEP | CF_NOIRQ | CF_BP_PAGE | CF_STEP_ATOMIC |
-               CF_USE_ICOUNT | CF_MEMI_ONLY)) ||
-        s->ss_active || (tb->cs_base >> 32) ||
-        arm_dc_feature(s, ARM_FEATURE_M) ||
-        !QTAILQ_EMPTY(&current_cpu->breakpoints)) {
+    if (!use_goto_ptr_probe(s)) {
         gen_goto_ptr();
         return;
     }
@@ -1374,7 +1382,18 @@ static void gen_goto_ptr_probe(DisasContext *s)
  */
 static void gen_goto_tb(DisasContext *s, unsigned tb_slot_idx, int64_t diff)
 {
-    if (translator_use_goto_tb(&s->base, s->pc_curr + diff)) {
+    vaddr dest = s->pc_curr + diff;
+    TCGLabel *miss = NULL;
+
+    /*
+     * A goto_tb to another page is checked against the code TLB on the way
+     * (translator_goto_tb_tlb_check) and falls back to the probe, under the
+     * probe's conditions: the next TB is the one it would find.
+     */
+    if (translator_use_goto_tb(&s->base, dest) ||
+        (use_goto_ptr_probe(s) &&
+         (miss = translator_goto_tb_tlb_check(&s->base, dest,
+                                              get_mem_index(s))))) {
         /*
          * For pcrel, the pc must always be up-to-date on entry to
          * the linked TB, so that it can use simple additions for all
@@ -1391,6 +1410,11 @@ static void gen_goto_tb(DisasContext *s, unsigned tb_slot_idx, int64_t diff)
             gen_update_pc(s, diff);
         }
         tcg_gen_exit_tb(s->base.tb, tb_slot_idx);
+        if (miss) {
+            gen_set_label(miss);
+            gen_update_pc(s, diff);
+            gen_goto_ptr_probe(s);
+        }
     } else {
         gen_update_pc(s, diff);
         gen_goto_ptr_probe(s);

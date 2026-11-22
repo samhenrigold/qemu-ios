@@ -160,6 +160,29 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
 bool translator_use_goto_tb(DisasContextBase *db, vaddr dest);
 
 /**
+ * translator_goto_tb_tlb_check
+ * @db: Disassembly context
+ * @dest: target pc of the goto, on another page than the TB's start
+ * @mmu_idx: the TB's mmu index
+ *
+ * For a goto_tb to another page: a TB is keyed on its physical page and a TLB
+ * change doesn't unlink, so such a link is right only while @dest's page maps
+ * to the page it mapped to when the link was made. Look the page up now
+ * (filling the TLB as a fetch would, without faulting) and emit a check that
+ * this CPU's code TLB entry for it is still exactly that: the same virtual
+ * page with no flags (so executable RAM, valid) and the same addend (so the
+ * same host page, and the same ram_addr). The address alone would not do: a
+ * remap refilled into the slot, or another ASID's entry for the page, has the
+ * same one. The link is made by cpu_exec only after the check passed, and the
+ * lookup it makes in between sees the same TLB, so it finds that page's TB.
+ * Return the label the check branches to on a mismatch, where the caller ends
+ * the TB without goto_tb, or NULL (nothing emitted) if @dest's page is not
+ * executable RAM now or the TB may not chain.
+ */
+struct TCGLabel *translator_goto_tb_tlb_check(DisasContextBase *db,
+                                              vaddr dest, int mmu_idx);
+
+/**
  * translator_io_start
  * @db: Disassembly context
  *

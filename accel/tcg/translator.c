@@ -20,6 +20,11 @@
 #include "internal-common.h"
 #include "disas/disas.h"
 #include "tb-internal.h"
+#ifndef CONFIG_USER_ONLY
+#include "accel/tcg/probe.h"
+#include "exec/tlb-common.h"
+#include "tcg/tcg.h"
+#endif
 
 static void set_can_do_io(DisasContextBase *db, bool val)
 {
@@ -117,6 +122,50 @@ bool translator_use_goto_tb(DisasContextBase *db, vaddr dest)
 
     /* Check for the dest on the same page as the start of the TB.  */
     return translator_is_same_page(db, dest);
+}
+
+TCGLabel *translator_goto_tb_tlb_check(DisasContextBase *db, vaddr dest,
+                                       int mmu_idx)
+{
+#ifdef CONFIG_USER_ONLY
+    return NULL;
+#else
+    vaddr page = dest & TARGET_PAGE_MASK;
+    int fast = offsetof(CPUNegativeOffsetState,
+                        tlb.f[mmuidx_to_fast_index(mmu_idx)]) -
+               sizeof(CPUNegativeOffsetState);
+    void *host;
+    TCGLabel *miss;
+    TCGv_ptr entry, table;
+    TCGv_i64 t;
+
+    if (tb_cflags(db->tb) & (CF_NO_GOTO_TB | CF_PCREL)) {
+        return NULL;
+    }
+    /* What a fetch from @dest's page translates to now (filling the TLB). */
+    host = tlb_vaddr_to_host(cpu_env(current_cpu), page, MMU_INST_FETCH,
+                             mmu_idx);
+    if (!host) {
+        return NULL;
+    }
+    miss = gen_new_label();
+    entry = tcg_temp_new_ptr();
+    table = tcg_temp_new_ptr();
+    t = tcg_temp_new_i64();
+    /* tlb_index() and tlb_entry() of @page, as the backends' fast path */
+    tcg_gen_ld_i64(t, tcg_env, fast + offsetof(CPUTLBDescFast, mask));
+    tcg_gen_andi_i64(t, t, page >> (TARGET_PAGE_BITS - CPU_TLB_ENTRY_BITS));
+    tcg_gen_trunc_i64_ptr(entry, t);
+    tcg_gen_ld_ptr(table, tcg_env, fast + offsetof(CPUTLBDescFast, table));
+    tcg_gen_add_ptr(entry, entry, table);
+    /* the same page, executable, no flags (not MMIO, not invalid) */
+    tcg_gen_ld_i64(t, entry, offsetof(CPUTLBEntry, addr_code));
+    tcg_gen_brcondi_i64(TCG_COND_NE, t, page, miss);
+    /* and the same host page, so the same ram_addr */
+    tcg_gen_ld_i64(t, entry, offsetof(CPUTLBEntry, addend));
+    tcg_gen_brcondi_i64(TCG_COND_NE, t, (uintptr_t)host - page, miss);
+    return miss;
+#endif
 }
 
 void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
