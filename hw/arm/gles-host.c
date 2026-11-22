@@ -4331,13 +4331,16 @@ static float gles_f(uint32_t bits)
 /* A guest buffer big enough to matter is a few MB of geometry; anything past
  * this is a corrupt size, and g_malloc aborts QEMU rather than failing. */
 #define GLES_MAX_BUFFER_BYTES ((size_t)64 * 1024 * 1024)
+/* What a buffer object costs before its data (the GLESBuffer and its table slot, roughly), charged to the budget:
+ * a bind of any name creates one, so the names alone would otherwise grow the host without bound. */
+#define GLES_BUFFER_OBJECT_BYTES 128
 
 static void gles_buffer_destroy(gpointer p)
 {
     GLESBuffer *b = p;
 
     if (b && !--b->refs) {
-        gles_buffer_bytes -= b->size;
+        gles_buffer_bytes -= b->size + GLES_BUFFER_OBJECT_BYTES;
         g_free(b->data);
         g_free(b);
     }
@@ -4472,6 +4475,11 @@ static GLESBuffer *gles_buffer_intern(uint32_t name)
     }
     b = g_hash_table_lookup(gh.buffers, GUINT_TO_POINTER(name));
     if (!b) {
+        if (!gles_budget_ok(0, GLES_BUFFER_OBJECT_BYTES)) {
+            gles_refuse("cap:buffers");
+            return NULL;                /* bound as 0, as GL_OUT_OF_MEMORY leaves it */
+        }
+        gles_buffer_bytes += GLES_BUFFER_OBJECT_BYTES;
         b = g_new0(GLESBuffer, 1);
         b->name = name;
         b->refs = 1;

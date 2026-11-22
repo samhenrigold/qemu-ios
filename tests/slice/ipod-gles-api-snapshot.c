@@ -8,7 +8,7 @@
  * SLICE:gles-prelude hw/arm/gles-host.c range #include <TargetConditionals.h> | /* Old guest engines retain
  * SLICE:gles-refusals hw/arm/gles-host.c range /* ---------------------------------------------------------------- refusals | /* Only expose formats our decoder accepts
  * SLICE hw/arm/gles-host-snapshot.c.inc range typedef struct { GByteArray | /* ---- per-context GL state
- * SLICE hw/arm/gles-host.c define GLES_MAX_BUFFER_BYTES
+ * SLICE hw/arm/gles-host.c define GLES_MAX_BUFFER_BYTES|GLES_BUFFER_OBJECT_BYTES
  * SLICE hw/arm/gles-host.c define GLES_FIXED
  * SLICE hw/arm/gles-host.c fn gles_type_size gles_array_layout_ok gles_palette_reset
  * SLICE hw/arm/gles-host-snapshot.c.inc range /* ---- per-context GL state | /* Every matrix of the stack

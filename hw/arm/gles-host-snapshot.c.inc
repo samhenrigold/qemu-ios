@@ -495,7 +495,7 @@ static void snap_get_buffers(SnapR *r, GHashTable *t, uint32_t version)
                 g_free(b->data); g_free(b); r->bad = true; break;
             }
         }
-        gles_buffer_bytes += len;
+        gles_buffer_bytes += len + GLES_BUFFER_OBJECT_BYTES;   /* as gles_buffer_intern and the data's upload */
         g_hash_table_replace(t, GUINT_TO_POINTER(name), b);
     }
 }

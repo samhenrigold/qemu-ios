@@ -14,6 +14,7 @@
  * SLICE:gles-refusals hw/arm/gles-host.c range /* ---------------------------------------------------------------- refusals | /* Only expose formats our decoder accepts
  * SLICE hw/arm/gles-host.c range /* ---------------------------------------------------------- GPU memory | /*\n * Profiling and strictness
  * SLICE hw/arm/gles-host.c define GLES_FIXED
+ * SLICE hw/arm/gles-host.c define GLES_BUFFER_OBJECT_BYTES
  * SLICE hw/arm/gles-host.c fn gles_type_size gles_x gles_buffer_destroy gles_buffer_bind
  * SLICE hw/arm/gles-host.c range /* The ES half-float type | /* ---------------------------------------------------------------- refusals
  * SLICE hw/arm/gles-host.c range static const uint8_t *gles_zeroed( | /*\n * Report a draw the host rejected
