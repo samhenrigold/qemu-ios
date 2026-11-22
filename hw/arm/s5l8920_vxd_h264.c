@@ -441,13 +441,29 @@ static int vxd_send(VXDH264 *h, const uint8_t *data, size_t len, int64_t tag)
     return err;
 }
 
+/*
+ * The slice NAL's own bytes: those before the first 00 00 00, 00 00 01 or 00 00 02, which emulation prevention keeps
+ * out of every NAL. What the guest's buffer holds past that (a start code and NALs of its choosing: an SPS, a PPS,
+ * an SEI) never reaches the decoder beside the parameters the host writes.
+ */
+static size_t vxd_nal_len(const uint8_t *p, size_t n)
+{
+    for (size_t i = 0; i + 2 < n; i++) {
+        if (!p[i] && !p[i + 1] && p[i + 2] <= 2) {
+            return i;
+        }
+    }
+    return n;
+}
+
 int vxd_h264_decode(VXDH264 *h, const VXDSlice *sl, VXDPicture *pic)
 {
     /* The NAL's RBSP, and the shift register's start counted in it. */
-    g_autofree uint8_t *rbsp = g_malloc(sl->len);
+    size_t len = vxd_nal_len(sl->nal, sl->len);
+    g_autofree uint8_t *rbsp = g_malloc(len);
     size_t n = 0;
     unsigned zeros = 0, sr_bit = sl->sr_bit;
-    for (size_t i = 0; i < sl->len; i++) {
+    for (size_t i = 0; i < len; i++) {
         if (zeros == 2 && sl->nal[i] == 3) {
             if (i * 8 < sl->sr_bit) {
                 sr_bit -= 8;
@@ -513,9 +529,9 @@ int vxd_h264_decode(VXDH264 *h, const VXDSlice *sl, VXDPicture *pic)
     if (!((sl->slice1 >> 16) & 0x7f7f)) {
         g_ptr_array_set_size(h->pending, 0);
     }
-    GByteArray *annexb = g_byte_array_sized_new(sl->len + 4);
+    GByteArray *annexb = g_byte_array_sized_new(len + 4);
     g_byte_array_append(annexb, (const uint8_t *)"\0\0\0\1", 4);
-    g_byte_array_append(annexb, sl->nal, sl->len);
+    g_byte_array_append(annexb, sl->nal, len);
     g_ptr_array_add(h->pending, annexb);
     if (!sl->last) {
         return 0;
