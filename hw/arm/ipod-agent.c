@@ -2,6 +2,7 @@
 #include "qemu/thread.h"
 #include "qemu/cutils.h"
 #include "system/rtc.h"
+#include "migration/vmstate.h"
 #include "hw/arm/ipod-agent.h"
 
 typedef struct AgentItem {
@@ -36,6 +37,8 @@ struct IPodAgent {
     int64_t last_ui_poll;   /* any it_typein's */
     int64_t clock_offset;
     bool claimed;
+    bool keep;              /* a v7 agent claimed this boot: the token is the boot's, and a lease's silence keeps it */
+    uint32_t front_pid;     /* the app in front, as a v7 agent's poll names it (0: SpringBoard) */
     AgentUiSpace ui[IT_AGENT_UI_SPACES];
     uint8_t report[IT_AGENT_REPORT_MAX];
     uint32_t report_len;
@@ -64,11 +67,14 @@ static void item_free(void *p)
     g_free(item);
 }
 
+static void agent_vmstate(IPodAgent *a, bool on);
+
 IPodAgent *ipod_agent_new(void)
 {
     IPodAgent *a = g_new0(IPodAgent, 1);
     a->references = 1;
     qemu_mutex_init(&a->lock);
+    agent_vmstate(a, true);
     return a;
 }
 
@@ -92,6 +98,8 @@ void ipod_agent_reset(IPodAgent *a)
     g_queue_clear_full(&a->done, item_free);
     a->token = 0;
     a->claimed = false;
+    a->keep = false;
+    a->front_pid = 0;
     memset(a->ui, 0, sizeof(a->ui));
     agent_set_report(a, NULL, 0);
     qemu_mutex_unlock(&a->lock);
@@ -102,6 +110,7 @@ void ipod_agent_free(IPodAgent *a)
     if (!a || !g_atomic_int_dec_and_test(&a->references)) {
         return;
     }
+    agent_vmstate(a, false);
     ipod_agent_reset(a);
     qemu_mutex_destroy(&a->lock);
     g_free(a);
@@ -211,8 +220,7 @@ bool ipod_agent_cancel(IPodAgent *a, const char *id)
             if (item->dispatched) {
                 /* The old daemon sees a failed POLL and kills its child group.
                  * Late WRITE/DONE calls cannot complete another request. */
-                a->claimed = false;
-                a->token = 0;
+                a->claimed = false;    /* a v7 agent resumes with its token; an older one claims anew */
                 agent_set_report(a, NULL, 0);
             }
             g_queue_delete_link(&a->pending, p);
@@ -329,6 +337,20 @@ static bool agent_ui_owner(IPodAgent *a, uint32_t pid, int64_t now_ms, uint64_t 
     return false;
 }
 
+bool ipod_agent_allows(IPodAgent *a, unsigned op, uint64_t token, uint64_t space, int64_t now_ms)
+{
+    uint64_t front;
+    bool allowed = true;
+    qemu_mutex_lock(&a->lock);
+    if (a->keep && op >= 0x150 && op <= 0x154) {
+        allowed = token == a->token;
+    } else if (a->keep && (op == 0x130 || op == 0x131)) {
+        allowed = agent_ui_owner(a, a->front_pid, now_ms, &front) && front == space;
+    }
+    qemu_mutex_unlock(&a->lock);
+    return allowed;
+}
+
 int64_t ipod_agent_call(IPodAgent *a, unsigned op, uint64_t token,
                        uint32_t address, uint32_t offset, uint32_t length,
                        int64_t now_ms, uint64_t candidate_token, uint64_t space,
@@ -340,16 +362,20 @@ int64_t ipod_agent_call(IPodAgent *a, unsigned op, uint64_t token,
     AgentItem *item = g_queue_peek_head(&a->pending);
     if (op == 0x160) {
         result = 0;
-        if (!a->claimed || now_ms - a->last_poll > IT_AGENT_LEASE_MS) {
+        /* Once a v7 agent has claimed, only its token claims again: its own restart, never another process. */
+        if (a->keep ? token == a->token : !a->claimed || now_ms - a->last_poll > IT_AGENT_LEASE_MS) {
             /* A lost daemon may have executed a command. Never replay it. */
             if (a->claimed && item && item->dispatched) {
                 item->status = -ECONNRESET;
                 g_byte_array_set_size(item->response, 0);
                 g_queue_push_tail(&a->done, g_queue_pop_head(&a->pending));
             }
-            a->token = candidate_token & INT64_MAX;
-            if (!a->token) {
-                a->token = 1;
+            if (!a->keep) {
+                a->token = candidate_token & INT64_MAX;
+                if (!a->token) {
+                    a->token = 1;
+                }
+                a->keep = offset == IT_AGENT_HELLO_KEEP;
             }
             a->claimed = true;
             a->last_poll = now_ms;
@@ -412,6 +438,7 @@ int64_t ipod_agent_call(IPodAgent *a, unsigned op, uint64_t token,
     }
     if (op == 0x161) {
         a->last_poll = now_ms;
+        a->front_pid = offset;   /* a v7 agent's: the app in front; an older one's is 0 and unused */
         /* The poll's window is the agent's state report (it_agent v6); an older agent's is empty. */
         if (length && length <= sizeof(chunk) && !copy(opaque, address, chunk, length, false)) {
             agent_set_report(a, chunk, length);
@@ -455,3 +482,31 @@ out:
     return result;
 }
 
+/* A v7 agent's session survives a snapshot: the restored guest's agent goes on with its token, and no process in it can
+ * claim in the meantime. Saved only once one has claimed, so an older agent's snapshot is as it was. */
+static bool agent_session_needed(void *opaque)
+{
+    return ((IPodAgent *)opaque)->keep;
+}
+
+static const VMStateDescription vmstate_ipod_agent = {
+    .name = "ipod-agent",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = agent_session_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT64(token, IPodAgent),
+        VMSTATE_BOOL(claimed, IPodAgent),
+        VMSTATE_BOOL(keep, IPodAgent),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+static void agent_vmstate(IPodAgent *a, bool on)
+{
+    if (on) {
+        vmstate_register(NULL, VMSTATE_INSTANCE_ID_ANY, &vmstate_ipod_agent, a);   /* a QOM introspection copy too */
+    } else {
+        vmstate_unregister(NULL, &vmstate_ipod_agent, a);
+    }
+}

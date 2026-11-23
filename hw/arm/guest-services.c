@@ -49,6 +49,17 @@ uint64_t qemu_call_space(CPUARMState *env)
     return A32_BANKED_CURRENT_REG_GET(env, ttbr0) & ~0x7fULL;
 }
 
+bool qemu_call_refused(IPodAgent *agent, CPUARMState *env, qemu_call_t *q)
+{
+    if (ipod_agent_allows(agent, q->call_number, q->args.ag.token, qemu_call_space(env),
+                          qemu_clock_get_ms(QEMU_CLOCK_REALTIME))) {
+        return false;
+    }
+    q->retval = -1;
+    q->error = EPERM;
+    return true;
+}
+
 uint64_t qemu_call_status(CPUARMState *env, const struct ARMCPRegInfo *ri)
 {
     // NOT USED FOR NOW
@@ -162,6 +173,10 @@ void qemu_call(CPUARMState *env, const struct ARMCPRegInfo *ri, uint64_t value)
     */
     // Read the request
     if (qemu_call_rw(cpu, value, &qcall, false)) {
+        return;
+    }
+    if (qemu_call_refused(IPOD_TOUCH_MACHINE(qdev_get_machine())->agent, env, &qcall)) {
+        qemu_call_rw(cpu, value, &qcall, true);
         return;
     }
 

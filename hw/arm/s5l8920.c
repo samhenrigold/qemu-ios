@@ -626,6 +626,10 @@ static void s5l8920_qemu_call(CPUARMState *env, const ARMCPRegInfo *ri, uint64_t
     if (qemu_call_rw(cs, value, &q, false)) {
         return;
     }
+    if (qemu_call_refused(s->agent, env, &q)) {
+        qemu_call_rw(cs, value, &q, true);
+        return;
+    }
     switch (q.call_number) {
     case QC_GLES:
         q.retval = qc_handle_gles(cs, &q.args.gles);

@@ -30,7 +30,11 @@
  * ObjC runtime, because `ld -lobjc` against the 3.1.3 SDK is fatal.
  */
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 extern void *dlopen(const char *, int);
 extern void *dlsym(void *, const char *);
 
@@ -60,12 +64,41 @@ static int64_t qc(uint32_t call, void *buf, uint32_t off, uint32_t len)
         p[i] = 0;
     }
     q.call_number = call;
-    if (call >= 0x160) q.ag.token = agent_token;
+    if (call >= QC_PB_POLL) q.ag.token = agent_token;   /* the pasteboard's too, from v7 (README, "Who may call") */
     q.ag.buffer = (uint32_t)buf;
     q.ag.offset = off;
     q.ag.length = len;
     qemu_call_trap(&q);
     return q.retval;
+}
+
+/*
+ * The boot's agent token, where only root reads it (README, "Who may call"): the daemon writes it when it claims, a
+ * restarted daemon resumes the session with it, and the clipboard worker, another process, presents it with every
+ * pasteboard call. 0 when there is none, or a file root did not write alone.
+ */
+#define AGENT_TOKEN_FILE "/var/run/com.qemu.it-agent.token"
+static unsigned long long agent_saved_token(void)
+{
+    unsigned long long token = 0;
+    struct stat st;
+    int fd = open(AGENT_TOKEN_FILE, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) return 0;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid || (st.st_mode & 077) ||
+        read(fd, &token, sizeof(token)) != sizeof(token)) {
+        token = 0;
+    }
+    close(fd);
+    return token;
+}
+
+static void agent_save_token(unsigned long long token)
+{
+    char tmp[] = AGENT_TOKEN_FILE ".XXXXXX";
+    int fd = mkstemp(tmp);   /* 0600, root's */
+    if (fd < 0) return;
+    int ok = write(fd, &token, sizeof(token)) == sizeof(token);
+    if (close(fd) || !ok || rename(tmp, AGENT_TOKEN_FILE)) unlink(tmp);
 }
 
 static unsigned slen(const char *s) { unsigned n = 0; while (s && s[n]) n++; return n; }
@@ -156,6 +189,9 @@ static int objc_setup(void)
 static int pump_host_to_guest(void)
 {
     int64_t n = qc(QC_PB_POLL, 0, 0, 0);
+    if (n < 0) {
+        agent_token = agent_saved_token();   /* refused: the daemon has claimed (again) since */
+    }
     if (n <= 0) {
         return 0;
     }

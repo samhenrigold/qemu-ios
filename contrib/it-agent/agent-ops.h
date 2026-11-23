@@ -235,7 +235,7 @@ static int agent_statusbarget(const char *args)
     return 0;
 }
 
-#define AG_HELLO "it_agent v6\nops ping exec spawn sync put putpart get getrange chown unlink settime " \
+#define AG_HELLO "it_agent v7\nops ping exec spawn sync put putpart get getrange chown unlink settime " \
     "launch frontmost lockstatus orientation dlicon halt type backspace uidump cadebug statusbar statusbarget\n"
 
 static void agent_dispatch(unsigned size)
@@ -405,15 +405,24 @@ static void agent_dispatch(unsigned size)
 static void agent_tick(void)
 {
     static unsigned tick;
+    static unsigned long long kept;   /* the boot's token, as this agent or the one before it claimed it */
     if (!agent_token) {
         agent_cancel();
-        int64_t token = qc(0x160, 0, 0, 0);
+        /* v7: claim keeping the token for the boot (1), or resume with it after a restart, a cancel or a lost call.
+         * A host from before v7 ignores both and hands out a new token after a lease's silence, as before. */
+        if (!kept) kept = agent_saved_token();
+        agent_token = kept;
+        int64_t token = qc(0x160, 0, 1, 0);
+        agent_token = 0;
         if (token <= 0) return;
         agent_token = token;
+        if (agent_token != kept) agent_save_token(kept = agent_token);
     }
-    /* The poll's window carries the state report (agent-report.h); a host from before it ignores the window. */
+    /* The poll's window carries the state report (agent-report.h); a host from before it ignores the window. Its
+     * offset names the app in front, whose it_typein alone may take the host's keys (a host from before v7: unused). */
     static char report[AG_REPORT_MAX];
-    int64_t size = qc(0x161, report, 0, agent_report_now(report));
+    unsigned report_len = agent_report_now(report);
+    int64_t size = qc(0x161, report, (uint32_t)agent_report_front(), report_len);
     if (size < 0) { agent_token = 0; agent_cancel(); return; }
     if (!(++tick % 4)) {
         int64_t epoch = qc(0x165, 0, 0, 0);

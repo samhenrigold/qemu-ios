@@ -1,7 +1,10 @@
 #ifndef HW_ARM_IPOD_AGENT_H
 #define HW_ARM_IPOD_AGENT_H
 
-/* Local host/guest RPC. Tokens identify a daemon session, not a security boundary. */
+/* Local host/guest RPC over the cp15 trap, which every guest process can issue (contrib/it-agent/README.md, "Who may
+ * call"). A v7 agent's token is its boot's credential: it claims with IT_AGENT_HELLO_KEEP, keeps the token in a
+ * root-only file across its own restarts, and from then on the session, the pasteboard and the host's keys need it
+ * or the address space it names. An older agent's session is as before: a token that a lease's silence frees. */
 #define IT_AGENT_REQUEST_MAX (256 * 1024)
 #define IT_AGENT_RESPONSE_MAX (1024 * 1024)
 #define IT_AGENT_CHUNK_MAX 1024
@@ -9,6 +12,8 @@
 #define IT_AGENT_LEASE_MS 10000
 /* A request is routed to an app's it_typein only where one has polled this recently (each polls 20 times a second). */
 #define IT_AGENT_UI_ALIVE_MS 2000
+/* QC_AG_HELLO's offset from a v7 agent: this token is kept for the boot (the hello's token resumes it). */
+#define IT_AGENT_HELLO_KEEP 1
 /* it_typein pollers remembered, by the process ID each names (one per running app, and SpringBoard's 0). */
 #define IT_AGENT_UI_SPACES 32
 /* The agent's state report: one guest-memory window, sent with every poll. */
@@ -44,4 +49,8 @@ int64_t ipod_agent_call(IPodAgent *a, unsigned op, uint64_t token,
                        uint32_t address, uint32_t offset, uint32_t length,
                        int64_t now_ms, uint64_t candidate_token, uint64_t space,
                        IPodAgentCopy copy, void *opaque);
+/* Whether this caller may make a call outside ipod_agent_call: the pasteboard (QC_PB_*: the token, in qc_ag_args_t's
+ * token) and the host's keys (QC_POLL_INPUT, QC_PEEK_INPUT: the address space of the app the agent says is in front).
+ * Everything, until a v7 agent claims. */
+bool ipod_agent_allows(IPodAgent *a, unsigned op, uint64_t token, uint64_t space, int64_t now_ms);
 #endif

@@ -21,6 +21,8 @@ static int64_t qc(uint32_t op,void *buf,uint32_t off,uint32_t len) {
     if (op==0x164) {done=true;result_status=(int32_t)off;return 0;}
     assert(0);return -1;
 }
+static unsigned long long agent_saved_token(void) { return 0; }   /* it_agent.c's token file */
+static void agent_save_token(unsigned long long token) {}
 #include "agent-ops.h"   /* the whole production agent-ops.h, with its agent-sbs.h and sbs-launch.h */
 static void request(const char *header,const void *body,unsigned len) {
     size_t n=strlen(header);
@@ -30,7 +32,7 @@ static void request(const char *header,const void *body,unsigned len) {
 }
 int main(void) {
     request("1 ping\n","",0);
-    assert(!result_status && result_len==strlen(AG_HELLO) && !memcmp(result,"it_agent v6\nops ",16));
+    assert(!result_status && result_len==strlen(AG_HELLO) && !memcmp(result,"it_agent v7\nops ",16));
     assert(strstr(AG_HELLO," cadebug ") && strstr(AG_HELLO," statusbar ") && strstr(AG_HELLO," statusbarget\n"));
     /* malformed requests are refused before any framework is touched */
     request("1b cadebug 4\n","",0);assert(result_status==-EINVAL);

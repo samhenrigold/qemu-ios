@@ -31,6 +31,7 @@ static int copy(void *unused, uint32_t addr, uint8_t *data, size_t len, bool wri
     if (write) memcpy(memory+addr,data,len); else memcpy(data,memory+addr,len);
     return 0;
 }
+static void agent_vmstate(IPodAgent *a, bool on) {}
 static uint64_t space = 0x8000;   /* the caller's address space (TTBR0) */
 static int64_t call(IPodAgent *a,unsigned op,uint64_t token,unsigned off,unsigned len,int64_t now) {
     return ipod_agent_call(a,op,token,0,off,len,now,123+now,space,copy,NULL);

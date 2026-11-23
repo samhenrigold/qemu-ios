@@ -332,6 +332,10 @@ static void a6_qemu_call(CPUARMState *env, const ARMCPRegInfo *ri,
     qemu_call_t q;
     if (qemu_call_rw(cpu, value, &q, false))
         return;
+    if (qemu_call_refused(s->agent, env, &q)) {
+        qemu_call_rw(cpu, value, &q, true);
+        return;
+    }
     q.retval = -1;
     q.error = QC_ERR_ENOSYS;
     /* QC_UI_* and QC_AG_UI_ROUTE stay ENOSYS: no it_typein ships for this board (as ipad1.c). */

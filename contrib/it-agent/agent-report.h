@@ -17,6 +17,7 @@ struct ag_report_sample {
     int springboard;             /* the pid of the SpringBoard that answered (1: it answered, its pid unknown); 0: none */
     unsigned char locked, passcode;
     char front[256], name[256];  /* the frontmost app and its localized name; "" on the Home or lock screen */
+    int front_pid;               /* its process ID; 0 on the Home or lock screen (SpringBoard) or unknown */
     int has_uidegrees, uidegrees;   /* SBGetUIOrientation's degrees (3.1.3) */
     int has_interface, interface;   /* SBGetInterfaceOrientation's UIInterfaceOrientation (3.2 on) */
 };
@@ -93,6 +94,7 @@ static struct {
     int (*lock)(unsigned, unsigned char *, unsigned char *);
     void *(*frontmost)(void);
     void *(*name)(void *);
+    unsigned char (*process)(void *, int *);
     int (*interface)(unsigned, int *);
     unsigned char (*string)(void *, char *, long, unsigned);
     void (*release)(void *);
@@ -114,6 +116,7 @@ static int agent_report_load(void)
     ag_sb.lock = dlsym(sbs, "SBGetScreenLockStatus");
     ag_sb.frontmost = dlsym(sbs, "SBSCopyFrontmostApplicationDisplayIdentifier");
     ag_sb.name = dlsym(sbs, "SBSCopyLocalizedApplicationNameForDisplayIdentifier");
+    ag_sb.process = dlsym(sbs, "SBSProcessIDForDisplayIdentifier");
     /* 3.2 on, in place of 3.1.3's SBGetUIOrientation (agent_sbs_orientation): what the stock lockdown relay's
      * getInterfaceOrientation calls, with this shape on every build from 7B500 to 11D257. */
     ag_sb.interface = dlsym(sbs, "SBGetInterfaceOrientation");
@@ -147,8 +150,13 @@ static void *agent_report_sampler(void *unused)
         else if (!pid || took < 0 || took >= 500) pid = agent_report_pid("SpringBoard");
         s.springboard = !up ? 0 : pid > 0 ? pid : 1;
         s.front[0] = 0;
+        s.front_pid = 0;
         void *identifier = up ? ag_sb.frontmost() : 0;
         if (identifier) {
+            /* Whose it_typein the host gives its keys to (QC_AG_POLL's offset): none behind the lock screen */
+            if (s.locked || !ag_sb.process || !ag_sb.process(identifier, &s.front_pid) || s.front_pid <= 1) {
+                s.front_pid = 0;
+            }
             if (!ag_sb.string(identifier, s.front, sizeof(s.front), 0x08000100)) s.front[0] = 0;
             if (strcmp(s.front, named)) {
                 void *label = ag_sb.name ? ag_sb.name(identifier) : 0;
@@ -169,6 +177,15 @@ static void *agent_report_sampler(void *unused)
         usleep(AG_REPORT_PERIOD);
     }
     return 0;
+}
+
+/* The app in front as last sampled, by process ID: 0 for SpringBoard (Home, lock screen) or none sampled yet. */
+static int agent_report_front(void)
+{
+    pthread_mutex_lock(&ag_report_lock);
+    int pid = ag_report_sample.front_pid;
+    pthread_mutex_unlock(&ag_report_lock);
+    return pid;
 }
 
 /* This poll's report into `out` (AG_REPORT_MAX bytes). The first starts the sampler. */

@@ -194,6 +194,9 @@ struct ARMCPRegInfo;
 uint64_t qemu_call_status(CPUARMState *env, const struct ARMCPRegInfo *ri);
 void qemu_call(CPUARMState *env, const struct ARMCPRegInfo *ri, uint64_t value);
 uint64_t qemu_call_space(CPUARMState *env);
+/* A call this caller may not make (ipod_agent_allows) gets retval -1, error EPERM: true, and q is the reply. */
+typedef struct IPodAgent IPodAgent;
+bool qemu_call_refused(IPodAgent *agent, CPUARMState *env, qemu_call_t *q);
 int qemu_call_rw(CPUState *cpu, uint64_t va, qemu_call_t *q, bool write);
 /* Guest memory at the caller's privilege (opaque: the CPUState); 0 or -1. */
 int guest_copy(void *opaque, uint32_t address, uint8_t *data, size_t length,

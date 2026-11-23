@@ -1,5 +1,5 @@
-/* Typing and uidump routes reach only the app they name: any guest process can issue the cp15 trap and name any pid,
- * so the host binds a route to the address space (TTBR0) whose it_typein polls for that pid alone.
+/* Who may use the guest-services channel (contrib/it-agent/README.md, "Who may call"): any guest process can issue the
+ * cp15 trap, so the host decides by what a caller holds (the agent's token) or is (its address space, TTBR0).
  *
  * SLICE include/hw/arm/ipod-agent.h file
  * SLICE hw/arm/ipod-agent.c range typedef struct AgentItem { | int64_t ipod_agent_call(
@@ -24,6 +24,7 @@ typedef pthread_mutex_t QemuMutex;
 static void qemu_get_timedate(struct tm *tm, int offset) { time_t t = offset; gmtime_r(&t, tm); }
 #define mktimegm timegm
 #include "slice.h"
+static void agent_vmstate(IPodAgent *a, bool on) {}
 static uint8_t memory[4096];
 static int copy(void *unused, uint32_t addr, uint8_t *data, size_t len, bool write) {
     if (addr > sizeof(memory) || len > sizeof(memory)-addr) return -1;
@@ -35,10 +36,10 @@ static int64_t call(IPodAgent *a,uint64_t space,unsigned op,uint64_t token,unsig
     return ipod_agent_call(a,op,token,0,off,len,now,0x5eed+now,space,copy,NULL);
 }
 
-/* The agent claimed at 0 with the app (pid 42) in front, a type request routed to the app's it_typein. */
+/* A v7 agent claimed at 0 with the app (pid 42) in front, a type request routed to the app's it_typein. */
 static IPodAgent *routed(int64_t *token, int64_t *cookie) {
     IPodAgent *a=ipod_agent_new();
-    *token=call(a,AGENT,0x160,0,0,0,0);
+    *token=call(a,AGENT,0x160,0,IT_AGENT_HELLO_KEEP,0,0);
     assert(*token>0);
     assert(!ipod_agent_submit(a,"t type\naGVsbG8="));
     assert(call(a,AGENT,0x161,*token,42,0,0)>0);
@@ -51,8 +52,41 @@ static IPodAgent *routed(int64_t *token, int64_t *cookie) {
 
 int main(void) {
     int64_t token, cookie;
-    IPodAgent *a;
-    char *result;
+
+    /* The agent's session: once a v7 agent claims, a lease's silence no longer frees it for another process; the
+     * agent's own token resumes it (a restart), failing the request the lost daemon had taken, never replaying it. */
+    IPodAgent *a=ipod_agent_new();
+    token=call(a,AGENT,0x160,0,IT_AGENT_HELLO_KEEP,0,0);
+    assert(token>0);
+    assert(!ipod_agent_submit(a,"run spawn /bin/true\n"));
+    assert(call(a,AGENT,0x161,token,0,0,0)>0);
+    assert(call(a,SPY,0x160,0,0,0,20000)==0);                       /* the lease lapsed: still the agent's */
+    assert(call(a,SPY,0x160,0,IT_AGENT_HELLO_KEEP,0,20000)==0);
+    assert(call(a,SPY,0x160,token+1,IT_AGENT_HELLO_KEEP,0,20000)==0);
+    assert(call(a,SPY,0x161,0,0,0,20000)==-1);
+    assert(call(a,AGENT,0x160,token,IT_AGENT_HELLO_KEEP,0,20000)==token);   /* the restarted agent, from its file */
+    char *result=ipod_agent_take_result(a), *expected=g_strdup_printf("run %d\n",-ECONNRESET);
+    assert(!strcmp(result,expected));g_free(result);g_free(expected);
+    assert(call(a,AGENT,0x161,token,0,0,20000)==0);
+    /* a cancel revokes the session; the agent resumes it with the same token, nobody else can */
+    assert(!ipod_agent_submit(a,"gone spawn /bin/sleep 9\n") && call(a,AGENT,0x161,token,0,0,20000)>0);
+    assert(ipod_agent_cancel(a,"gone"));
+    assert(call(a,AGENT,0x161,token,0,0,20000)==-1);
+    assert(call(a,SPY,0x160,0,0,0,40000)==0);
+    assert(call(a,AGENT,0x160,token,IT_AGENT_HELLO_KEEP,0,40000)==token);
+    /* a reset (the guest rebooted) ends the boot's session: the next boot's agent claims afresh */
+    ipod_agent_reset(a);
+    int64_t next=call(a,AGENT,0x160,token,IT_AGENT_HELLO_KEEP,0,40000);
+    assert(next>0 && next!=token);
+    ipod_agent_free(a);
+
+    /* An older agent (no IT_AGENT_HELLO_KEEP) keeps its lease semantics, and nothing else is refused. */
+    a=ipod_agent_new();
+    token=call(a,AGENT,0x160,0,0,0,0);
+    assert(token>0 && call(a,SPY,0x160,0,0,0,5000)==0);
+    assert(call(a,SPY,0x160,0,0,0,20000)>0);
+    assert(ipod_agent_allows(a,0x150,0,SPY,20000) && ipod_agent_allows(a,0x130,0,SPY,20000));
+    ipod_agent_free(a);
 
     /* Another app's typing: a process that names the app's pid sees nothing of the route and can't read, answer or
      * finish it; the app's own it_typein can. */
@@ -86,5 +120,24 @@ int main(void) {
     assert(late>0);
     assert(call(a,APP,0x166,0,43,0,4)==0 && call(a,APP,0x167,late,0,1024,4)==-1);
     ipod_agent_free(a);
-    puts("PASS: another app's pid refused its typing and uidump routes, and a contested pid routable to neither");
+
+    /* The host's keys: only the address space whose it_typein polls for the app the agent says is in front. */
+    a=routed(&token,&cookie);
+    assert(ipod_agent_allows(a,0x130,0,APP,2) && ipod_agent_allows(a,0x131,0,APP,2));
+    assert(!ipod_agent_allows(a,0x130,0,SPY,2) && !ipod_agent_allows(a,0x131,0,SPY,2));
+    assert(call(a,SB,0x166,0,0,0,2)==0);                     /* SpringBoard's it_typein: not in front */
+    assert(!ipod_agent_allows(a,0x130,0,SB,2));
+    assert(call(a,AGENT,0x161,token,0,0,2)==0);              /* Home: SpringBoard in front */
+    assert(ipod_agent_allows(a,0x130,0,SB,2) && !ipod_agent_allows(a,0x130,0,APP,2));
+    assert(!ipod_agent_allows(a,0x130,0,SB,3000));           /* its poller silent */
+
+    /* The pasteboard: the boot's token (the clipboard worker reads the agent's file), nothing else. */
+    assert(ipod_agent_allows(a,0x150,token,SPY,2) && ipod_agent_allows(a,0x154,token,SPY,2));
+    for (unsigned op=0x150;op<=0x154;op++) assert(!ipod_agent_allows(a,op,0,SPY,2) && !ipod_agent_allows(a,op,token^1,SPY,2));
+    /* the GL path and everything else stay open to every process */
+    assert(ipod_agent_allows(a,0x140,0,SPY,2) && ipod_agent_allows(a,0x142,0,SPY,2) && ipod_agent_allows(a,0x171,0,SPY,2));
+    ipod_agent_reset(a);
+    assert(ipod_agent_allows(a,0x150,0,SPY,2) && ipod_agent_allows(a,0x130,0,SPY,2));   /* a new boot: open until a claim */
+    ipod_agent_free(a);
+    puts("PASS: the session, another app's typing, the host's keys and the pasteboard refused without the token or the address space");
 }

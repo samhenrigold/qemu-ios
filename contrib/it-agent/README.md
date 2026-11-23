@@ -21,7 +21,7 @@ base64 body in QOM's `agent-request` string. `agent-result` returns
 `id status\n<base64 body>`. `agent-cancel` accepts an id. `agent-status` is
 absent/alive/stale.
 
-`ping` answers `it_agent v6\nops <space-separated op list>\n` (v5 the same ops without the state report below,
+`ping` answers `it_agent v7\nops <space-separated op list>\n` (v6 the same ops, its token not kept (Who may call); v5 also without the state report below,
 v4 also without `statusbarget`, v3 also without `cadebug` and `statusbar`, v2 also without `putpart`); a v1 agent answers only `it_agent v1\n` and returns -ENOSYS (-78) for
 every op it lacks, so a host detects capabilities from the ping reply. Statuses are 0, a child's exit status,
 or a negative errno.
@@ -80,7 +80,7 @@ for the next SpringBoard and is answered as though nothing happened.
 | cadebug | `mask value` | | flags now, `0x…\n` | Core Animation's debug colors: QuartzCore's `CARenderServerSetDebugFlags(0, mask, value)` (the render server's flags become `flags & ~mask \| value & mask`; 0x4 blended layers, 0x2 copied images, 0x4000 misaligned, 0x20000 offscreen, 0x1 flash updates, 3.1.3 to 7.1.2). v4 |
 | statusbar | | UIKit's status bar override data, laid out by the host for the firmware | | `+[UIStatusBarServer postStatusBarOverrideData:]` (4.2 to 7.1.2); SpringBoard takes it only from a process with `com.apple.UIKit.status-bar-override-allow` (`it_agent-entitlements.xml`). Each post replaces the last; zeros clear it. v4 |
 | statusbarget | `override SIZE` or `data SIZE` | | SIZE bytes (at most 4096) | what SpringBoard's status bar server holds: `+[UIStatusBarServer getStatusBarOverrideData]`, the overrides last posted (zeros once SpringBoard restarts), or `getStatusBarData`, the data it publishes with them merged in (4.2 to 7.1.2). v5 |
-| type, backspace, uidump | | UTF-8 text (type) | | routed to it_typein in the foreground app; -EIO at once where the foreground app's it_typein has not polled the host in the last 2 s, or another process names its pid, and on boards whose packages carry none (armv7). A route goes only to the address space (TTBR0) whose it_typein polls for that pid, and only while it alone does: nobody else sees, answers or finishes it, not the routed request's 5 s deadline |
+| type, backspace, uidump | | UTF-8 text (type) | | routed to it_typein in the foreground app; -EIO at once where no it_typein has polled the host in the last 2 s, another process names the app's pid, or the board's packages carry none (armv7), not the routed request's 5 s deadline (Who may call) |
 | exec | shell command | stdin | stdout+stderr | **deprecated**: needs `/bin/sh`, which a no-shell image lacks; kept only for old hosts |
 
 `kill` (v1) is gone: it shelled out to `killall`. Restart a daemon or SpringBoard
@@ -100,13 +100,45 @@ The daemon keeps polling during child execution. Clipboard IPC runs in a separat
 A blocked pasteboard server cannot block RPC polling or command-child reaping.
 The worker inherits the launchd process group; no second launch job is needed.
 
-Tokens correlate daemon sessions; they are **not a privilege boundary** against
-other guest processes that can issue cp15 calls. Keep QMP local and never expose
-this root command channel over the guest network. A ten-second missed heartbeat
-allows a replacement daemon to claim the channel. An interrupted dispatched
-request returns `-ECONNRESET`, never automatic replay. Host cancellation revokes
-the old session; its next poll kills the child group. Cancellation cannot undo an
-already executed command. Reset clears transient requests/results.
+Keep QMP local and never expose this root command channel over the guest
+network. An interrupted dispatched request returns `-ECONNRESET`, never automatic
+replay. Host cancellation revokes the old session; its next poll kills the child
+group. Cancellation cannot undo an already executed command. Reset clears
+transient requests/results.
+
+### Who may call
+
+The cp15 trap is open to every guest process (PL0), so the host decides by what a
+caller holds or is (`hw/arm/ipod-agent.c`, `ipod_agent_allows`;
+`tests/slice/ipod-agent-auth.c`):
+
+- **The session.** v7 claims with `QC_AG_HELLO` offset 1 and keeps the token it
+  is given for the boot in `/var/run/com.qemu.it-agent.token` (root's, 0600,
+  read back only if it still is). Once it has, a lease's silence no longer frees
+  the channel: only that token claims again, so a restarted or upgraded daemon
+  resumes at once, and no other process can take the session, its requests or
+  its state report. The token is saved with snapshots. A guest reset ends it; the
+  next boot's agent claims afresh. Before v7 claims (each boot, until it_boot has
+  loaded it) and with an older agent, a ten-second missed heartbeat lets any
+  process claim, as before.
+- **The pasteboard** (`QC_PB_*`): after a v7 claim, only a caller presenting the
+  token in the args' token field (the clipboard worker reads the file).
+- **The host's keys** (`QC_POLL_INPUT`, `QC_PEEK_INPUT`, the iPod 2G): after a v7
+  claim, only the address space whose it_typein polls for the app the agent's
+  poll names as in front (`QC_AG_POLL`'s offset; 0, SpringBoard, at Home and
+  behind the lock screen).
+- **Typing and uidump routes** (`QC_UI_*`): a route goes only to the address space
+  (TTBR0, which XNU switches per process) whose it_typein polls for the process
+  ID the agent named, and only while it alone does: a second address space naming
+  that ID makes it unroutable to both for two seconds, and nobody else sees,
+  answers or finishes the route. An app launched a moment ago (it_typein starts
+  polling 2 s in) gets its route bound to the first address space that polls for
+  its pid: the one window an impostor still has, and on the iPod 2G no
+  third-party app runs alongside it. This holds for older packages too. Boards with
+  no it_typein in their packages (every armv7 board) refuse the `QC_UI_*` ops.
+- **Everyone**: the GL path (`QC_GLES*`) and guest-package delivery (`QC_PKG_*`;
+  it_boot is baked and never upgraded), so any process can still forge it_boot's
+  report.
 
 Command service starts immediately; the clipboard worker waits 40 seconds for
 UIKit readiness. The launch job uses an absolute executable path so the daemon
