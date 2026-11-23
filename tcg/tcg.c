@@ -4040,26 +4040,59 @@ static void assert_carry_dead(TCGContext *s)
     tcg_debug_assert(!s->carry_live);
 }
 
+/* Whether OP reads or writes TS. */
+static bool op_uses_temp(const TCGOp *op, TCGTemp *ts)
+{
+    const TCGOpDef *def = &tcg_op_defs[op->opc];
+
+    for (int i = 0; i < def->nb_oargs + def->nb_iargs; i++) {
+        if (arg_temp(op->args[i]) == ts) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /*
- * liveness analysis: OP is mov P, T with P pinned and T a temp that PREV
- * computes and nothing else reads. P lives in its own register, so the mov
- * is a real one: have PREV compute P instead.
+ * liveness analysis: OP is mov P, T with P pinned and T a temp that an op
+ * before it computes and nothing else reads. P lives in its own register,
+ * so the mov is a real one: have that op compute P instead. Between the
+ * two (an LDM's or a wide load's words are split into temps first and
+ * moved to their registers after) there may be only ops without side
+ * effects that use neither P nor T, so P's earlier write is seen by
+ * nothing that wouldn't have seen it at the mov.
  */
-static bool la_fold_pinned_mov(TCGContext *s, TCGOp *op, TCGOp *prev)
+static bool la_fold_pinned_mov(TCGContext *s, TCGOp *op)
 {
     TCGTemp *d = arg_temp(op->args[0]), *t = arg_temp(op->args[1]);
-    const TCGOpDef *def = &tcg_op_defs[prev->opc];
 
     if (!d->pinned || t->kind != TEMP_EBB || t->state != TS_DEAD ||
-        t->type != d->type || prev->opc == INDEX_op_call ||
-        def->nb_oargs != 1 || arg_temp(prev->args[0]) != t ||
-        ((def->flags & (TCG_OPF_BB_END | TCG_OPF_SIDE_EFFECTS)) &&
-         !(prev->opc == INDEX_op_qemu_ld && op_ldst_live(prev->opc)))) {
+        t->type != d->type) {
         return false;
     }
-    prev->args[0] = temp_arg(d);
-    tcg_op_remove(s, op);
-    return true;
+    for (TCGOp *prev = QTAILQ_PREV(op, link); prev;
+         prev = QTAILQ_PREV(prev, link)) {
+        const TCGOpDef *def = &tcg_op_defs[prev->opc];
+
+        if (prev->opc == INDEX_op_call || prev->opc == INDEX_op_insn_start) {
+            return false;
+        }
+        if (def->nb_oargs == 1 && arg_temp(prev->args[0]) == t) {
+            if ((def->flags & (TCG_OPF_BB_END | TCG_OPF_SIDE_EFFECTS)) &&
+                !(prev->opc == INDEX_op_qemu_ld && op_ldst_live(prev->opc) &&
+                  prev == QTAILQ_PREV(op, link))) {
+                return false;
+            }
+            prev->args[0] = temp_arg(d);
+            tcg_op_remove(s, op);
+            return true;
+        }
+        if ((def->flags & (TCG_OPF_BB_END | TCG_OPF_SIDE_EFFECTS)) ||
+            op_uses_temp(prev, d) || op_uses_temp(prev, t)) {
+            return false;
+        }
+    }
+    return false;
 }
 
 /* Liveness analysis : update the opc_arg_life array to tell if a
@@ -4091,8 +4124,7 @@ liveness_pass_1(TCGContext *s)
         const TCGOpDef *def;
         const TCGArgConstraint *args_ct;
 
-        if (opc == INDEX_op_mov && op_prev &&
-            la_fold_pinned_mov(s, op, op_prev)) {
+        if (opc == INDEX_op_mov && la_fold_pinned_mov(s, op)) {
             continue;
         }
 
