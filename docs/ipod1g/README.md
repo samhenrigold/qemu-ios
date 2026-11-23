@@ -46,6 +46,26 @@ with working touch; lockdownd reports the device activated.
 Verified 2026-09-29 (commits on `ipod-1g`): home screen, Settings after a tap, no `unexpected CLCD
 interrupt`, no panic, on devos50's public `n45ap_v1` assets.
 
+## iPhone OS 2.0 (5A347, work in progress)
+
+FirmwareKit's n45 recipe prepares 2.0 (iBoot-320.20, kernel xnu-1228.6.76, `n45ap-5A347`), and the machine boots it
+to the Apple logo with every kext started, the root mounted from NAND and launchd running its jobs; SpringBoard never
+draws. What 2.0 takes that 1.x did not:
+
+- The decrypted iBoot-320 at 0x18000000 as before; its NOR in the S5L8720's img3 layout (2GMI superblock, img3s from
+  0x8000, each SHSH wrapped under the UID-derived key), `gid-blobs=` for every img3 KBAG (the S5L8900 engine answers
+  GID requests from the table), and `boot-args=` (iBoot-320 reads no nvram boot-args: its `"%s "` command-line slot is
+  pointed at the arguments, in the LLB window).
+- The epoch floor 4 (the chip-ID revision accessor at 0x3E500008), the NAND signature C004 and the BBT good-block
+  bitmap (iBoot-320 scans for the VFL context like iBoot-159).
+- The AES engine with plain physical addresses (1.x passes the 0x8xxxxxxx alias) and, for an img3 iBoot, AES-128 with
+  register-order key/IV words (`s5l8900_img3`, set from the staged iBoot); the PKE at 0x3D000000 for the img3 RSA
+  checks; retail fuses (production, secure, SDOM 1), which the certificate tags are checked against; the PCF5063x's
+  battery ADC (iBoot refuses to boot without a voltage; the kernel driver waits for INT3 ADCRDY).
+- Open: userland goes idle seconds after launchd starts (CPU in the idle WFI, no further ADM commands after a 0x500
+  program, nothing on the console from syslogd, SpringBoard's dyld trace stopping partway); the Marvell driver's
+  `HostCmd_CMD_802_11_SLEEP_PARAMS` times out and the firmware reload after its reset fails.
+
 ## How to boot
 
 Assets (never committed, never in this tree): devos50's `n45ap_v1` set under
