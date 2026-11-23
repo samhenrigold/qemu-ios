@@ -355,6 +355,8 @@ static void tcg_region_assign(TCGContext *s, size_t curr_region)
     s->code_gen_ptr = start;
     s->code_gen_buffer_size = end - start;
     s->code_gen_highwater = end - TCG_HIGHWATER;
+    /* A new region, or a flush's reset: no stub of the old one is kept. */
+    s->pin_store_stub = NULL;
 }
 
 static bool tcg_region_alloc__locked(TCGContext *s)

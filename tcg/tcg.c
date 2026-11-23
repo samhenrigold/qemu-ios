@@ -107,6 +107,7 @@ typedef struct QEMU_PACKED {
  */
 typedef struct TCGLdstLive {
     TCGRegSet save;
+    TCGRegSet pinned;       /* the pinned globals' registers among sync */
     int nsync;
     struct {
         TCGType type;
@@ -5396,6 +5397,7 @@ static TCGLdstLive *ldst_live_now(TCGContext *s, TCGRegSet outputs)
                                 s->nb_globals * sizeof(l->sync[0]));
 
     l->save = 0;
+    l->pinned = 0;
     l->nsync = 0;
     for (int i = 0; i < TCG_TARGET_NB_REGS; i++) {
         if (s->reg_to_temp[i] && !tcg_regset_test_reg(outputs, i) &&
@@ -5422,6 +5424,9 @@ static TCGLdstLive *ldst_live_now(TCGContext *s, TCGRegSet outputs)
             l->sync[l->nsync].base = ts->mem_base->reg;
             l->sync[l->nsync].ofs = ts->mem_offset;
             l->nsync++;
+            if (ts->pinned) {
+                tcg_regset_set_reg(l->pinned, ts->pinned_reg);
+            }
         }
     }
     return l;

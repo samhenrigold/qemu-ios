@@ -1627,6 +1627,14 @@ static int ldst_save_size(TCGRegSet save)
     return ROUND_UP(size, 16);
 }
 
+static void ldst_pin_stub(TCGContext *s, const TCGLdstLive *live);
+
+/* Whether LIVE's pinned registers are stored by ldst_pin_stub. */
+static bool ldst_pin_out_of_line(const TCGLdstLive *live)
+{
+    return live && ctpop64(live->pinned) > 1;
+}
+
 /* Store LIVE's dirty globals and save (or, !SAVE, restore) its registers. */
 static void ldst_live_out(TCGContext *s, const TCGLdstLive *live, bool save)
 {
@@ -1637,9 +1645,17 @@ static void ldst_live_out(TCGContext *s, const TCGLdstLive *live, bool save)
     }
     size = ldst_save_size(live->save);
     if (save) {
+        bool stub = ldst_pin_out_of_line(live);
+
         for (int i = 0; i < live->nsync; i++) {
-            tcg_out_st(s, live->sync[i].type, live->sync[i].reg,
-                       live->sync[i].base, live->sync[i].ofs);
+            if (!stub || !tcg_regset_test_reg(live->pinned,
+                                              live->sync[i].reg)) {
+                tcg_out_st(s, live->sync[i].type, live->sync[i].reg,
+                           live->sync[i].base, live->sync[i].ofs);
+            }
+        }
+        if (stub) {
+            tcg_out_call_int(s, s->pin_store_stub);
         }
         if (size) {
             tcg_out_insn(s, 3401, SUBI, TCG_TYPE_I64,
@@ -1668,6 +1684,7 @@ static bool tcg_out_qemu_ld_slow_path(TCGContext *s, TCGLabelQemuLdst *lb)
 {
     MemOp opc = get_memop(lb->oi);
 
+    ldst_pin_stub(s, lb->live);
     if (!reloc_pc19(lb->label_ptr[0], tcg_splitwx_to_rx(s->code_ptr))) {
         return false;
     }
@@ -1685,6 +1702,7 @@ static bool tcg_out_qemu_st_slow_path(TCGContext *s, TCGLabelQemuLdst *lb)
 {
     MemOp opc = get_memop(lb->oi);
 
+    ldst_pin_stub(s, lb->live);
     if (!reloc_pc19(lb->label_ptr[0], tcg_splitwx_to_rx(s->code_ptr))) {
         return false;
     }
@@ -3503,6 +3521,35 @@ static const TCGReg tcg_target_pinned_regs[TCG_TARGET_NB_PINNED] = {
 enum { PIN_LOAD, PIN_STORE, PIN_PROBE_STORE, PIN_SLOTS };
 static tcg_insn_unit *pin_slots[PIN_SLOTS];
 
+/*
+ * Out of line, the slow paths' store of the pinned registers: the
+ * epilogue's PIN_STORE slots copied (all nine; a slot clean at the access
+ * stores what its slot holds already) and ret, reached with bl (x30 is
+ * TMP2, which the helper call clobbers anyway). One per region, emitted
+ * before the first slow path that needs it, so within bl's reach; a new
+ * region (tcg_region_assign) or a TB started at or below it (a retried or
+ * discarded translation) drops it. Copied words, never the constant pool:
+ * see tcg_out_lookup_tb_probe.
+ */
+static void ldst_pin_stub(TCGContext *s, const TCGLdstLive *live)
+{
+    if (!ldst_pin_out_of_line(live)) {
+        return;
+    }
+    if (s->pin_store_stub) {
+        /* bl is 26 bits; the slow path's bl is a few words further on. */
+        ptrdiff_t d = tcg_pcrel_diff(s, s->pin_store_stub) >> 2;
+        if (d == sextract64(d, 0, 25)) {
+            return;
+        }
+    }
+    s->pin_store_stub = tcg_splitwx_to_rx(s->code_ptr);
+    for (int i = 0; i < TCG_TARGET_NB_PINNED; i++) {
+        tcg_out32(s, pin_slots[PIN_STORE][i]);
+    }
+    tcg_out_insn(s, 3207, RET, TCG_REG_LR);
+}
+
 static void tcg_out_pin_slots(TCGContext *s, int which)
 {
     pin_slots[which] = s->code_ptr;
@@ -3729,6 +3776,9 @@ static void tcg_target_qemu_prologue(TCGContext *s)
 
 static void tcg_out_tb_start(TCGContext *s)
 {
+    if ((const void *)s->pin_store_stub >= tcg_splitwx_to_rx(s->code_ptr)) {
+        s->pin_store_stub = NULL;
+    }
     tcg_out_bti(s, BTI_J);
 }
 

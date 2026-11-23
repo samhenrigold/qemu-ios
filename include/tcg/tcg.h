@@ -398,6 +398,12 @@ struct TCGContext {
     /* Threshold to flush the translated code buffer.  */
     void *code_gen_highwater;
 
+    /*
+     * A backend's out-of-line store of the pinned globals (aarch64's
+     * ldst_pin_stub), in this context's current region; NULL when none.
+     */
+    const tcg_insn_unit *pin_store_stub;
+
     /* Track which vCPU triggers events */
     CPUState *cpu;                      /* *_trans */
 
