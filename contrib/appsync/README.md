@@ -49,7 +49,7 @@ history at 5508b504b8); preparation never invoked it for AppSync.
 | MISValidateSignatureAndCopyInfo (amfid) | Calls the original; when it refuses, returns success with only CdHash, computed from the binary at the kernel's slice offset (UniversalFileOffset) |
 | SecCertificateCreateWithData | Calls the original; only if it rejects our exact embedded DER in an installation service, retains that CFData as a certificate stand-in |
 | SecCertificateCopySubjectSummary | Synthesizes a summary only for that stand-in; otherwise calls the original |
-| SecCertificateCopyOrganization (weak) | For the stand-in, a one-element array (10.x's installd needs one, and Security faults on the stand-in); otherwise the original |
+| SecCertificateCopyOrganization (weak; not in the 2.x and 3.0 slices) | For the stand-in, a one-element array (10.x's installd needs one, and Security faults on the stand-in); otherwise the original |
 
 The CoreFoundation dictionary callback exports are **structs**. Their addresses
 must be passed to dictionary creation so the keys and signer data are retained.

@@ -407,9 +407,12 @@ static CFStringRef as_SecCertificateCopySubjectSummary(SecCertificateRef c) {
 }
 
 // iOS 10's installd also reads the signer's organization (SecCertificateCopyOrganization, an array it needs nonempty)
-// and Security dereferences the stand-in there. Weak: older Security has no such call, and dyld leaves it 0.
+// and Security dereferences the stand-in there. Older Security has no such call: the reference is weak, and the slices
+// linked for 2.x and 3.0's dyld (legacy.h) have none, as 2.2.1's mobile_installation_proxy didn't start with one.
 typedef const struct __CFArray *CFArrayRef;
+#ifndef ARMV6_LEGACY_H
 extern CFArrayRef SecCertificateCopyOrganization(SecCertificateRef) __attribute__((weak_import));
+#endif
 extern CFArrayRef CFArrayCreate(CFAllocatorRef, const void **, CFIndex, const void *);
 extern const char kCFTypeArrayCallBacks[];
 
@@ -433,7 +436,8 @@ __attribute__((used)) static const interpose_t as_interposers[]
     { (const void *)as_MISValidateSignatureAndCopyInfo, (const void *)MISValidateSignatureAndCopyInfo },
     { (const void *)as_SecCertificateCreateWithData,     (const void *)SecCertificateCreateWithData },
     { (const void *)as_SecCertificateCopySubjectSummary, (const void *)SecCertificateCopySubjectSummary },
+#ifndef ARMV6_LEGACY_H
     { (const void *)as_SecCertificateCopyOrganization, (const void *)SecCertificateCopyOrganization },
+#endif
 };
-
 #endif
