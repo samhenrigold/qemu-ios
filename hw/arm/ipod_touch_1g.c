@@ -53,6 +53,7 @@
 #include "hw/arm/guest-services/gles.h"
 #include "hw/arm/ipod_touch_aes.h"
 #include "hw/arm/ipod_touch_sha1.h"
+#include "hw/arm/ipod_touch_pke.h"
 #include "hw/arm/ipod_touch_buttons.h"
 #include "hw/arm/ipod_touch_pcf50633_pmu.h"
 #include "hw/arm/it_iboot.h"
@@ -1059,6 +1060,16 @@ static void n45_machine_init(MachineState *machine)
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     dev = qdev_new("ipodtouch.sha1");
     memory_region_add_subregion(sysmem, N45_SHA1_BASE, &IPOD_TOUCH_SHA1(dev)->iomem);
+    IPodTouchSHA1State *sha1 = IPOD_TOUCH_SHA1(dev);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    /*
+     * The PKE (the DT's pke at 0x3D000000, as on the S5L8720): iBoot-320 (2.x) checks every img3's RSA signature on
+     * it, over the digest the SHA1 block just made ("Kernelcache image not valid" without it). iBoot-204 never
+     * touches it.
+     */
+    dev = qdev_new("ipodtouch.pke");
+    IPOD_TOUCH_PKE(dev)->sha1 = sha1;
+    memory_region_add_subregion(sysmem, N45_PKE_BASE, &IPOD_TOUCH_PKE(dev)->iomem);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
 
     /* 8900 engine hook */

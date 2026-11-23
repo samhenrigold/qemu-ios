@@ -159,6 +159,7 @@ typedef struct S5L8900Board {
 #define N45_IIS1_BASE         0x3CD00000
 #define N45_I2S1_DMA_REQ_ID   2            /* dmac1 */
 #define N45_SPI1_BASE         0x3CE00000
+#define N45_PKE_BASE          0x3D000000
 #define N45_SPI2_BASE         0x3D200000
 #define N45_IIS0_BASE         0x3D400000
 #define N45_TIMER1_BASE       0x3E200000
