@@ -364,6 +364,15 @@ static void n45_write32(IPodTouch1GMachineState *s, hwaddr addr, uint32_t v)
     address_space_write(s->nsas, addr, MEMTXATTRS_UNSPECIFIED, &le, 4);
 }
 
+/* Whether the staged iBoot carries `text`. */
+static bool n45_iboot_has(IPodTouch1GMachineState *s, size_t size, const char *text)
+{
+    g_autofree uint8_t *image = g_malloc(size);
+
+    return address_space_read(s->nsas, N45_IBOOT_BASE, MEMTXATTRS_UNSPECIFIED, image, size) == MEMTX_OK &&
+           memmem(image, size, text, strlen(text)) != NULL;
+}
+
 /*
  * Whether this iBoot has the check at all: iBoot-159 (1.0) predates the
  * epoch, so finding none in it is no warning. Its panic string is the test.
@@ -437,6 +446,7 @@ static void n45_stage_boot_chain(IPodTouch1GMachineState *s)
      * staged image, as the 2G's direct-iboot does (it_iboot.c).
      */
     s->sysic->epoch = it_iboot_epoch(s->nsas, N45_IBOOT_BASE, iboot);
+    s->aes->s5l8900_img3 = n45_iboot_has(s, iboot, "Apple Secure Boot Certification Authority");   /* img3 certs: 2.x */
     if (!s->sysic->epoch && n45_iboot_checks_epoch(s, iboot)) {
         warn_report_once("%s: no security epoch found in iBoot '%s'; "
                          "iBoot will panic \"Epoch Mismatch\"",
@@ -1054,6 +1064,7 @@ static void n45_machine_init(MachineState *machine)
 
     /* AES, SHA1 */
     dev = qdev_new("ipodtouch.aes");
+    s->aes = IPOD_TOUCH_AES(dev);
     qdev_prop_set_uint32(dev, "addr-offset", 0x80000000);
     qdev_prop_set_bit(dev, "s5l8900-compat", true);
     memory_region_add_subregion(sysmem, N45_AES_BASE, &IPOD_TOUCH_AES(dev)->iomem);

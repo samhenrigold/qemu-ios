@@ -214,6 +214,7 @@ typedef struct IPodTouch1GMachineState {
     bool wifi;                       /* the Marvell 88W8686 on the SDIO bus (default on) */
     char *wifi_mac;                  /* the card's EEPROM MAC ("wifi-mac", the unit identity's) */
     char *boot_args;                 /* "boot-args": the kernel command line 2.x's iBoot formats (it reads no nvram boot-args) */
+    struct IPodTouchAESState *aes;   /* its s5l8900_img3 follows the staged iBoot (n45_stage_boot_chain) */
     char *gid_blobs;                 /* "gid-blobs": the KBAG || IV-key records 2.x's iBoot decrypts its img3s with */
     LIS302DLState *accel;            /* the LIS302DL on I2C0; it keeps the attitude (accel-pitch/-roll/-pose) */
     bool ring_silent;                /* M68: the ring/silent switch toward silent ("ring-switch") */

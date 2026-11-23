@@ -680,12 +680,40 @@ static void aes_s5l8900_compat_go(IPodTouchAESState *aesop)
                      iv[0], iv[1], iv[2], iv[3], in[0], in[1], in[2], in[3], in[4], in[5], in[6], in[7], in[8], in[9], in[10], in[11],
                      in[12], in[13], in[14], in[15]);
     }
-    if (aesop->keytype == AESUID) {
-        AES_set_decrypt_key(key_uid, 128, &aesop->decryptKey);
+    if (aesop->s5l8900_img3) {
+        /*
+         * iBoot-320 (2.x) uses the engine as hardware does: AES-128 (KEYLEN bits 5:4 zero), a custom key and IV in
+         * the last four key words and the IV words, each word's bytes in register order (byte-swapped from memory),
+         * and the direction devos50's convention reads (the second KEYLEN write). The UID is key_uid. Its NOR SHSHs
+         * are wrapped for exactly this (FirmwareKit's N72NOR.wrappingKey, as on the S5L8720).
+         */
+        uint8_t key[16];
+        bool enc = aesop->compat_op;
+        const uint8_t *k = aesop->keytype == AESUID ? key_uid : (const uint8_t *)aesop->custkey + 16;
+        for (int i = 0; i < 16; i++) {
+            key[i] = aesop->keytype == AESUID ? k[i] : k[(i & ~3) | (3 - (i & 3))];
+        }
+        if (aesop->keytype != AESUID) {
+            uint8_t *iv = (uint8_t *)aesop->ivec, t[16];
+            memcpy(t, iv, 16);
+            for (int i = 0; i < 16; i++) {
+                iv[i] = t[(i & ~3) | (3 - (i & 3))];
+            }
+        }
+        if (enc) {
+            AES_set_encrypt_key(key, 128, &aesop->decryptKey);
+        } else {
+            AES_set_decrypt_key(key, 128, &aesop->decryptKey);
+        }
+        aes_legacy_dma(aesop, enc ? AES_ENCRYPT : AES_DECRYPT);
     } else {
-        AES_set_decrypt_key((uint8_t *)aesop->custkey, 256, &aesop->decryptKey);
+        if (aesop->keytype == AESUID) {
+            AES_set_decrypt_key(key_uid, 128, &aesop->decryptKey);
+        } else {
+            AES_set_decrypt_key((uint8_t *)aesop->custkey, 256, &aesop->decryptKey);
+        }
+        aes_legacy_dma(aesop, aesop->compat_op ? AES_ENCRYPT : AES_DECRYPT);
     }
-    aes_legacy_dma(aesop, aesop->compat_op ? AES_ENCRYPT : AES_DECRYPT);
     if (it_aes_debug()) {
         uint8_t out[16];
         cpu_physical_memory_read(aesop->outaddr, out, 16);
