@@ -3,11 +3,12 @@
  * through word writes (0xa2, 0xa4) and INTERRUPT 0x13/0x11/0x1d (level, persistence 3/1/13), and reads only
  * once INT fires: the part must integrate, latch the channels for `lux` and raise INT after PERSIST
  * integrations outside the window, held until a COMMAND with CLEAR. The TSL2581's clear is special function
- * 1 (0xe1), and its CONTROL reports ADC_VALID and ADC_INTR.
+ * 1 (0xe1), and its CONTROL reports ADC_VALID and ADC_INTR. An integration that would change nothing is not
+ * run, and a write starts them again.
  *
  * SLICE hw/arm/tsl2561.c define TSL_
  * SLICE hw/arm/tsl2561.c range struct S5L8930TSL2581State { | static unsigned tsl_integration_us
- * SLICE hw/arm/tsl2561.c fn tsl_integration_us tsl_running tsl_ch0 tsl_update_irq tsl_update_timer tsl_integrated tsl2581_event tsl2581_recv tsl_command tsl2581_send tsl2581_reset
+ * SLICE hw/arm/tsl2561.c fn tsl_integration_us tsl_running tsl_ch0 tsl_update_irq tsl_integrate tsl_update_timer tsl_integrated tsl2581_event tsl2581_recv tsl_command tsl2581_send tsl2581_reset
  */
 #include <assert.h>
 #include <stdbool.h>
@@ -108,11 +109,18 @@ int main(void)
     assert(irq_level);                  /* held until cleared */
     cmd(0xc0);                          /* CLEAR */
     assert(!irq_level);
-    /* inside the window: no interrupt, however long */
+    /* inside the window: no interrupt, and with the counts latched nothing left to integrate for */
     wr(0xa2, 0x00); tsl2581_send((I2CSlave *)&s, 0x00);
     wr(0xa4, 0xff); tsl2581_send((I2CSlave *)&s, 0xff);
-    for (int i = 0; i < 5; i++) tick();
-    assert(!irq_level);
+    tick();
+    assert(!irq_level && !timer.pending && rd16(0xac) == ch0);
+    wr(0xa4, 0x00); tsl2581_send((I2CSlave *)&s, 0x00);   /* the window below the counts again: integrating */
+    tick(); tick(); tick();
+    assert(irq_level);
+    cmd(0xc0);
+    wr(0xa4, 0xff); tsl2581_send((I2CSlave *)&s, 0xff);
+    tick();
+    assert(!irq_level && !timer.pending);
     /* 13.7 ms stops at 5047; persistence 0 interrupts every integration */
     s.lux = 100000;
     wr(0x81, 0x10);

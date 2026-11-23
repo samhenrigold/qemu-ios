@@ -8,6 +8,7 @@
 #include "qemu/timer.h"
 #include "qemu/bswap.h"
 #include "qom/object.h"
+#include "qapi/visitor.h"
 #include "hw/core/irq.h"
 #include "hw/i2c/i2c.h"
 #include "hw/arm/s5l8930.h"
@@ -33,6 +34,12 @@
  * raises INT once CH0 has been outside the threshold window for PERSIST
  * integrations (0: every integration). INT holds until a COMMAND clears it
  * (TSL2581 special function 1, 0xe1; TSL2561 CLEAR, bit 6).
+ *
+ * An integration that would leave everything as it is (the same counts latched,
+ * the persistence count where it is, no new INT) is not run: under constant
+ * light the part goes quiet after a few, where a 2.7 ms TIMING woke QEMU's main
+ * loop about 300 times a second for good. A write, a CLEAR or a new `lux`
+ * starts a fresh integration.
  */
 
 OBJECT_DECLARE_SIMPLE_TYPE(S5L8930TSL2581State, S5L8930_TSL2581)
@@ -101,38 +108,51 @@ static void tsl_update_irq(S5L8930TSL2581State *s)
     qemu_set_irq(s->irq, s->int_pending);
 }
 
-static void tsl_update_timer(S5L8930TSL2581State *s)
+/*
+ * An integration completing: both channels latched, then the threshold window. With `apply` false only
+ * whether it would change anything the guest can see.
+ */
+static bool tsl_integrate(S5L8930TSL2581State *s, bool apply)
 {
-    if (!tsl_running(s)) {
-        timer_del(s->timer);
-        s->out_count = 0;
-    } else if (!timer_pending(s->timer)) {
-        timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + tsl_integration_us(s) * 1000LL);
-    }
-}
-
-/* An integration completes: latch both channels, then the threshold window. */
-static void tsl_integrated(void *opaque)
-{
-    S5L8930TSL2581State *s = opaque;
     uint16_t ch0 = tsl_ch0(s);
     uint8_t intr = s->regs[s->int_reg];
     unsigned persist = intr & 0xf;
+    bool out = ch0 < lduw_le_p(&s->regs[s->thresh]) || ch0 > lduw_le_p(&s->regs[s->thresh + 2]);
+    uint8_t count = out ? MIN(s->out_count + 1, 15) : 0;
+    bool raise = (intr & 0x30) == 0x10 && (persist == 0 || count >= persist) && !s->int_pending;
 
+    if (!apply) {
+        return lduw_le_p(&s->regs[s->data0]) != ch0 || lduw_le_p(&s->regs[s->data0 + 2]) != ch0 / 4 ||
+               (!s->tsl2561 && !(s->regs[TSL_CONTROL] & 0x10)) || count != s->out_count || raise;
+    }
     stw_le_p(&s->regs[s->data0], ch0);
     stw_le_p(&s->regs[s->data0 + 2], ch0 / 4);
     if (!s->tsl2561) {
         s->regs[TSL_CONTROL] |= 0x10;               /* ADC_VALID */
     }
-    if (ch0 < lduw_le_p(&s->regs[s->thresh]) || ch0 > lduw_le_p(&s->regs[s->thresh + 2])) {
-        s->out_count = MIN(s->out_count + 1, 15);
-    } else {
-        s->out_count = 0;
-    }
-    if ((intr & 0x30) == 0x10 && (persist == 0 || s->out_count >= persist)) {
+    s->out_count = count;
+    if (raise) {
         s->int_pending = true;
         tsl_update_irq(s);
     }
+    return true;
+}
+
+static void tsl_update_timer(S5L8930TSL2581State *s)
+{
+    if (!tsl_running(s)) {
+        timer_del(s->timer);
+        s->out_count = 0;
+    } else if (!timer_pending(s->timer) && tsl_integrate(s, false)) {
+        timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + tsl_integration_us(s) * 1000LL);
+    }
+}
+
+static void tsl_integrated(void *opaque)
+{
+    S5L8930TSL2581State *s = opaque;
+
+    tsl_integrate(s, true);
     tsl_update_timer(s);
 }
 
@@ -159,6 +179,7 @@ static void tsl_command(S5L8930TSL2581State *s, uint8_t cmd)
     if (s->tsl2561 ? (cmd & 0x40) : (cmd & 0x7f) == 0x61) {  /* CLEAR; special function 1 */
         s->int_pending = false;
         tsl_update_irq(s);
+        tsl_update_timer(s);
     }
 }
 
@@ -186,9 +207,7 @@ static int tsl2581_send(I2CSlave *i2c, uint8_t data)
     if (reg == TSL_TIMING) {
         timer_del(s->timer);        /* a new integration time starts a new integration */
     }
-    if (reg == TSL_CONTROL || reg == TSL_TIMING) {
-        tsl_update_timer(s);
-    }
+    tsl_update_timer(s);            /* any register can change what the next integration does */
     return 0;
 }
 
@@ -212,6 +231,21 @@ static int tsl2581_post_load(void *opaque, int version_id)
 
     tsl_update_timer(s);            /* a version 1 state had no integration running */
     return 0;
+}
+
+static void tsl_get_lux(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    visit_type_uint32(v, name, &S5L8930_TSL2581(obj)->lux, errp);
+}
+
+/* New light: the integrations start again if they had gone quiet. */
+static void tsl_set_lux(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    S5L8930TSL2581State *s = S5L8930_TSL2581(obj);
+
+    if (visit_type_uint32(v, name, &s->lux, errp)) {
+        tsl_update_timer(s);
+    }
 }
 
 static const VMStateDescription vmstate_s5l8930_tsl2581 = {
@@ -254,9 +288,9 @@ static void tsl2581_init(Object *obj)
     s->int_reg = 0x02;
     s->thresh = 0x03;               /* low at 0x03, high at 0x05 */
     s->lux = 300;                   /* indoor light; qom-set lux at run time */
-    object_property_add_uint32_ptr(obj, "lux", &s->lux, OBJ_PROP_FLAG_READWRITE);
-    qdev_init_gpio_out(DEVICE(obj), &s->irq, 1);
     s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, tsl_integrated, s);
+    object_property_add(obj, "lux", "uint32", tsl_get_lux, tsl_set_lux, NULL, NULL);
+    qdev_init_gpio_out(DEVICE(obj), &s->irq, 1);
 }
 
 static const TypeInfo s5l8930_tsl2581_info = {
