@@ -18,7 +18,9 @@ f Thumb: the same, in an IT block
 g registers, SP and LR set just before an indirect branch to an unmapped page, at the prefetch abort out of the probe
 h Thumb: the same
 i an IRQ in a loop of chained TBs: what it records, and the registers after 1000 passes
-j Thumb: the same"
+j Thumb: the same
+k a push with SP at an unmapped page and an LDM with its base in the list aborting at its last word: SP and the base as they were
+l Thumb: the same"
 
 SRC="$ROOT/tests/ipod/tcg-pin.S"
 . "$ROOT/tests/ipod/bare-rom.sh"

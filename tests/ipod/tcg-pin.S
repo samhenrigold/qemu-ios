@@ -116,6 +116,9 @@ _start:
         ldr     r1, =VIC | DEV
         ldr     r2, =T + (VIC >> 20) * 4
         str     r1, [r2]
+        ldr     r1, =(RAM + 0x100000) | SECT    @ the section below BAD, so its last words are just before it
+        ldr     r2, =T + ((BAD >> 20) - 1) * 4
+        str     r1, [r2]
         mcr     p15, 0, r0, c2, c0, 0       @ TTBR0
         mov     r0, #0
         mcr     p15, 0, r0, c2, c0, 2       @ TTBCR
@@ -140,6 +143,8 @@ _start:
         bl      .Lh
         bl      .Li
         bl      .Lj
+        bl      .Lk
+        bl      .Ll
         mov     r0, #'E'
         bl      .Lputc
         mov     r0, #0x18                   @ SYS_EXIT
@@ -437,7 +442,83 @@ _start:
         bl      .Lirq_check
         leave   'j'
 
+@ k: a push with SP at an unmapped page aborts and leaves SP as it was; an LDM with its base in the list whose last
+@ word is on the unmapped page aborts and leaves the base as it was (the stores and the last load fault after the
+@ new SP and base are computed, before they may be written)
+.Lk:
+        enter
+        ldr     sp, =BAD + 0x1000
+        mov     r0, #0x60
+        mov     r1, #0x61
+        mov     r2, #0x62
+        mov     r3, #0x63
+        push    {r0-r3, lr}                 @ aborts
+        rec_one
+        expect  sp, BAD + 0x1000
+        ldr     r2, =BAD - 8
+        ldm     r2, {r1, r2, r3}            @ aborts at r3's word
+        rec     2, BAD - 8
+        rec_one
+        expect  r2, BAD - 8
+        @ an LDM with its base first in the list of six: the later words come from the base as it was
+        ldr     r8, =DATA
+        mov     r9, #0x70
+1:      str     r9, [r8], #4
+        add     r9, r9, #1
+        cmp     r9, #0x78
+        bne     1b
+        ldr     r2, =DATA
+        ldm     r2, {r2-r7}
+        expect  r2, 0x70
+        expect  r3, 0x71
+        expect  r4, 0x72
+        expect  r5, 0x73
+        expect  r6, 0x74
+        expect  r7, 0x75
+        ldr     r0, =DATA
+        ldm     r0, {r0-r5}
+        expect  r0, 0x70
+        expect  r4, 0x74
+        expect  r5, 0x75
+        leave   'k'
+        .ltorg
+
+@ l: the same in Thumb
+.Ll:
+        enter
+        ldr     r0, =.Ll_thumb
+        blx     r0
+        rec     2, BAD - 8
+        rec_one
+        expect  r2, BAD - 8
+        expect  r6, BAD + 0x1000
+        leave   'l'
+        .ltorg
+
         .thumb
+        .thumb_func
+.Ll_thumb:
+        mov     r10, lr
+        ldr     r6, =BAD + 0x1000
+        mov     sp, r6
+        movs    r0, #0x60
+        movs    r1, #0x61
+        movs    r2, #0x62
+        movs    r3, #0x63
+        push    {r0-r3, lr}                 @ aborts
+        mov     r6, sp
+        ldr     r9, =REC
+        ldr     r8, [r9]
+        mov     r12, #0
+        str     r12, [r9]
+        cmp     r8, #1
+        it      ne
+        addne   r11, r11, #1
+        ldr     r2, =BAD - 8
+        ldm     r2, {r1, r2, r3}            @ aborts at r3's word
+        bx      r10
+        .ltorg
+
         .thumb_func
 .Lb_thumb:
         mov     r10, lr                     @ the ARM caller's return
