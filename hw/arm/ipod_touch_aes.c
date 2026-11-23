@@ -626,9 +626,39 @@ static void aes_legacy_dma(IPodTouchAESState *s, int direction)
  * writes 6, 7, 7, 0xF, so it always "encrypts"). Debt: the M1 NOR generator
  * signs with the real convention and this mode goes away.
  */
+/*
+ * A GID request on the S5L8900: iBoot-204 (1.x) makes none that matter (its 8900 images go through the ROM
+ * stubs), so it stays a no-op there; iBoot-320 (2.x) decrypts each img3 KBAG with it, answered from the
+ * blob table (the gid-blobs file) as on the S5L8720. An unknown KBAG still does nothing.
+ */
+static bool aes_s5l8900_gid(IPodTouchAESState *aesop)
+{
+    uint8_t kbag[IT_AES_GID_BLOB_SIZE];
+    const ITGidBlob *blob;
+
+    if (aesop->insize < IT_AES_GID_BLOB_SIZE) {
+        return false;
+    }
+    cpu_physical_memory_read(aesop->inaddr, kbag, sizeof(kbag));
+    blob = it_gid_lookup(kbag);
+    if (!blob) {
+        return false;
+    }
+    cpu_physical_memory_write(aesop->outaddr, blob->plain, sizeof(blob->plain));
+    return true;
+}
+
 static void aes_s5l8900_compat_go(IPodTouchAESState *aesop)
 {
     aesop->compat_keylen_writes = 0;
+    if (aesop->keytype == AESGID && aes_s5l8900_gid(aesop)) {
+        memset(aesop->custkey, 0, sizeof(aesop->custkey));
+        memset(aesop->ivec, 0, sizeof(aesop->ivec));
+        aesop->outsize = aesop->insize;
+        aesop->status = 0xf;
+        aes_update_irq(aesop);
+        return;
+    }
     if (aesop->keytype == AESGID || !aesop->insize) {
         return;
     }

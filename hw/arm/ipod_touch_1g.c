@@ -1236,6 +1236,31 @@ N45_STR_PROP(nand_overlay)
 N45_STR_PROP(usb_tcp_addr)
 N45_STR_PROP(wifi_mac)
 
+static char *n45_get_gid_blobs(Object *obj, Error **errp)
+{
+    return g_strdup(IPOD_TOUCH_1G_MACHINE(obj)->gid_blobs);
+}
+
+/* As the 2G's gid-blobs: read once, into the AES engine's GID table (shared by every machine in the process). */
+static void n45_set_gid_blobs(Object *obj, const char *value, Error **errp)
+{
+    IPodTouch1GMachineState *s = IPOD_TOUCH_1G_MACHINE(obj);
+    g_autofree char *data = NULL;
+    g_autoptr(GError) error = NULL;
+    gsize size;
+
+    if (!g_file_get_contents(value, &data, &size, &error)) {
+        error_setg(errp, "gid-blobs: cannot read '%s': %s", value, error->message);
+        return;
+    }
+    if (!ipod_touch_aes_set_gid_blobs((const uint8_t *)data, size)) {
+        error_setg(errp, "gid-blobs: '%s' is not a list of 64-byte KBAG || IV-key records", value);
+        return;
+    }
+    g_free(s->gid_blobs);
+    s->gid_blobs = g_strdup(value);
+}
+
 static void n45_get_usb_wrangler_quirk(Object *obj, Visitor *v, const char *name,
                                        void *opaque, Error **errp)
 {
@@ -1424,6 +1449,10 @@ static void n45_machine_class_init(ObjectClass *klass, const void *data)
     object_class_property_add_str(klass, "wifi-mac", n45_get_wifi_mac, n45_set_wifi_mac);
     object_class_property_set_description(klass, "wifi-mac",
         "the 88W8686's EEPROM MAC, aa:bb:cc:dd:ee:ff (the unit's; iBoot's DT copy comes from nvram wifiaddr)");
+
+    object_class_property_add_str(klass, "gid-blobs", n45_get_gid_blobs, n45_set_gid_blobs);
+    object_class_property_set_description(klass, "gid-blobs",
+        "File of 64-byte KBAG || IV-key records: the GID decrypts of 2.x's img3 KBAGs (FirmwareKit gid-blobs.bin)");
 
     object_class_property_add(klass, "accel-pitch", "number", n45_get_accel_angle, n45_set_accel_angle, NULL, NULL);
     object_class_property_add(klass, "accel-roll", "number", n45_get_accel_angle, n45_set_accel_angle, NULL, NULL);
