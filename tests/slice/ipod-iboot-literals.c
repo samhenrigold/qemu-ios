@@ -130,10 +130,11 @@ static const struct { const char *build, *sha1, *version; unsigned epoch; } N45_
  {"4A102",  "c148d1eb1c979bb6434175411d4a372103a4fdd2", "iBoot-204", 3},
  {"4B1",    "1b818911316e4248ee01d3ec67f9d39afc3db240", "iBoot-204.3.16", 3},
 };
-/* the iPod touch 1G's 2.x (img3, entered at 0x18000000): build, IPSW sha1, iBoot IV, key, version, the "%s " format's
- * literal slot (after iBoot-320's movs r1, #0x80), gBootArgs.commandLine */
-static const struct { const char *build, *sha1, *iv, *key, *version; uint32_t format, cmdline; } N45_IMG3_BUILDS[] = {
- {"5A347", "ae82798e85f9953b0f4798bad36187cb020c9d22", "cdb10c7743b9480ce64cf902b6ce0f05", "e2f7a77e406653e3ad0306b6fd3afe63", "iBoot-320.20", 0x1800ef48, 0x18023d84},
+/* the iPod touch 1G's 2.x (img3, entered at 0x18000000): build, IPSW sha1, iBoot IV, key, version, epoch (the floor
+ * over CHIPID 0x3e500008's revision), the "%s " format's literal slot (after iBoot-320's movs r1, #0x80),
+ * gBootArgs.commandLine */
+static const struct { const char *build, *sha1, *iv, *key, *version; unsigned epoch; uint32_t format, cmdline; } N45_IMG3_BUILDS[] = {
+ {"5A347", "ae82798e85f9953b0f4798bad36187cb020c9d22", "cdb10c7743b9480ce64cf902b6ce0f05", "e2f7a77e406653e3ad0306b6fd3afe63", "iBoot-320.20", 4, 0x1800ef48, 0x18023d84},
 };
 #define N(a) (sizeof(a) / sizeof((a)[0]))
 
@@ -207,10 +208,11 @@ int main(void) {
   assert(contains(image, len, N45_IMG3_BUILDS[i].version));
   stage(image, len, &n); free(image);
   uint32_t cmdline = 0, format = it_iboot_find_boot_args_format(img, 0x40000, 0x18000000, &cmdline);
-  if (format != N45_IMG3_BUILDS[i].format || cmdline != N45_IMG3_BUILDS[i].cmdline) {
-   fprintf(stderr, "%s: got format slot 0x%08x command-line 0x%08x\n", N45_IMG3_BUILDS[i].build, format, cmdline); return 1;
+  unsigned epoch = it_iboot_find_epoch(img, n);
+  if (epoch != N45_IMG3_BUILDS[i].epoch || format != N45_IMG3_BUILDS[i].format || cmdline != N45_IMG3_BUILDS[i].cmdline) {
+   fprintf(stderr, "%s: got epoch %u format slot 0x%08x command-line 0x%08x\n", N45_IMG3_BUILDS[i].build, epoch, format, cmdline); return 1;
   }
-  printf("%-6s %-16s format slot 0x%08x command-line 0x%08x\n", N45_IMG3_BUILDS[i].build, N45_IMG3_BUILDS[i].version, format, cmdline);
+  printf("%-6s %-16s epoch %u format slot 0x%08x command-line 0x%08x\n", N45_IMG3_BUILDS[i].build, N45_IMG3_BUILDS[i].version, epoch, format, cmdline);
   seen1++;
  }
  assert(seen && "no iBoot image found for any build");
