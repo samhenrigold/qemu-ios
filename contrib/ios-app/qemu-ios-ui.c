@@ -172,6 +172,27 @@ static void ios_report_first_lit_frame(const uint8_t *bgra, int w, int h)
 }
 
 /*
+ * The alpha byte of every published pixel (BGRA, little-endian). iBoot's and the
+ * iPod's framebuffers leave it 0, and the panel shows no alpha: forcing it here,
+ * in the copy that is made anyway, spares the host its own pass over the frame
+ * (API 2.6).
+ */
+#define IOS_OPAQUE 0xff000000u
+
+/* Whether a published row is this source row once its alpha is forced. No early
+ * exit inside the row, so the loop vectorizes: as fast as the memcmp it replaces. */
+static bool ios_row_unchanged(const uint32_t *last, const uint8_t *src, int w)
+{
+    uint32_t diff = 0;
+    int x;
+
+    for (x = 0; x < w; x++) {
+        diff |= (ldl_he_p(src + x * 4) | IOS_OPAQUE) ^ last[x];
+    }
+    return !diff;
+}
+
+/*
  * Copy the surface rather than handing the app QEMU's pixels directly: the
  * surface can be freed or reallocated by dpy_gfx_switch at any moment, and a
  * UIKit frame in flight referencing freed pixman memory is a use-after-free
@@ -185,8 +206,8 @@ static void ios_capture(DisplaySurface *surface)
     int stride = surface_stride(surface);
     const uint8_t *src = surface_data(surface);
     size_t need = (size_t)w * h * 4;
-    int next, y;
-    uint8_t *dst;
+    int next, x, y;
+    uint32_t *dst;
 
     if (surface_bits_per_pixel(surface) != 32 || stride < w * 4) {
         return;     /* the copies below read 4 bytes a pixel */
@@ -215,13 +236,13 @@ static void ios_capture(DisplaySurface *surface)
      * A panel that redraws whole frames every refresh (s5l8930_display, and
      * any panel while the VM is paused) repaints identical pixels. Publishing
      * them would wake the helper's copy and the app's texture upload for
-     * nothing, so an unchanged frame keeps the old serial.
+     * nothing, so an unchanged frame keeps the old serial. Alpha is not part
+     * of the picture: a change in it alone is no change.
      */
     if (ios.published >= 0 && ios.width == w && ios.height == h) {
-        const uint8_t *last = ios.buf[ios.published];
+        const uint32_t *last = ios.buf[ios.published];
         for (y = 0; y < h; y++) {
-            if (memcmp(last + (size_t)y * w * 4, src + (size_t)y * stride,
-                       (size_t)w * 4)) {
+            if (!ios_row_unchanged(last + (size_t)y * w, src + (size_t)y * stride, w)) {
                 break;
             }
         }
@@ -234,7 +255,11 @@ static void ios_capture(DisplaySurface *surface)
     next = (ios.published + 1) % IOS_FRAME_BUFFERS;
     dst = ios.buf[next];
     for (y = 0; y < h; y++) {
-        memcpy(dst + (size_t)y * w * 4, src + (size_t)y * stride, (size_t)w * 4);
+        const uint8_t *row = src + (size_t)y * stride;
+        uint32_t *out = dst + (size_t)y * w;
+        for (x = 0; x < w; x++) {
+            out[x] = ldl_he_p(row + x * 4) | IOS_OPAQUE;
+        }
     }
 
     ios.width = w;
@@ -243,7 +268,7 @@ static void ios_capture(DisplaySurface *surface)
     ios.serial++;
     qemu_mutex_unlock(&ios.frame_lock);
 
-    ios_report_first_lit_frame(dst, w, h);
+    ios_report_first_lit_frame((const uint8_t *)dst, w, h);
 
     if (ios.cb) {
         ios.cb(ios.cb_opaque);

@@ -135,7 +135,8 @@ const char *qemu_ios_build_id(void);
 /* This C API's version, major << 16 | minor. A minor bump only adds entry points;
  * a major bump removes or changes one, and a host built for another major refuses
  * the dylib. */
-#define QEMU_IOS_API_VERSION ((2u << 16) | 5u)
+/* 2.6: qemu_ios_ui_frame's pixels are opaque (alpha 255), so a host need not force it. */
+#define QEMU_IOS_API_VERSION ((2u << 16) | 6u)
 uint32_t qemu_ios_api_version(void);
 
 /* Machine controls. */

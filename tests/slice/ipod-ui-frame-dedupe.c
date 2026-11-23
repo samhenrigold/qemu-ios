@@ -1,6 +1,8 @@
-/* An unchanged frame is not republished; a changed one is (LightTouchMac #26).
+/* An unchanged frame is not republished; a changed one is (LightTouchMac #26). Published pixels are opaque
+ * (API 2.6), and a change in alpha alone is no change.
  *
- * SLICE contrib/ios-app/qemu-ios-ui.c fn ios_capture
+ * SLICE contrib/ios-app/qemu-ios-ui.c define IOS_OPAQUE
+ * SLICE contrib/ios-app/qemu-ios-ui.c fn ios_row_unchanged ios_capture
  * PKG glib-2.0
  */
 #include <assert.h>
@@ -9,6 +11,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+static inline int ldl_he_p(const void *p) { int v; memcpy(&v, p, 4); return v; }
 typedef int QemuMutex;
 static void qemu_mutex_lock(QemuMutex *m) { assert(!*m); *m = 1; }
 static void qemu_mutex_unlock(QemuMutex *m) { assert(*m); *m = 0; }
@@ -34,8 +37,15 @@ int main(void) {
  ios_capture(&s); assert(ios.serial == 1);
  ios_capture(&s); assert(ios.serial == 1);            /* identical: kept */
  px[STRIDE - 1] = 9; ios_capture(&s); assert(ios.serial == 1);  /* padding only */
- px[2 * STRIDE + 3] = 8; ios_capture(&s); assert(ios.serial == 2);  /* last row */
+ px[2 * STRIDE + 2] = 8; ios_capture(&s); assert(ios.serial == 2);  /* last row */
  ios_capture(&s); assert(ios.serial == 2);
- s.w = 2; ios_capture(&s); assert(ios.serial == 3);   /* new size publishes */
- puts("PASS: unchanged frames keep their serial; changed pixels and sizes publish");
+ const uint8_t *out = ios.buf[ios.published];
+ for (int i = 0; i < W * H; i++) {   /* B, G, R as drawn; alpha 255 */
+  assert(out[4 * i + 3] == 0xff);
+  assert(!memcmp(out + 4 * i, px + (i / W) * STRIDE + (i % W) * 4, 3));
+ }
+ px[STRIDE + 7] = 0; ios_capture(&s); assert(ios.serial == 2);   /* a pixel's alpha alone */
+ px[STRIDE + 6] = 1; ios_capture(&s); assert(ios.serial == 3);   /* the same pixel's red */
+ s.w = 2; ios_capture(&s); assert(ios.serial == 4);   /* new size publishes */
+ puts("PASS: unchanged frames keep their serial; changed pixels and sizes publish, opaque; alpha alone is no change");
 }

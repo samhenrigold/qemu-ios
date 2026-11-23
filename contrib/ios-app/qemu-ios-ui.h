@@ -94,7 +94,8 @@ int qemu_ios_ui_backlight_level(void);
 void qemu_ios_ui_vm_stopped(void);
 
 /*
- * The newest frame as tightly packed BGRA, WITHOUT a copy. `serial` is in-out:
+ * The newest frame as tightly packed BGRA, every alpha byte 255 (API 2.6;
+ * before, the guest's, often 0), WITHOUT a copy. `serial` is in-out:
  * pass the last one you saw and this returns false if nothing is newer, which
  * is the common case (the guest paints slower than the display refreshes).
  * The pixels stay valid for a few more frames; never free them.
