@@ -870,6 +870,27 @@ static uint64_t a6_iop_read(void *opaque, hwaddr off, unsigned size)
                   value, current_cpu ? ARM_CPU(current_cpu)->env.regs[15] : 0);
     return value;
 }
+/* These run on the IOP's own thread, after it has left cpu_exec: a reset from the writer's thread races the
+ * TB epilogue storing pinned registers over it. The queue is FIFO, so a stop and a start keep their order. */
+static void a6_iop_stop_work(CPUState *cs, run_on_cpu_data data)
+{
+    ARMCPU *cpu = ARM_CPU(cs);
+
+    cpu->power_state = PSCI_OFF;
+    cpu->env.halt_reason = HALT_PSCI;
+    cs->halted = 1;
+}
+
+static void a6_iop_start_work(CPUState *cs, run_on_cpu_data data)
+{
+    ARMCPU *cpu = ARM_CPU(cs);
+
+    cpu_reset(cs);
+    cpu->power_state = PSCI_ON;
+    cpu->env.halt_reason = NOT_HALTED;
+    cs->halted = 0;
+}
+
 static void a6_iop_write(void *opaque, hwaddr off, uint64_t value,
                          unsigned size)
 {
@@ -882,10 +903,7 @@ static void a6_iop_write(void *opaque, hwaddr off, uint64_t value,
         /* The native AP stops the IOP before replacing its firmware on wake.
          * Retaining DRAM does not permit the old core to keep executing while
          * that image and its message-ring configuration are being rewritten. */
-        s->iop_cpu->power_state = PSCI_OFF;
-        s->iop_cpu->env.halt_reason = HALT_PSCI;
-        CPU(s->iop_cpu)->halted = 1;
-        qemu_cpu_kick(CPU(s->iop_cpu));
+        async_run_on_cpu(CPU(s->iop_cpu), a6_iop_stop_work, RUN_ON_CPU_NULL);
     }
     if (off == 0 && value == 1 && current_cpu != CPU(s->iop_cpu)) {
         uint32_t base = s->iop_regs[1];
@@ -902,12 +920,7 @@ static void a6_iop_write(void *opaque, hwaddr off, uint64_t value,
                                  &s->ram, base - A6_RAM_BASE, 0x100000);
         memory_region_add_subregion_overlap(&s->iop_mem, 0, &s->iop_fw, 1);
         s->iop_fw_mapped = true;
-        CPUState *cs = CPU(s->iop_cpu);
-        cpu_reset(cs);
-        s->iop_cpu->power_state = PSCI_ON;
-        s->iop_cpu->env.halt_reason = NOT_HALTED;
-        cs->halted = 0;
-        qemu_cpu_kick(cs);
+        async_run_on_cpu(CPU(s->iop_cpu), a6_iop_start_work, RUN_ON_CPU_NULL);
     }
 }
 static const MemoryRegionOps a6_iop_ops = {
@@ -1028,13 +1041,35 @@ static uint64_t a6_ae2_control_read(void *opaque, hwaddr offset, unsigned size)
     return value;
 }
 
-static void a6_ae2_hold(S5L8950State *s)
+static void a6_ae2_hold_work(CPUState *cs, run_on_cpu_data data)
+{
+    cpu_reset(cs);
+    ARM_CPU(cs)->power_state = PSCI_OFF;
+    cs->halted = 1;
+}
+
+static void a6_ae2_start_work(CPUState *cs, run_on_cpu_data data)
+{
+    ARMCPU *cpu = ARM_CPU(cs);
+
+    cpu_reset(cs);
+    cpu_set_pc(cs, data.host_int);
+    cpu->power_state = PSCI_ON;
+    cpu->env.halt_reason = NOT_HALTED;
+    cs->halted = 0;
+}
+
+/* async: from a guest write, the CPU is reset on its own thread (see a6_iop_stop_work); the system reset
+ * holds it directly, as vCPUs do not run work queued during a reset until resume. */
+static void a6_ae2_hold(S5L8950State *s, bool async)
 {
     CPUState *cpu = CPU(s->ae2_cpu);
 
-    cpu_reset(cpu);
-    s->ae2_cpu->power_state = PSCI_OFF;
-    cpu->halted = 1;
+    if (async) {
+        async_run_on_cpu(cpu, a6_ae2_hold_work, RUN_ON_CPU_NULL);
+    } else {
+        a6_ae2_hold_work(cpu, RUN_ON_CPU_NULL);
+    }
     s->ae2_pending = 0;
     s->ae2_irq_enable = 0;
     s->ae2_fiq_enable = 0;
@@ -1053,7 +1088,7 @@ static void a6_ae2_control_write(void *opaque, hwaddr offset, uint64_t value,
     qemu_log_mask(LOG_UNIMP, "A6 AE2 control write +%03x = %08x\n",
                   (unsigned)offset, (unsigned)value);
     if (offset == 4 && !(value & 3)) {
-        a6_ae2_hold(s);
+        a6_ae2_hold(s, true);
     }
     if (offset == 0x1020) {
         /* AppleA5AE2::_signalInterrupt, 80462e1a..2e36, sets doorbell
@@ -1088,13 +1123,7 @@ static void a6_ae2_control_write(void *opaque, hwaddr offset, uint64_t value,
         memory_region_add_subregion(&s->ae2_mem, 0, &s->ae2_low_ram);
         s->ae2_fw_mapped = true;
         s->ae2_wfi_seen = false;
-        CPUState *cpu = CPU(s->ae2_cpu);
-        cpu_reset(cpu);
-        cpu_set_pc(cpu, 0);
-        s->ae2_cpu->power_state = PSCI_ON;
-        s->ae2_cpu->env.halt_reason = NOT_HALTED;
-        cpu->halted = 0;
-        qemu_cpu_kick(cpu);
+        async_run_on_cpu(CPU(s->ae2_cpu), a6_ae2_start_work, RUN_ON_CPU_HOST_INT(0));
     }
 }
 
@@ -1207,7 +1236,7 @@ static void a6_reset_soc(S5L8950State *s)
     }
     if (s->ae2_cpu) {
         memset(s->ae2_regs, 0, sizeof(s->ae2_regs));
-        a6_ae2_hold(s);
+        a6_ae2_hold(s, false);
     }
     for (int i = 0; i < A6_IRQS; i++)
         a6_set_destination(s, i, 1);

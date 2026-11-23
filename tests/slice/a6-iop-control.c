@@ -1,5 +1,5 @@
 /* Native AP stop/reload/start must not execute the old IOP image.
- * SLICE hw/arm/s5l8950.c fn a6_iop_write
+ * SLICE hw/arm/s5l8950.c fn a6_iop_stop_work a6_iop_start_work a6_iop_write
  */
 #include <assert.h>
 #include <stdbool.h>
@@ -16,6 +16,9 @@
 #define HALT_PSCI 3
 #define CPU(x) (x)
 #define OBJECT(x) (x)
+#define ARM_CPU(x) (x)
+#define ARMCPU CPUState
+#define RUN_ON_CPU_NULL ((run_on_cpu_data){0})
 #define qemu_log_mask(...) ((void)0)
 typedef uint64_t hwaddr;
 typedef struct {
@@ -33,7 +36,29 @@ typedef struct {
     MemoryRegion iop_mem, iop_fw, ram;
     bool iop_fw_mapped;
 } S5L8950State;
+typedef union {
+    uint64_t host_int;
+} run_on_cpu_data;
+typedef void (*run_on_cpu_func)(CPUState *cpu, run_on_cpu_data data);
 static CPUState *current_cpu;
+static struct {
+    run_on_cpu_func fn;
+    CPUState *cpu;
+} queue[16];
+static unsigned queued, ran;
+static void async_run_on_cpu(CPUState *c, run_on_cpu_func fn, run_on_cpu_data d)
+{
+    queue[queued].fn = fn;
+    queue[queued++].cpu = c;
+}
+/* The target's thread, after it left cpu_exec: FIFO */
+static void drain(void)
+{
+    while (ran < queued) {
+        queue[ran].fn(queue[ran].cpu, RUN_ON_CPU_NULL);
+        ran++;
+    }
+}
 static unsigned kicks, resets, aliases, removals, errors;
 static uint64_t alias_offset;
 static void qemu_cpu_kick(CPUState *c)
@@ -75,24 +100,39 @@ int main(void)
     CPUState ap = {0}, iop = {.power_state = PSCI_ON};
     S5L8950State s = {.iop_cpu = &iop};
     current_cpu = &ap;
+    /* Nothing resets or writes the IOP from the AP's thread: the epilogue of its last TB would overwrite it. */
     a6_iop_write(&s, 0, 0, 4);
+    assert(iop.power_state == PSCI_ON && !iop.halted && !resets && queued == 1);
+    drain();
     assert(iop.power_state == PSCI_OFF && iop.halted &&
-           iop.env.halt_reason == HALT_PSCI && kicks == 1 && !resets);
+           iop.env.halt_reason == HALT_PSCI && !resets);
     a6_iop_write(&s, 4, 0x80b88000, 4);
     assert(iop.power_state == PSCI_OFF && !resets);
     a6_iop_write(&s, 0, 1, 4);
-    assert(iop.power_state == PSCI_ON && !iop.halted && resets == 1 &&
-           aliases == 1 && alias_offset == 0xb88000);
+    assert(resets == 0 && iop.power_state == PSCI_OFF && aliases == 1 &&
+           alias_offset == 0xb88000 && queued == 2);
+    drain();
+    assert(iop.power_state == PSCI_ON && !iop.halted && resets == 1);
+    /* Stop then start, nothing run between: the start wins; start then stop: the stop wins. */
     a6_iop_write(&s, 0, 0, 4);
     a6_iop_write(&s, 0, 1, 4);
-    assert(resets == 2 && removals == 1 && aliases == 2);
+    drain();
+    assert(resets == 2 && removals == 1 && aliases == 2 && iop.power_state == PSCI_ON);
+    a6_iop_write(&s, 0, 1, 4);
+    a6_iop_write(&s, 0, 0, 4);
+    drain();
+    assert(iop.power_state == PSCI_OFF && iop.halted);
+    a6_iop_write(&s, 0, 1, 4);
+    drain();
     current_cpu = &iop;
     a6_iop_write(&s, 0, 0, 4);
-    assert(iop.power_state == PSCI_ON && !iop.halted && resets == 2);
+    drain();
+    assert(iop.power_state == PSCI_ON && !iop.halted);
     current_cpu = &ap;
+    unsigned before = queued;
     a6_iop_write(&s, 4, 0x1000, 4);
     a6_iop_write(&s, 0, 1, 4);
-    assert(errors == 1 && resets == 2 && aliases == 2);
+    assert(errors == 1 && queued == before && aliases == 4);
     puts(
-        "PASS: AP stop holds IOP across firmware reload; start remaps and resets; core writes and invalid bases cannot restart it");
+        "PASS: AP stop and start reach the IOP as queued work, in order; start remaps; core writes and invalid bases cannot restart it");
 }
