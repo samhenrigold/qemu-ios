@@ -31,8 +31,9 @@ static int copy(void *unused, uint32_t addr, uint8_t *data, size_t len, bool wri
     if (write) memcpy(memory+addr,data,len); else memcpy(data,memory+addr,len);
     return 0;
 }
+static uint64_t space = 0x8000;   /* the caller's address space (TTBR0) */
 static int64_t call(IPodAgent *a,unsigned op,uint64_t token,unsigned off,unsigned len,int64_t now) {
-    return ipod_agent_call(a,op,token,0,off,len,now,123+now,copy,NULL);
+    return ipod_agent_call(a,op,token,0,off,len,now,123+now,space,copy,NULL);
 }
 int main(void) {
     IPodAgent *a=ipod_agent_new();
@@ -145,7 +146,7 @@ int main(void) {
     result=ipod_agent_take_result(a);assert(!*result);g_free(result);
     assert(!ipod_agent_submit(a,"springboard uidump\n"));
     assert(call(a,0x161,token,0,0,15003)>0);
-    assert(call(a,0x166,0,7,0,15003)==0);   /* SpringBoard's it_typein, polling as it does 20 times a second */
+    assert(call(a,0x166,0,0,0,15003)==0);   /* SpringBoard's it_typein, polling as it does 20 times a second */
     assert(call(a,0x16a,token,0,0,15003)==0);
     cookie=call(a,0x166,0,0,0,15003);assert(cookie>0);
     assert(call(a,0x161,token,0,0,15003)==0);

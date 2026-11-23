@@ -37,8 +37,17 @@
 #include "accel/tcg/cpu-mmu-index.h"
 #include "exec/target_page.h"
 #include "exec/tlb-flags.h"
+#include "target/arm/internals.h"
+#include "target/arm/cpregs.h"
 
 int32_t guest_svcs_errno = 0;
+
+/* The caller's address space: its first-level translation table, TTBR0's base. XNU gives each process (each pmap) a
+ * table of its own and switches TTBR0 with it, so a guest process can neither choose nor share another's. */
+uint64_t qemu_call_space(CPUARMState *env)
+{
+    return A32_BANKED_CURRENT_REG_GET(env, ttbr0) & ~0x7fULL;
+}
 
 uint64_t qemu_call_status(CPUARMState *env, const struct ARMCPRegInfo *ri)
 {
@@ -210,7 +219,7 @@ void qemu_call(CPUARMState *env, const struct ARMCPRegInfo *ri, uint64_t value)
                 qcall.args.ag.token, qcall.args.ag.buffer_guest_ptr,
                 qcall.args.ag.offset, qcall.args.ag.length,
                 qemu_clock_get_ms(QEMU_CLOCK_REALTIME), candidate,
-                guest_copy, cpu);
+                qemu_call_space(env), guest_copy, cpu);
             guest_svcs_errno = qcall.retval < 0 ? EINVAL : 0;
             break;
         }

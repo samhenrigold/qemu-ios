@@ -12,8 +12,19 @@ typedef struct AgentItem {
     bool dispatched;
     uint32_t ui_pid;
     uint64_t ui_cookie;
+    uint64_t ui_space;      /* the address space the route is bound to: only its calls see the request */
+    bool ui_bound;
     int64_t ui_deadline;
 } AgentItem;
+
+/* An it_typein poller: the process ID it names and the address space that named it last. Two address spaces naming
+ * one ID within IT_AGENT_UI_ALIVE_MS of each other leave it routable to neither for as long again. */
+typedef struct AgentUiSpace {
+    bool used;
+    uint32_t pid;
+    uint64_t space;
+    int64_t last, contested_until;
+} AgentUiSpace;
 
 struct IPodAgent {
     int references;
@@ -22,9 +33,10 @@ struct IPodAgent {
     uint64_t token;
     uint64_t ui_sequence;
     int64_t last_poll;
-    int64_t last_ui_poll;
+    int64_t last_ui_poll;   /* any it_typein's */
     int64_t clock_offset;
     bool claimed;
+    AgentUiSpace ui[IT_AGENT_UI_SPACES];
     uint8_t report[IT_AGENT_REPORT_MAX];
     uint32_t report_len;
     uint64_t report_serial;
@@ -80,6 +92,7 @@ void ipod_agent_reset(IPodAgent *a)
     g_queue_clear_full(&a->done, item_free);
     a->token = 0;
     a->claimed = false;
+    memset(a->ui, 0, sizeof(a->ui));
     agent_set_report(a, NULL, 0);
     qemu_mutex_unlock(&a->lock);
 }
@@ -263,9 +276,62 @@ char *ipod_agent_report(IPodAgent *a, int64_t now_ms, uint64_t *serial)
     return state;
 }
 
+/* An it_typein's poll for pid from space. A table full of live pollers leaves a new one unroutable. */
+static void agent_ui_seen(IPodAgent *a, uint32_t pid, uint64_t space, int64_t now_ms)
+{
+    AgentUiSpace *r = NULL, *spare = NULL;
+    for (unsigned i = 0; i < IT_AGENT_UI_SPACES; i++) {
+        AgentUiSpace *e = &a->ui[i];
+        if (e->used && e->pid == pid) {
+            r = e;
+        } else if (!e->used || now_ms - e->last > IT_AGENT_UI_ALIVE_MS) {
+            spare = e;
+        }
+    }
+    if (!r) {
+        if (!spare) {
+            return;
+        }
+        r = spare;
+        *r = (AgentUiSpace){ .used = true, .pid = pid, .space = space };
+    } else if (r->space != space) {
+        /* Another process naming this ID while its poller is alive: one of them is not that process. */
+        if (now_ms - r->last <= IT_AGENT_UI_ALIVE_MS) {
+            r->contested_until = now_ms + IT_AGENT_UI_ALIVE_MS;
+        }
+        r->space = space;
+    }
+    r->last = now_ms;
+}
+
+/* Whether any it_typein polls for pid now (agent_ui_owner false: two do). */
+static bool agent_ui_named(IPodAgent *a, uint32_t pid, int64_t now_ms)
+{
+    for (unsigned i = 0; i < IT_AGENT_UI_SPACES; i++) {
+        AgentUiSpace *e = &a->ui[i];
+        if (e->used && e->pid == pid && now_ms - e->last <= IT_AGENT_UI_ALIVE_MS) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The address space whose it_typein polls for pid, alive and alone; false if none is. */
+static bool agent_ui_owner(IPodAgent *a, uint32_t pid, int64_t now_ms, uint64_t *space)
+{
+    for (unsigned i = 0; i < IT_AGENT_UI_SPACES; i++) {
+        AgentUiSpace *e = &a->ui[i];
+        if (e->used && e->pid == pid && now_ms - e->last <= IT_AGENT_UI_ALIVE_MS && now_ms >= e->contested_until) {
+            *space = e->space;
+            return true;
+        }
+    }
+    return false;
+}
+
 int64_t ipod_agent_call(IPodAgent *a, unsigned op, uint64_t token,
                        uint32_t address, uint32_t offset, uint32_t length,
-                       int64_t now_ms, uint64_t candidate_token,
+                       int64_t now_ms, uint64_t candidate_token, uint64_t space,
                        IPodAgentCopy copy, void *opaque)
 {
     int64_t result = -1;
@@ -292,13 +358,19 @@ int64_t ipod_agent_call(IPodAgent *a, unsigned op, uint64_t token,
         }
         goto out;
     }
-    /* UI clients run in the target process, independently of the root daemon.
-     * Cookies reject late replies; like root tokens, they are not credentials. */
+    /* UI clients run in the target process, independently of the root daemon. A route is bound to the address
+     * space whose it_typein polls for the process it names, so another process never sees or answers it; cookies
+     * reject late replies. */
     if (op >= 0x166 && op <= 0x169) {
         if (op == 0x166) {
+            agent_ui_seen(a, offset, space, now_ms);
             a->last_ui_poll = now_ms;
+            /* A route to an app whose it_typein was not up yet goes to the first address space to poll for it. */
+            if (item && item->ui_cookie && !item->ui_bound && offset == item->ui_pid && now_ms < item->ui_deadline) {
+                item->ui_bound = agent_ui_owner(a, offset, now_ms, &item->ui_space);
+            }
         }
-        if (!item || !item->ui_cookie || now_ms >= item->ui_deadline) {
+        if (!item || !item->ui_cookie || now_ms >= item->ui_deadline || !item->ui_bound || space != item->ui_space) {
             result = op == 0x166 ? 0 : -1;
             goto out;
         }
@@ -319,10 +391,13 @@ int64_t ipod_agent_call(IPodAgent *a, unsigned op, uint64_t token,
             goto out;
         }
         if (op == 0x16a && item && offset != 1) {
-            /* No it_typein has polled lately: this guest's apps carry none (the armv7 packages), or SpringBoard is
-             * not up. Refused here, the agent answers its host at once (-EIO), where the request would otherwise
-             * wait out its deadline for a poller that isn't coming. */
-            if (now_ms - a->last_ui_poll > IT_AGENT_UI_ALIVE_MS) {
+            /* Bound now to the app's it_typein where it polls, alone; where none polls for it yet (an app launched
+             * a moment ago: it_typein starts 2 s in), to the first that does. Refused where no it_typein has polled
+             * at all lately (this guest's apps carry none, or SpringBoard is not up) or another process names the
+             * pid: the agent answers its host at once (-EIO), where the request would otherwise wait out its
+             * deadline for a poller that isn't coming. */
+            item->ui_bound = agent_ui_owner(a, offset, now_ms, &item->ui_space);
+            if (!item->ui_bound && (now_ms - a->last_ui_poll > IT_AGENT_UI_ALIVE_MS || agent_ui_named(a, offset, now_ms))) {
                 goto out;
             }
             item->ui_pid = offset;
@@ -379,3 +454,4 @@ out:
     qemu_mutex_unlock(&a->lock);
     return result;
 }
+

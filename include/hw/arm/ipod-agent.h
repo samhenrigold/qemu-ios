@@ -9,6 +9,8 @@
 #define IT_AGENT_LEASE_MS 10000
 /* A request is routed to an app's it_typein only where one has polled this recently (each polls 20 times a second). */
 #define IT_AGENT_UI_ALIVE_MS 2000
+/* it_typein pollers remembered, by the process ID each names (one per running app, and SpringBoard's 0). */
+#define IT_AGENT_UI_SPACES 32
 /* The agent's state report: one guest-memory window, sent with every poll. */
 #define IT_AGENT_REPORT_MAX IT_AGENT_CHUNK_MAX
 
@@ -37,8 +39,9 @@ const char *ipod_agent_status(IPodAgent *a, int64_t now_ms);
  * which this updates: a malloc'd string, empty once the session that sent it ended (a reset, a new or cancelled
  * session, a lease's silence). NULL when nothing changed. The guest wrote it. */
 char *ipod_agent_report(IPodAgent *a, int64_t now_ms, uint64_t *serial);
+/* space: the caller's address space (qemu_call_space), which a guest process cannot choose. */
 int64_t ipod_agent_call(IPodAgent *a, unsigned op, uint64_t token,
                        uint32_t address, uint32_t offset, uint32_t length,
-                       int64_t now_ms, uint64_t candidate_token,
+                       int64_t now_ms, uint64_t candidate_token, uint64_t space,
                        IPodAgentCopy copy, void *opaque);
 #endif
