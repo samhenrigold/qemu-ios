@@ -1,26 +1,37 @@
 # AppSync: automatic decrypted-app installation
 
-One fat armv6+armv7 dylib, injected only into the **installation service**, lets
-compatible decrypted IPAs install on emulated iOS 2.x-9.x (the catalog's rows
-with it run 2.1.1 to 7.1.2). Symbols are resolved by name; no firmware-specific
-offsets, Substrate installation, user-selected hook, or third-party package
-installation is needed.
+One fat armv6+armv7 dylib, injected only into the **installation service** (and
+on iOS 10 into amfid), lets compatible decrypted IPAs install on emulated iOS
+2.x-10.x (the catalog's rows with it run 2.1.1 to 7.1.2, and 10.3.4). Symbols
+are resolved by name; no firmware-specific offsets, Substrate installation,
+user-selected hook, or third-party package installation is needed. iPhone OS
+1.x has no installation service.
 
-iOS 10 is not covered: an install there fails in installd's MICodeSigningVerifier
-(0xe800801c), so LightTouchMac refuses installs on 10.x
-(`FirmwareCatalog.Entry.managesApps`). 14G61's installd imports
-MISValidateSignatureAndCopyInfo itself, as the older ones do, so the hooks here
-are the right ones; what differs is that its kernel enforces code signing, which
-decides whether dyld loads this library at all, and then whether the installed
-app may run (amfid, page hashes). iPhone OS 1.x has no installation service.
-
-- 3.0+ uses installd's launchd job.
+- 3.0 to 9.x use installd's launchd job (DYLD_INSERT_LIBRARIES).
+- 10.x links it instead: FirmwareKit appends an LC_LOAD_DYLIB for
+  /usr/lib/libappsync.dylib to installd and to amfid and signs them again, and
+  the iPhone 5's kernel trusts the three files by their code directory hashes.
+  There the environment reaches nothing: launchd drops a job's DYLD_ variables,
+  and dyld drops them for a process the kernel enforces code signing on unless
+  it may be debugged. dyld registers the interposing of every image it loads at
+  launch, not only inserted ones, and applies it to the shared cache.
+- amfid (10.x): the kernel asks it about every binary outside its trust caches,
+  as an installed app is, and libmis refuses an ad hoc signature. Where it
+  refuses, the dylib answers yes with the hash of the binary's primary (slot 0)
+  code directory, which 14G61's kernel checks against its own (a stronger
+  alternate's hash is refused: "Possible race detected. Rejecting."); the kernel
+  still checks each page it maps against that directory. AMFI takes answers only
+  from the amfid whose code directory hash it pins, so FirmwareKit sets that pin
+  to the prepared amfid's. Each answer is logged ("AppSync: amfid allows PATH at
+  OFFSET (libmis 0x...)").
 - 2.x uses Lockbot's mobile_installation_proxy service. Lockbot ignores
   EnvironmentVariables, so `appsync-launch` supplies DYLD_INSERT_LIBRARIES and
   execs the original service with its original arguments.
 - The system libmis and shared cache remain stock. The standard emulator kernel
   boot arguments (`amfi_allow_any_signature=1 cs_enforcement_disable=1`) permit
-  ad-hoc execution. AppSync supplies installation signing information locally.
+  ad-hoc execution through 9.x; 14G61's release kernel enforces code signing
+  regardless (AMFI asks amfid about the installed app). AppSync supplies
+  installation signing information locally.
 - SpringBoard is not injected or swizzled. Stock installd and SpringBoard are
   retained; third-party replacement Apple daemons are not distributed.
 
@@ -35,8 +46,10 @@ history at 5508b504b8); preparation never invoked it for AppSync.
 | --- | --- |
 | MISValidateSignature | In an installation service, success (the old API has no metadata); elsewhere the original result |
 | MISValidateSignatureAndCopyInfo | Calls the original and preserves its complete non-null result dictionary; when no dictionary is returned, supplies the legacy ValidatedByProfile and SignerCertificate fields |
+| MISValidateSignatureAndCopyInfo (amfid) | Calls the original; when it refuses, returns success with only CdHash, computed from the binary at the kernel's slice offset (UniversalFileOffset) |
 | SecCertificateCreateWithData | Calls the original; only if it rejects our exact embedded DER in an installation service, retains that CFData as a certificate stand-in |
 | SecCertificateCopySubjectSummary | Synthesizes a summary only for that stand-in; otherwise calls the original |
+| SecCertificateCopyOrganization (weak) | For the stand-in, a one-element array (10.x's installd needs one, and Security faults on the stand-in); otherwise the original |
 
 The CoreFoundation dictionary callback exports are **structs**. Their addresses
 must be passed to dictionary creation so the keys and signer data are retained.
@@ -70,8 +83,9 @@ The export script builds/stages both helpers. FirmwareKit inserts them into the
 appropriate service.
 
 The native test uses real CoreFoundation objects under ASan/UBSan to check
-original metadata preservation, Copy ownership, exact certificate scope, and
-installation-process scope. Guest acceptance requires actual installation and
+original metadata preservation, Copy ownership, exact certificate scope,
+installation-process scope, and amfid's code directory hash (slot 0's, SHA-1 or
+SHA-256, at a slice offset). Guest acceptance requires actual installation and
 foreground launch, plus an AppSync-disabled control where practical:
 LightTouchMac's `sessions single BASE --launch` installs and launches
 `contrib/it-harness`'s app on each row.
@@ -79,11 +93,15 @@ LightTouchMac's `sessions single BASE --launch` installs and launches
 ## Limits
 
 The IPA executable must be decrypted (cryptid 0), match the device architecture,
-and use frameworks that its firmware actually provides. LightTouchMac reads the
+and use frameworks that its firmware actually provides. From iOS 10 installd also
+wants its signing identifier to be the bundle identifier and an
+application-identifier entitlement, which an App Store copy has (the harness is
+signed so). LightTouchMac reads the
 first two from the binary and refuses the install before it uploads (`AppBinary`);
 the dylib itself accepts either, and such an app would die at launch. FairPlay
 decryption is outside this component. Kernel code-signing policy belongs to the emulator's
-boot recipe; the dylib does not modify the kernel or re-sign system binaries.
+boot recipe; the dylib does not modify the kernel or re-sign system binaries (FirmwareKit
+does both for 10.x's installd and amfid).
 
 Modern installation services can supply a bundle directory to the metadata
 reader. It resolves `CFBundleExecutable` from a bounded XML or binary Info.plist

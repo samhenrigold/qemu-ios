@@ -3,7 +3,7 @@
  * app's too: one whose cmdsize isn't a multiple of 4 puts the next at an odd offset, which the walk reads bytewise
  * (UBSan's alignment check sees a word load there).
  * SLICE contrib/appsync/appsync.c define HEADER_BYTES
- * SLICE contrib/appsync/appsync.c fn be32 le32 appsync_arm32_slice executable_signature_info
+ * SLICE contrib/appsync/appsync.c fn be32 le32 appsync_arm32_slice read_signature executable_signature_info
  * CFLAGS -Wall -Wextra -Werror -Wno-unused-parameter
  */
 #include <assert.h>

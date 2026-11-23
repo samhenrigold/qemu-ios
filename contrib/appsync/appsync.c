@@ -1,5 +1,5 @@
-// Light Touch AppSync: process-local installation hooks for iOS 2.x-6.x.
-// Injected only into installd or mobile_installation_proxy. Symbol-bound dyld
+// Light Touch AppSync: process-local installation hooks for iOS 2.x-10.x.
+// Injected only into installd or mobile_installation_proxy, and from iOS 10 amfid. Symbol-bound dyld
 // interposition preserves original signing information and valid certificates;
 // the legacy fallback supplies the two fields required by verify_signer_identity.
 // See README.md for prior art and the emulator kernel execution policy.
@@ -51,6 +51,7 @@ extern unsigned long CFDataGetTypeID(void);
 extern CFIndex CFDataGetLength(CFDataRef);
 extern const unsigned char *CFDataGetBytePtr(CFDataRef);
 extern int memcmp(const void *, const void *, unsigned long);
+extern void *memcpy(void *, const void *, unsigned long);
 extern void *memchr(const void *, int, unsigned long);
 extern CFStringRef CFStringCreateWithCString(CFAllocatorRef, const char *, unsigned int);
 extern void *dlsym(void *, const char *);
@@ -78,6 +79,10 @@ extern int strcmp(const char *, const char *);
 static int in_installd(void) {
     const char *p = getprogname();
     return p && (!strcmp(p, "installd") || !strcmp(p, "mobile_installation_proxy"));
+}
+static int in_amfid(void) {
+    const char *p = getprogname();
+    return p && !strcmp(p, "amfid");
 }
 
 // Resolve the original rather than replacing Apple's signing information. This
@@ -173,19 +178,12 @@ static int bundle_signature_info(const char *bundle, CFStringRef *ident, CFTypeR
     return 1;
 }
 
-static void executable_signature_info(CFStringRef path, CFStringRef *ident, CFTypeRef *ents) {
-    char file[1024];
-    if (!path || !CFStringGetCString(path, file, sizeof file, 0x08000100)) return;
-    int fd = open(file, 0);
-    if (fd < 0) return;
+/* The embedded signature (a superblob) of the 32-bit Mach-O at `base` in fd, malloc'd, its length in *length; 0 when
+ * there is none or it is malformed. */
+static unsigned char *read_signature(int fd, long base, unsigned *length) {
     unsigned char *h = malloc(HEADER_BYTES);
-    if (!h) { close(fd); return; }
-    long n = pread(fd, h, HEADER_BYTES, 0);
-    long base = n > 0 ? appsync_arm32_slice(h, n) : -1;
-    if (base < 0) { free(h); close(fd); return; }
-    if (base) {
-        n = pread(fd, h, HEADER_BYTES, base);
-    }
+    if (!h) return 0;
+    long n = pread(fd, h, HEADER_BYTES, base);
     unsigned sigoff = 0, siglen = 0;
     if (n >= 28 && be32(h) == 0xcefaedfe) {   // little-endian 32-bit Mach-O
         unsigned ncmds = le32(h + 16), off = 28;
@@ -197,36 +195,119 @@ static void executable_signature_info(CFStringRef path, CFStringRef *ident, CFTy
             off += size;
         }
     }
+    free(h);
     unsigned char *b = siglen >= 12 && siglen < (1u << 24) ? malloc(siglen) : 0;
-    if (b && pread(fd, b, siglen, base + sigoff) == (long)siglen && be32(b) == 0xfade0cc0) {
-        unsigned count = be32(b + 8);
-        for (unsigned i = 0; i < count && 12 + 8 * i + 8 <= siglen; i++) {
-            unsigned o = be32(b + 12 + 8 * i + 4);
-            if (siglen < 24 || o > siglen - 24) continue;   /* o + 24 could wrap */
-            unsigned magic = be32(b + o), len = be32(b + o + 4);
-            if (len < 8 || len > siglen - o) continue;   /* the entitlements' len - 8 must not wrap */
-            if (magic == 0xfade0c02 && !*ident) {
-                unsigned io = be32(b + o + 20);
-                if (io < len && memchr(b + o + io, 0, len - io))
-                    *ident = CFStringCreateWithCString(kCFAllocatorDefault, (char *)b + o + io, 0x08000100);
-            } else if (magic == 0xfade7171 && !*ents) {
-                CFDataRef x = CFDataCreate(kCFAllocatorDefault, b + o + 8, len - 8);
-                CFTypeRef pl = x ? CFPropertyListCreateFromXMLData(kCFAllocatorDefault, x, 0, 0) : 0;
-                if (x) CFRelease((CFTypeRef)x);
-                if (pl && CFGetTypeID(pl) != CFDictionaryGetTypeID()) { CFRelease(pl); pl = 0; }
-                *ents = pl;
-            }
+    if (b && (pread(fd, b, siglen, base + sigoff) != (long)siglen || be32(b) != 0xfade0cc0)) {
+        free(b);
+        b = 0;
+    }
+    *length = siglen;
+    return b;
+}
+
+static void executable_signature_info(CFStringRef path, CFStringRef *ident, CFTypeRef *ents) {
+    char file[1024];
+    if (!path || !CFStringGetCString(path, file, sizeof file, 0x08000100)) return;
+    int fd = open(file, 0);
+    if (fd < 0) return;
+    unsigned char *h = malloc(HEADER_BYTES);
+    if (!h) { close(fd); return; }
+    long n = pread(fd, h, HEADER_BYTES, 0);
+    long base = n > 0 ? appsync_arm32_slice(h, n) : -1;
+    free(h);
+    unsigned siglen = 0;
+    unsigned char *b = base >= 0 ? read_signature(fd, base, &siglen) : 0;
+    close(fd);
+    if (!b) return;
+    unsigned count = be32(b + 8);
+    for (unsigned i = 0; i < count && 12 + 8 * i + 8 <= siglen; i++) {
+        unsigned o = be32(b + 12 + 8 * i + 4);
+        if (siglen < 24 || o > siglen - 24) continue;   /* o + 24 could wrap */
+        unsigned magic = be32(b + o), len = be32(b + o + 4);
+        if (len < 8 || len > siglen - o) continue;   /* the entitlements' len - 8 must not wrap */
+        if (magic == 0xfade0c02 && !*ident) {
+            unsigned io = be32(b + o + 20);
+            if (io < len && memchr(b + o + io, 0, len - io))
+                *ident = CFStringCreateWithCString(kCFAllocatorDefault, (char *)b + o + io, 0x08000100);
+        } else if (magic == 0xfade7171 && !*ents) {
+            CFDataRef x = CFDataCreate(kCFAllocatorDefault, b + o + 8, len - 8);
+            CFTypeRef pl = x ? CFPropertyListCreateFromXMLData(kCFAllocatorDefault, x, 0, 0) : 0;
+            if (x) CFRelease((CFTypeRef)x);
+            if (pl && CFGetTypeID(pl) != CFDictionaryGetTypeID()) { CFRelease(pl); pl = 0; }
+            *ents = pl;
         }
     }
     free(b);
-    free(h);
-    close(fd);
+}
+
+/* The code directory hash the kernel checks amfid's answer against: 14G61's AMFI takes the hash of the primary code
+ * directory (slot 0, by its own hash type), not of a stronger alternate (0x1000-0x1004): an app signed with SHA-1
+ * and SHA-256 directories, as ldid and Xcode sign one, was refused ("Possible race detected. Rejecting.") when the
+ * answer named the SHA-256 one. Its first 20 bytes. */
+static int code_directory_hash(int fd, long base, unsigned char cdhash[20]) {
+    unsigned siglen = 0;
+    unsigned char *b = read_signature(fd, base, &siglen);
+    if (!b) return 0;
+    static const char *const digests[] = { 0, "CC_SHA1", "CC_SHA256", "CC_SHA256", "CC_SHA384" };
+    unsigned count = be32(b + 8), cd = 0, len = 0, type = 0;
+    for (unsigned i = 0; i < count && 12 + 8 * i + 8 <= siglen; i++) {
+        unsigned o = be32(b + 12 + 8 * i + 4);
+        if (be32(b + 12 + 8 * i) != 0 || siglen < 44 || o > siglen - 44) continue;   /* CSSLOT_CODEDIRECTORY */
+        unsigned l = be32(b + o + 4), t = b[o + 37];
+        if (be32(b + o) == 0xfade0c02 && l >= 44 && l <= siglen - o && t >= 1 && t <= 4) { cd = o; len = l; type = t; }
+        break;
+    }
+    unsigned char *(*digest)(const void *, unsigned, unsigned char *) = type ? dlsym(RTLD_DEFAULT, digests[type]) : 0;
+    unsigned char md[48];
+    int ok = digest && digest(b + cd, len, md);
+    if (ok) memcpy(cdhash, md, 20);
+    free(b);
+    return ok;
 }
 
 static void signature_info(CFStringRef path, CFStringRef *ident, CFTypeRef *ents) {
     char file[1024];
     if (!path || !CFStringGetCString(path, file, sizeof file, 0x08000100)) return;
     if (!bundle_signature_info(file, ident, ents)) executable_signature_info(path, ident, ents);
+}
+
+extern void syslog(int, const char *, ...);
+extern Boolean CFNumberGetValue(CFTypeRef, CFIndex, void *);
+
+/* From iOS 10 the kernel enforces code signing and asks amfid about a binary outside its trust caches, as an
+ * installed app is: amfid answers yes only when libmis validates it, with the code directory hash the kernel then
+ * checks against its own. Where libmis refuses (an ad hoc or profile-less signature), answer from the binary's own
+ * code directory; the kernel still checks every page it maps against that directory's hashes. */
+static int amfid_verdict(void *path, void *options, CFDictionaryRef *info, int result) {
+    if (!result || !info) return result;
+    const CFStringRef *cdhash_key = dlsym(RTLD_DEFAULT, "kMISValidationInfoCdHash");
+    const CFStringRef *offset_key = dlsym(RTLD_DEFAULT, "kMISValidationOptionUniversalFileOffset");
+    char file[1024];
+    if (!cdhash_key || !path || !CFStringGetCString((CFStringRef)path, file, sizeof file, 0x08000100))
+        return result;
+    long long offset = 0;
+    CFTypeRef number = options && offset_key ? CFDictionaryGetValue((CFDictionaryRef)options, *offset_key) : 0;
+    if (number && !CFNumberGetValue(number, 4 /* kCFNumberSInt64Type */, &offset)) return result;
+    int fd = open(file, 0);
+    if (fd < 0) return result;
+    unsigned char hash[20];
+    int hashed = offset >= 0 && code_directory_hash(fd, (long)offset, hash);
+    close(fd);
+    if (!hashed) return result;
+    CFMutableDictionaryRef d = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFDataRef data = CFDataCreate(kCFAllocatorDefault, hash, 20);
+    if (!d || !data) {
+        if (d) CFRelease((CFTypeRef)d);
+        if (data) CFRelease((CFTypeRef)data);
+        return result;
+    }
+    CFDictionarySetValue(d, *cdhash_key, data);
+    CFRelease((CFTypeRef)data);
+    if (*info) CFRelease((CFTypeRef)*info);
+    *info = d;
+    syslog(5 /* LOG_NOTICE */, "AppSync: amfid allows %s at %lld (libmis 0x%x)", file, offset, result);
+    return 0;
 }
 
 static int as_MISValidateSignatureAndCopyInfo(void *path, void *options,
@@ -236,6 +317,7 @@ static int as_MISValidateSignatureAndCopyInfo(void *path, void *options,
     // Copy APIs may leave the out parameter untouched on failure.
     if (info) *info = 0;
     int result = real ? real(path, options, info) : -1;
+    if (in_amfid()) return amfid_verdict(path, options, info, result);
     if (!in_installd()) return result;
     if (info && !*info) {
         CFMutableDictionaryRef d = CFDictionaryCreateMutable(
@@ -291,6 +373,24 @@ static CFStringRef as_SecCertificateCopySubjectSummary(SecCertificateRef c) {
     return real ? real(c) : 0;
 }
 
+// iOS 10's installd also reads the signer's organization (SecCertificateCopyOrganization, an array it needs nonempty)
+// and Security dereferences the stand-in there. Weak: older Security has no such call, and dyld leaves it 0.
+typedef const struct __CFArray *CFArrayRef;
+extern CFArrayRef SecCertificateCopyOrganization(SecCertificateRef) __attribute__((weak_import));
+extern CFArrayRef CFArrayCreate(CFAllocatorRef, const void **, CFIndex, const void *);
+extern const char kCFTypeArrayCallBacks[];
+
+static CFArrayRef as_SecCertificateCopyOrganization(SecCertificateRef c) {
+    if (in_installd() && is_appsync_certificate((CFTypeRef)c)) {
+        const void *name = CFStringCreateWithCString(kCFAllocatorDefault, "AppSync", 0x0600);
+        CFArrayRef organization = name ? CFArrayCreate(kCFAllocatorDefault, &name, 1, kCFTypeArrayCallBacks) : 0;
+        if (name) CFRelease(name);
+        return organization;
+    }
+    CFArrayRef (*real)(SecCertificateRef) = dlsym(RTLD_NEXT, "SecCertificateCopyOrganization");
+    return real ? real(c) : 0;
+}
+
 // dyld interposition: replace/original pairs in __DATA,__interpose.
 #ifndef APPSYNC_TEST
 typedef struct { const void *replacement; const void *original; } interpose_t;
@@ -300,6 +400,7 @@ __attribute__((used)) static const interpose_t as_interposers[]
     { (const void *)as_MISValidateSignatureAndCopyInfo, (const void *)MISValidateSignatureAndCopyInfo },
     { (const void *)as_SecCertificateCreateWithData,     (const void *)SecCertificateCreateWithData },
     { (const void *)as_SecCertificateCopySubjectSummary, (const void *)SecCertificateCopySubjectSummary },
+    { (const void *)as_SecCertificateCopyOrganization, (const void *)SecCertificateCopyOrganization },
 };
 
 #endif

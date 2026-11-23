@@ -6,6 +6,7 @@
 #include "appsync.c"
 #undef dlsym
 #undef getprogname
+#include <CommonCrypto/CommonDigest.h>
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>
@@ -17,6 +18,9 @@ extern char *mkdtemp(char *);
 extern CFDataRef CFPropertyListCreateData(CFAllocatorRef, CFTypeRef, long, unsigned long, void *);
 
 extern CFTypeRef CFDictionaryGetValue(CFDictionaryRef, const void *);
+extern void *dlsym(void *, const char *);
+extern CFIndex CFDictionaryGetCount(CFDictionaryRef);
+extern CFTypeRef CFNumberCreate(CFAllocatorRef, CFIndex, const void *);
 const CFStringRef kMISValidationInfoValidatedByProfile =
     (CFStringRef)__builtin___CFStringMakeConstantString("ValidatedByProfile");
 const CFStringRef kMISValidationInfoSignerCertificate =
@@ -26,13 +30,15 @@ static CFDictionaryRef original_info;
 static SecCertificateRef original_certificate;
 static CFStringRef original_summary;
 static int calls, result = -42, ios6;
-static void *expected_path = (void *)1;
+static void *expected_path = (void *)1, *expected_options = (void *)2;
+static const CFStringRef cdhash_key = (CFStringRef)__builtin___CFStringMakeConstantString("CdHash");
+static const CFStringRef offset_key = (CFStringRef)__builtin___CFStringMakeConstantString("UniversalFileOffset");
 static const CFStringRef signing_id_key =
     (CFStringRef)__builtin___CFStringMakeConstantString("SigningID");
 static const CFStringRef entitlements_key =
     (CFStringRef)__builtin___CFStringMakeConstantString("Entitlements");
 const char *test_program(void) { return program; }
-static int verify(void *p, void *o) { assert(p == expected_path && o == (void *)2); calls++; return result; }
+static int verify(void *p, void *o) { assert(p == expected_path && o == expected_options); calls++; return result; }
 static int verify_info(void *p, void *o, CFDictionaryRef *i) {
     verify(p, o);
     if (i && original_info) *i = (CFDictionaryRef)CFRetain(original_info);
@@ -44,11 +50,19 @@ static SecCertificateRef certificate(CFAllocatorRef a, CFDataRef d) {
 static CFStringRef summary(SecCertificateRef c) {
     (void)c; calls++; return original_summary;
 }
+static CFArrayRef organization(SecCertificateRef c) {
+    (void)c; calls++; return 0;
+}
+extern CFIndex CFArrayGetCount(CFArrayRef);
+extern const void *CFArrayGetValueAtIndex(CFArrayRef, CFIndex);
 void *test_symbol(void *handle, const char *name) {
     if (handle == RTLD_DEFAULT) {
         if (!ios6) return 0;
         if (!strcmp(name, "kMISValidationInfoSigningID")) return (void *)&signing_id_key;
         if (!strcmp(name, "kMISValidationInfoEntitlements")) return (void *)&entitlements_key;
+        if (!strcmp(name, "kMISValidationInfoCdHash")) return (void *)&cdhash_key;
+        if (!strcmp(name, "kMISValidationOptionUniversalFileOffset")) return (void *)&offset_key;
+        if (!strncmp(name, "CC_SHA", 6)) return dlsym(RTLD_DEFAULT, name);
         assert(0);
     }
     assert(handle == RTLD_NEXT);
@@ -56,6 +70,7 @@ void *test_symbol(void *handle, const char *name) {
     if (!strcmp(name, "MISValidateSignatureAndCopyInfo")) return verify_info;
     if (!strcmp(name, "SecCertificateCreateWithData")) return certificate;
     if (!strcmp(name, "SecCertificateCopySubjectSummary")) return summary;
+    if (!strcmp(name, "SecCertificateCopyOrganization")) return organization;
     assert(0); return 0;
 }
 int main(void) {
@@ -68,7 +83,16 @@ int main(void) {
     SecCertificateRef standin = as_SecCertificateCreateWithData(0, der);
     assert((CFTypeRef)standin == (CFTypeRef)der);
     CFStringRef text = as_SecCertificateCopySubjectSummary(standin);
-    assert(text); CFRelease(text); CFRelease((CFTypeRef)standin);
+    assert(text); CFRelease(text);
+    // iOS 10's installd also asks the stand-in for its organization, which it needs nonempty.
+    CFArrayRef org = as_SecCertificateCopyOrganization(standin);
+    assert(org && CFArrayGetCount(org) == 1 && CFGetTypeID(CFArrayGetValueAtIndex(org, 0)) == CFStringGetTypeID());
+    CFRelease((CFTypeRef)org);
+    int before = calls;
+    CFStringRef other = CFStringCreateWithCString(0, "a real certificate", 0x0600);
+    assert(!as_SecCertificateCopyOrganization((SecCertificateRef)other) && calls == before + 1);
+    CFRelease(other);
+    CFRelease((CFTypeRef)standin);
 
     // Malformed/unrelated data must retain Security's rejection.
     CFDataRef bad = CFDataCreate(0, (const unsigned char *)"bad", 3);
@@ -181,6 +205,50 @@ int main(void) {
     w[7] = 0; fd = open(file, 1); assert(write(fd, m, sizeof m) == sizeof m); close(fd);
     assert(as_MISValidateSignatureAndCopyInfo(expected_path, (void *)2, &six) == 0 && six);
     assert(!CFDictionaryGetValue(six, signing_id_key) && CFDictionaryGetValue(six, entitlements_key));
-    CFRelease(six); CFRelease(expected_path); unlink(file);
-    puts("PASS: original signing info, iOS 6 signature info, certificate scope, Copy ownership, and process scope");
+    CFRelease(six);
+    // amfid (iOS 10): libmis refuses an ad hoc app; the answer is its primary code directory's hash, at the slice
+    // offset the kernel names. A SHA-1 directory at slot 0 and a SHA-256 one at 0x1000: 14G61 takes slot 0's.
+    static unsigned char fat[4096 + 512];
+    unsigned char *slice = fat + 4096, *cs = slice + 64;
+    memcpy(slice, m, 64);
+    ((unsigned *)slice)[7] = 0x1d;
+    BE(cs, 0xfade0cc0); BE(cs + 4, 300); BE(cs + 8, 2);
+    BE(cs + 12, 0); BE(cs + 16, 28); BE(cs + 20, 0x1000); BE(cs + 24, 100);
+    BE(cs + 28, 0xfade0c02); BE(cs + 32, 60); cs[28 + 37] = 1;
+    BE(cs + 100, 0xfade0c02); BE(cs + 104, 80); cs[100 + 37] = 2;
+    memcpy(cs + 150, "sha-256 directory", 17);
+    fd = open(file, 0x401); assert(write(fd, fat, sizeof fat) == sizeof fat); close(fd);
+    long long at = 4096;
+    CFTypeRef offset = CFNumberCreate(0, 4, &at);
+    CFMutableDictionaryRef options = CFDictionaryCreateMutable(0, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFDictionarySetValue(options, offset_key, offset);
+    expected_options = (void *)options;
+    program = "amfid";
+    CFDictionaryRef verdict = 0;
+    assert(as_MISValidateSignatureAndCopyInfo(expected_path, options, &verdict) == 0 && verdict);
+    unsigned char want[32];
+    CC_SHA1(cs + 28, 60, want);
+    CFDataRef hash = (CFDataRef)CFDictionaryGetValue(verdict, cdhash_key);
+    assert(hash && CFDataGetLength(hash) == 20 && !memcmp(CFDataGetBytePtr(hash), want, 20));
+    assert(CFDictionaryGetCount(verdict) == 1);
+    CFRelease(verdict);
+    // A SHA-256 primary directory: its SHA-256, truncated.
+    BE(cs + 12, 0x1000); BE(cs + 20, 0);
+    fd = open(file, 0x401); assert(write(fd, fat, sizeof fat) == sizeof fat); close(fd);
+    assert(as_MISValidateSignatureAndCopyInfo(expected_path, options, &verdict) == 0 && verdict);
+    CC_SHA256(cs + 100, 80, want);
+    hash = (CFDataRef)CFDictionaryGetValue(verdict, cdhash_key);
+    assert(hash && !memcmp(CFDataGetBytePtr(hash), want, 20));
+    CFRelease(verdict);
+    // libmis's own yes is kept whole; with no code directory where the kernel points, its refusal stands.
+    original_info = (CFDictionaryRef)options; result = 0;
+    assert(as_MISValidateSignatureAndCopyInfo(expected_path, options, &verdict) == 0 && verdict == original_info);
+    CFRelease(verdict);
+    original_info = 0; result = -42; at = 0;
+    CFRelease(offset); offset = CFNumberCreate(0, 4, &at); CFDictionarySetValue(options, offset_key, offset);
+    verdict = (CFDictionaryRef)1;
+    assert(as_MISValidateSignatureAndCopyInfo(expected_path, options, &verdict) == result && !verdict);
+    CFRelease(offset); CFRelease(options);
+    CFRelease(expected_path); unlink(file);
+    puts("PASS: original signing info, iOS 6 signature info, certificate scope, Copy ownership, process scope, and amfid's code directory hash");
 }
