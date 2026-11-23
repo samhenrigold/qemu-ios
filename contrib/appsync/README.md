@@ -95,8 +95,8 @@ LightTouchMac's `sessions single BASE --launch` installs and launches
 The IPA executable must be decrypted (cryptid 0), match the device architecture,
 and use frameworks that its firmware actually provides. From iOS 10 installd also
 wants its signing identifier to be the bundle identifier and an
-application-identifier entitlement, which an App Store copy has (the harness is
-signed so). LightTouchMac reads the
+application-identifier entitlement, which an App Store copy has; for a bundle
+whose info it synthesizes, AppSync supplies both from CFBundleIdentifier. LightTouchMac reads the
 first two from the binary and refuses the install before it uploads (`AppBinary`);
 the dylib itself accepts either, and such an app would die at launch. FairPlay
 decryption is outside this component. Kernel code-signing policy belongs to the emulator's

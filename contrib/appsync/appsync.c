@@ -136,6 +136,38 @@ extern unsigned long CFStringGetTypeID(void);
 extern int snprintf(char *, unsigned long, const char *, ...);
 static void executable_signature_info(CFStringRef, CFStringRef *, CFTypeRef *);
 
+extern Boolean CFEqual(CFTypeRef, CFTypeRef);
+extern CFMutableDictionaryRef CFDictionaryCreateMutableCopy(CFAllocatorRef, CFIndex, CFDictionaryRef);
+
+/* From iOS 10 installd refuses an app whose signing identifier isn't its bundle identifier, or that has no
+ * application-identifier entitlement. An App Store copy has both; a copy re-signed by hand (ldid names the signature
+ * after the file) or signed without entitlements often hasn't, and neither matters once installed: the identity
+ * installd records is the bundle's. So the synthesized info names the bundle identifier, and adds that entitlement
+ * as the bundle identifier where the signature has none. */
+static void bundle_identity(CFTypeRef plist, CFStringRef *ident, CFTypeRef *ents) {
+    CFStringRef key = CFStringCreateWithCString(0, "CFBundleIdentifier", 0x08000100);
+    CFTypeRef bundle = CFDictionaryGetValue((CFDictionaryRef)plist, key);
+    CFRelease((CFTypeRef)key);
+    if (!bundle || CFGetTypeID(bundle) != CFStringGetTypeID()) return;
+    if (!*ident || !CFEqual((CFTypeRef)*ident, bundle)) {
+        if (*ident) CFRelease((CFTypeRef)*ident);
+        *ident = (CFStringRef)CFRetain(bundle);
+    }
+    CFStringRef app = CFStringCreateWithCString(0, "application-identifier", 0x08000100);
+    if (!*ents || !CFDictionaryGetValue((CFDictionaryRef)*ents, app)) {
+        CFMutableDictionaryRef d = *ents
+            ? CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, (CFDictionaryRef)*ents)
+            : CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
+                                        &kCFTypeDictionaryValueCallBacks);
+        if (d) {
+            CFDictionarySetValue(d, app, bundle);
+            if (*ents) CFRelease(*ents);
+            *ents = d;
+        }
+    }
+    CFRelease((CFTypeRef)app);
+}
+
 /* Modern installation services pass a bundle directory. Resolve only its
  * declared executable; the embedded signature remains the metadata source. */
 static int bundle_signature_info(const char *bundle, CFStringRef *ident, CFTypeRef *ents) {
@@ -174,6 +206,7 @@ static int bundle_signature_info(const char *bundle, CFStringRef *ident, CFTypeR
         executable_signature_info(path, ident, ents);
         CFRelease((CFTypeRef)path);
     }
+    bundle_identity(plist, ident, ents);
     CFRelease(plist);
     return 1;
 }

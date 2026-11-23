@@ -173,6 +173,18 @@ int main(void) {
     assert(!strcmp(got, "com.example.harness"));
     assert(CFDictionaryGetValue((CFDictionaryRef)be, __builtin___CFStringMakeConstantString("get-task-allow")) == kCFBooleanTrue);
     CFRelease((CFTypeRef)bi); CFRelease(be);
+    // iOS 10's installd wants the bundle identifier as the signing identifier and an application-identifier: a
+    // bundle that names one gets both (the signature's other entitlements kept).
+    static const char named[] = "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Test</string>"
+        "<key>CFBundleIdentifier</key><string>com.example.bundle</string></dict></plist>";
+    fd = open(infofile, 0x401); assert(write(fd, named, sizeof named - 1) == sizeof named - 1); close(fd);
+    bi = 0; be = 0; signature_info(bp, &bi, &be);
+    assert(bi && CFStringGetCString(bi, got, sizeof got, 0x08000100) && !strcmp(got, "com.example.bundle"));
+    CFTypeRef appid = CFDictionaryGetValue((CFDictionaryRef)be, __builtin___CFStringMakeConstantString("application-identifier"));
+    assert(appid && CFEqual(appid, bi));
+    assert(CFDictionaryGetValue((CFDictionaryRef)be, __builtin___CFStringMakeConstantString("get-task-allow")) == kCFBooleanTrue);
+    CFRelease((CFTypeRef)bi); CFRelease(be);
+    fd = open(infofile, 0x401); assert(write(fd, plist, sizeof plist - 1) == sizeof plist - 1); close(fd);
     // Binary bundle plists use the same bounded metadata resolution.
     CFDataRef xml = CFDataCreate(0, (const unsigned char *)plist, sizeof plist - 1);
     CFTypeRef parsed = CFPropertyListCreateFromXMLData(0, xml, 0, 0);
