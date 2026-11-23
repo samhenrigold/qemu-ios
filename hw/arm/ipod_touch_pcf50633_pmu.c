@@ -244,6 +244,33 @@ static void pmu_adc_command(Pcf50633State *s, uint8_t command)
     }
 }
 
+/*
+ * The PCF5063x's own ADC (rtc-bcd, the S5L8900 boards): ADCC1 at 0x54 (bit 0 start, bits 7:4 the channel), the 10-bit
+ * result in ADCS1 (0x55, bits 9:2) and ADCS3 (0x57: bit 7 ready, bits 1:0). iBoot-320 (2.x) reads channel 0, the
+ * battery (BATVOLT, 5 mV a count), before it boots the kernel, and refuses to without it ("battery voltage error",
+ * recovery mode). The conversion completes at once; the battery is the level the Dialog channel models, mapped
+ * onto 3.5-4.2 V.
+ */
+#define PCF_ADCC1 0x54
+#define PCF_ADCS1 0x55
+#define PCF_ADCS3 0x57
+
+static void pcf_adc_command(Pcf50633State *s, uint8_t command)
+{
+    unsigned sample = 0;
+
+    if (!(command & 1)) {
+        return;
+    }
+    if ((command >> 4) == 0) {
+        pcf50633_update_battery(s);
+        sample = (3500 + 7 * MIN(pcf50633_level_for_adc(s->adc_values[4]), 100)) / 5;
+    }
+    s->regs[PCF_ADCC1] &= ~1;
+    s->regs[PCF_ADCS1] = sample >> 2;
+    s->regs[PCF_ADCS3] = 0x80 | (sample & 3);
+}
+
 void pcf50633_set_usb_cable(Pcf50633State *s, bool attached)
 {
     pcf50633_update_battery(s);
@@ -548,6 +575,8 @@ static int pcf50633_send(I2CSlave *i2c, uint8_t data)
         }
     } else if (reg >= pmu_mask_base(s) && reg < pmu_mask_base(s) + pmu_event_count(s)) {
         pmu_update_irq(s);
+    } else if (s->rtc_bcd && reg == PCF_ADCC1) {
+        pcf_adc_command(s, data);
     } else if (reg == s->adc_reg) {
         pmu_adc_command(s, data);
     } else switch (reg) {

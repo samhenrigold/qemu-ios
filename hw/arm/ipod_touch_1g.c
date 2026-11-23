@@ -1235,10 +1235,15 @@ static void n45_machine_init(MachineState *machine)
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, n45_irq(s, N45_MBX_IRQ));
     memory_region_add_subregion(sysmem, N45_MBX_BASE, &IPOD_TOUCH_MBX(dev)->iomem1);
 
-    /* chip id: revision 2 */
+    /*
+     * chip id: revision 2, fused as a retail unit. iBoot-320 (2.x) reads +4 bit 5 as production and bit 0 as secure
+     * (CPFM 03) and +8 bits 9:8 as the security domain (SDOM 1, manufacturer), and requires each img3's certificate
+     * tags to match them ("Kernelcache image not valid" with the development fuses 0). iBoot-204 (1.x) reads only
+     * the revision.
+     */
     dev = qdev_new("ipodtouch.chipid");
-    qdev_prop_set_uint32(dev, "word1", 0x2 << 24);
-    qdev_prop_set_uint32(dev, "word2", 0);
+    qdev_prop_set_uint32(dev, "word1", 0x2 << 24 | 1 << 5 | 1);
+    qdev_prop_set_uint32(dev, "word2", 1 << 8);
     memory_region_add_subregion(sysmem, N45_CHIPID_BASE, &IPOD_TOUCH_CHIPID(dev)->iomem);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
 
