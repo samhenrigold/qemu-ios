@@ -1,7 +1,8 @@
-/* Masking a pending TV-out source must retire the external interrupt line.
+/* Masking a pending TV-out source must retire the external interrupt line. Frames tick only while the mixer runs
+ * on a clocked SDO.
  *
  * SLICE include/hw/arm/ipod_touch_tvout.h define SDO_|MXR_
- * SLICE hw/arm/ipod_touch_tvout.c fn tvout_ack_vblank tvout_update_irq tvout_vblank ipod_touch_tvout_sdo_write ipod_touch_tvout_mixer1_write tvout_post_load ipod_touch_tvout_reset
+ * SLICE hw/arm/ipod_touch_tvout.c fn tvout_ack_vblank tvout_update_irq tvout_running tvout_arm tvout_vblank ipod_touch_tvout_sdo_write ipod_touch_tvout_mixer1_write tvout_post_load ipod_touch_tvout_reset
  */
 #include <stdint.h>
 #include <stdbool.h>
@@ -21,15 +22,21 @@ typedef IPodTouchTVOutState DeviceState;
 static void qemu_set_irq(int *irq,int value) { *irq=!!value; }
 static void qemu_irq_lower(int *irq) { *irq=0; }
 static int64_t qemu_clock_get_ns(int clock) { return 0; }
-static void timer_mod(int timer,int64_t deadline) {}
+static bool armed;
+static bool timer_pending(int timer) { return armed; }
+static void timer_mod(int timer,int64_t deadline) { armed=true; }
+static void timer_del(int timer) { armed=false; }
 #include "slice.h"
+/* The timer firing: no longer pending, then its callback. */
+static void fire(IPodTouchTVOutState *s) { armed=false; tvout_vblank(s); }
 int main(void) {
     int irq=0,irq2=0;
     IPodTouchTVOutState s={.irq=&irq,.irq2=&irq2};
-    tvout_vblank(&s);assert(!irq); /* Stopped clocks do not generate frames. */
-    ipod_touch_tvout_sdo_write(&s,SDO_CLKCON,1,4);
-    ipod_touch_tvout_mixer1_write(&s,MXR_STATUS,1,4);
+    fire(&s);assert(!irq && !armed); /* Stopped clocks do not generate frames, nor tick. */
+    ipod_touch_tvout_sdo_write(&s,SDO_CLKCON,1,4);assert(!armed);
+    ipod_touch_tvout_mixer1_write(&s,MXR_STATUS,1,4);assert(armed);
     assert(!irq); /* Register writes must not complete their own frame. */
+    fire(&s);assert(irq && armed);ipod_touch_tvout_sdo_write(&s,SDO_IRQ,1,4);
     tvout_vblank(&s);assert(irq && s.sdo_irq==1 && (s.mixer1_status & 4));
     ipod_touch_tvout_sdo_write(&s,SDO_IRQMASK,1,4);
     assert(!irq && s.sdo_irq==1); /* Status survives; delivery is masked. */
@@ -51,14 +58,14 @@ int main(void) {
     tvout_vblank(&s);assert(irq);
     ipod_touch_tvout_sdo_write(&s,SDO_IRQ,1,4);
     ipod_touch_tvout_sdo_write(&s,SDO_CLKCON,0,4);
-    tvout_vblank(&s);assert(!irq);
+    fire(&s);assert(!irq && !armed); /* the clock gated: the ticks stop */
     s.sdo_irq=1;s.sdo_irq_mask=1;irq=1;
     tvout_post_load(&s,3);assert(!irq);
     s.sdo_irq_mask=0;tvout_post_load(&s,3);assert(irq);
     s.mixer1_status=7;tvout_post_load(&s,2);assert(!s.mixer1_status);
     s.irq2_pending=true;irq2=1;
-    ipod_touch_tvout_reset(&s);
-    assert(!irq && !irq2 && !s.sdo_irq && !s.mixer1_status);
+    armed=true;ipod_touch_tvout_reset(&s);
+    assert(!irq && !irq2 && !s.sdo_irq && !s.mixer1_status && !armed);
     tvout_vblank(&s);assert(!irq);
     puts("PASS: paced TV-out frames, clock gating, masking, W1C and restore");
 }

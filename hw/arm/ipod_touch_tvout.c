@@ -34,6 +34,21 @@ static void tvout_update_irq(IPodTouchTVOutState *s)
     }
 }
 
+static bool tvout_running(IPodTouchTVOutState *s)
+{
+    return (s->mixer1_status & 1) && (s->sdo_clkcon & 1);
+}
+
+/* Frames tick only while the mixer runs on a clocked SDO: with no TV attached
+ * the tick woke QEMU's main loop 60 times a second to do nothing. */
+static void tvout_arm(IPodTouchTVOutState *s)
+{
+    if (tvout_running(s) && !timer_pending(s->vblank_timer)) {
+        timer_mod(s->vblank_timer,
+                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 16 * 1000 * 1000);
+    }
+}
+
 static void tvout_vblank(void *opaque)
 {
     IPodTouchTVOutState *s = (IPodTouchTVOutState *)opaque;
@@ -41,14 +56,13 @@ static void tvout_vblank(void *opaque)
     /* Complete swaps at the frame boundary. Raising inline from MXR_STATUS
      * lets the guest's frame handler request its next frame and immediately
      * re-enter forever, starving other interrupt workloops. */
-    if ((s->mixer1_status & 1) && (s->sdo_clkcon & 1)) {
+    if (tvout_running(s)) {
         s->mixer1_status |= 4;
         s->sdo_irq |= 1;
         tvout_update_irq(s);
         TVT("vblank pending=%x mask=%x", s->sdo_irq, s->sdo_irq_mask);
     }
-    timer_mod(s->vblank_timer,
-              qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 16 * 1000 * 1000);
+    tvout_arm(s);
 }
 
 static uint64_t ipod_touch_tvout_sdo_read(void *opaque, hwaddr offset, unsigned size)
@@ -113,6 +127,7 @@ static void ipod_touch_tvout_sdo_write(void *opaque, hwaddr offset, uint64_t val
     switch(offset) {
         case SDO_CLKCON:
             s->sdo_clkcon = value;
+            tvout_arm(s);
             return;
         case SDO_CONFIG:
             s->sdo_config = value;
@@ -177,6 +192,7 @@ static void ipod_touch_tvout_mixer1_write(void *opaque, hwaddr offset, uint64_t 
             break;
         case MXR_STATUS:
             s->mixer1_status = value & ~2u; /* bit 1 is clock-down ready */
+            tvout_arm(s);
             break;
         case MXR_CFG:
             s->mixer1_cfg = value;
@@ -262,8 +278,6 @@ static void ipod_touch_tvout_init(Object *obj)
     sysbus_init_irq(sbd, &s->irq2);
 
     s->vblank_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, tvout_vblank, s);
-    timer_mod(s->vblank_timer,
-              qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 16 * 1000 * 1000);
 }
 
 /* Older snapshots predate the paced mixer; restore them stopped and let the
@@ -273,9 +287,8 @@ static int tvout_post_load(void *opaque, int version_id)
     IPodTouchTVOutState *s = opaque;
     if (version_id < 3) {
         s->mixer1_status = 0;
-        timer_mod(s->vblank_timer,
-                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 16 * 1000 * 1000);
     }
+    tvout_arm(s);
     tvout_update_irq(s);
     if (s->irq2) {
         qemu_set_irq(s->irq2, s->irq2_pending);
@@ -318,8 +331,7 @@ static void ipod_touch_tvout_reset(DeviceState *dev)
     s->sdo_irq_mask = 0;
     tvout_ack_vblank(s);
     tvout_update_irq(s);
-    timer_mod(s->vblank_timer,
-              qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 16 * 1000 * 1000);
+    timer_del(s->vblank_timer);
 }
 
 static void ipod_touch_tvout_finalize(Object *obj)
