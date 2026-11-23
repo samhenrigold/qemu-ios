@@ -21,7 +21,8 @@ cc6 "$HERE/harness.c" "$OUT/harness.o" -idirafter "$(xcrun clang -print-resource
     -Wall -Wextra -Wno-unused-function -Wno-unused-parameter -Wno-cast-function-type-mismatch
 link6 -execute "$APP/Harness" "$OUT/harness.o"
 chmod 755 "$APP/Harness"
-ldid -S "$APP/Harness"
+# Signed as its bundle identifier: from iOS 10 installd refuses an app whose signing identifier differs.
+ldid -Icom.qemuios.harness -S "$APP/Harness"
 ffmpeg -hide_banner -loglevel error -y -f lavfi \
     -i 'aevalsrc=0.2*sin(2*PI*440*t)|0.2*sin(2*PI*880*t):s=44100:d=6' \
     -c:a pcm_s16le "$APP/stereo.wav"
@@ -96,7 +97,19 @@ LEGACY_LINK=0 GUEST_ARCH=armv7 cc6 "$HERE/harness.c" "$OUT/harness-armv7.o" \
     -Wall -Wextra -Wno-unused-function -Wno-unused-parameter -Wno-cast-function-type-mismatch
 LEGACY_LINK=0 GUEST_ARCH=armv7 link6 -execute "$A7/Harness" "$OUT/harness-armv7.o"
 chmod 755 "$A7/Harness"
-ldid -S "$A7/Harness"
+# iOS 10 installd also refuses an app without an application-identifier entitlement (an App Store copy has one;
+# ad hoc signing adds none).
+cat > "$OUT/armv7/entitlements.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>application-identifier</key>
+	<string>com.qemuios.harness</string>
+</dict>
+</plist>
+PLIST
+ldid -Icom.qemuios.harness -S"$OUT/armv7/entitlements.plist" "$A7/Harness"
 xcrun otool -h "$A7/Harness" | awk 'NR == 4 && !($2 == 12 && $3 == 9 && $5 == 2) { exit 1 }' ||
     { echo "Harness-armv7 is not an armv7 executable" >&2; exit 1; }
 rm -f "$OUT/Harness-armv7.ipa" "$OUT/harness-armv7.o"
