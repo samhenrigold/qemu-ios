@@ -1237,7 +1237,9 @@ static void n45_set_usb_wrangler_quirk(Object *obj, Visitor *v, const char *name
 
 static bool n45_get_usb_attached(Object *obj, Error **errp)
 {
-    return IPOD_TOUCH_1G_MACHINE(obj)->usb_attached;
+    IPodTouch1GMachineState *s = IPOD_TOUCH_1G_MACHINE(obj);
+
+    return s->usb_otg ? s->usb_otg->cable_attached : s->usb_attached;   /* the core's, as a snapshot restored it */
 }
 
 /* Plug or pull the cable at run time: the PMU's USBPRES|USBOK and its USBINS/USBREM event, and the

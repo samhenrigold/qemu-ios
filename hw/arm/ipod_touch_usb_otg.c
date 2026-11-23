@@ -1545,10 +1545,35 @@ static int synopsys_usb_post_load(void *opaque, int version_id)
     return 0;
 }
 
+/* The cable, sent only while it is out: a stream without it was taken plugged (every stream before
+ * usb-attached was), so older snapshots load as they did and no version moves. */
+static bool synopsys_usb_cable_needed(void *opaque)
+{
+    return !((synopsys_usb_state *)opaque)->cable_attached;
+}
+
+static int synopsys_usb_pre_load(void *opaque)
+{
+    ((synopsys_usb_state *)opaque)->cable_attached = true;
+    return 0;
+}
+
+static const VMStateDescription vmstate_synopsys_usb_cable = {
+    .name = "synopsys_usb_otg/cable",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = synopsys_usb_cable_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(cable_attached, synopsys_usb_state),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription vmstate_synopsys_usb = {
     .name = "synopsys_usb_otg",
     .version_id = 1,
     .minimum_version_id = 1,
+    .pre_load = synopsys_usb_pre_load,
     .post_load = synopsys_usb_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32(pcgcctl, synopsys_usb_state),
@@ -1579,6 +1604,10 @@ static const VMStateDescription vmstate_synopsys_usb = {
                              vmstate_synopsys_usb_ep, synopsys_usb_ep_state),
         VMSTATE_UINT8_ARRAY(fifos, synopsys_usb_state, 0x100 * (USB_NUM_FIFOS + 1)),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_synopsys_usb_cable,
+        NULL
     }
 };
 

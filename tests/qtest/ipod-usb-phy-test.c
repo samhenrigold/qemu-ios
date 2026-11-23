@@ -270,6 +270,44 @@ static void n45_cable_replug(void)
     n45 = false;
 }
 
+/* A snapshot taken with the cable out restores with it out: no session, no
+ * link to the bridge, until the cable goes back in. */
+static void n45_restored_unplugged(void)
+{
+    int peer, listener;
+    uint8_t setup[8] = { 0x80, 6, 0, 1, 0, 0, 18, 0 }, byte;
+    const uint32_t sessions = (1u << 18) | (1u << 19);
+    g_autofree char *state = NULL;
+    int fd = g_file_open_tmp("n45-usbcable-state-XXXXXX", &state, NULL);
+    g_assert_cmpint(fd, >=, 0); close(fd);
+    g_autofree char *uri = g_strdup_printf("file:%s", state);
+    n45 = true;
+    QTestState *q = start_board(&peer, &listener, false);
+    qtest_qmp_assert_success(q, "{'execute':'qom-set','arguments':{'path':'/machine',"
+                             "'property':'usb-attached','value':false}}");
+    qtest_qmp_assert_success(q, "{'execute':'migrate','arguments':{'uri':%s}}", uri);
+    wait_migration(q);
+    close(peer); close(listener); qtest_quit(q);
+    q = start_board(&peer, &listener, true);
+    qtest_qmp_assert_success(q, "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    wait_migration(q);
+    g_assert_cmphex(qtest_readl(q, OTG) & sessions, ==, 0);
+    QDict *reply = qtest_qmp(q, "{'execute':'qom-get','arguments':{'path':'/machine',"
+                             "'property':'usb-attached'}}");
+    g_assert_false(qdict_get_bool(reply, "return"));
+    qobject_unref(reply);
+    g_assert_cmpint(recv(peer, &byte, 1, 0), ==, 0);   /* realize's link, closed by the load */
+    close(peer);
+    qtest_qmp_assert_success(q, "{'execute':'qom-set','arguments':{'path':'/machine',"
+                             "'property':'usb-attached','value':true}}");
+    g_assert_cmphex(qtest_readl(q, OTG) & sessions, ==, sessions);
+    peer = accept_peer(listener);
+    arm_out(q);
+    g_assert_cmpint(xfer(peer, 0, 1, setup, sizeof(setup)), ==, sizeof(setup));
+    close(peer); close(listener); qtest_quit(q); unlink(state);
+    n45 = false;
+}
+
 static void n45_transfer(void)
 {
     n45 = true;
@@ -305,6 +343,7 @@ int main(int argc, char **argv)
     qtest_add_func("/ipod/usbphy/n45-reset-transfers-and-pending-core-irq", n45_transfer);
     qtest_add_func("/ipod/usbphy/n45-restored-physical-reset-signal", n45_restore);
     qtest_add_func("/ipod/usbotg/n45-cable-replug", n45_cable_replug);
+    qtest_add_func("/ipod/usbotg/n45-restored-unplugged", n45_restored_unplugged);
     result = g_test_run();
     unlink(rom); unlink(rom1g); unlink(nor); rmdir(nand);
     g_free(rom); g_free(rom1g); g_free(nor); g_free(nand);
