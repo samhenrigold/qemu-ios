@@ -641,6 +641,10 @@ static bool aes_s5l8900_gid(IPodTouchAESState *aesop)
     }
     cpu_physical_memory_read(aesop->inaddr, kbag, sizeof(kbag));
     blob = it_gid_lookup(kbag);
+    if (it_aes_debug()) {
+        TRACE_PRINTF(trace_ipod_touch_aes_log, "ipodtouch.aes: s5l8900 GID %u bytes at 0x%08x -> 0x%08x: %s\n",
+                     aesop->insize, aesop->inaddr, aesop->outaddr, blob ? blob->name : "unknown KBAG");
+    }
     if (!blob) {
         return false;
     }
@@ -662,12 +666,33 @@ static void aes_s5l8900_compat_go(IPodTouchAESState *aesop)
     if (aesop->keytype == AESGID || !aesop->insize) {
         return;
     }
+    if (it_aes_debug()) {
+        uint8_t in[16] = { 0 };
+        const uint8_t *k = (const uint8_t *)aesop->custkey, *iv = (const uint8_t *)aesop->ivec;
+        cpu_physical_memory_read(aesop->inaddr, in, 16);
+        TRACE_PRINTF(trace_ipod_touch_aes_log, "ipodtouch.aes: s5l8900 %s %s %u bytes 0x%08x -> 0x%08x keylen 0x%x\n",
+                     aesop->keytype == AESUID ? "UID" : "custom", aesop->compat_op ? "op=enc" : "op=dec",
+                     aesop->insize, aesop->inaddr, aesop->outaddr, aesop->keylen);
+        TRACE_PRINTF(trace_ipod_touch_aes_log, "ipodtouch.aes:   key %02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x"
+                     "%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x iv %02x%02x%02x%02x... in %02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x\n",
+                     k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7], k[8], k[9], k[10], k[11], k[12], k[13], k[14], k[15],
+                     k[16], k[17], k[18], k[19], k[20], k[21], k[22], k[23], k[24], k[25], k[26], k[27], k[28], k[29], k[30], k[31],
+                     iv[0], iv[1], iv[2], iv[3], in[0], in[1], in[2], in[3], in[4], in[5], in[6], in[7], in[8], in[9], in[10], in[11],
+                     in[12], in[13], in[14], in[15]);
+    }
     if (aesop->keytype == AESUID) {
         AES_set_decrypt_key(key_uid, 128, &aesop->decryptKey);
     } else {
         AES_set_decrypt_key((uint8_t *)aesop->custkey, 256, &aesop->decryptKey);
     }
     aes_legacy_dma(aesop, aesop->compat_op ? AES_ENCRYPT : AES_DECRYPT);
+    if (it_aes_debug()) {
+        uint8_t out[16];
+        cpu_physical_memory_read(aesop->outaddr, out, 16);
+        TRACE_PRINTF(trace_ipod_touch_aes_log, "ipodtouch.aes:   out %02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x\n",
+                     out[0], out[1], out[2], out[3], out[4], out[5], out[6], out[7], out[8], out[9], out[10], out[11],
+                     out[12], out[13], out[14], out[15]);
+    }
     memset(aesop->custkey, 0, sizeof(aesop->custkey));
     memset(aesop->ivec, 0, sizeof(aesop->ivec));
     aesop->outsize = aesop->insize;
@@ -689,6 +714,15 @@ static void aes_write_word(uint32_t *words, hwaddr off, uint64_t value, unsigned
     uint32_t mask = size >= 4 ? 0xffffffffu : ((1u << (size * 8)) - 1) << shift;
 
     words[off / 4] |= ((uint32_t)value << shift) & mask;
+}
+
+/*
+ * A DMA address as the engine sees it. addr-offset is the bus alias the S5L8900's iBoot-204 (1.x) hands the engine
+ * (0x8xxxxxxx for RAM at 0x0xxxxxxx); iBoot-320 (2.x) hands it plain physical addresses, which lie below the alias.
+ */
+static uint32_t aes_bus_address(IPodTouchAESState *aesop, uint64_t value)
+{
+    return value >= aesop->addr_offset ? value - aesop->addr_offset : value;
 }
 
 static void ipod_touch_aes_write(void *opaque, hwaddr offset, uint64_t value, unsigned size)
@@ -841,7 +875,7 @@ static void ipod_touch_aes_write(void *opaque, hwaddr offset, uint64_t value, un
             }
             break;
         case AES_INADDR:
-            aesop->inaddr = value - aesop->addr_offset;
+            aesop->inaddr = aes_bus_address(aesop, value);
             break;
         case AES_INSIZE:
             aesop->insize = value;
@@ -850,7 +884,7 @@ static void ipod_touch_aes_write(void *opaque, hwaddr offset, uint64_t value, un
             aesop->outsize = value;
             break;
         case AES_OUTADDR:
-            aesop->outaddr = value - aesop->addr_offset;
+            aesop->outaddr = aes_bus_address(aesop, value);
             break;
         case AES_AUXSIZE:
             aesop->auxsize = value;
