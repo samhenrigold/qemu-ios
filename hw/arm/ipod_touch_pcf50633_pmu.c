@@ -251,11 +251,6 @@ static void pmu_adc_command(Pcf50633State *s, uint8_t command)
  * recovery mode). The conversion completes at once and raises INT3 ADCRDY; the battery is the level the Dialog
  * channel models, mapped onto 3.5-4.2 V.
  */
-#define PCF_ADCC1 0x54
-#define PCF_ADCS1 0x55
-#define PCF_ADCS3 0x57
-#define PCF_INT3 0x04
-#define PCF_INT3_ADCRDY (1 << 6)
 
 static void pcf_adc_command(Pcf50633State *s, uint8_t command)
 {
@@ -268,11 +263,11 @@ static void pcf_adc_command(Pcf50633State *s, uint8_t command)
         pcf50633_update_battery(s);
         sample = (3500 + 7 * MIN(pcf50633_level_for_adc(s->adc_values[4]), 100)) / 5;
     }
-    s->regs[PCF_ADCC1] &= ~1;
-    s->regs[PCF_ADCS1] = sample >> 2;
-    s->regs[PCF_ADCS3] = 0x80 | (sample & 3);
+    s->regs[PMU_PCF_ADCC1] &= ~1;
+    s->regs[PMU_PCF_ADCS1] = sample >> 2;
+    s->regs[PMU_PCF_ADCS3] = 0x80 | (sample & 3);
     /* INT3 ADCRDY: 2.x's ApplePCF50635PMU waits for it (iBoot polls ADCS3) */
-    pmu_latch_event(s, PCF_INT3, PCF_INT3_ADCRDY);
+    pmu_latch_event(s, PMU_PCF_INT3, PMU_PCF_INT3_ADCRDY);
 }
 
 void pcf50633_set_usb_cable(Pcf50633State *s, bool attached)
@@ -579,7 +574,7 @@ static int pcf50633_send(I2CSlave *i2c, uint8_t data)
         }
     } else if (reg >= pmu_mask_base(s) && reg < pmu_mask_base(s) + pmu_event_count(s)) {
         pmu_update_irq(s);
-    } else if (s->rtc_bcd && reg == PCF_ADCC1) {
+    } else if (s->rtc_bcd && reg == PMU_PCF_ADCC1) {
         pcf_adc_command(s, data);
     } else if (reg == s->adc_reg) {
         pmu_adc_command(s, data);
