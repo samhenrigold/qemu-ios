@@ -208,8 +208,10 @@ uint32_t it_iboot_find_boot_args_format(const uint8_t *image, size_t size,
     }
     for (size_t i = 0; i + 16 <= size; i += 2) {
         uint16_t buffer_load = iboot_u16(image + i);
-        uint16_t format_load = iboot_u16(image + i + 2);
-        size_t j = i + 4, end = i + 16 < size - 6 ? i + 16 : size - 6;
+        /* iBoot-320 (the 1G's 2.x) sets the size first: ldr rN, =commandLine; movs r1, #0x80; ldr r2, ="%s " */
+        size_t fa = i + (iboot_u16(image + i + 2) == 0x2180 ? 4 : 2);
+        uint16_t format_load = iboot_u16(image + fa);
+        size_t j = fa == i + 4 ? i + 2 : i + 4, end = i + 16 < size - 6 ? i + 16 : size - 6;
 
         /* ldr rN, =commandLine; ldr r2, ="%s " */
         if ((buffer_load & 0xf800) != 0x4800 || (format_load & 0xff00) != 0x4a00) {
@@ -234,7 +236,7 @@ uint32_t it_iboot_find_boot_args_format(const uint8_t *image, size_t size,
             (iboot_u16(image + bl + 2) & 0xf800) != 0xf800) {
             continue;
         }
-        size_t bp = iboot_ldr_slot(i, buffer_load), fp = iboot_ldr_slot(i + 2, format_load);
+        size_t bp = iboot_ldr_slot(i, buffer_load), fp = iboot_ldr_slot(fa, format_load);
         if (bp > size - 4 || fp > size - 4) {
             continue;
         }

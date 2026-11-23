@@ -384,6 +384,46 @@ static bool n45_iboot_checks_epoch(IPodTouch1GMachineState *s, size_t size)
     return false;
 }
 
+/*
+ * boot-args. iBoot-320 (2.x) reads no boot-args variable: it formats gBootArgs.commandLine with
+ * snprintf(commandLine, 0x100, "%s ", ""), as the 2G's iBoots do (ipod_touch_2g.c). Its literal slot for "%s " is
+ * pointed at a copy of the arguments ('%' doubled) in the LLB window, which iBoot never clears, so it formats them
+ * into the command line. iBoot-204 (1.x) takes boot-args from the nvram and has no such slot: left alone.
+ */
+#define N45_BOOT_ARGS_FORMAT  (N45_LLB_BASE + 0x400)
+
+static void n45_stage_boot_args(IPodTouch1GMachineState *s, size_t iboot)
+{
+    char format[256];
+    size_t n = 0;
+    uint32_t slot;
+    g_autofree uint8_t *image = NULL;
+
+    if (!s->boot_args || !s->boot_args[0]) {
+        return;
+    }
+    for (const char *c = s->boot_args; *c; c++) {
+        if (n + 2 >= sizeof(format)) {
+            error_report("iPod-Touch-1G: boot-args exceeds the kernel's 255-byte command line");
+            exit(1);
+        }
+        if (*c == '%') {
+            format[n++] = '%';
+        }
+        format[n++] = *c;
+    }
+    format[n++] = '\0';
+    image = g_malloc(iboot);
+    address_space_read(s->nsas, N45_IBOOT_BASE, MEMTXATTRS_UNSPECIFIED, image, iboot);
+    slot = it_iboot_find_boot_args_format(image, iboot, N45_IBOOT_BASE, NULL);
+    if (!slot) {
+        warn_report_once("iPod-Touch-1G: this iBoot formats no command line; boot-args ignored");
+        return;
+    }
+    address_space_write(s->nsas, N45_BOOT_ARGS_FORMAT, MEMTXATTRS_UNSPECIFIED, format, n);
+    n45_write32(s, slot, N45_BOOT_ARGS_FORMAT);
+}
+
 /* Re-staged on every reset, so a warm reboot enters the same iBoot. */
 static void n45_stage_boot_chain(IPodTouch1GMachineState *s)
 {
@@ -401,6 +441,8 @@ static void n45_stage_boot_chain(IPodTouch1GMachineState *s)
                          "iBoot will panic \"Epoch Mismatch\"",
                          object_get_typename(qdev_get_machine()), s->iboot_path);
     }
+
+    n45_stage_boot_args(s, iboot);
 
     /* Point the ROM's two 8900 jump-table slots at the LLB-window stubs. */
     n45_write32(s, N45_VROM_JT_8900_VERIFY, N45_LLB_BASE + 0x80);
@@ -1235,6 +1277,7 @@ N45_STR_PROP(nand_path)
 N45_STR_PROP(nand_overlay)
 N45_STR_PROP(usb_tcp_addr)
 N45_STR_PROP(wifi_mac)
+N45_STR_PROP(boot_args)
 
 static char *n45_get_gid_blobs(Object *obj, Error **errp)
 {
@@ -1450,6 +1493,9 @@ static void n45_machine_class_init(ObjectClass *klass, const void *data)
     object_class_property_set_description(klass, "wifi-mac",
         "the 88W8686's EEPROM MAC, aa:bb:cc:dd:ee:ff (the unit's; iBoot's DT copy comes from nvram wifiaddr)");
 
+    object_class_property_add_str(klass, "boot-args", n45_get_boot_args, n45_set_boot_args);
+    object_class_property_set_description(klass, "boot-args",
+        "the kernel command line iBoot-320 (2.x) hands over; 1.x takes its boot-args from the NOR nvram");
     object_class_property_add_str(klass, "gid-blobs", n45_get_gid_blobs, n45_set_gid_blobs);
     object_class_property_set_description(klass, "gid-blobs",
         "File of 64-byte KBAG || IV-key records: the GID decrypts of 2.x's img3 KBAGs (FirmwareKit gid-blobs.bin)");
