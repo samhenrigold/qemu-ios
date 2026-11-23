@@ -128,12 +128,6 @@ static void pke_execute(IPodTouchPKEState *s, uint32_t command)
             build_pkcs1_block(result, size, hash);
         }
     }
-    if (getenv("IT_PKE_DEBUG")) {
-        uint8_t check[256];
-        printf("[PKE] mul a=%u b=%u m=%u dest=%u one=%d size=%u bits=%u result %02x%02x%02x%02x..%02x%02x pkcs1=%d\n",
-               a, b, m, dest, one, size, bits, result[0], result[1], result[2], result[3], result[size - 2],
-               result[size - 1], build_pkcs1_block(check, size, result + size - 20) && !memcmp(check, result, size));
-    }
     for (unsigned i = 0; i < size; i++) {
         s->segments[dest * size + i] = result[size - 1 - i];
     }

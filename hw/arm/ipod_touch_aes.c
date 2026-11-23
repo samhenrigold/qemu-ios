@@ -617,16 +617,6 @@ static void aes_legacy_dma(IPodTouchAESState *s, int direction)
 }
 
 /*
- * s5l8900-compat: the operation exactly as devos50's iPod touch 1G model ran
- * it (ipod_touch_aes.c on his ipod_touch_1g branch), because his public NOR
- * carries IMG2 signatures computed for that model, not for the hardware:
- * GID does nothing (not even status), UID uses key_uid, a custom key is the
- * whole 32-byte key register block, every key is expanded as a DECRYPT
- * schedule, and the direction is the second KEYLEN write since GO (iBoot-204
- * writes 6, 7, 7, 0xF, so it always "encrypts"). Debt: the M1 NOR generator
- * signs with the real convention and this mode goes away.
- */
-/*
  * A GID request on the S5L8900: iBoot-204 (1.x) makes none that matter (its 8900 images go through the ROM
  * stubs), so it stays a no-op there; iBoot-320 (2.x) decrypts each img3 KBAG with it, answered from the
  * blob table (the gid-blobs file) as on the S5L8720. An unknown KBAG still does nothing.
@@ -652,6 +642,16 @@ static bool aes_s5l8900_gid(IPodTouchAESState *aesop)
     return true;
 }
 
+/*
+ * s5l8900-compat: the operation exactly as devos50's iPod touch 1G model ran
+ * it (ipod_touch_aes.c on his ipod_touch_1g branch), because his public NOR
+ * carries IMG2 signatures computed for that model, not for the hardware:
+ * GID does nothing (not even status), UID uses key_uid, a custom key is the
+ * whole 32-byte key register block, every key is expanded as a DECRYPT
+ * schedule, and the direction is the second KEYLEN write since GO (iBoot-204
+ * writes 6, 7, 7, 0xF, so it always "encrypts"). Debt: the M1 NOR generator
+ * signs with the real convention and this mode goes away.
+ */
 static void aes_s5l8900_compat_go(IPodTouchAESState *aesop)
 {
     aesop->compat_keylen_writes = 0;
@@ -667,18 +667,9 @@ static void aes_s5l8900_compat_go(IPodTouchAESState *aesop)
         return;
     }
     if (it_aes_debug()) {
-        uint8_t in[16] = { 0 };
-        const uint8_t *k = (const uint8_t *)aesop->custkey, *iv = (const uint8_t *)aesop->ivec;
-        cpu_physical_memory_read(aesop->inaddr, in, 16);
-        TRACE_PRINTF(trace_ipod_touch_aes_log, "ipodtouch.aes: s5l8900 %s %s %u bytes 0x%08x -> 0x%08x keylen 0x%x\n",
-                     aesop->keytype == AESUID ? "UID" : "custom", aesop->compat_op ? "op=enc" : "op=dec",
-                     aesop->insize, aesop->inaddr, aesop->outaddr, aesop->keylen);
-        TRACE_PRINTF(trace_ipod_touch_aes_log, "ipodtouch.aes:   key %02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x"
-                     "%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x iv %02x%02x%02x%02x... in %02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x\n",
-                     k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7], k[8], k[9], k[10], k[11], k[12], k[13], k[14], k[15],
-                     k[16], k[17], k[18], k[19], k[20], k[21], k[22], k[23], k[24], k[25], k[26], k[27], k[28], k[29], k[30], k[31],
-                     iv[0], iv[1], iv[2], iv[3], in[0], in[1], in[2], in[3], in[4], in[5], in[6], in[7], in[8], in[9], in[10], in[11],
-                     in[12], in[13], in[14], in[15]);
+        TRACE_PRINTF(trace_ipod_touch_aes_log, "ipodtouch.aes: s5l8900 %s %s %u bytes 0x%08x -> 0x%08x\n",
+                     aesop->keytype == AESUID ? "UID" : "custom", aesop->compat_op ? "encrypt" : "decrypt",
+                     aesop->insize, aesop->inaddr, aesop->outaddr);
     }
     if (aesop->s5l8900_img3) {
         /*
@@ -689,9 +680,9 @@ static void aes_s5l8900_compat_go(IPodTouchAESState *aesop)
          */
         uint8_t key[16];
         bool enc = aesop->compat_op;
-        const uint8_t *k = aesop->keytype == AESUID ? key_uid : (const uint8_t *)aesop->custkey + 16;
+        const uint8_t *k = (const uint8_t *)aesop->custkey + 16;
         for (int i = 0; i < 16; i++) {
-            key[i] = aesop->keytype == AESUID ? k[i] : k[(i & ~3) | (3 - (i & 3))];
+            key[i] = aesop->keytype == AESUID ? key_uid[i] : k[(i & ~3) | (3 - (i & 3))];
         }
         if (aesop->keytype != AESUID) {
             uint8_t *iv = (uint8_t *)aesop->ivec, t[16];
@@ -713,13 +704,6 @@ static void aes_s5l8900_compat_go(IPodTouchAESState *aesop)
             AES_set_decrypt_key((uint8_t *)aesop->custkey, 256, &aesop->decryptKey);
         }
         aes_legacy_dma(aesop, aesop->compat_op ? AES_ENCRYPT : AES_DECRYPT);
-    }
-    if (it_aes_debug()) {
-        uint8_t out[16];
-        cpu_physical_memory_read(aesop->outaddr, out, 16);
-        TRACE_PRINTF(trace_ipod_touch_aes_log, "ipodtouch.aes:   out %02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x\n",
-                     out[0], out[1], out[2], out[3], out[4], out[5], out[6], out[7], out[8], out[9], out[10], out[11],
-                     out[12], out[13], out[14], out[15]);
     }
     memset(aesop->custkey, 0, sizeof(aesop->custkey));
     memset(aesop->ivec, 0, sizeof(aesop->ivec));
