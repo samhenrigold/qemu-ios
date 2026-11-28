@@ -6277,13 +6277,11 @@ static char *gles_es2_string(CPUState *cpu, uint32_t ptr, int32_t len)
 static GLuint gles_glsl_host(uint32_t guest);
 #if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
 #include "gles-clip-distance.h"
-#endif
-#if !defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
 
-/* Bind attribute locations preserved by gles_es2_glsl() from GLSL ES
- * EXT_separate_shader_objects layout(location = N) qualifiers, which desktop
- * GLSL 1.20 rejects. Per the extension spec, layout(location) overrides any
- * prior glBindAttribLocation(). */
+/* Bind attribute locations preserved by gles_es2_glsl() / gles_angle_rect_glsl()
+ * from GLSL ES EXT_separate_shader_objects layout(location = N) qualifiers, which
+ * desktop GLSL 1.20 and ANGLE Metal reject. Per the extension spec, layout(location)
+ * overrides any prior glBindAttribLocation(). */
 static void gles_bind_layout_locations(GLuint program)
 {
     GLuint shaders[16];
@@ -6326,6 +6324,8 @@ static void gles_bind_layout_locations(GLuint program)
         g_regex_unref(re);
     }
 }
+#endif
+#if !defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
 
 /* Capture only a private built-in position output, without adding guest
  * attributes/uniforms. An unsupported capture link falls back to normal link. */
@@ -7387,7 +7387,7 @@ static int64_t gles_renderbuffer_storage_multisample(uint32_t argc, const uint32
     return gles_renderbuffer_storage(a[0], a[2], a[3], a[4]);
 }
 
-#ifndef GLES_HOST_EAGL
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
 static bool gles_fbo_color_size(uint32_t guest_fbo, GLint *w, GLint *h)
 {
     if (gles_is_drawable(guest_fbo)) {
@@ -7410,14 +7410,25 @@ static bool gles_fbo_color_size(uint32_t guest_fbo, GLint *w, GLint *h)
         glGetRenderbufferParameterivEXT(GL_RENDERBUFFER_EXT, GL_RENDERBUFFER_HEIGHT_EXT, h);
         glBindRenderbufferEXT(GL_RENDERBUFFER_EXT, prev_rb);
     } else if (type == GL_TEXTURE && name) {
-        GLint prev_tex = 0, level = 0;
+        GLint level = 0;
         glGetFramebufferAttachmentParameterivEXT(GL_READ_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT,
                                                  GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL_EXT, &level);
+#ifdef GLES_HOST_ANGLE
+        GLESAngleTexMeta *m = angle_current
+            ? g_hash_table_lookup(angle_current->tex_meta, GUINT_TO_POINTER(((GLuint)name << 4) | (unsigned)level))
+            : NULL;
+        if (m) {
+            *w = m->w;
+            *h = m->h;
+        }
+#else
+        GLint prev_tex = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
         glBindTexture(GL_TEXTURE_2D, name);
         glGetTexLevelParameteriv(GL_TEXTURE_2D, level, GL_TEXTURE_WIDTH, w);
         glGetTexLevelParameteriv(GL_TEXTURE_2D, level, GL_TEXTURE_HEIGHT, h);
         glBindTexture(GL_TEXTURE_2D, prev_tex);
+#endif
     }
     glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, prev_read);
     return *w > 0 && *h > 0;
@@ -7426,11 +7437,16 @@ static bool gles_fbo_color_size(uint32_t guest_fbo, GLint *w, GLint *h)
 
 /* APPLE_framebuffer_multisample (slot 847): resolve color from the bound
  * READ_FRAMEBUFFER_APPLE into DRAW_FRAMEBUFFER_APPLE. With 1x fallback storage
- * this is a direct color blit on desktop GL (and a clean no-op on EAGL/ANGLE
- * where glBlitFramebuffer is absent). */
+ * this is a direct color blit on desktop GL and ANGLE ES 3.0 (and a clean
+ * no-op on EAGL or ES 1.1 where glBlitFramebuffer is absent). */
 static int64_t gles_resolve_multisample(CPUState *cpu)
 {
-#ifndef GLES_HOST_EAGL
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
+#ifdef GLES_HOST_ANGLE
+    if (gles_fixed_host()) {
+        return 0;
+    }
+#endif
     GLuint read_fbo = gles_host_fbo(gh.bound_read_framebuffer);
     GLuint draw_fbo = gles_host_fbo(gh.bound_framebuffer);
     if (read_fbo == draw_fbo) {
@@ -7469,14 +7485,37 @@ static int64_t gles_resolve_multisample(CPUState *cpu)
  * unhandled-slot warning. */
 #ifdef GLES_HOST_ANGLE
 /* Rewrite ES 2.0 shaders that sample GL_ARB_texture_rectangle (iOS 10 CoreAnimation)
- * into sampler2D + scaled coordinates (qemu_tex2DRect + qemu_rect_inv_<name>). */
+ * into sampler2D + scaled coordinates (qemu_tex2DRect + qemu_rect_inv_<name>), and
+ * preserve EXT_separate_shader_objects layout(location = N) qualifiers for
+ * gles_bind_layout_locations(). */
 static char *gles_angle_rect_glsl(const char *src)
 {
-    if (!strstr(src, "sampler2DRect") && !strstr(src, "GL_ARB_texture_rectangle")) {
-        return g_strdup(src);
+    g_autofree char *work = g_strdup(src);
+    if (strstr(work, "GL_EXT_separate_shader_objects")) {
+        GRegex *sso = g_regex_new("(?m)^[ \\t]*#extension[ \\t]+GL_EXT_separate_shader_objects[^\\n]*", 0, 0, NULL);
+        char *next = g_regex_replace_literal(sso, work, -1, 0, "", 0, NULL);
+        g_regex_unref(sso);
+        if (next) {
+            g_free(work);
+            work = next;
+        }
+    }
+    if (strstr(work, "layout")) {
+        GRegex *layout_loc = g_regex_new(
+            "\\blayout[ \\t]*\\([ \\t]*location[ \\t]*=[ \\t]*([0-9]+)[ \\t]*\\)[ \\t]*",
+            0, 0, NULL);
+        char *next = g_regex_replace(layout_loc, work, -1, 0, "/*qemu_loc=\\1*/ ", 0, NULL);
+        g_regex_unref(layout_loc);
+        if (next) {
+            g_free(work);
+            work = next;
+        }
+    }
+    if (!strstr(work, "sampler2DRect") && !strstr(work, "GL_ARB_texture_rectangle")) {
+        return g_steal_pointer(&work);
     }
     GRegex *ext = g_regex_new("(?m)^[ \\t]*#extension[ \\t]+GL_ARB_texture_rectangle[^\\n]*\\n?", 0, 0, NULL);
-    g_autofree char *s1 = g_regex_replace_literal(ext, src, -1, 0, "", 0, NULL);
+    g_autofree char *s1 = g_regex_replace_literal(ext, work, -1, 0, "", 0, NULL);
     g_regex_unref(ext);
 
     GString *decls = g_string_new("lowp vec4 qemu_tex2DRect(sampler2D s, highp vec2 inv, highp vec2 uv) { return texture2D(s, uv * inv); }\n");
@@ -7696,6 +7735,7 @@ static bool gles_es2_call(CPUState *cpu, uint32_t slot, uint32_t argc,
 #if !defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
         gles_link_program(a[0]);
 #elif defined(GLES_HOST_ANGLE)
+        gles_bind_layout_locations(a[0]);
         gles_clip_link(a[0]);
 #else
         glLinkProgram(a[0]);

@@ -1058,6 +1058,7 @@ static void snap_get_glsl(SnapR *r)
         }
         if (linked) {
 #ifdef GLES_HOST_ANGLE
+            gles_bind_layout_locations(pr);
             gles_clip_link(pr);
 #else
             gles_link_program(pr);
