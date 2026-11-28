@@ -1233,17 +1233,29 @@ cocoa = dependency('appleframeworks',
 # guest's GLES HLE probe fails cleanly.
 host_opengl = dependency('appleframeworks', modules: 'OpenGL',
                          required: false)
-# The experimental ANGLE renderer (gles-host-angle.c) beside CGL, chosen per boot (-M ...,gl-renderer=angle): it
-# needs ANGLE's headers to build and opens libEGL and libGLESv2 at run time, through @rpath (the app's Frameworks;
-# a development build's rpath names the prefix's out/ltm-metal), so a build without them still runs on CGL.
+# The ANGLE renderer: on macOS beside CGL (chosen per boot with -M ...,gl-renderer=angle) unless
+# -Dltm_angle_only=true is set; on Linux/Windows (where Apple OpenGL/OpenGLES frameworks do not exist)
+# it builds standalone as the sole GL renderer. It needs ANGLE's headers to build and opens libEGL
+# and libGLESv2 dynamically at run time (dylib / so / dll).
 angle_prefix = get_option('ltm_angle_prefix')
+angle_only = angle_prefix != '' and (get_option('ltm_angle_only') or (not host_opengl.found() and not host_gles.found()))
 host_angle = declare_dependency()
 if angle_prefix != ''
-  if not host_opengl.found()
-    error('The experimental ANGLE renderer is built beside the CGL one, on macOS')
+  angle_compile_args = ['-DGLES_HOST_WITH_ANGLE=1', '-I' + angle_prefix / 'include']
+  if angle_only
+    angle_compile_args += ['-DGLES_HOST_ANGLE=1', '-DGLES_HOST_ANGLE_ONLY=1']
   endif
-  host_angle = declare_dependency(compile_args: ['-DGLES_HOST_WITH_ANGLE=1', '-I' + angle_prefix / 'include'],
-    link_args: ['-Wl,-rpath,' + angle_prefix / 'out/ltm-metal'])
+  angle_link_args = []
+  angle_deps = []
+  if host_os == 'darwin'
+    angle_link_args += ['-Wl,-rpath,' + angle_prefix / 'out/ltm-metal']
+  elif host_os == 'linux'
+    angle_link_args += ['-Wl,-rpath,' + angle_prefix / 'lib', '-Wl,-rpath,' + angle_prefix / 'out/ltm-linux']
+    angle_deps += cc.find_library('dl', required: false)
+  endif
+  host_angle = declare_dependency(compile_args: angle_compile_args,
+    link_args: angle_link_args,
+    dependencies: angle_deps)
 endif
 # IOSurface (and the CoreFoundation dictionary that configures one) is not
 # optional garnish here: it is the render target the iOS present path reads,

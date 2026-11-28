@@ -5,7 +5,7 @@
  * texture unit or a pixel-store alignment out of range, a matrix stack or unit count past what the capture
  * bounds), and the load fails instead.
  *
- * SLICE:gles-prelude hw/arm/gles-host.c range #include <TargetConditionals.h> | /* Old guest engines retain
+ * SLICE:gles-prelude hw/arm/gles-host.c range /* TargetConditionals.h is Apple-only | /* Old guest engines retain
  * SLICE:gles-refusals hw/arm/gles-host.c range /* ---------------------------------------------------------------- refusals | /* Only expose formats our decoder accepts
  * SLICE hw/arm/gles-host-snapshot.c.inc range typedef struct { GByteArray | /* ---- per-context GL state
  * SLICE hw/arm/gles-host.c define GLES_MAX_BUFFER_BYTES|GLES_BUFFER_OBJECT_BYTES

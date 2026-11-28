@@ -5,7 +5,7 @@
  * Past the cap the call fails with GL_OUT_OF_MEMORY and the host allocates nothing (the per-object size checks
  * alone let a guest make as many 64 MiB textures as it had names).
  *
- * SLICE:gles-prelude hw/arm/gles-host.c range #include <TargetConditionals.h> | /* Old guest engines retain
+ * SLICE:gles-prelude hw/arm/gles-host.c range /* TargetConditionals.h is Apple-only | /* Old guest engines retain
  * SLICE:gles-refusals hw/arm/gles-host.c range /* ---------------------------------------------------------------- refusals | /* Only expose formats our decoder accepts
  * SLICE hw/arm/gles-host.c range /* ---------------------------------------------------------- GPU memory | /*\n * Profiling and strictness
  * SLICE hw/arm/gles-host.c define GLES_PRIVATE_NAME

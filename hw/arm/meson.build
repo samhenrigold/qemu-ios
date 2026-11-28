@@ -125,7 +125,7 @@ arm_common_ss.add(files('boot.c'))
 # (gles-host-eagl.m). It picks between them on TARGET_OS_IPHONE, so the choice
 # here is only which framework and which extra file to add. A host with neither
 # framework gets a stub and the guest's GLES HLE probe fails cleanly.
-if host_opengl.found() or host_gles.found()
+if host_opengl.found() or host_gles.found() or angle_prefix != ''
   # Do not put the QEMU source root on the C++ angle-bracket include path:
   # its VERSION file shadows libc++'s <version> on case-insensitive macOS.
   pvrtc_lib = static_library('ltm-pvrtc', 'powervr/pvrtc.cpp',
@@ -133,7 +133,9 @@ if host_opengl.found() or host_gles.found()
                             include_directories: include_directories('powervr'))
   pvrtc_dep = declare_dependency(link_with: pvrtc_lib)
 endif
-if host_opengl.found()
+if angle_only
+  arm_ss.add(when: 'CONFIG_IPOD_TOUCH_2G', if_true: [files('gles-host.c'), host_angle, pvrtc_dep])
+elif host_opengl.found()
   arm_ss.add(when: 'CONFIG_IPOD_TOUCH_2G', if_true: [files('gles-host.c'), host_opengl, pvrtc_dep])
   if angle_prefix != ''
     arm_ss.add(when: 'CONFIG_IPOD_TOUCH_2G', if_true: [files('gles-host-angle.c'), host_angle])

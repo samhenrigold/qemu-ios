@@ -1,5 +1,5 @@
 /* Query results come from visible/depth-rejected GPU draws, never forced true.
- * SLICE:gles-prelude hw/arm/gles-host.c range #include <TargetConditionals.h> | /* Old guest engines retain
+ * SLICE:gles-prelude hw/arm/gles-host.c range /* TargetConditionals.h is Apple-only | /* Old guest engines retain
  * SLICE:gles-refusals hw/arm/gles-host.c range /* ---------------------------------------------------------------- refusals | /* Only expose formats our decoder accepts
  * SLICE hw/arm/gles-host.c fn gles_reject gles_es2_write gles_es2_fetch
  * SLICE hw/arm/gles-host.c define GLES_MAX_STRING

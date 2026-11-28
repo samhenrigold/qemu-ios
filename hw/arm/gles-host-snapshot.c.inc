@@ -1612,7 +1612,7 @@ static bool gles_snapshot_load(const uint8_t *p, size_t n)
     return true;
 }
 
-#ifdef GLES_HOST_ANGLE
+#if defined(GLES_HOST_ANGLE) && !defined(GLES_HOST_ANGLE_ONLY)
 GByteArray *gles_angle_snapshot_save(void);
 bool gles_angle_snapshot_load(const uint8_t *p, size_t n);
 GByteArray *gles_angle_snapshot_save(void) { return gles_snapshot_save(); }
@@ -1628,7 +1628,7 @@ static GLESSnap gles_snap;
 
 static int gles_snap_pre_save(void *opaque)
 {
-#ifdef GLES_HOST_WITH_ANGLE
+#if defined(GLES_HOST_WITH_ANGLE) && !defined(GLES_HOST_ANGLE_ONLY)
     GByteArray *b = gles_on_angle ? gles_angle_snapshot_save() : gles_snapshot_save();
 #else
     GByteArray *b = gles_snapshot_save();
@@ -1648,7 +1648,7 @@ static int gles_snap_post_save(void *opaque)
 
 static int gles_snap_post_load(void *opaque, int version_id)
 {
-#ifdef GLES_HOST_WITH_ANGLE
+#if defined(GLES_HOST_WITH_ANGLE) && !defined(GLES_HOST_ANGLE_ONLY)
     bool ok = gles_on_angle ? gles_angle_snapshot_load(gles_snap.data, gles_snap.len)
                             : gles_snapshot_load(gles_snap.data, gles_snap.len);
 #else

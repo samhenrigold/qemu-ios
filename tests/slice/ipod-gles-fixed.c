@@ -3,7 +3,7 @@
  * Every engine binary of these firmwares fills them (glFogx, glLightxv, glTexEnvx...); the host used
  * to answer UNHANDLED. Enum-valued parameters travel as they are, numbers are 16.16 both ways.
  *
- * SLICE:gles-prelude hw/arm/gles-host.c range #include <TargetConditionals.h> | /* Old guest engines retain
+ * SLICE:gles-prelude hw/arm/gles-host.c range /* TargetConditionals.h is Apple-only | /* Old guest engines retain
  * SLICE:gles-refusals hw/arm/gles-host.c range /* ---------------------------------------------------------------- refusals | /* Only expose formats our decoder accepts
  * SLICE hw/arm/gles-host.c fn gles_x gles_f gles_reject gles_fetch_params gles_light_nparams gles_material_nparams gles_texenv_nparams gles_texparam_nparams gles_pname_is_enum gles_xparam gles_fetch_xparams gles_write_xparams
  * SLICE:cases hw/arm/gles-host.c range case 770: | /* ---- lighting and fog ----

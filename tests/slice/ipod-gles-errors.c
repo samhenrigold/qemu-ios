@@ -6,7 +6,7 @@
  * glGetError reads it), in ES terms, and a refusal sets INVALID_OPERATION; the log line and the gles-rejects count
  * stay as they were.
  *
- * SLICE:gles-prelude hw/arm/gles-host.c range #include <TargetConditionals.h> | /* Old guest engines retain
+ * SLICE:gles-prelude hw/arm/gles-host.c range /* TargetConditionals.h is Apple-only | /* Old guest engines retain
  * SLICE:gles-refusals hw/arm/gles-host.c range /* ---------------------------------------------------------------- refusals | /* Only expose formats our decoder accepts
  * SLICE hw/arm/gles-host.c fn gles_reject gles_es_error gles_take_error gles_host_error
  * SLICE:cases hw/arm/gles-host.c range case GLES_SLOT_GET_ERROR: | case GLES_SLOT_LOAD_MATRIXX:

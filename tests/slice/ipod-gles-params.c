@@ -1,6 +1,6 @@
 /* Actual CGL parameter queries and setters, exact guest bounds and enum rejection.
  *
- * SLICE:gles-prelude hw/arm/gles-host.c range #include <TargetConditionals.h> | /* Old guest engines retain
+ * SLICE:gles-prelude hw/arm/gles-host.c range /* TargetConditionals.h is Apple-only | /* Old guest engines retain
  * SLICE:gles-refusals hw/arm/gles-host.c range /* ---------------------------------------------------------------- refusals | /* Only expose formats our decoder accepts
  * SLICE hw/arm/gles-host.c fn gles_reject gles_f gles_fetch_params gles_light_nparams gles_material_nparams gles_texenv_nparams gles_texparam_nparams
  * SLICE:cases hw/arm/gles-host.c range case GLES_SLOT_GET_LIGHTFV: | case GLES_SLOT_TEX_PARAMETERI:

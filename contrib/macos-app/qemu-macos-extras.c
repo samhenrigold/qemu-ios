@@ -31,8 +31,10 @@
 
 #include "qemu-main.h"
 
+#ifdef __APPLE__
 #include <dlfcn.h>
 #include <mach-o/loader.h>
+#endif
 
 #include "qemu-macos-extras.h"
 #include "hw/misc/ios_vibrator.h"
@@ -795,6 +797,7 @@ const char *qemu_ios_build_id(void)
     static char identity[33];
     static gsize ready;
     if (g_once_init_enter(&ready)) {
+#ifdef __APPLE__
         Dl_info info;
         if (dladdr((void *)qemu_ios_build_id, &info) && info.dli_fbase) {
             const struct mach_header_64 *header = info.dli_fbase;
@@ -814,6 +817,13 @@ const char *qemu_ios_build_id(void)
                 }
             }
         }
+#else
+        g_autofree char *sum = g_compute_checksum_for_string(
+            G_CHECKSUM_SHA256, QEMU_FULL_VERSION " " __DATE__ " " __TIME__, -1);
+        if (sum) {
+            snprintf(identity, sizeof(identity), "%.32s", sum);
+        }
+#endif
         g_once_init_leave(&ready, 1);
     }
     return identity[0] ? identity : NULL;

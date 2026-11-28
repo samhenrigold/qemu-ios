@@ -5,8 +5,33 @@
  * ANGLE runs no fixed function in a programmable context, nor shaders in an ES1 one. */
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <dlfcn.h>
+#endif
 #include "gles-host-angle-gl.h"
+#ifndef EGL_PLATFORM_ANGLE_TYPE_DEFAULT_ANGLE
+#define EGL_PLATFORM_ANGLE_TYPE_DEFAULT_ANGLE 0x3206
+#endif
+#ifndef EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE
+#define EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE 0x3208
+#endif
+#ifndef EGL_PLATFORM_ANGLE_TYPE_OPENGL_ANGLE
+#define EGL_PLATFORM_ANGLE_TYPE_OPENGL_ANGLE 0x320D
+#endif
+#ifndef EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE
+#define EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE 0x3450
+#endif
+#ifndef EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE
+#define EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE 0x3489
+#endif
+#ifndef EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE
+#define EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE 0x3209
+#endif
+#ifndef EGL_PLATFORM_ANGLE_DEVICE_TYPE_SWIFTSHADER_ANGLE
+#define EGL_PLATFORM_ANGLE_DEVICE_TYPE_SWIFTSHADER_ANGLE 0x3487
+#endif
 #define CGLContextObj GLESAngleContextRef
 #define CGLSetCurrentContext gles_angle_set_current
 #define CGLRetainContext gles_angle_retain
@@ -35,36 +60,119 @@ static EGLDisplay angle_display = EGL_NO_DISPLAY;
 static EGLConfig angle_config;
 static __thread CGLContextObj angle_current;
 
-/* libEGL and libGLESv2 beside the emulator (@rpath: the app's Frameworks), else in the ANGLE build it was
- * configured with (GLES_ANGLE_DIR); false, and the bridge stays on CGL, where there is neither. */
+#ifdef _WIN32
+typedef HMODULE GLESAngleLib;
+static GLESAngleLib gles_angle_lib_open(const char *path) { return LoadLibraryA(path); }
+static void *gles_angle_lib_sym(GLESAngleLib lib, const char *name) { return (void *)GetProcAddress(lib, name); }
+static void gles_angle_lib_close(GLESAngleLib lib) { FreeLibrary(lib); }
+static const char *gles_angle_lib_err(void) { return "LoadLibraryA failed"; }
+#else
+typedef void *GLESAngleLib;
+static GLESAngleLib gles_angle_lib_open(const char *path) { return dlopen(path, RTLD_NOW | RTLD_LOCAL); }
+static void *gles_angle_lib_sym(GLESAngleLib lib, const char *name) { return dlsym(lib, name); }
+static void gles_angle_lib_close(GLESAngleLib lib) { dlclose(lib); }
+static const char *gles_angle_lib_err(void) { const char *e = dlerror(); return e ? e : "dlopen failed"; }
+#endif
+
+/* libEGL and libGLESv2 beside the emulator (@rpath on macOS, executable directory on Windows,
+ * rpath/$ORIGIN on Linux), else in GLES_ANGLE_DIR if configured; false if unavailable. */
 static bool gles_angle_load(void)
 {
     static int loaded = -1;
     if (loaded >= 0) return loaded;
-    void *egl = NULL, *gles = NULL;
-    const char *dirs[] = { "@rpath",
+    GLESAngleLib egl = NULL, gles = NULL;
+#ifdef _WIN32
+    char exe_dir[MAX_PATH] = "";
+    DWORD n = GetModuleFileNameA(NULL, exe_dir, sizeof(exe_dir));
+    if (n > 0 && n < sizeof(exe_dir)) {
+        char *slash = strrchr(exe_dir, '\\');
+        if (!slash) slash = strrchr(exe_dir, '/');
+        if (slash) *slash = '\0';
+        else exe_dir[0] = '\0';
+    }
+    const char *dirs[] = {
+        exe_dir[0] ? exe_dir : NULL,
+#ifdef GLES_ANGLE_DIR
+        GLES_ANGLE_DIR,
+#endif
+        "",
+    };
+    const char *egl_name = "libEGL.dll", *gles_name = "libGLESv2.dll";
+#elif defined(__APPLE__)
+    const char *dirs[] = {
+        "@rpath",
 #ifdef GLES_ANGLE_DIR
         GLES_ANGLE_DIR,
 #endif
     };
+    const char *egl_name = "libEGL.dylib", *gles_name = "libGLESv2.dylib";
+#else
+    const char *dirs[] = {
+#ifdef GLES_ANGLE_DIR
+        GLES_ANGLE_DIR,
+#endif
+        "",
+    };
+    const char *egl_name = "libEGL.so", *gles_name = "libGLESv2.so";
+#endif
     for (unsigned i = 0; i < G_N_ELEMENTS(dirs) && !(egl && gles); i++) {
-        g_autofree char *e = g_strdup_printf("%s/libEGL.dylib", dirs[i]);
-        g_autofree char *g = g_strdup_printf("%s/libGLESv2.dylib", dirs[i]);
-        if (egl) dlclose(egl);
-        if (gles) dlclose(gles);
-        egl = dlopen(e, RTLD_NOW | RTLD_LOCAL);
-        gles = egl ? dlopen(g, RTLD_NOW | RTLD_LOCAL) : NULL;
+        if (!dirs[i]) continue;
+        g_autofree char *e = dirs[i][0] ? g_strdup_printf("%s/%s", dirs[i], egl_name) : g_strdup(egl_name);
+        g_autofree char *g = dirs[i][0] ? g_strdup_printf("%s/%s", dirs[i], gles_name) : g_strdup(gles_name);
+        if (egl) gles_angle_lib_close(egl);
+        if (gles) gles_angle_lib_close(gles);
+        egl = gles_angle_lib_open(e);
+        gles = egl ? gles_angle_lib_open(g) : NULL;
     }
     loaded = egl && gles;
 #define GLES_ANGLE_LOAD(name) \
-    if (loaded && !(gles_angle_fn_##name = dlsym(#name[0] == 'e' ? egl : gles, #name))) { \
+    if (loaded && !(gles_angle_fn_##name = gles_angle_lib_sym(#name[0] == 'e' ? egl : gles, #name))) { \
         fprintf(stderr, "[gles-angle] no %s in ANGLE\n", #name); \
         loaded = 0; \
     }
     GLES_ANGLE_FUNCTIONS(GLES_ANGLE_LOAD)
 #undef GLES_ANGLE_LOAD
-    if (!loaded) fprintf(stderr, "[gles-angle] ANGLE is not available: %s\n", egl && gles ? "entry points" : dlerror());
+    if (!loaded) fprintf(stderr, "[gles-angle] ANGLE is not available: %s\n", egl && gles ? "entry points" : gles_angle_lib_err());
     return loaded;
+}
+
+static EGLDisplay gles_angle_open_display(PFNEGLGETPLATFORMDISPLAYEXTPROC get)
+{
+    const char *env = getenv("IT_GLES_ANGLE_BACKEND");
+    if (env && env[0]) {
+        EGLint attrs[6] = { EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_DEFAULT_ANGLE, EGL_NONE };
+        if (!strcmp(env, "metal")) attrs[1] = EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE;
+        else if (!strcmp(env, "d3d11")) attrs[1] = EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE;
+        else if (!strcmp(env, "vulkan")) attrs[1] = EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE;
+        else if (!strcmp(env, "gl") || !strcmp(env, "opengl")) attrs[1] = EGL_PLATFORM_ANGLE_TYPE_OPENGL_ANGLE;
+        else if (!strcmp(env, "swiftshader")) {
+            attrs[1] = EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE;
+            attrs[2] = EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE;
+            attrs[3] = EGL_PLATFORM_ANGLE_DEVICE_TYPE_SWIFTSHADER_ANGLE;
+            attrs[4] = EGL_NONE;
+        }
+        EGLDisplay d = get(EGL_PLATFORM_ANGLE_ANGLE, NULL, attrs);
+        if (d != EGL_NO_DISPLAY && eglInitialize(d, NULL, NULL)) return d;
+        return EGL_NO_DISPLAY;
+    }
+    static const EGLint backends[] = {
+#if defined(__APPLE__)
+        EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE,
+#elif defined(_WIN32)
+        EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE,
+        EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE,
+#else
+        EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE,
+        EGL_PLATFORM_ANGLE_TYPE_OPENGL_ANGLE,
+#endif
+        EGL_PLATFORM_ANGLE_TYPE_DEFAULT_ANGLE,
+    };
+    for (unsigned i = 0; i < G_N_ELEMENTS(backends); i++) {
+        EGLint attrs[] = { EGL_PLATFORM_ANGLE_TYPE_ANGLE, backends[i], EGL_NONE };
+        EGLDisplay d = get(EGL_PLATFORM_ANGLE_ANGLE, NULL, attrs);
+        if (d != EGL_NO_DISPLAY && eglInitialize(d, NULL, NULL)) return d;
+    }
+    return EGL_NO_DISPLAY;
 }
 
 static bool gles_angle_create(CGLContextObj share, bool es2, CGLContextObj *out)
@@ -72,13 +180,12 @@ static bool gles_angle_create(CGLContextObj share, bool es2, CGLContextObj *out)
     if (!gles_angle_load()) return false;
     if (angle_display == EGL_NO_DISPLAY) {
         PFNEGLGETPLATFORMDISPLAYEXTPROC get = (void *)eglGetProcAddress("eglGetPlatformDisplayEXT");
-        EGLint attrs[] = {EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE, EGL_NONE};
         EGLint ca[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES_BIT | EGL_OPENGL_ES2_BIT,
                        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE};
         EGLint count;
         if (!get) return false;
-        angle_display = get(EGL_PLATFORM_ANGLE_ANGLE, NULL, attrs);
-        if (angle_display == EGL_NO_DISPLAY || !eglInitialize(angle_display, NULL, NULL) ||
+        angle_display = gles_angle_open_display(get);
+        if (angle_display == EGL_NO_DISPLAY ||
             !eglBindAPI(EGL_OPENGL_ES_API) || !eglChooseConfig(angle_display, ca, &angle_config, 1, &count) || !count) {
             angle_display = EGL_NO_DISPLAY;
             return false;

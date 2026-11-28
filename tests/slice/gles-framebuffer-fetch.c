@@ -1,6 +1,6 @@
 /* Synthetic accelerated ES2 fetch shaders: coherent overlapping primitives,
  * strip winding, float storage, hidden uniforms and preserved host bindings.
- * SLICE:gles-prelude hw/arm/gles-host.c range #include <TargetConditionals.h> | /* Old guest engines retain
+ * SLICE:gles-prelude hw/arm/gles-host.c range /* TargetConditionals.h is Apple-only | /* Old guest engines retain
  * SLICE:gles-refusals hw/arm/gles-host.c range /* ---------------------------------------------------------------- refusals | /* Only expose formats our decoder accepts
  * SLICE hw/arm/gles-host.c range enum { GLES_CHARGE_TEXTURE | /* Gives back every image
  * SLICE hw/arm/gles-host.c define GLES_PRIVATE_NAME

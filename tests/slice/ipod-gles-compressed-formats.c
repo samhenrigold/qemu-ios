@@ -4,7 +4,7 @@
  * buffer by a count the device never gives. The front end's limit table (gles_gpus.h) says the same, and the
  * drawable cap is the largest GPU's renderbuffer limit, the SGX 543MP3's 4096.
  *
- * SLICE:gles-prelude hw/arm/gles-host.c range #include <TargetConditionals.h> | /* Old guest engines retain
+ * SLICE:gles-prelude hw/arm/gles-host.c range /* TargetConditionals.h is Apple-only | /* Old guest engines retain
  * SLICE:gles-refusals hw/arm/gles-host.c range /* ---------------------------------------------------------------- refusals | /* Only expose formats our decoder accepts
  * SLICE hw/arm/gles-host.c range static const GLint gles_compressed_formats[] | /* glGet has no capacity argument.
  * SLICE hw/arm/gles-host.c fn gles_query_count

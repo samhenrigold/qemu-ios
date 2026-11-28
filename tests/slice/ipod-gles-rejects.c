@@ -4,7 +4,7 @@
  * refusal is a named counter (gles_host_rejects), logged once, the shim's own reports ride the log
  * channel as "[gles-reject] NAME N" with N a floor, and gles-debug=on paints a refused texture magenta.
  *
- * SLICE:gles-prelude hw/arm/gles-host.c range #include <TargetConditionals.h> | /* Old guest engines retain
+ * SLICE:gles-prelude hw/arm/gles-host.c range /* TargetConditionals.h is Apple-only | /* Old guest engines retain
  * SLICE:gles-refusals hw/arm/gles-host.c range /* ---------------------------------------------------------------- refusals | /* Only expose formats our decoder accepts
  * SLICE hw/arm/gles-host.c range /* The ES half-float type | /* GL_UNPACK_ALIGNMENT in force
  * SLICE hw/arm/gles-host.c fn gles_texture_object gles_debug_texture gles_surface_bpp

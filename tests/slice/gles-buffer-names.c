@@ -3,7 +3,7 @@
  * grew the host by one object each, without bound. Past the cap the bind leaves no buffer bound, as an object GL
  * couldn't make.
  *
- * SLICE:gles-prelude hw/arm/gles-host.c range #include <TargetConditionals.h> | /* Old guest engines retain
+ * SLICE:gles-prelude hw/arm/gles-host.c range /* TargetConditionals.h is Apple-only | /* Old guest engines retain
  * SLICE:gles-refusals hw/arm/gles-host.c range /* ---------------------------------------------------------------- refusals | /* Only expose formats our decoder accepts
  * SLICE hw/arm/gles-host.c define GLES_MAX_BUFFER_BYTES|GLES_BUFFER_OBJECT_BYTES
  * SLICE hw/arm/gles-host.c fn gles_buffer_destroy gles_buffer_intern

@@ -66,7 +66,12 @@
  * glOrtho/glFrustum/glClearDepth take doubles on the desktop and floats in ES.
  * Nothing here is a reimplementation; each shim below is a rename.
  */
+/* TargetConditionals.h is Apple-only; non-Apple builds are never iOS. */
+#ifdef __APPLE__
 #include <TargetConditionals.h>
+#else
+#define TARGET_OS_IPHONE 0
+#endif
 
 #if TARGET_OS_IPHONE || defined(GLES_HOST_ANGLE)
 #define GLES_HOST_EAGL 1
@@ -802,7 +807,7 @@ static GLESHost *gh_current = &gh_legacy;
 /* The A6's renderer features (s5l8950.c, gles_host_set_a6): framebuffer fetch reported to the shim, CoreAnimation
  * layers in native shared renderbuffers. Off, every other board renders as it was qualified. One flag for both
  * builds of this file: the ANGLE one (gles-host-angle.c) reads the CGL one's. */
-#ifndef GLES_HOST_ANGLE
+#if !defined(GLES_HOST_ANGLE) || defined(GLES_HOST_ANGLE_ONLY)
 bool gles_host_a6;
 
 void gles_host_set_a6(bool on)
@@ -10689,10 +10694,12 @@ void gles_host_stats(uint64_t *draws, uint64_t *presents)
     *presents = gh.presents;
 }
 
-#ifndef GLES_HOST_ANGLE
+#if !defined(GLES_HOST_ANGLE) || defined(GLES_HOST_ANGLE_ONLY)
 static char *gles_get_renderer(Object *obj, Error **errp)
 {
-#ifdef GLES_HOST_WITH_ANGLE
+#if defined(GLES_HOST_ANGLE_ONLY)
+    return g_strdup("angle");
+#elif defined(GLES_HOST_WITH_ANGLE)
     if (gles_on_angle) return g_strdup("angle");
 #endif
     return g_strdup("cgl");
@@ -10701,6 +10708,16 @@ static char *gles_get_renderer(Object *obj, Error **errp)
 static void gles_set_renderer(Object *obj, const char *value, Error **errp)
 {
     bool angle = !strcmp(value, "angle");
+#ifdef GLES_HOST_ANGLE_ONLY
+    if (!angle) {
+        error_setg(errp, "gl-renderer is angle on this build, not '%s'", value);
+        return;
+    }
+    if (!gles_angle_load()) {
+        fprintf(stderr, "[gles] gl-renderer=angle: ANGLE libraries are not available\n");
+    }
+    return;
+#else
     if (!angle && strcmp(value, "cgl")) {
         error_setg(errp, "gl-renderer is cgl or angle, not '%s'", value);
         return;
@@ -10710,6 +10727,7 @@ static void gles_set_renderer(Object *obj, const char *value, Error **errp)
     if (gles_on_angle == angle) return;
 #endif
     if (angle) fprintf(stderr, "[gles] gl-renderer=angle: ANGLE is not available here; the GL bridge stays on CGL\n");
+#endif
 }
 
 void gles_host_class_init(ObjectClass *oc)

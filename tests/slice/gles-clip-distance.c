@@ -1,5 +1,5 @@
 /* GPU clip distances, including disabled planes and a vertex outside a plane.
- * SLICE:gles-prelude hw/arm/gles-host.c range #include <TargetConditionals.h> | /* Old guest engines retain
+ * SLICE:gles-prelude hw/arm/gles-host.c range /* TargetConditionals.h is Apple-only | /* Old guest engines retain
  * SLICE:gles-refusals hw/arm/gles-host.c range /* ---------------------------------------------------------------- refusals | /* Only expose formats our decoder accepts
  * SLICE hw/arm/gles-host.c define GLES_MAX_STRING
  * SLICE:prefix hw/arm/gles-framebuffer-fetch.h fn gles_extension_prefix_end
