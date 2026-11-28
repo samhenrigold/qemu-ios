@@ -57,3 +57,9 @@ link6 -dylib "$OUT/it_msmquiet.dylib" "$OUT/it_msmquiet.o" -undefined dynamic_lo
 rm -f "$OUT/it_msmquiet.o"
 "${LDID:-ldid}" -S "$OUT/it_msmquiet.dylib"
 file "$OUT/it_msmquiet.dylib"
+# it_typein.dylib: DYLD_INSERT_LIBRARIES into SpringBoard (and apps it launches) for non-US and IME text.
+cc6 "$HERE/../it-agent/it_typein.c" "$OUT/it_typein.o"
+link6 -dylib "$OUT/it_typein.dylib" "$OUT/it_typein.o" -install_name /usr/lib/it_typein.dylib
+rm -f "$OUT/it_typein.o"
+"${LDID:-ldid}" -S "$OUT/it_typein.dylib"
+file "$OUT/it_typein.dylib"

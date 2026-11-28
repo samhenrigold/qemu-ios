@@ -495,9 +495,14 @@ static void ipad1_qemu_call(CPUARMState *env, const ARMCPRegInfo *ri,
     case QC_AG_READ:
     case QC_AG_WRITE:
     case QC_AG_DONE:
-    case QC_AG_HOSTTIME: {
+    case QC_AG_HOSTTIME:
+    case QC_UI_POLL:
+    case QC_UI_READ:
+    case QC_UI_WRITE:
+    case QC_UI_DONE:
+    case QC_AG_UI_ROUTE: {
         uint64_t candidate = 0;
-        if (q.call_number == QC_AG_HELLO) {
+        if (q.call_number == QC_AG_HELLO || q.call_number == QC_AG_UI_ROUTE) {
             qemu_guest_getrandom_nofail(&candidate, sizeof(candidate));
         }
         q.retval = ipod_agent_call(s->agent, q.call_number, q.args.ag.token,
@@ -508,16 +513,6 @@ static void ipad1_qemu_call(CPUARMState *env, const ARMCPRegInfo *ri,
         err = q.retval < 0 ? EINVAL : 0;
         break;
     }
-    case QC_UI_POLL:
-    case QC_UI_READ:
-    case QC_UI_WRITE:
-    case QC_UI_DONE:
-    case QC_AG_UI_ROUTE:
-        /* No it_typein ships for this board's guests (contrib/guest-package/mkpkg.c): a guest process polling as one
-         * would be handed what the host types into another app. The agent answers -EIO at once. */
-        q.retval = -1;
-        err = EPERM;
-        break;
     default:
         if (!guest_pb_call(&s->pb, cs, &q, &err) &&
             !guest_pkg_call(&s->pkg, cs, &q, &err)) {

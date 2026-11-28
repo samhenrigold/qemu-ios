@@ -103,6 +103,8 @@ for t in it_pbd it_prefs it_seal; do
     stage ipad-guest-tools "$G/ipad1-guest-legacy/$t" "$t-legacy"
 done
 stage ipad-guest-tools "$G/ipad1-guest-legacy/it_msmquiet.dylib" it_msmquiet-legacy.dylib
+stage ipad-guest-tools "$G/ipad1-guest/it_typein.dylib" it_typein-armv7.dylib
+stage ipad-guest-tools "$G/ipad1-guest-legacy/it_typein.dylib" it_typein-armv7-legacy.dylib
 stage ipad-guest-tools "$G/appsync/libappsync.dylib"
 stage ipad-guest-tools "$G/appsync/libappsync-legacy.dylib"
 stage ipad-guest-tools "$G/appsync/appsync-launch"

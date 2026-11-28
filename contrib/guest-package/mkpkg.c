@@ -77,6 +77,7 @@ typedef struct {
  * drop a notice SpringBoard already holds (tested on 4.2.1), so the next boot's mounter is the one that changes. */
 #define K48_HOOKS ((const Hook[]){{"contrib/gles-public/OpenGLES", OPENGLES, 1}, \
     {"build/ipad1-guest/it_msmquiet.dylib", "/usr/local/lib/it_msmquiet.dylib", 0}, \
+    {"build/ipad1-guest/it_typein.dylib", TYPEIN, 1}, \
     {"build/appsync/libappsync.dylib", "/usr/lib/libappsync.dylib", 0}, {0}})
 #define N72_HOOKS ((const Hook[]){{"contrib/gles-public/OpenGLES", OPENGLES, 1}, \
     {"contrib/it-agent/it_typein.dylib", TYPEIN, 1}, {0}})
@@ -112,6 +113,7 @@ static const Family FAMILIES[] = {
     {"k48-ios30", "armv7", L("n88ap"), L("7A341", "7A400"), IPAD_LEGACY_BIN, IPAD_JOBS,
      (const Hook[]){{"contrib/gles-public/OpenGLES", OPENGLES, 1},
                     {"build/ipad1-guest-legacy/it_msmquiet.dylib", "/usr/local/lib/it_msmquiet.dylib", 0},
+                    {"build/ipad1-guest-legacy/it_typein.dylib", TYPEIN, 1},
                     {"build/appsync/libappsync-legacy.dylib", "/usr/lib/libappsync.dylib", 0}, {0}}},
     /* 4.x and 5.x: 3.x's payloads byte for byte. The GL front end, agent and mounter shim read what each changed off
      * the firmware at load (docs/ipad1/gles-public-seam.md, docs/ipad1/ios5.md); only the build range differs. */

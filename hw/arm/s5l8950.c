@@ -338,15 +338,16 @@ static void a6_qemu_call(CPUARMState *env, const ARMCPRegInfo *ri,
     }
     q.retval = -1;
     q.error = QC_ERR_ENOSYS;
-    /* QC_UI_* and QC_AG_UI_ROUTE stay ENOSYS: no it_typein ships for this board (as ipad1.c). */
     if (q.call_number == QC_GLES || q.call_number == QC_GLES_PING) {
         q.retval = q.call_number == QC_GLES ? qc_handle_gles(cpu, &q.args.gles)
                                             : QC_GLES_PING_MAGIC;
         q.error = 0;
-    } else if (q.call_number >= QC_AG_HELLO &&
-               q.call_number <= QC_AG_HOSTTIME) {
+    } else if ((q.call_number >= QC_AG_HELLO &&
+                q.call_number <= QC_AG_HOSTTIME) ||
+               (q.call_number >= QC_UI_POLL &&
+                q.call_number <= QC_AG_UI_ROUTE)) {
         uint64_t candidate = 0;
-        if (q.call_number == QC_AG_HELLO) {
+        if (q.call_number == QC_AG_HELLO || q.call_number == QC_AG_UI_ROUTE) {
             qemu_guest_getrandom_nofail(&candidate, sizeof(candidate));
         }
         q.retval = ipod_agent_call(
