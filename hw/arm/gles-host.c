@@ -7048,7 +7048,7 @@ static int64_t gles_es2_draw(CPUState *cpu, bool elements, const uint32_t *a)
     if (gles_guest_fault_pending()) {
         /* an attribute page is being faulted in: the call is reissued */
     }
-#if !defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
     else if (gles_fetch_program(gles_glsl_host(gh.program)) &&
              gles_fetch_program(gles_glsl_host(gh.program))->sampler >= 0) {
         if (!gles_fetch_draw(gles_fetch_program(gles_glsl_host(gh.program)), mode, count, idx, isz)) {
@@ -7647,6 +7647,9 @@ static bool gles_es2_call(CPUState *cpu, uint32_t slot, uint32_t argc,
                 g_free(glsl);
                 glsl = clipped;
             }
+            char *adapted = gles_fetch_glsl(glsl);
+            g_free(glsl);
+            glsl = adapted;
         }
 #else
         glsl = gles_es2_glsl(fetched);

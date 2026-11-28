@@ -120,7 +120,7 @@ static void gles_fetch_link(GLuint program)
 
 static unsigned gles_fetch_capabilities(void)
 {
-#if defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
+#if defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
     const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
     const char *name = "GL_EXT_shader_framebuffer_fetch", *p = extensions;
     while (p && (p = strstr(p, name))) {
@@ -131,13 +131,27 @@ static unsigned gles_fetch_capabilities(void)
     }
     return 0;
 #else
+#ifdef GLES_HOST_ANGLE
+    if (gles_fixed_host()) return 0;
+#endif
     GLint units = 0;
     glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &units);
     return units > GLES_MAX_TEXUNITS ? 1 : 0;
 #endif
 }
 
-#if !defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
+#ifdef GLES_HOST_ANGLE
+#ifndef GL_RGBA32F_ARB
+#define GL_RGBA32F_ARB GL_RGBA32F
+#endif
+#ifndef GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL_EXT
+#define GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL_EXT GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL_OES
+#endif
+#ifndef GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE_EXT
+#define GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE_EXT GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE_OES
+#endif
+#endif
 /* Rewrite identifiers, not substrings. A wrapper initializes the read-only ES2
  * input before the application's main, including calls to its helper functions. */
 static char *gles_fetch_glsl(const char *source)
@@ -149,12 +163,19 @@ static char *gles_fetch_glsl(const char *source)
     /* Shared shader headers can require the extension even in vertex shaders
      * or fragments that never read it. Normalize the directive and capability
      * macro there too, without adding a framebuffer sampler or main wrapper. */
+#ifdef GLES_HOST_ANGLE
+    GString *out = g_string_new("#define QEMU_EXT_shader_framebuffer_fetch 1\n");
+    const char *declarations =
+        "uniform sampler2D qemu_fetch_sampler;\n"
+        "uniform highp vec2 qemu_fetch_scale;\nhighp vec4 qemu_fetch_colors[1];\n";
+#else
     GString *out =
         g_string_new("#version 120\n"
                      "#define QEMU_EXT_shader_framebuffer_fetch 1\n");
     const char *declarations =
         "uniform sampler2D qemu_fetch_sampler;\n"
         "uniform vec2 qemu_fetch_scale;\nvec4 qemu_fetch_colors[1];\n";
+#endif
     /* The extension permits a precision redeclaration of the input. Its
      * desktop declaration is supplied above, after ES precision removal. */
     GRegex *declaration = g_regex_new(
@@ -235,13 +256,24 @@ static bool gles_fetch_copy(GLESFetchProgram *program)
         GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT,
         GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME_EXT, &object);
     if (kind == GL_TEXTURE) {
-        GLint level, face, saved;
+        GLint level = 0, face = 0;
         glGetFramebufferAttachmentParameterivEXT(
             GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT,
             GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL_EXT, &level);
         glGetFramebufferAttachmentParameterivEXT(
             GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT,
             GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE_EXT, &face);
+#ifdef GLES_HOST_ANGLE
+        GLESAngleTexMeta *m = angle_current
+            ? g_hash_table_lookup(angle_current->tex_meta, GUINT_TO_POINTER(((GLuint)object << 4) | (unsigned)level))
+            : NULL;
+        if (m) {
+            width = m->w;
+            height = m->h;
+            format = m->ifmt;
+        }
+#else
+        GLint saved;
         GLenum target = face ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D;
         glGetIntegerv(
             face ? GL_TEXTURE_BINDING_CUBE_MAP : GL_TEXTURE_BINDING_2D, &saved);
@@ -253,6 +285,7 @@ static bool gles_fetch_copy(GLESFetchProgram *program)
         glGetTexLevelParameteriv(face ? face : target, level,
                                  GL_TEXTURE_INTERNAL_FORMAT, &format);
         glBindTexture(target, saved);
+#endif
     } else if (kind == GL_RENDERBUFFER_EXT) {
         GLint saved;
         glGetIntegerv(GL_RENDERBUFFER_BINDING_EXT, &saved);
@@ -287,12 +320,23 @@ static bool gles_fetch_copy(GLESFetchProgram *program)
     gles_texture_begin();
     glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, draw_fb);
     GLint allocated_width = 0, allocated_height = 0, allocated_format = 0;
+#ifdef GLES_HOST_ANGLE
+    GLESAngleTexMeta *fm = angle_current
+        ? g_hash_table_lookup(angle_current->tex_meta, GUINT_TO_POINTER((gh.feedback_tex << 4) | 0u))
+        : NULL;
+    if (fm) {
+        allocated_width = fm->w;
+        allocated_height = fm->h;
+        allocated_format = fm->ifmt;
+    }
+#else
     glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH,
                              &allocated_width);
     glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT,
                              &allocated_height);
     glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT,
                              &allocated_format);
+#endif
     if (allocated_width == width && allocated_height == height &&
         allocated_format == format) {
         glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
@@ -310,6 +354,7 @@ static bool gles_fetch_copy(GLESFetchProgram *program)
     return true;
 }
 
+#ifndef GLES_HOST_ANGLE
 /* TextureBarrierNV permits one same-pixel read/write per primitive. Keep the
  * guest's depth/stencil attachments, render into the private fetch texture,
  * then resolve its colour back once for the entire guest draw. This avoids a
@@ -415,6 +460,7 @@ static bool gles_fetch_barrier_end(const GLESFetchTarget *t)
 }
 
 #include "gles-fetch-batch.h"
+#endif
 
 /* Each primitive sees all prior primitives, including overlapping geometry in
  * one draw. A single snapshot per draw would not implement the coherent EXT. */
@@ -436,6 +482,12 @@ static bool gles_fetch_draw_impl(GLESFetchProgram *program, GLenum mode,
     unsigned end = count < size           ? 0
                    : mode == GL_LINE_LOOP ? count
                                           : count - size + 1;
+#ifdef GLES_HOST_ANGLE
+    (void)barriers;
+    int barrier = 0;
+    bool batched = false;
+    bool unlocked = false;
+#else
     GLESFetchTarget target = {0};
     int barrier =
         barriers && end ? gles_fetch_barrier_begin(program, &target) : 0;
@@ -447,6 +499,7 @@ static bool gles_fetch_draw_impl(GLESFetchProgram *program, GLenum mode,
     bool batched =
         barrier > 0 && gles_fetch_batch_draw(mode, count, indices, index_bytes);
     bool unlocked = !batched && barrier > 0 && gles_native_begin();
+#endif
     for (unsigned i = 0; !batched && ok && i < end; i += step) {
         GLuint v[3] = {i, i + 1, i + 2};
         if (mode == GL_LINE_LOOP)
@@ -466,9 +519,12 @@ static bool gles_fetch_draw_impl(GLESFetchProgram *program, GLenum mode,
                 v[k] = index_bytes == 1 ? indices[v[k]]
                                         : lduw_le_p(indices + v[k] * 2);
         }
+#ifndef GLES_HOST_ANGLE
         if (barrier)
             glTextureBarrierNV();
-        else if (!gles_fetch_copy(program)) {
+        else
+#endif
+        if (!gles_fetch_copy(program)) {
             ok = false;
             break;
         }
@@ -477,9 +533,13 @@ static bool gles_fetch_draw_impl(GLESFetchProgram *program, GLenum mode,
                                    : GL_TRIANGLES,
                        size, GL_UNSIGNED_INT, v);
     }
+#ifndef GLES_HOST_ANGLE
     gles_native_end(unlocked);
     if (barrier > 0 && !gles_fetch_barrier_end(&target))
         ok = false;
+#else
+    (void)barrier; (void)unlocked;
+#endif
     glBindTexture(GL_TEXTURE_2D, saved.binding);
     glActiveTexture(saved.active);
     return ok;
@@ -489,7 +549,11 @@ static bool gles_fetch_draw(GLESFetchProgram *program, GLenum mode,
                             uint32_t count, const uint8_t *indices,
                             unsigned index_bytes)
 {
+#ifdef GLES_HOST_ANGLE
+    return gles_fetch_draw_impl(program, mode, count, indices, index_bytes, false);
+#else
     return gles_fetch_draw_impl(program, mode, count, indices, index_bytes,
                                 gles_fetch_barriers_supported());
+#endif
 }
 #endif
