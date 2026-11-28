@@ -16,7 +16,11 @@ typedef struct GLESAngleContext {
     EGLSurface surface;
     unsigned refs;
     bool es2;
+    uint8_t active_unit;    /* cached GL_ACTIVE_TEXTURE - GL_TEXTURE0 (0..7) */
+    uint8_t rect_on_mask;   /* bitmask of rect_on[0..7] for O(1) draw fast path */
     GLint row_length;       /* GL_UNPACK_ROW_LENGTH in an ES1 context, which keeps it here (below) */
+    uint8_t *unpack_buf;    /* reusable scratch buffer for strided ES1 texture uploads */
+    size_t unpack_cap;
     /* GL_TEXTURE_RECTANGLE, per unit (below), and the group's rectangle textures' level-0 sizes. */
     GLuint rect[8];
     bool rect_on[8];
@@ -75,13 +79,17 @@ static bool gles_angle_create(CGLContextObj share, bool es2, CGLContextObj *out)
             return false;
         }
     }
-    EGLint ctx[] = {EGL_CONTEXT_CLIENT_VERSION, es2 ? 2 : 1, EGL_NONE};
+    EGLint ctx[] = {EGL_CONTEXT_CLIENT_VERSION, es2 ? 3 : 1, EGL_NONE};
     EGLint surface[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
     CGLContextObj c = g_new0(struct GLESAngleContext, 1);
     c->refs = 1;
     c->es2 = es2;
     c->rect_size = share ? g_hash_table_ref(share->rect_size) : g_hash_table_new(g_direct_hash, g_direct_equal);
     c->context = eglCreateContext(angle_display, angle_config, share ? share->context : EGL_NO_CONTEXT, ctx);
+    if (c->context == EGL_NO_CONTEXT && es2) {
+        ctx[1] = 2;
+        c->context = eglCreateContext(angle_display, angle_config, share ? share->context : EGL_NO_CONTEXT, ctx);
+    }
     c->surface = eglCreatePbufferSurface(angle_display, angle_config, surface);
     if (c->context == EGL_NO_CONTEXT || c->surface == EGL_NO_SURFACE) {
         if (c->context != EGL_NO_CONTEXT) eglDestroyContext(angle_display, c->context);
@@ -108,6 +116,7 @@ static void CGLReleaseContext(CGLContextObj c)
     if (angle_current == c) CGLSetCurrentContext(NULL);
     eglDestroyContext(angle_display, c->context);
     eglDestroySurface(angle_display, c->surface);
+    g_free(c->unpack_buf);
     g_hash_table_unref(c->rect_size);
     g_free(c);
 }
@@ -155,28 +164,30 @@ static size_t gles_angle_texel_bytes(GLenum fmt, GLenum type)
     }
 }
 
-/* PIXELS as tight rows, in *TIGHT (freed by the caller), where an ES1 context's row length says they aren't. */
-static const void *gles_angle_unpack(GLsizei w, GLsizei h, GLenum fmt, GLenum type, const void *pixels,
-                                     uint8_t **tight)
+/* PIXELS as tight rows, in angle_current's reusable scratch buffer, where an ES1 context's row length says they aren't. */
+static const void *gles_angle_unpack(GLsizei w, GLsizei h, GLenum fmt, GLenum type, const void *pixels)
 {
     size_t bpp = gles_angle_texel_bytes(fmt, type);
     GLint rl = angle_current && !angle_current->es2 ? angle_current->row_length : 0;
-    *tight = NULL;
     if (!pixels || w <= 0 || h <= 0 || rl <= w || !bpp) return pixels;
-    *tight = g_malloc((size_t)w * h * bpp);
-    for (GLsizei y = 0; y < h; y++) {
-        memcpy(*tight + (size_t)y * w * bpp, (const uint8_t *)pixels + (size_t)y * rl * bpp, (size_t)w * bpp);
+    size_t need = (size_t)w * h * bpp;
+    if (need > angle_current->unpack_cap) {
+        angle_current->unpack_buf = g_realloc(angle_current->unpack_buf, need);
+        angle_current->unpack_cap = need;
     }
-    return *tight;
+    uint8_t *dst = angle_current->unpack_buf;
+    for (GLsizei y = 0; y < h; y++) {
+        memcpy(dst + (size_t)y * w * bpp, (const uint8_t *)pixels + (size_t)y * rl * bpp, (size_t)w * bpp);
+    }
+    return dst;
 }
 
 static void gles_angle_tex_image_2d(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h,
                                     GLint border, GLenum fmt, GLenum type, const void *pixels)
 {
-    g_autofree uint8_t *tight = NULL;
     if (ifmt == GL_RGBA && (fmt == GL_BGRA_EXT || fmt == GL_RGB || fmt == GL_ALPHA ||
                             fmt == GL_LUMINANCE || fmt == GL_LUMINANCE_ALPHA)) ifmt = fmt;
-    glTexImage2D(target, level, ifmt, w, h, border, fmt, type, gles_angle_unpack(w, h, fmt, type, pixels, &tight));
+    glTexImage2D(target, level, ifmt, w, h, border, fmt, type, gles_angle_unpack(w, h, fmt, type, pixels));
 }
 #undef glTexImage2D
 #define glTexImage2D gles_angle_tex_image_2d
@@ -276,9 +287,14 @@ static void glFinishObjectAPPLE(GLenum object, GLint name)
 #define GL_MAX_RECTANGLE_TEXTURE_SIZE_ARB 0x84F8
 static unsigned gles_angle_unit(void)
 {
-    GLint unit = GL_TEXTURE0;
-    glGetIntegerv(GL_ACTIVE_TEXTURE, &unit);
-    return (unsigned)(unit - GL_TEXTURE0) % G_N_ELEMENTS(angle_current->rect);
+    return angle_current ? angle_current->active_unit : 0;
+}
+static void gles_angle_ActiveTexture(GLenum texture)
+{
+    glActiveTexture(texture);
+    if (angle_current && texture >= GL_TEXTURE0 && texture < GL_TEXTURE0 + G_N_ELEMENTS(angle_current->rect)) {
+        angle_current->active_unit = (uint8_t)(texture - GL_TEXTURE0);
+    }
 }
 /* The current unit's rectangle texture at GL_TEXTURE_2D; the 2D binding it replaced. */
 static GLint gles_angle_rect_begin(void)
@@ -316,13 +332,19 @@ static void gles_angle_DeleteTextures(GLsizei n, const GLuint *names)
 }
 static void gles_angle_Enable(GLenum cap)
 {
-    if (cap == GL_TEXTURE_RECTANGLE_ARB && angle_current) angle_current->rect_on[gles_angle_unit()] = true;
-    else glEnable(cap);
+    if (cap == GL_TEXTURE_RECTANGLE_ARB && angle_current) {
+        unsigned u = gles_angle_unit();
+        angle_current->rect_on[u] = true;
+        angle_current->rect_on_mask |= (uint8_t)(1u << u);
+    } else glEnable(cap);
 }
 static void gles_angle_Disable(GLenum cap)
 {
-    if (cap == GL_TEXTURE_RECTANGLE_ARB && angle_current) angle_current->rect_on[gles_angle_unit()] = false;
-    else glDisable(cap);
+    if (cap == GL_TEXTURE_RECTANGLE_ARB && angle_current) {
+        unsigned u = gles_angle_unit();
+        angle_current->rect_on[u] = false;
+        angle_current->rect_on_mask &= (uint8_t)~(1u << u);
+    } else glDisable(cap);
 }
 static GLboolean gles_angle_IsEnabled(GLenum cap)
 {
@@ -385,8 +407,7 @@ static void gles_angle_TexImage2D(GLenum target, GLint level, GLint ifmt, GLsize
 static void gles_angle_TexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h,
                                      GLenum fmt, GLenum type, const void *pixels)
 {
-    g_autofree uint8_t *tight = NULL;
-    const void *px = gles_angle_unpack(w, h, fmt, type, pixels, &tight);
+    const void *px = gles_angle_unpack(w, h, fmt, type, pixels);
     GLES_ANGLE_ON_RECT(target, glTexSubImage2D(t_, level, x, y, w, h, fmt, type, px));
 }
 static void gles_angle_CopyTexImage2D(GLenum target, GLint level, GLenum ifmt, GLint x, GLint y,
@@ -438,7 +459,7 @@ static unsigned gles_angle_rect_draw_begin(GLint old[], GLboolean was_on[], GLfl
 {
     unsigned swapped = 0;
     GLint active = GL_TEXTURE0, mode = GL_MODELVIEW;
-    if (!angle_current || angle_current->es2) return 0;
+    if (!angle_current || angle_current->es2 || !angle_current->rect_on_mask) return 0;
     for (unsigned u = 0; u < G_N_ELEMENTS(angle_current->rect); u++) {
         GLuint name = angle_current->rect[u];
         if (!angle_current->rect_on[u] || !name) continue;
@@ -504,6 +525,8 @@ static void gles_angle_DrawElements(GLenum mode, GLsizei count, GLenum type, con
 {
     GLES_ANGLE_RECT_DRAW(glDrawElements(mode, count, type, indices));
 }
+#undef glActiveTexture
+#define glActiveTexture gles_angle_ActiveTexture
 #undef glBindTexture
 #define glBindTexture gles_angle_BindTexture
 #undef glDeleteTextures

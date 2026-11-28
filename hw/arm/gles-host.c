@@ -86,6 +86,14 @@
 #define GL_UNSIGNED_SHORT_1_5_5_5_REV 0x8366
 #define GL_UNSIGNED_INT_8_8_8_8 0x8035
 #define GL_UNSIGNED_INT_8_8_8_8_REV 0x8367
+#define glBlitFramebufferEXT          glBlitFramebuffer
+#define GL_READ_FRAMEBUFFER_EXT       GL_READ_FRAMEBUFFER
+#define GL_DRAW_FRAMEBUFFER_EXT       GL_DRAW_FRAMEBUFFER
+#define GL_READ_FRAMEBUFFER_BINDING_EXT GL_READ_FRAMEBUFFER_BINDING
+#define GL_DRAW_FRAMEBUFFER_BINDING_EXT GL_DRAW_FRAMEBUFFER_BINDING
+#define GL_RGBA16F_ARB                GL_RGBA16F
+#define GL_RGBA16                     0x805B  /* GL_RGBA16_EXT (EXT_texture_norm16) */
+#define GL_HALF_FLOAT_ARB             GL_HALF_FLOAT
 #include "gles-host-angle.c.inc"
 #else
 #include <OpenGLES/ES1/gl.h>
@@ -121,6 +129,9 @@
 #define GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE_EXT GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE_OES
 #define GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME_EXT GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME_OES
 #define GL_RENDERBUFFER_EXT           GL_RENDERBUFFER_OES
+#define GL_RENDERBUFFER_WIDTH_EXT     GL_RENDERBUFFER_WIDTH_OES
+#define GL_RENDERBUFFER_HEIGHT_EXT    GL_RENDERBUFFER_HEIGHT_OES
+#define GL_RENDERBUFFER_INTERNAL_FORMAT_EXT GL_RENDERBUFFER_INTERNAL_FORMAT_OES
 #define GL_COLOR_ATTACHMENT0_EXT      GL_COLOR_ATTACHMENT0_OES
 #define GL_DEPTH_ATTACHMENT_EXT       GL_DEPTH_ATTACHMENT_OES
 #define GL_FRAMEBUFFER_COMPLETE_EXT   GL_FRAMEBUFFER_COMPLETE_OES
@@ -729,6 +740,7 @@ typedef struct {
 #if defined(GLES_HOST_WITH_ANGLE) && !defined(GLES_HOST_ANGLE)
 static bool gles_on_angle;
 int64_t gles_angle_host_call(CPUState *cpu, uint32_t slot, uint32_t ctx, uint32_t argc, const uint32_t *args);
+void gles_angle_host_leave(void);
 void gles_angle_host_stats(uint64_t *draws, uint64_t *presents);
 void gles_angle_host_set_allowed(bool allowed);
 void gles_angle_host_reset(void);
@@ -4982,7 +4994,7 @@ static int64_t gles_layer_storage(uint32_t width, uint32_t height, bool rgb)
     int64_t result = gles_drawable_storage(width, height, rgb);
     GLenum wanted = rgb ? GL_RGB8 : GL_RGBA8;
     if (result < 0) return result;
-#ifndef GLES_HOST_EAGL
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
     GLuint rb = gh.bound_renderbuffer;
     gh.drawable_renderbuffer = rb;
     if (rb) {
@@ -5021,19 +5033,32 @@ static int64_t gles_layer_storage(uint32_t width, uint32_t height, bool rgb)
 static void gles_record_drawable_attachment(const uint32_t *a)
 {
     if (!gh.bound_framebuffer) return;
-#ifndef GLES_HOST_EAGL
-    GLint read, draw;
-    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING_EXT, &read);
-    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING_EXT, &draw);
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
+#ifdef GLES_HOST_ANGLE
+    bool split = gles_angle_es2();
+#else
+    bool split = true;
+#endif
+    GLint read = 0, draw = 0;
+    if (split) {
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING_EXT, &read);
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING_EXT, &draw);
+    } else {
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING_EXT, &draw);
+    }
 #else
     GLint draw;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING_EXT, &draw);
 #endif
     glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, gh.bound_framebuffer);
     glFramebufferRenderbufferEXT(a[0], a[1], a[2], a[3]);
-#ifndef GLES_HOST_EAGL
-    glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, read);
-    glBindFramebufferEXT(GL_DRAW_FRAMEBUFFER_EXT, draw);
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
+    if (split) {
+        glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, read);
+        glBindFramebufferEXT(GL_DRAW_FRAMEBUFFER_EXT, draw);
+    } else {
+        glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, draw);
+    }
 #else
     glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, draw);
 #endif
@@ -5041,7 +5066,10 @@ static void gles_record_drawable_attachment(const uint32_t *a)
 
 static bool gles_resolve_drawable(void)
 {
-#ifndef GLES_HOST_EAGL
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
+#ifdef GLES_HOST_ANGLE
+    if (!gles_angle_es2()) return true;
+#endif
     GLuint rb = gh.drawable_renderbuffer;
     if (!rb || !g_hash_table_contains(gh.rb_sized, GUINT_TO_POINTER(rb))) return true;
     GLint read, draw, bound, width, height;
@@ -5197,7 +5225,7 @@ static unsigned gles_surface_bpp(uint32_t fmt)
     case GLES_SURFACE_LA88: case GLES_SURFACE_LA88_IOS7: case GLES_SURFACE_LA8_IOS10:
     case GLES_SURFACE_ARGB1555: case GLES_SURFACE_ARGB1555_TWIDDLED: return 2;
     case GLES_SURFACE_A8: case GLES_SURFACE_L8:             return 1;
-#ifndef GLES_HOST_EAGL
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
     case GLES_SURFACE_ARGB64: case GLES_SURFACE_RGBA16F:    return 8;
     case GLES_SURFACE_AG32:                               return 4;
 #endif
@@ -5209,7 +5237,7 @@ static unsigned gles_surface_bpp(uint32_t fmt)
  * readback. In particular a half-float RGBA surface is eight bytes per pixel. */
 static size_t gles_surface_pixel_bytes(uint32_t fmt)
 {
-#ifndef GLES_HOST_EAGL
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
     if (fmt == GLES_SURFACE_AG32) return 8;
 #endif
     return MAX(4, gles_surface_bpp(fmt));
@@ -5233,7 +5261,7 @@ static bool gles_surface_pack_mono(uint32_t fmt, uint8_t *pixels, size_t count)
 
 static GLint gles_surface_internal_format(uint32_t fmt)
 {
-#ifndef GLES_HOST_EAGL
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
     if (fmt == GLES_SURFACE_RGBA16F) return GL_RGBA16F_ARB;
     if (fmt == GLES_SURFACE_ARGB64 || fmt == GLES_SURFACE_AG32) return GL_RGBA16;
 #endif
@@ -5528,7 +5556,7 @@ static int gles_surface_upload(GLESSurface *s, uint32_t fmt, uint8_t *pixels)
     case GLES_SURFACE_LA8_IOS10:
     case GLES_SURFACE_LA88_IOS7: glfmt = GL_LUMINANCE_ALPHA; break;
     case GLES_SURFACE_RGBA32:   glfmt = GL_RGBA;      break;
-#ifndef GLES_HOST_EAGL
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
     case GLES_SURFACE_RGBA16F:
         glfmt = GL_RGBA;
         type = GL_HALF_FLOAT_ARB;
@@ -5545,6 +5573,17 @@ static int gles_surface_upload(GLESSurface *s, uint32_t fmt, uint8_t *pixels)
         type = GL_UNSIGNED_SHORT;
         break;
     case GLES_SURFACE_AG32:
+#ifdef GLES_HOST_ANGLE
+        /* ES 3.0 GL_RGBA16_EXT requires GL_RGBA (not GL_LUMINANCE_ALPHA); expand back-to-front in place. */
+        for (size_t i = (size_t)w * h; i-- > 0;) {
+            uint8_t *src = pixels + i * 4;
+            uint16_t a = lduw_be_p(src), g = lduw_be_p(src + 2);
+            uint16_t v[4] = { g, g, g, a };
+            memcpy(pixels + i * 8, v, sizeof(v));
+        }
+        glfmt = GL_RGBA;
+        type = GL_UNSIGNED_SHORT;
+#else
         /* Big-endian alpha,gray -> native-endian luminance,alpha. */
         for (size_t i = 0; i < (size_t)w * h; i++) {
             uint8_t *p = pixels + i * 4;
@@ -5553,6 +5592,7 @@ static int gles_surface_upload(GLESSurface *s, uint32_t fmt, uint8_t *pixels)
         }
         glfmt = GL_LUMINANCE_ALPHA;
         type = GL_UNSIGNED_SHORT;
+#endif
         break;
 #endif
     case GLES_SURFACE_ARGB32:
@@ -5949,11 +5989,9 @@ static int64_t gles_sync_surface_1(CPUState *cpu)
     if (s->format != GLES_SURFACE_BGRA32 && s->format != GLES_SURFACE_RGBA32 &&
         s->format != GLES_SURFACE_RGB565 && s->format != GLES_SURFACE_RGB555 &&
         s->format != GLES_SURFACE_RGB555_BE
-#ifndef GLES_HOST_EAGL
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
         && s->format != GLES_SURFACE_ARGB64 && s->format != GLES_SURFACE_AG32 &&
         s->format != GLES_SURFACE_RGBA16F
-#endif
-#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
         && s->format != 0x34323076 && s->format != 0x34323066
 #endif
         ) {
@@ -5998,7 +6036,7 @@ static int gles_surface_writeback(CPUState *cpu, GLuint texture, GLESSurface *s)
         s->format == GLES_SURFACE_RGBA32 ? GL_RGBA : GL_BGRA;
     GLenum readtype = bpp == 2 && !rgb555 && !mono ? GL_UNSIGNED_SHORT_5_6_5 : GL_UNSIGNED_BYTE;
     unsigned readbpp = bpp == 2 && !rgb555 && !mono ? 2 : 4;
-#ifndef GLES_HOST_EAGL
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
     if (s->format == GLES_SURFACE_RGBA16F || s->format == GLES_SURFACE_ARGB64 ||
         s->format == GLES_SURFACE_AG32) {
         readfmt = GL_RGBA;
@@ -6074,7 +6112,7 @@ static int gles_surface_writeback(CPUState *cpu, GLuint texture, GLESSurface *s)
             }
         }
     }
-#ifndef GLES_HOST_EAGL
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
     if (s->format == GLES_SURFACE_ARGB64 || s->format == GLES_SURFACE_AG32) {
         for (size_t i = 0; i < (size_t)s->width * s->height; i++) {
             uint16_t v[4];
@@ -7190,7 +7228,7 @@ static bool gles_program_uniform(CPUState *cpu, uint32_t slot, uint32_t argc,
     return true;
 }
 
-#if !defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
 #include "gles-queries.h"
 #endif
 
@@ -7397,7 +7435,7 @@ static bool gles_es2_call(CPUState *cpu, uint32_t slot, uint32_t argc,
     g_autofree void *v = NULL;
     uint32_t i, a[10] = { 0 };
 
-#if !defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
     if (slot >= 634 && slot <= 641) { *r = gles_query_call(cpu,slot,ga); return true; }
 #endif
     if (slot >= 837 && slot <= 840) {
@@ -10197,7 +10235,7 @@ static void gles_context_free(GLESHost *state)
     if (state->fetch_programs) g_hash_table_destroy(state->fetch_programs);
     if (state->cgl) {
         CGLSetCurrentContext(state->cgl);
-#if !defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
         gles_queries_free(state);
 #endif
         glDeleteFramebuffersEXT(1, &state->fbo);
@@ -10498,6 +10536,16 @@ int64_t gles_host_call(CPUState *cpu, uint32_t slot, uint32_t ctx,
     }
     gh.t_call += gles_t() - t0;
     return r;
+}
+
+void gles_host_leave(void)
+{
+    GLES_ON_ANGLE_VOID(gles_angle_host_leave());
+#ifdef GLES_HOST_ANGLE
+    if (angle_current) {
+        CGLSetCurrentContext(NULL);
+    }
+#endif
 }
 
 void gles_host_stats(uint64_t *draws, uint64_t *presents)

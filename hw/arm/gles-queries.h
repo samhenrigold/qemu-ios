@@ -1,4 +1,16 @@
-/* Context-local ES occlusion queries backed by desktop GPU sample queries. */
+/* Context-local ES occlusion queries backed by desktop GPU sample queries (CGL)
+ * or ES 3.0 boolean occlusion queries (ANGLE). */
+#ifdef GLES_HOST_ANGLE
+#ifndef GL_SAMPLES_PASSED
+#define GL_SAMPLES_PASSED 0x8914
+#endif
+#ifndef GL_QUERY_COUNTER_BITS
+#define GL_QUERY_COUNTER_BITS 0x8864
+#endif
+#define GLES_QUERY_HOST_TARGET(t) (gles_query_boolean(t) ? (t) : GL_ANY_SAMPLES_PASSED)
+#else
+#define GLES_QUERY_HOST_TARGET(t) GL_SAMPLES_PASSED
+#endif
 static bool gles_query_boolean(GLenum target)
 {
     return target == 0x8c2f || target == 0x8d6a;
@@ -28,7 +40,7 @@ static void gles_query_pause(void)
     GLESQuery *q = gles_query_active();
     if (q) {
         GLuint value = 0;
-        glEndQuery(GL_SAMPLES_PASSED);
+        glEndQuery(GLES_QUERY_HOST_TARGET(q->target));
         glGetQueryObjectuiv(q->host, GL_QUERY_RESULT, &value);
         q->partial = gles_query_combine(q, value);
     }
@@ -37,7 +49,7 @@ static void gles_query_resume(void)
 {
     GLESQuery *q = gles_query_active();
     if (q)
-        glBeginQuery(GL_SAMPLES_PASSED, q->host);
+        glBeginQuery(GLES_QUERY_HOST_TARGET(q->target), q->host);
 }
 static int64_t gles_query_call(CPUState *cpu, uint32_t slot, const uint32_t *a)
 {
@@ -110,7 +122,7 @@ static int64_t gles_query_call(CPUState *cpu, uint32_t slot, const uint32_t *a)
         if (!query || gh.active_query ||
             (query->target && query->target != a[0]))
             return gles_reject(GL_INVALID_OPERATION);
-        glBeginQuery(GL_SAMPLES_PASSED, query->host);
+        glBeginQuery(GLES_QUERY_HOST_TARGET(a[0]), query->host);
         GLenum error = glGetError();
         if (error)
             return gles_reject(error);
@@ -128,7 +140,7 @@ static int64_t gles_query_call(CPUState *cpu, uint32_t slot, const uint32_t *a)
         query = gles_query_active();
         if (!query || query->target != a[0])
             return gles_reject(GL_INVALID_OPERATION);
-        glEndQuery(GL_SAMPLES_PASSED);
+        glEndQuery(GLES_QUERY_HOST_TARGET(query->target));
         query->ended = true;
         gh.active_query = 0;
         if (gh.deleted_query) {
@@ -147,9 +159,13 @@ static int64_t gles_query_call(CPUState *cpu, uint32_t slot, const uint32_t *a)
             if (query && query->target == a[0])
                 value = gh.active_query;
         } else if (a[1] == GL_QUERY_COUNTER_BITS) {
+#ifdef GLES_HOST_ANGLE
+            value = 1;
+#else
             GLint bits = 0;
             glGetQueryiv(GL_SAMPLES_PASSED, GL_QUERY_COUNTER_BITS, &bits);
             value = gles_query_boolean(a[0]) ? !!bits : bits;
+#endif
         } else
             return gles_reject(GL_INVALID_ENUM);
         return gles_es2_write(cpu, a[2], &value, 4) ? 0 : -1;
@@ -177,8 +193,17 @@ static void gles_queries_free(GLESHost *host)
 {
     if (!host->queries)
         return;
-    if (host->active_query)
+    if (host->active_query) {
+#ifdef GLES_HOST_ANGLE
+        GLESQuery *active = host->deleted_query
+            ? host->deleted_query
+            : g_hash_table_lookup(host->queries, GUINT_TO_POINTER(host->active_query));
+        glEndQuery(active && (active->target == 0x8c2f || active->target == 0x8d6a)
+                       ? active->target : GL_ANY_SAMPLES_PASSED);
+#else
         glEndQuery(GL_SAMPLES_PASSED);
+#endif
+    }
     if (host->deleted_query) {
         glDeleteQueries(1, &host->deleted_query->host);
         g_free(host->deleted_query);

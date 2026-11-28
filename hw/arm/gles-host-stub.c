@@ -21,6 +21,10 @@ int64_t gles_host_call(CPUState *cpu, uint32_t slot, uint32_t ctx,
     return -1;
 }
 
+void gles_host_leave(void)
+{
+}
+
 void gles_host_stats(uint64_t *draws, uint64_t *presents)
 {
     *draws = 0;

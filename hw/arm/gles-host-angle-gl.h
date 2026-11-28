@@ -14,6 +14,7 @@
     F(glActiveTexture) \
     F(glAlphaFunc) \
     F(glAttachShader) \
+    F(glBeginQuery) \
     F(glBindAttribLocation) \
     F(glBindFramebuffer) \
     F(glBindFramebufferOES) \
@@ -25,6 +26,7 @@
     F(glBlendEquationSeparate) \
     F(glBlendFunc) \
     F(glBlendFuncSeparate) \
+    F(glBlitFramebuffer) \
     F(glCheckFramebufferStatus) \
     F(glCheckFramebufferStatusOES) \
     F(glClear) \
@@ -47,6 +49,7 @@
     F(glDeleteFramebuffers) \
     F(glDeleteFramebuffersOES) \
     F(glDeleteProgram) \
+    F(glDeleteQueries) \
     F(glDeleteRenderbuffers) \
     F(glDeleteRenderbuffersOES) \
     F(glDeleteShader) \
@@ -63,6 +66,7 @@
     F(glEnable) \
     F(glEnableClientState) \
     F(glEnableVertexAttribArray) \
+    F(glEndQuery) \
     F(glFinish) \
     F(glFinishFenceNV) \
     F(glFlush) \
@@ -79,6 +83,7 @@
     F(glGenFencesNV) \
     F(glGenFramebuffers) \
     F(glGenFramebuffersOES) \
+    F(glGenQueries) \
     F(glGenRenderbuffers) \
     F(glGenRenderbuffersOES) \
     F(glGenTextures) \
@@ -97,6 +102,8 @@
     F(glGetMaterialfv) \
     F(glGetProgramInfoLog) \
     F(glGetProgramiv) \
+    F(glGetQueryObjectuiv) \
+    F(glGetQueryiv) \
     F(glGetRenderbufferParameteriv) \
     F(glGetRenderbufferParameterivOES) \
     F(glGetShaderInfoLog) \
@@ -218,6 +225,7 @@ GLES_ANGLE_FUNCTIONS(GLES_ANGLE_DECLARE)
 #define glActiveTexture (*gles_angle_fn_glActiveTexture)
 #define glAlphaFunc (*gles_angle_fn_glAlphaFunc)
 #define glAttachShader (*gles_angle_fn_glAttachShader)
+#define glBeginQuery (*gles_angle_fn_glBeginQuery)
 #define glBindAttribLocation (*gles_angle_fn_glBindAttribLocation)
 #define glBindFramebuffer (*gles_angle_fn_glBindFramebuffer)
 #define glBindFramebufferOES (*gles_angle_fn_glBindFramebufferOES)
@@ -229,6 +237,7 @@ GLES_ANGLE_FUNCTIONS(GLES_ANGLE_DECLARE)
 #define glBlendEquationSeparate (*gles_angle_fn_glBlendEquationSeparate)
 #define glBlendFunc (*gles_angle_fn_glBlendFunc)
 #define glBlendFuncSeparate (*gles_angle_fn_glBlendFuncSeparate)
+#define glBlitFramebuffer (*gles_angle_fn_glBlitFramebuffer)
 #define glCheckFramebufferStatus (*gles_angle_fn_glCheckFramebufferStatus)
 #define glCheckFramebufferStatusOES (*gles_angle_fn_glCheckFramebufferStatusOES)
 #define glClear (*gles_angle_fn_glClear)
@@ -251,6 +260,7 @@ GLES_ANGLE_FUNCTIONS(GLES_ANGLE_DECLARE)
 #define glDeleteFramebuffers (*gles_angle_fn_glDeleteFramebuffers)
 #define glDeleteFramebuffersOES (*gles_angle_fn_glDeleteFramebuffersOES)
 #define glDeleteProgram (*gles_angle_fn_glDeleteProgram)
+#define glDeleteQueries (*gles_angle_fn_glDeleteQueries)
 #define glDeleteRenderbuffers (*gles_angle_fn_glDeleteRenderbuffers)
 #define glDeleteRenderbuffersOES (*gles_angle_fn_glDeleteRenderbuffersOES)
 #define glDeleteShader (*gles_angle_fn_glDeleteShader)
@@ -267,6 +277,7 @@ GLES_ANGLE_FUNCTIONS(GLES_ANGLE_DECLARE)
 #define glEnable (*gles_angle_fn_glEnable)
 #define glEnableClientState (*gles_angle_fn_glEnableClientState)
 #define glEnableVertexAttribArray (*gles_angle_fn_glEnableVertexAttribArray)
+#define glEndQuery (*gles_angle_fn_glEndQuery)
 #define glFinish (*gles_angle_fn_glFinish)
 #define glFinishFenceNV (*gles_angle_fn_glFinishFenceNV)
 #define glFlush (*gles_angle_fn_glFlush)
@@ -283,6 +294,7 @@ GLES_ANGLE_FUNCTIONS(GLES_ANGLE_DECLARE)
 #define glGenFencesNV (*gles_angle_fn_glGenFencesNV)
 #define glGenFramebuffers (*gles_angle_fn_glGenFramebuffers)
 #define glGenFramebuffersOES (*gles_angle_fn_glGenFramebuffersOES)
+#define glGenQueries (*gles_angle_fn_glGenQueries)
 #define glGenRenderbuffers (*gles_angle_fn_glGenRenderbuffers)
 #define glGenRenderbuffersOES (*gles_angle_fn_glGenRenderbuffersOES)
 #define glGenTextures (*gles_angle_fn_glGenTextures)
@@ -301,6 +313,8 @@ GLES_ANGLE_FUNCTIONS(GLES_ANGLE_DECLARE)
 #define glGetMaterialfv (*gles_angle_fn_glGetMaterialfv)
 #define glGetProgramInfoLog (*gles_angle_fn_glGetProgramInfoLog)
 #define glGetProgramiv (*gles_angle_fn_glGetProgramiv)
+#define glGetQueryObjectuiv (*gles_angle_fn_glGetQueryObjectuiv)
+#define glGetQueryiv (*gles_angle_fn_glGetQueryiv)
 #define glGetRenderbufferParameteriv (*gles_angle_fn_glGetRenderbufferParameteriv)
 #define glGetRenderbufferParameterivOES (*gles_angle_fn_glGetRenderbufferParameterivOES)
 #define glGetShaderInfoLog (*gles_angle_fn_glGetShaderInfoLog)

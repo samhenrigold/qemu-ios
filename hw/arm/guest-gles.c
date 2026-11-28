@@ -50,6 +50,9 @@ static void gles_execution_enter(void)
 static void gles_execution_leave(void)
 {
     assert(bql_locked() && gles_execution_owner);
+    if (first_cpu && CPU_NEXT(first_cpu)) {
+        gles_host_leave();
+    }
     gles_execution_busy = gles_execution_owner = false;
     qemu_cond_broadcast(&gles_execution_cond);
 }

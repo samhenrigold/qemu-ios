@@ -47,6 +47,16 @@ static void qemu_cond_wait_bql(QemuCond *c)
     pthread_cond_wait(c, &bql);
     held = true;
 }
+static int fake_cpu[2];
+static int *first_cpu = &fake_cpu[0];
+static int *fake_next_cpu;
+#define CPU_NEXT(c) (fake_next_cpu)
+static int host_leaves;
+static void gles_host_leave(void)
+{
+    assert(held);
+    host_leaves++;
+}
 #include "gate.h"
 typedef struct {
     unsigned kind;
@@ -150,8 +160,11 @@ int main(void)
         assert(!"fault did not abort");
     }
     assert(!gles_execution_busy && held);
+    assert(host_leaves == 0);
+    fake_next_cpu = &fake_cpu[1];
     cpu.kind = 0;
     assert(qc_handle_gles(&cpu, &args) == 73);
+    assert(host_leaves == 1);
     bql_unlock();
     puts(
         "PASS: native draw permits I/O, GL wait releases BQL, renderer serialized, fault retry releases gate");
