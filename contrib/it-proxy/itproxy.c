@@ -10,9 +10,11 @@ typedef const void *Ref;
 typedef unsigned char Bool;
 #define LOAD(lib, name, result, args) result (*name) args = dlsym(lib, #name); if (!name) _exit(2)
 #define UTF8 0x08000100
+#ifndef USE_CRT1OLD
 __attribute__((naked)) void _start(void) {
     __asm__ volatile("ldr r0, [sp]\n\tadd r1, sp, #4\n\tb _main");
 }
+#endif
 int main(int argc, char **argv) {
     if (argc != 2 || (strcmp(argv[1], "on") && strcmp(argv[1], "off"))) _exit(2);
     int enable = !strcmp(argv[1], "on");
@@ -46,7 +48,8 @@ int main(int argc, char **argv) {
 #define ISDICT(v) ((v) && CFGetTypeID(v) == CFDictionaryGetTypeID())
     Ref name = STR("LightTouchWebProxy"), networkKey = STR("NetworkServices");
     Ref backupKey = STR("LightTouchWebProxyBackup"), proxyKey = STR("Proxies");
-    Ref interfaceKey = STR("Interface"), deviceKey = STR("DeviceName"), en0 = STR("en0");
+    Ref interfaceKey = STR("Interface"), deviceKey = STR("DeviceName"), hardwareKey = STR("Hardware");
+    Ref en0 = STR("en0"), airport = STR("AirPort");
     Ref keys[] = {STR("HTTPEnable"), STR("HTTPProxy"), STR("HTTPPort"),
                   STR("HTTPSEnable"), STR("HTTPSProxy"), STR("HTTPSPort")};
     int one = 1, port = 3128;
@@ -73,7 +76,8 @@ int main(int argc, char **argv) {
         Ref interface = CFDictionaryGetValue(service, interfaceKey);
         if (!ISDICT(interface)) continue;
         Ref device = CFDictionaryGetValue(interface, deviceKey);
-        if (!device || !CFEqual(device, en0)) continue;
+        Ref hardware = CFDictionaryGetValue(interface, hardwareKey);
+        if ((!device || !CFEqual(device, en0)) && (!hardware || !CFEqual(hardware, airport))) continue;
         matched++;
         Ref proxies = CFDictionaryGetValue(service, proxyKey);
         if (proxies && !ISDICT(proxies)) _exit(4);

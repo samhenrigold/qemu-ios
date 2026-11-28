@@ -9,7 +9,9 @@ extern int strcmp(const char *, const char *);
 extern int printf(const char *, ...);
 extern int fflush(void *);
 extern void _exit(int);
+#ifndef USE_CRT1OLD
 __attribute__((naked)) void _start(void) { __asm__ volatile("ldr r0,[sp]\n\tadd r1,sp,#4\n\tb _main"); }
+#endif
 int main(int argc, char **argv)
 {
     int remove = argc == 3 && !strcmp(argv[1], "remove");

@@ -132,8 +132,10 @@ for t in it-restore/it_initialize it-restore/it_mobilegestalt launchd-cache/laun
     stage ipad-guest-tools "$G/$t"
 done
 # The iPhone 5's root is read-only and its sandbox lets it_agent exec only from the system volume, so its
-# preparation bakes the armv7 httpget (LightTouchMac's Wi-Fi check) into the image rather than the harness putting it.
+# preparation bakes the armv7 proxy/trust/httpget tools into the image rather than putting them at run time.
 stage ipad-guest-tools "$C/it-proxy/httpget-armv7"
+stage ipad-guest-tools "$C/it-proxy/itproxy-armv7"
+stage ipad-guest-tools "$C/it-proxy/ittrust-armv7"
 chmod 0644 "$OUT"/ipad-guest-tools.incomplete/*.plist "$OUT"/ipad-guest-tools.incomplete/*.h \
     "$OUT"/ipad-guest-tools.incomplete/*.exports
 
