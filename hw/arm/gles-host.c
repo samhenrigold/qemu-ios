@@ -587,6 +587,7 @@ typedef struct {
     GHashTable *fbo_drawable;   /* framebuffer name -> guest drawable renderbuffer */
     uint32_t bound_renderbuffer;
     uint32_t bound_framebuffer;
+    uint32_t bound_read_framebuffer;
     /* Set whenever the render target or its attachments change; the draw path
      * revalidates completeness only when it is set, which is what makes the
      * check cheap enough to leave on permanently. */
@@ -2615,8 +2616,9 @@ static unsigned gles_query_count(uint32_t pname)
     case GL_TEXTURE_COORD_ARRAY_BUFFER_BINDING:
     case 0x8B9A: /* GL_IMPLEMENTATION_COLOR_READ_TYPE_OES */
     case 0x8B9B: /* GL_IMPLEMENTATION_COLOR_READ_FORMAT_OES */
-    case 0x8CA6: /* GL_FRAMEBUFFER_BINDING_OES */
+    case 0x8CA6: /* GL_FRAMEBUFFER_BINDING_OES / GL_DRAW_FRAMEBUFFER_BINDING_APPLE */
     case 0x8CA7: /* GL_RENDERBUFFER_BINDING_OES */
+    case 0x8CAA: /* GL_READ_FRAMEBUFFER_BINDING_APPLE */
     case 0x84E8: /* GL_MAX_RENDERBUFFER_SIZE_OES */
     /* The extension queries these drivers answer, same tokens on the desktop: anisotropy
      * and LOD-bias limits, point sprites, cube maps, APPLE multisample (answered 0 above). */
@@ -7227,6 +7229,165 @@ static bool gles_debug_marker_call(CPUState *cpu, uint32_t slot, uint32_t argc,
     }
 }
 
+/* EXT_discard_framebuffer (846) and ES 3.0 glInvalidateFramebuffer (928) /
+ * glInvalidateSubFramebuffer (929) are pure optimization hints: leaving
+ * attachment contents intact is a valid spec-compliant implementation. */
+static bool gles_invalidate_fb_call(uint32_t slot, uint32_t argc,
+                                    const uint32_t *a, int64_t *r)
+{
+    switch (slot) {
+    case 846: /* glDiscardFramebufferEXT(target, numAttachments, attachments) */
+    case 928: /* glInvalidateFramebuffer(target, numAttachments, attachments) */
+    case 929: /* glInvalidateSubFramebuffer(target, numAttachments, attachments, x, y, w, h) */
+        if (argc < 2) {
+            *r = gles_reject(GL_INVALID_VALUE);
+            return true;
+        }
+        if (a[0] != GL_FRAMEBUFFER_EXT && a[0] != 0x8CA8 && a[0] != 0x8CA9) {
+            *r = gles_reject(GL_INVALID_ENUM);
+            return true;
+        }
+        if ((int32_t)a[1] < 0) {
+            *r = gles_reject(GL_INVALID_VALUE);
+            return true;
+        }
+        if (slot == 929 && (argc < 7 || (int32_t)a[5] < 0 || (int32_t)a[6] < 0)) {
+            *r = gles_reject(GL_INVALID_VALUE);
+            return true;
+        }
+        *r = 0;
+        return true;
+    default:
+        return false;
+    }
+}
+
+static int64_t gles_renderbuffer_storage(uint32_t target, uint32_t internalformat,
+                                         uint32_t w, uint32_t h)
+{
+    GHashTable *table = gles_charge_table(false);
+    gpointer key = gles_charge_key(GLES_CHARGE_RENDERBUFFER, gh.bound_renderbuffer, 0, 0);
+    uint64_t old, bytes;
+    GLenum error;
+
+    if (target != GL_RENDERBUFFER_EXT) {
+        return gles_reject(GL_INVALID_ENUM);
+    }
+    if ((int32_t)w < 0 || (int32_t)h < 0) {
+        return gles_reject(GL_INVALID_VALUE);
+    }
+    bytes = (uint64_t)w * h * 4;
+    if (bytes > GLES_MAX_TEX_BYTES) {
+        gles_refuse("cap:glRenderbufferStorage");
+        return gles_reject(GL_INVALID_VALUE);
+    }
+    if (!gles_charge(table, key, bytes, &old)) {
+        return gles_reject(GL_OUT_OF_MEMORY);
+    }
+    gles_texture_begin();
+    glRenderbufferStorageEXT(GL_RENDERBUFFER_EXT, gles_rb_format(internalformat), w, h);
+    error = glGetError();
+    if (error) {
+        gles_charge(table, key, old, NULL);
+        return gles_reject(error);
+    }
+    /* Storage through GL means this is NOT the drawable; the drawable gets
+     * its own from -renderbufferStorage:fromDrawable:, outside GL. */
+    g_hash_table_add(gh.rb_sized, GUINT_TO_POINTER(gh.bound_renderbuffer));
+    return 0;
+}
+
+/* APPLE_framebuffer_multisample (slot 756): apps frequently call
+ * glRenderbufferStorageMultisampleAPPLE without checking GL_EXTENSIONS or
+ * GL_MAX_SAMPLES_APPLE (which is 0). Fall back to 1x glRenderbufferStorage
+ * so the renderbuffer gets valid storage and the FBO stays complete instead
+ * of failing every subsequent glClear/draw with GL_INVALID_FRAMEBUFFER_OPERATION. */
+static int64_t gles_renderbuffer_storage_multisample(uint32_t argc, const uint32_t *a)
+{
+    if (argc < 5 || (int32_t)a[1] < 0) {
+        return gles_reject(GL_INVALID_VALUE);
+    }
+    return gles_renderbuffer_storage(a[0], a[2], a[3], a[4]);
+}
+
+#ifndef GLES_HOST_EAGL
+static bool gles_fbo_color_size(uint32_t guest_fbo, GLint *w, GLint *h)
+{
+    if (gles_is_drawable(guest_fbo)) {
+        *w = gh.drawable_width;
+        *h = gh.drawable_height;
+        return *w > 0 && *h > 0;
+    }
+    GLint prev_read = 0, type = GL_NONE, name = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING_EXT, &prev_read);
+    glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, gles_host_fbo(guest_fbo));
+    glGetFramebufferAttachmentParameterivEXT(GL_READ_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT,
+                                             GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE_EXT, &type);
+    glGetFramebufferAttachmentParameterivEXT(GL_READ_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT,
+                                             GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME_EXT, &name);
+    if (type == GL_RENDERBUFFER_EXT && name) {
+        GLint prev_rb = 0;
+        glGetIntegerv(GL_RENDERBUFFER_BINDING_EXT, &prev_rb);
+        glBindRenderbufferEXT(GL_RENDERBUFFER_EXT, name);
+        glGetRenderbufferParameterivEXT(GL_RENDERBUFFER_EXT, GL_RENDERBUFFER_WIDTH_EXT, w);
+        glGetRenderbufferParameterivEXT(GL_RENDERBUFFER_EXT, GL_RENDERBUFFER_HEIGHT_EXT, h);
+        glBindRenderbufferEXT(GL_RENDERBUFFER_EXT, prev_rb);
+    } else if (type == GL_TEXTURE && name) {
+        GLint prev_tex = 0, level = 0;
+        glGetFramebufferAttachmentParameterivEXT(GL_READ_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT,
+                                                 GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL_EXT, &level);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
+        glBindTexture(GL_TEXTURE_2D, name);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, level, GL_TEXTURE_WIDTH, w);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, level, GL_TEXTURE_HEIGHT, h);
+        glBindTexture(GL_TEXTURE_2D, prev_tex);
+    }
+    glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, prev_read);
+    return *w > 0 && *h > 0;
+}
+#endif
+
+/* APPLE_framebuffer_multisample (slot 847): resolve color from the bound
+ * READ_FRAMEBUFFER_APPLE into DRAW_FRAMEBUFFER_APPLE. With 1x fallback storage
+ * this is a direct color blit on desktop GL (and a clean no-op on EAGL/ANGLE
+ * where glBlitFramebuffer is absent). */
+static int64_t gles_resolve_multisample(CPUState *cpu)
+{
+#ifndef GLES_HOST_EAGL
+    GLuint read_fbo = gles_host_fbo(gh.bound_read_framebuffer);
+    GLuint draw_fbo = gles_host_fbo(gh.bound_framebuffer);
+    if (read_fbo == draw_fbo) {
+        return 0;
+    }
+    GLint src_w = 0, src_h = 0, dst_w = 0, dst_h = 0;
+    if (!gles_fbo_color_size(gh.bound_read_framebuffer, &src_w, &src_h) ||
+        !gles_fbo_color_size(gh.bound_framebuffer, &dst_w, &dst_h)) {
+        return 0;
+    }
+    GLint prev_read = 0, prev_draw = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING_EXT, &prev_read);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING_EXT, &prev_draw);
+    glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, read_fbo);
+    glBindFramebufferEXT(GL_DRAW_FRAMEBUFFER_EXT, draw_fbo);
+    gles_texture_begin();
+    glBlitFramebufferEXT(0, 0, src_w, src_h, 0, 0, dst_w, dst_h,
+                         GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    GLenum err = glGetError();
+    glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, prev_read);
+    glBindFramebufferEXT(GL_DRAW_FRAMEBUFFER_EXT, prev_draw);
+    if (err) {
+        return gles_reject(err);
+    }
+    if (gh.bound_framebuffer && !gles_is_drawable(gh.bound_framebuffer) &&
+        gles_sync_surface(cpu)) {
+        return -1;
+    }
+#else
+    (void)cpu;
+#endif
+    return 0;
+}
+
 /* The ES 2.0 slots. False means "not an ES 2.0 slot", for the caller's
  * unhandled-slot warning. */
 static bool gles_es2_call(CPUState *cpu, uint32_t slot, uint32_t argc,
@@ -7247,6 +7408,9 @@ static bool gles_es2_call(CPUState *cpu, uint32_t slot, uint32_t argc,
         return true;
     }
     if (gles_debug_marker_call(cpu, slot, argc, ga, r)) {
+        return true;
+    }
+    if (gles_invalidate_fb_call(slot, argc, ga, r)) {
         return true;
     }
 
@@ -8739,11 +8903,14 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         case 0x8B9B: /* GL_IMPLEMENTATION_COLOR_READ_FORMAT_OES */
             v.i[0] = GL_RGBA;
             break;
-        case 0x8CA6: /* GL_FRAMEBUFFER_BINDING_OES */
+        case 0x8CA6: /* GL_FRAMEBUFFER_BINDING_OES / GL_DRAW_FRAMEBUFFER_BINDING_APPLE */
             v.i[0] = gh.bound_framebuffer;
             break;
         case 0x8CA7: /* GL_RENDERBUFFER_BINDING_OES */
             v.i[0] = gh.bound_renderbuffer;
+            break;
+        case 0x8CAA: /* GL_READ_FRAMEBUFFER_BINDING_APPLE */
+            v.i[0] = gh.bound_read_framebuffer;
             break;
         /* ES 2.0 names desktop GL 2.1 spells in components, or lacks. */
         case 0x8DFB: case 0x8DFC: case 0x8DFD: {    /* MAX_{VERTEX_UNIFORM,VARYING,FRAGMENT_UNIFORM}_VECTORS */
@@ -9594,9 +9761,19 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
 
     case GLES_SLOT_BIND_FRAMEBUFFER:     /* target, framebuffer */
+        if (a[0] != GL_FRAMEBUFFER_EXT && a[0] != 0x8CA8 && a[0] != 0x8CA9) {
+            return gles_reject(GL_INVALID_ENUM);
+        }
         if (!gles_guest_name_ok(a[1])) {
             gles_refuse("name:private:%u", slot);
             return gles_reject(GL_INVALID_OPERATION);
+        }
+        if (a[0] == 0x8CA8) {            /* GL_READ_FRAMEBUFFER_APPLE */
+            gh.bound_read_framebuffer = a[1];
+#ifndef GLES_HOST_EAGL
+            glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, gles_host_fbo(a[1]));
+#endif
+            return 0;
         }
         if (gles_sync_surface(cpu)) return -1;
         /* Back to the default framebuffer: the offscreen passes are done. 3.1.3's
@@ -9676,37 +9853,21 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         }
         gh.offscreen_draws_here = 0;
         gh.bound_framebuffer = a[1];
+        if (a[0] == GL_FRAMEBUFFER_EXT) {
+            gh.bound_read_framebuffer = a[1];
+        }
         gh.fb_dirty = true;
+#ifndef GLES_HOST_EAGL
+        glBindFramebufferEXT(a[0] == 0x8CA9 ? GL_DRAW_FRAMEBUFFER_EXT : GL_FRAMEBUFFER_EXT,
+                             gles_host_fbo(a[1]));
+#else
         glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, gles_host_fbo(a[1]));
+#endif
         gles_drawable_depth_stencil();      /* this framebuffer's depth and stencil, if it is the drawable */
         return 0;
 
     case GLES_SLOT_RENDERBUFFER_STORAGE: { /* target, internalformat, w, h */
-        GHashTable *table = gles_charge_table(false);
-        gpointer key = gles_charge_key(GLES_CHARGE_RENDERBUFFER, gh.bound_renderbuffer, 0, 0);
-        uint64_t old, bytes = (uint64_t)a[2] * a[3] * 4;
-        GLenum error;
-
-        if (bytes > GLES_MAX_TEX_BYTES) {
-            gles_refuse("cap:glRenderbufferStorage");
-            return gles_reject(GL_INVALID_VALUE);
-        }
-        if (!gles_charge(table, key, bytes, &old)) {
-            return gles_reject(GL_OUT_OF_MEMORY);
-        }
-        /* Storage through GL means this is NOT the drawable; the drawable gets
-         * its own from -renderbufferStorage:fromDrawable:, outside GL. */
-        g_hash_table_add(gh.rb_sized,
-                         GUINT_TO_POINTER(gh.bound_renderbuffer));
-        gles_texture_begin();
-        glRenderbufferStorageEXT(GL_RENDERBUFFER_EXT,
-                                 gles_rb_format(a[1]), a[2], a[3]);
-        error = glGetError();
-        if (error) {
-            gles_charge(table, key, old, NULL);
-            return gles_reject(error);
-        }
-        return 0;
+        return gles_renderbuffer_storage(a[0], a[1], a[2], a[3]);
     }
 
     case GLES_SLOT_FB_RENDERBUFFER: {    /* target, attach, rbtarget, rb */
@@ -9821,6 +9982,9 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
                     gh.bound_framebuffer = 0;
                     gh.fb_dirty = true;
                 }
+                if (ids[i] && ids[i] == gh.bound_read_framebuffer) {
+                    gh.bound_read_framebuffer = 0;
+                }
             }
             glDeleteFramebuffersEXT(n, ids);
         }
@@ -9831,7 +9995,14 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         /* Report what the host actually thinks. Claiming COMPLETE
          * unconditionally is how an app gets told its render target is fine
          * when nothing was ever attached to it. */
-        GLenum st = glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT);
+#ifndef GLES_HOST_EAGL
+        GLenum target = a[0] == 0x8CA8 ? GL_READ_FRAMEBUFFER_EXT
+                      : a[0] == 0x8CA9 ? GL_DRAW_FRAMEBUFFER_EXT
+                      : GL_FRAMEBUFFER_EXT;
+#else
+        GLenum target = GL_FRAMEBUFFER_EXT;
+#endif
+        GLenum st = glCheckFramebufferStatusEXT(target);
 
         /*
          * SAY SO. An app that is handed a non-COMPLETE status usually gives up
@@ -9847,10 +10018,36 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return st;
     }
 
+    case GLES_ID_glRenderbufferStorageMultisampleAPPLE: /* target, samples, internalformat, w, h */
+        return gles_renderbuffer_storage_multisample(argc, a);
+
+    case GLES_ID_glResolveMultisampleFramebufferAPPLE:
+        return gles_resolve_multisample(cpu);
+
+    case GLES_ID_glIsBuffer:
+        return a[0] && gh.buffers && g_hash_table_contains(gh.buffers, GUINT_TO_POINTER(a[0]));
+
+    case GLES_ID_glGetBufferPointerv: {         /* target, pname, void** */
+        GLESBuffer *b = gles_buffer_bound(a[0]);
+
+        if (!b) {
+            return gles_reject(GL_INVALID_OPERATION);
+        }
+        if (a[1] != 0x88BD) {                   /* GL_BUFFER_MAP_POINTER_OES */
+            return gles_reject(GL_INVALID_ENUM);
+        }
+        if (a[2] && gles_guest_rw(cpu, a[2], &b->map_va, sizeof(b->map_va), 1) != 0) {
+            return -1;
+        }
+        return 0;
+    }
+
     case GLES_SLOT_GET_RB_PARAMETERIV: { /* target, pname, guest int* */
         GLint v = 0;
-        if (g_hash_table_contains(gh.rb_sized,
-                                  GUINT_TO_POINTER(gh.bound_renderbuffer))) {
+        if (a[1] == 0x8CAB) {            /* GL_RENDERBUFFER_SAMPLES_APPLE: 1x fallback */
+            v = 0;
+        } else if (g_hash_table_contains(gh.rb_sized,
+                                         GUINT_TO_POINTER(gh.bound_renderbuffer))) {
             glGetRenderbufferParameterivEXT(GL_RENDERBUFFER_EXT, a[1], &v);
         } else {
             /* The drawable: CA owns its storage, so the host renderbuffer has
