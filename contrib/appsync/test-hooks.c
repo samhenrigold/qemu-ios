@@ -53,6 +53,14 @@ static CFStringRef summary(SecCertificateRef c) {
 static CFArrayRef organization(SecCertificateRef c) {
     (void)c; calls++; return 0;
 }
+static int csops_result;
+static unsigned csops_flags = 0x1005u;
+static int mock_csops(int pid, unsigned int ops, void *useraddr, unsigned long usersize) {
+    (void)pid; (void)ops; calls++;
+    if (csops_result == 0 && useraddr && usersize >= sizeof(unsigned))
+        memcpy(useraddr, &csops_flags, sizeof(unsigned));
+    return csops_result;
+}
 extern CFIndex CFArrayGetCount(CFArrayRef);
 extern const void *CFArrayGetValueAtIndex(CFArrayRef, CFIndex);
 void *test_symbol(void *handle, const char *name) {
@@ -71,6 +79,7 @@ void *test_symbol(void *handle, const char *name) {
     if (!strcmp(name, "SecCertificateCreateWithData")) return certificate;
     if (!strcmp(name, "SecCertificateCopySubjectSummary")) return summary;
     if (!strcmp(name, "SecCertificateCopyOrganization")) return organization;
+    if (!strcmp(name, "csops")) return mock_csops;
     assert(0); return 0;
 }
 int main(void) {
@@ -262,5 +271,20 @@ int main(void) {
     assert(as_MISValidateSignatureAndCopyInfo(expected_path, options, &verdict) == result && !verdict);
     CFRelease(offset); CFRelease(options);
     CFRelease(expected_path); unlink(file);
-    puts("PASS: original signing info, iOS 6 signature info, certificate scope, Copy ownership, process scope, and amfid's code directory hash");
+    // iOS 10 installd: csops(0, CS_OPS_STATUS, ...) clears CS_ENFORCEMENT (0x1000) so installd skips
+    // WatchKit 1.0/2.0 stub validation, while preserving other flags, other ops/pids, errors, and other processes.
+    program = "installd";
+    unsigned flags = 0;
+    assert(as_csops(0, 0, &flags, sizeof flags) == 0 && flags == 0x0005u);
+    flags = 0;
+    assert(as_csops(123, 0, &flags, sizeof flags) == 0 && flags == 0x1005u);
+    flags = 0;
+    assert(as_csops(0, 1, &flags, sizeof flags) == 0 && flags == 0x1005u);
+    flags = 0x1005u;
+    assert(as_csops(0, 0, &flags, 2) == 0 && flags == 0x1005u);
+    csops_result = -1; flags = 0x1005u;
+    assert(as_csops(0, 0, &flags, sizeof flags) == -1 && flags == 0x1005u);
+    csops_result = 0; program = "amfid"; flags = 0;
+    assert(as_csops(0, 0, &flags, sizeof flags) == 0 && flags == 0x1005u);
+    puts("PASS: original signing info, iOS 6 signature info, certificate scope, Copy ownership, process scope, amfid's code directory hash, and installd csops");
 }

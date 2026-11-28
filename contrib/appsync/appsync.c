@@ -427,6 +427,28 @@ static CFArrayRef as_SecCertificateCopyOrganization(SecCertificateRef c) {
     return real ? real(c) : 0;
 }
 
+// iOS 10's release kernel ignores cs_enforcement_disable=1, leaving CS_ENFORCEMENT (0x1000) set.
+// installd queries csops(0, CS_OPS_STATUS, ...) in -[MIGlobalConfiguration codeSigningEnforcementIsDisabled]
+// solely to decide whether to validate WatchKit 1.0/2.0 stub executables (which rejects re-signed or
+// expired Apple-stub binaries). Clearing CS_ENFORCEMENT in installd matches iOS 8-9's boot-args path;
+// slices linked for 2.x and 3.0 (legacy.h) omit the weak import.
+#ifndef ARMV6_LEGACY_H
+extern int csops(int, unsigned int, void *, unsigned long) __attribute__((weak_import));
+#endif
+
+static int as_csops(int pid, unsigned int ops, void *useraddr, unsigned long usersize) {
+    int (*real)(int, unsigned int, void *, unsigned long) = dlsym(RTLD_NEXT, "csops");
+    int result = real ? real(pid, ops, useraddr, usersize) : -1;
+    if (result == 0 && in_installd() && pid == 0 && ops == 0 /* CS_OPS_STATUS */ &&
+        useraddr && usersize >= sizeof(unsigned)) {
+        unsigned flags;
+        memcpy(&flags, useraddr, sizeof flags);
+        flags &= ~0x1000u; /* CS_ENFORCEMENT */
+        memcpy(useraddr, &flags, sizeof flags);
+    }
+    return result;
+}
+
 // dyld interposition: replace/original pairs in __DATA,__interpose.
 #ifndef APPSYNC_TEST
 typedef struct { const void *replacement; const void *original; } interpose_t;
@@ -438,6 +460,7 @@ __attribute__((used)) static const interpose_t as_interposers[]
     { (const void *)as_SecCertificateCopySubjectSummary, (const void *)SecCertificateCopySubjectSummary },
 #ifndef ARMV6_LEGACY_H
     { (const void *)as_SecCertificateCopyOrganization, (const void *)SecCertificateCopyOrganization },
+    { (const void *)as_csops, (const void *)csops },
 #endif
 };
 #endif
