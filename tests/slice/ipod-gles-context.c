@@ -9,7 +9,7 @@
  * SLICE:ops hw/arm/gles-host.c range /* ---------------------------------------------------------- GPU memory | /*\n * Profiling and strictness
  * SLICE:ops hw/arm/gles-host.c define GLES_BUFFER_OBJECT_BYTES
  * SLICE:ops hw/arm/gles-host.c fn gles_buffer_destroy gles_buffer_bind gles_buffer_intern gles_buffer_forget
- * SLICE:ops hw/arm/gles-host.c range static GHashTable *gles_contexts, *gles_groups; | #ifdef GLES_HOST_ANGLE\nstatic void gles_snapshot_register
+ * SLICE:ops hw/arm/gles-host.c range static GHashTable *gles_contexts, *gles_groups; | #include "gles-host-snapshot.c.inc"
  * SLICE:ops2 hw/arm/gles-host.c range /* A guest reboot cannot send destruction calls | #endif\n\nvoid gles_host_reset
  * SLICE:ops2 hw/arm/gles-host.c fn gles_host_reset
  * SLICE:queryfree hw/arm/gles-queries.h fn gles_queries_free

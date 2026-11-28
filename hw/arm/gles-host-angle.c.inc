@@ -11,6 +11,10 @@
 #define CGLSetCurrentContext gles_angle_set_current
 #define CGLRetainContext gles_angle_retain
 #define CGLReleaseContext gles_angle_release
+typedef struct {
+    GLsizei w, h;
+    GLint ifmt;
+} GLESAngleTexMeta;
 typedef struct GLESAngleContext {
     EGLContext context;
     EGLSurface surface;
@@ -25,6 +29,7 @@ typedef struct GLESAngleContext {
     GLuint rect[8];
     bool rect_on[8];
     GHashTable *rect_size;
+    GHashTable *tex_meta;   /* (name << 4) | lvl -> GLESAngleTexMeta*, for ES snapshot readback */
 } *CGLContextObj;
 static EGLDisplay angle_display = EGL_NO_DISPLAY;
 static EGLConfig angle_config;
@@ -85,6 +90,8 @@ static bool gles_angle_create(CGLContextObj share, bool es2, CGLContextObj *out)
     c->refs = 1;
     c->es2 = es2;
     c->rect_size = share ? g_hash_table_ref(share->rect_size) : g_hash_table_new(g_direct_hash, g_direct_equal);
+    c->tex_meta = share ? g_hash_table_ref(share->tex_meta)
+                        : g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
     c->context = eglCreateContext(angle_display, angle_config, share ? share->context : EGL_NO_CONTEXT, ctx);
     if (c->context == EGL_NO_CONTEXT && es2) {
         ctx[1] = 2;
@@ -95,6 +102,7 @@ static bool gles_angle_create(CGLContextObj share, bool es2, CGLContextObj *out)
         if (c->context != EGL_NO_CONTEXT) eglDestroyContext(angle_display, c->context);
         if (c->surface != EGL_NO_SURFACE) eglDestroySurface(angle_display, c->surface);
         g_hash_table_unref(c->rect_size);
+        g_hash_table_unref(c->tex_meta);
         g_free(c);
         return false;
     }
@@ -118,6 +126,7 @@ static void CGLReleaseContext(CGLContextObj c)
     eglDestroySurface(angle_display, c->surface);
     g_free(c->unpack_buf);
     g_hash_table_unref(c->rect_size);
+    g_hash_table_unref(c->tex_meta);
     g_free(c);
 }
 
@@ -327,6 +336,9 @@ static void gles_angle_DeleteTextures(GLsizei n, const GLuint *names)
             if (angle_current->rect[u] == names[i]) angle_current->rect[u] = 0;
         }
         g_hash_table_remove(angle_current->rect_size, GUINT_TO_POINTER(names[i]));
+        for (unsigned lvl = 0; lvl < 13; lvl++) {
+            g_hash_table_remove(angle_current->tex_meta, GUINT_TO_POINTER((names[i] << 4) | lvl));
+        }
     }
     glDeleteTextures(n, names);
 }
@@ -390,6 +402,23 @@ static void gles_angle_GetBooleanv(GLenum pname, GLboolean *v)
             call;                                                     \
         }                                                             \
     } while (0)
+static void gles_angle_tex_meta_set(GLenum target, GLint level, GLsizei w, GLsizei h, GLint ifmt)
+{
+    if (!angle_current || level < 0 || level >= 13) return;
+    if (target != GL_TEXTURE_2D && target != GL_TEXTURE_RECTANGLE_ARB) return;
+    GLuint name = 0;
+    if (target == GL_TEXTURE_RECTANGLE_ARB) {
+        name = angle_current->rect[gles_angle_unit()];
+    } else {
+        GLint bound = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+        name = (GLuint)bound;
+    }
+    if (!name) return;
+    GLESAngleTexMeta *m = g_new(GLESAngleTexMeta, 1);
+    m->w = w; m->h = h; m->ifmt = ifmt;
+    g_hash_table_replace(angle_current->tex_meta, GUINT_TO_POINTER((name << 4) | (unsigned)level), m);
+}
 static void gles_angle_rect_sized(GLenum target, GLint level, GLsizei w, GLsizei h)
 {
     if (target == GL_TEXTURE_RECTANGLE_ARB && !level && angle_current) {
@@ -402,6 +431,7 @@ static void gles_angle_TexImage2D(GLenum target, GLint level, GLint ifmt, GLsize
                                   GLint border, GLenum fmt, GLenum type, const void *pixels)
 {
     gles_angle_rect_sized(target, level, w, h);
+    gles_angle_tex_meta_set(target, level, w, h, ifmt);
     GLES_ANGLE_ON_RECT(target, gles_angle_tex_image_2d(t_, level, ifmt, w, h, border, fmt, type, pixels));
 }
 static void gles_angle_TexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h,
@@ -414,6 +444,7 @@ static void gles_angle_CopyTexImage2D(GLenum target, GLint level, GLenum ifmt, G
                                       GLsizei w, GLsizei h, GLint border)
 {
     gles_angle_rect_sized(target, level, w, h);
+    gles_angle_tex_meta_set(target, level, w, h, (GLint)ifmt);
     GLES_ANGLE_ON_RECT(target, glCopyTexImage2D(t_, level, ifmt, x, y, w, h, border));
 }
 static void gles_angle_CopyTexSubImage2D(GLenum target, GLint level, GLint xo, GLint yo, GLint x, GLint y,
@@ -563,6 +594,15 @@ static void gles_angle_DrawElements(GLenum mode, GLsizei count, GLenum type, con
 #define glGetTexParameteriv gles_angle_GetTexParameteriv
 #undef glGetTexParameterfv
 #define glGetTexParameterfv gles_angle_GetTexParameterfv
+/* Small ES 1.1 desktop-name adapters for gles-host-snapshot.c.inc. */
+static inline void glLightModeli(GLenum p, GLint v) { glLightModelf(p, (GLfloat)v); }
+static inline void glFogi(GLenum p, GLint v) { glFogf(p, (GLfloat)v); }
+static inline void glColor4fv(const GLfloat *v) { glColor4f(v[0], v[1], v[2], v[3]); }
+static inline void glNormal3fv(const GLfloat *v) { glNormal3f(v[0], v[1], v[2]); }
+static inline void glMultiTexCoord4fv(GLenum u, const GLfloat *v) { glMultiTexCoord4f(u, v[0], v[1], v[2], v[3]); }
+static inline void gles_angle_TexEnvi(GLenum t, GLenum p, GLint v) { glTexEnviv(t, p, &v); }
+#define glTexEnvi gles_angle_TexEnvi
+
 #undef glDrawArrays
 #define glDrawArrays gles_angle_DrawArrays
 #undef glDrawElements

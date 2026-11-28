@@ -26,6 +26,33 @@
 #define SNAP_VERSION 8                /* 8: OES_matrix_palette; 7: surfaces' page lists; 3 to 7 load without them */
 #define SNAP_SCAN_GAP 256            /* names probed past the last live one */
 
+#ifdef GLES_HOST_ANGLE
+#ifndef GL_POINT_SPRITE
+#define GL_POINT_SPRITE GL_POINT_SPRITE_OES
+#endif
+#ifndef GL_COORD_REPLACE
+#define GL_COORD_REPLACE GL_COORD_REPLACE_OES
+#endif
+#ifndef GL_SOURCE0_RGB
+#define GL_SOURCE0_RGB GL_SRC0_RGB
+#endif
+#ifndef GL_SOURCE0_ALPHA
+#define GL_SOURCE0_ALPHA GL_SRC0_ALPHA
+#endif
+#ifndef GL_ALPHA8
+#define GL_ALPHA8 0x803C
+#endif
+#ifndef GL_LUMINANCE8
+#define GL_LUMINANCE8 0x8040
+#endif
+#ifndef GL_LUMINANCE8_ALPHA8
+#define GL_LUMINANCE8_ALPHA8 0x8045
+#endif
+#ifndef GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL_EXT
+#define GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL_EXT GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL_OES
+#endif
+#endif
+
 static uint32_t gles_group_handle(GLESGroup *group);
 
 typedef struct { GByteArray *b; } SnapW;
@@ -159,6 +186,7 @@ static void snap_set_stack(GLenum mode, GLenum depth_pname, GLint depth, GLfloat
 static void snap_capture_gl(GLESCtxGL *s)
 {
     GLint mode = GL_MODELVIEW;
+    bool fixed = gles_fixed_host();
     memset(s, 0, sizeof(*s));
     glGetIntegerv(GL_VIEWPORT, s->viewport);
     glGetIntegerv(GL_SCISSOR_BOX, s->scissor);
@@ -170,6 +198,25 @@ static void snap_capture_gl(GLESCtxGL *s)
     glGetBooleanv(GL_DEPTH_WRITEMASK, &s->depth_mask);
     glGetBooleanv(GL_SAMPLE_COVERAGE_INVERT, &s->sample_inv);
     glGetIntegerv(GL_STENCIL_WRITEMASK, &s->stencil_wm);
+#ifdef GLES_HOST_ANGLE
+    if (!fixed) {
+        glGetIntegerv(GL_STENCIL_BACK_WRITEMASK, &s->stencil_back_wm);
+        glGetIntegerv(GL_BLEND_SRC_RGB, &s->blend_src_rgb);
+        glGetIntegerv(GL_BLEND_DST_RGB, &s->blend_dst_rgb);
+        glGetIntegerv(GL_BLEND_SRC_ALPHA, &s->blend_src_a);
+        glGetIntegerv(GL_BLEND_DST_ALPHA, &s->blend_dst_a);
+        glGetIntegerv(GL_BLEND_EQUATION_RGB, &s->blend_eq_rgb);
+        glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &s->blend_eq_a);
+        glGetFloatv(GL_BLEND_COLOR, s->blend_color);
+    } else {
+        glGetIntegerv(GL_BLEND_SRC, &s->blend_src_rgb);
+        glGetIntegerv(GL_BLEND_DST, &s->blend_dst_rgb);
+        s->blend_src_a = s->blend_src_rgb;
+        s->blend_dst_a = s->blend_dst_rgb;
+        glGetIntegerv(GL_BLEND_EQUATION_RGB, &s->blend_eq_rgb);
+        s->blend_eq_a = s->blend_eq_rgb;
+    }
+#else
     glGetIntegerv(GL_STENCIL_BACK_WRITEMASK, &s->stencil_back_wm);
     glGetIntegerv(GL_BLEND_SRC_RGB, &s->blend_src_rgb);
     glGetIntegerv(GL_BLEND_DST_RGB, &s->blend_dst_rgb);
@@ -178,6 +225,7 @@ static void snap_capture_gl(GLESCtxGL *s)
     glGetIntegerv(GL_BLEND_EQUATION_RGB, &s->blend_eq_rgb);
     glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &s->blend_eq_a);
     glGetFloatv(GL_BLEND_COLOR, s->blend_color);
+#endif
     glGetIntegerv(GL_DEPTH_FUNC, &s->depth_func);
     glGetIntegerv(GL_CULL_FACE_MODE, &s->cull_mode);
     glGetIntegerv(GL_FRONT_FACE, &s->front_face);
@@ -189,99 +237,119 @@ static void snap_capture_gl(GLESCtxGL *s)
                                      GL_STENCIL_BACK_PASS_DEPTH_PASS };
         for (int i = 0; i < 6; i++) {
             glGetIntegerv(f[i], &s->st[0][i]);
+#ifdef GLES_HOST_ANGLE
+            if (!fixed) glGetIntegerv(b[i], &s->st[1][i]);
+#else
             glGetIntegerv(b[i], &s->st[1][i]);
+#endif
         }
     }
     glGetFloatv(GL_POLYGON_OFFSET_FACTOR, &s->poly_factor);
     glGetFloatv(GL_POLYGON_OFFSET_UNITS, &s->poly_units);
     glGetFloatv(GL_LINE_WIDTH, &s->line_width);
-    glGetFloatv(GL_POINT_SIZE, &s->point_size);
-    glGetIntegerv(GL_ALPHA_TEST_FUNC, &s->alpha_func);
-    glGetFloatv(GL_ALPHA_TEST_REF, &s->alpha_ref);
     glGetFloatv(GL_SAMPLE_COVERAGE_VALUE, &s->sample_cov);
-    glGetIntegerv(GL_SHADE_MODEL, &s->shade_model);
-    glGetIntegerv(GL_LOGIC_OP_MODE, &s->logic_op);
-    for (unsigned i = 0; i < ARRAY_SIZE(snap_hints); i++) glGetIntegerv(snap_hints[i], &s->hints[i]);
-    for (unsigned i = 0; i < ARRAY_SIZE(snap_enables); i++) s->enables[i] = glIsEnabled(snap_enables[i]);
+    if (fixed) {
+        glGetFloatv(GL_POINT_SIZE, &s->point_size);
+        glGetIntegerv(GL_ALPHA_TEST_FUNC, &s->alpha_func);
+        glGetFloatv(GL_ALPHA_TEST_REF, &s->alpha_ref);
+        glGetIntegerv(GL_SHADE_MODEL, &s->shade_model);
+        glGetIntegerv(GL_LOGIC_OP_MODE, &s->logic_op);
+        for (unsigned i = 0; i < ARRAY_SIZE(snap_hints); i++) glGetIntegerv(snap_hints[i], &s->hints[i]);
+        for (unsigned i = 0; i < ARRAY_SIZE(snap_enables); i++) s->enables[i] = glIsEnabled(snap_enables[i]);
 
-    for (int i = 0; i < 8; i++) {
-        SnapLight *l = &s->light[i];
-        GLenum n = GL_LIGHT0 + i;
-        glGetLightfv(n, GL_AMBIENT, l->amb);
-        glGetLightfv(n, GL_DIFFUSE, l->dif);
-        glGetLightfv(n, GL_SPECULAR, l->spec);
-        glGetLightfv(n, GL_POSITION, l->pos);
-        glGetLightfv(n, GL_SPOT_DIRECTION, l->spot_dir);
-        glGetLightfv(n, GL_SPOT_EXPONENT, &l->spot_exp);
-        glGetLightfv(n, GL_SPOT_CUTOFF, &l->spot_cut);
-        glGetLightfv(n, GL_CONSTANT_ATTENUATION, &l->att[0]);
-        glGetLightfv(n, GL_LINEAR_ATTENUATION, &l->att[1]);
-        glGetLightfv(n, GL_QUADRATIC_ATTENUATION, &l->att[2]);
-    }
-    glGetFloatv(GL_LIGHT_MODEL_AMBIENT, s->lm_amb);
-    glGetIntegerv(GL_LIGHT_MODEL_TWO_SIDE, &s->lm_two);
-    glGetMaterialfv(GL_FRONT, GL_AMBIENT, s->mat_amb);
-    glGetMaterialfv(GL_FRONT, GL_DIFFUSE, s->mat_dif);
-    glGetMaterialfv(GL_FRONT, GL_SPECULAR, s->mat_spec);
-    glGetMaterialfv(GL_FRONT, GL_EMISSION, s->mat_emi);
-    glGetMaterialfv(GL_FRONT, GL_SHININESS, &s->mat_shin);
-    glGetIntegerv(GL_FOG_MODE, &s->fog_mode);
-    glGetFloatv(GL_FOG_DENSITY, &s->fog_density);
-    glGetFloatv(GL_FOG_START, &s->fog_start);
-    glGetFloatv(GL_FOG_END, &s->fog_end);
-    glGetFloatv(GL_FOG_COLOR, s->fog_color);
-    glGetFloatv(GL_CURRENT_COLOR, s->cur_color);
-    glGetFloatv(GL_CURRENT_NORMAL, s->cur_normal);
-    glGetFloatv(GL_POINT_SIZE_MIN, &s->pt_min);
-    glGetFloatv(GL_POINT_SIZE_MAX, &s->pt_max);
-    glGetFloatv(GL_POINT_DISTANCE_ATTENUATION, s->pt_att);
-    glGetFloatv(GL_POINT_FADE_THRESHOLD_SIZE, &s->pt_fade);
-    for (int i = 0; i < 6; i++) {
-        GLdouble eq[4];
-        glGetClipPlane(GL_CLIP_PLANE0 + i, eq);
-        for (int k = 0; k < 4; k++) s->clip[i][k] = eq[k];
-    }
+        for (int i = 0; i < 8; i++) {
+            SnapLight *l = &s->light[i];
+            GLenum n = GL_LIGHT0 + i;
+            glGetLightfv(n, GL_AMBIENT, l->amb);
+            glGetLightfv(n, GL_DIFFUSE, l->dif);
+            glGetLightfv(n, GL_SPECULAR, l->spec);
+            glGetLightfv(n, GL_POSITION, l->pos);
+            glGetLightfv(n, GL_SPOT_DIRECTION, l->spot_dir);
+            glGetLightfv(n, GL_SPOT_EXPONENT, &l->spot_exp);
+            glGetLightfv(n, GL_SPOT_CUTOFF, &l->spot_cut);
+            glGetLightfv(n, GL_CONSTANT_ATTENUATION, &l->att[0]);
+            glGetLightfv(n, GL_LINEAR_ATTENUATION, &l->att[1]);
+            glGetLightfv(n, GL_QUADRATIC_ATTENUATION, &l->att[2]);
+        }
+        glGetFloatv(GL_LIGHT_MODEL_AMBIENT, s->lm_amb);
+        glGetIntegerv(GL_LIGHT_MODEL_TWO_SIDE, &s->lm_two);
+        glGetMaterialfv(GL_FRONT, GL_AMBIENT, s->mat_amb);
+        glGetMaterialfv(GL_FRONT, GL_DIFFUSE, s->mat_dif);
+        glGetMaterialfv(GL_FRONT, GL_SPECULAR, s->mat_spec);
+        glGetMaterialfv(GL_FRONT, GL_EMISSION, s->mat_emi);
+        glGetMaterialfv(GL_FRONT, GL_SHININESS, &s->mat_shin);
+        glGetIntegerv(GL_FOG_MODE, &s->fog_mode);
+        glGetFloatv(GL_FOG_DENSITY, &s->fog_density);
+        glGetFloatv(GL_FOG_START, &s->fog_start);
+        glGetFloatv(GL_FOG_END, &s->fog_end);
+        glGetFloatv(GL_FOG_COLOR, s->fog_color);
+        glGetFloatv(GL_CURRENT_COLOR, s->cur_color);
+        glGetFloatv(GL_CURRENT_NORMAL, s->cur_normal);
+        glGetFloatv(GL_POINT_SIZE_MIN, &s->pt_min);
+        glGetFloatv(GL_POINT_SIZE_MAX, &s->pt_max);
+        glGetFloatv(GL_POINT_DISTANCE_ATTENUATION, s->pt_att);
+        glGetFloatv(GL_POINT_FADE_THRESHOLD_SIZE, &s->pt_fade);
+        for (int i = 0; i < 6; i++) {
+            double eq[4];
+            glGetClipPlane(GL_CLIP_PLANE0 + i, eq);
+            for (int k = 0; k < 4; k++) s->clip[i][k] = eq[k];
+        }
 
-    glGetIntegerv(GL_MATRIX_MODE, &mode);
-    snap_get_stack(GL_MODELVIEW, GL_MODELVIEW_STACK_DEPTH, GL_MODELVIEW_MATRIX,
-                   &s->mv_depth, s->mv, SNAP_MV_DEPTH);
-    snap_get_stack(GL_PROJECTION, GL_PROJECTION_STACK_DEPTH, GL_PROJECTION_MATRIX,
-                   &s->proj_depth, s->proj, SNAP_AUX_DEPTH);
+        glGetIntegerv(GL_MATRIX_MODE, &mode);
+        snap_get_stack(GL_MODELVIEW, GL_MODELVIEW_STACK_DEPTH, GL_MODELVIEW_MATRIX,
+                       &s->mv_depth, s->mv, SNAP_MV_DEPTH);
+        snap_get_stack(GL_PROJECTION, GL_PROJECTION_STACK_DEPTH, GL_PROJECTION_MATRIX,
+                       &s->proj_depth, s->proj, SNAP_AUX_DEPTH);
+    } else {
+        glGetIntegerv(GL_GENERATE_MIPMAP_HINT, &s->hints[4]);
+        for (unsigned i = 0; i < 9; i++) s->enables[i] = glIsEnabled(snap_enables[i]);
+        s->mv_depth = 1;
+        s->proj_depth = 1;
+    }
 
     glGetIntegerv(GL_ACTIVE_TEXTURE, &s->active_tex);
-    glGetIntegerv(GL_MAX_TEXTURE_UNITS, &s->units);
+    glGetIntegerv(fixed ? GL_MAX_TEXTURE_UNITS : GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &s->units);
     s->units = MIN(s->units, (GLint)GLES_MAX_TEXUNITS);
     for (int u = 0; u < s->units; u++) {
         SnapUnit *t = &s->unit[u];
         glActiveTexture(GL_TEXTURE0 + u);
-        glGetTexEnviv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, &t->mode);
-        glGetTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, t->color);
-        glGetTexEnviv(GL_TEXTURE_ENV, GL_COMBINE_RGB, &t->combine_rgb);
-        glGetTexEnviv(GL_TEXTURE_ENV, GL_COMBINE_ALPHA, &t->combine_a);
-        for (int k = 0; k < 3; k++) {
-            glGetTexEnviv(GL_TEXTURE_ENV, GL_SOURCE0_RGB + k, &t->src_rgb[k]);
-            glGetTexEnviv(GL_TEXTURE_ENV, GL_SOURCE0_ALPHA + k, &t->src_a[k]);
-            glGetTexEnviv(GL_TEXTURE_ENV, GL_OPERAND0_RGB + k, &t->op_rgb[k]);
-            glGetTexEnviv(GL_TEXTURE_ENV, GL_OPERAND0_ALPHA + k, &t->op_a[k]);
-        }
-        glGetTexEnvfv(GL_TEXTURE_ENV, GL_RGB_SCALE, &t->rgb_scale);
-        glGetTexEnvfv(GL_TEXTURE_ENV, GL_ALPHA_SCALE, &t->a_scale);
-        glGetTexEnviv(GL_POINT_SPRITE, GL_COORD_REPLACE, &t->coord_replace);
-        glGetFloatv(GL_CURRENT_TEXTURE_COORDS, t->cur_tex);
-        t->tex2d = glIsEnabled(GL_TEXTURE_2D);
-        t->rect = glIsEnabled(GL_TEXTURE_RECTANGLE_ARB);
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &t->bind2d);
         glGetIntegerv(GL_TEXTURE_BINDING_RECTANGLE_ARB, &t->bindrect);
-        snap_get_stack(GL_TEXTURE, GL_TEXTURE_STACK_DEPTH, GL_TEXTURE_MATRIX,
-                       &t->mat_depth, t->mat, SNAP_AUX_DEPTH);
+        if (fixed) {
+            glGetTexEnviv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, &t->mode);
+            glGetTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, t->color);
+            glGetTexEnviv(GL_TEXTURE_ENV, GL_COMBINE_RGB, &t->combine_rgb);
+            glGetTexEnviv(GL_TEXTURE_ENV, GL_COMBINE_ALPHA, &t->combine_a);
+            for (int k = 0; k < 3; k++) {
+                glGetTexEnviv(GL_TEXTURE_ENV, GL_SOURCE0_RGB + k, &t->src_rgb[k]);
+                glGetTexEnviv(GL_TEXTURE_ENV, GL_SOURCE0_ALPHA + k, &t->src_a[k]);
+                glGetTexEnviv(GL_TEXTURE_ENV, GL_OPERAND0_RGB + k, &t->op_rgb[k]);
+                glGetTexEnviv(GL_TEXTURE_ENV, GL_OPERAND0_ALPHA + k, &t->op_a[k]);
+            }
+            glGetTexEnvfv(GL_TEXTURE_ENV, GL_RGB_SCALE, &t->rgb_scale);
+            glGetTexEnvfv(GL_TEXTURE_ENV, GL_ALPHA_SCALE, &t->a_scale);
+            glGetTexEnviv(GL_POINT_SPRITE, GL_COORD_REPLACE, &t->coord_replace);
+            glGetFloatv(GL_CURRENT_TEXTURE_COORDS, t->cur_tex);
+            t->tex2d = glIsEnabled(GL_TEXTURE_2D);
+            t->rect = glIsEnabled(GL_TEXTURE_RECTANGLE_ARB);
+            snap_get_stack(GL_TEXTURE, GL_TEXTURE_STACK_DEPTH, GL_TEXTURE_MATRIX,
+                           &t->mat_depth, t->mat, SNAP_AUX_DEPTH);
+        } else {
+            t->mat_depth = 1;
+        }
     }
     glActiveTexture(s->active_tex);
-    glMatrixMode(mode);
+    if (fixed) glMatrixMode(mode);
     glGetIntegerv(GL_FRAMEBUFFER_BINDING_EXT, &s->fbo);
     glGetIntegerv(GL_RENDERBUFFER_BINDING_EXT, &s->rb);
-    glGetIntegerv(GL_CURRENT_PROGRAM, &s->program);
-    for (unsigned i = 1; i < GLES_MAX_ATTRIBS; i++) {
-        glGetVertexAttribfv(i, GL_CURRENT_VERTEX_ATTRIB, s->vattr[i]);
+#ifdef GLES_HOST_ANGLE
+    if (!fixed)
+#endif
+    {
+        glGetIntegerv(GL_CURRENT_PROGRAM, &s->program);
+        for (unsigned i = 1; i < GLES_MAX_ATTRIBS; i++) {
+            glGetVertexAttribfv(i, GL_CURRENT_VERTEX_ATTRIB, s->vattr[i]);
+        }
     }
     while (glGetError() != GL_NO_ERROR) {
         /* pnames a context does not know leave their zero */
@@ -311,6 +379,7 @@ static void snap_set_enable(GLenum cap, GLboolean on)
 
 static void snap_apply_gl(const GLESCtxGL *s)
 {
+    bool fixed = gles_fixed_host();
     glViewport(s->viewport[0], s->viewport[1], s->viewport[2], s->viewport[3]);
     glScissor(s->scissor[0], s->scissor[1], s->scissor[2], s->scissor[3]);
     glDepthRange(s->depth_range[0], s->depth_range[1]);
@@ -319,102 +388,143 @@ static void snap_apply_gl(const GLESCtxGL *s)
     glClearStencil(s->clear_stencil);
     glColorMask(s->color_mask[0], s->color_mask[1], s->color_mask[2], s->color_mask[3]);
     glDepthMask(s->depth_mask);
+#ifdef GLES_HOST_ANGLE
+    if (!fixed) {
+        glStencilMaskSeparate(GL_FRONT, s->stencil_wm);
+        glStencilMaskSeparate(GL_BACK, s->stencil_back_wm);
+        glBlendFuncSeparate(s->blend_src_rgb, s->blend_dst_rgb, s->blend_src_a, s->blend_dst_a);
+        glBlendEquationSeparate(s->blend_eq_rgb, s->blend_eq_a);
+        glBlendColor(s->blend_color[0], s->blend_color[1], s->blend_color[2], s->blend_color[3]);
+    } else {
+        glStencilMask(s->stencil_wm);
+        glBlendFunc(s->blend_src_rgb, s->blend_dst_rgb);
+        if (s->blend_eq_rgb) glBlendEquation(s->blend_eq_rgb);
+    }
+#else
     glStencilMaskSeparate(GL_FRONT, s->stencil_wm);
     glStencilMaskSeparate(GL_BACK, s->stencil_back_wm);
     glBlendFuncSeparate(s->blend_src_rgb, s->blend_dst_rgb, s->blend_src_a, s->blend_dst_a);
     glBlendEquationSeparate(s->blend_eq_rgb, s->blend_eq_a);
     glBlendColor(s->blend_color[0], s->blend_color[1], s->blend_color[2], s->blend_color[3]);
+#endif
     glDepthFunc(s->depth_func);
     glCullFace(s->cull_mode);
     glFrontFace(s->front_face);
+#ifdef GLES_HOST_ANGLE
+    if (!fixed) {
+        for (int f = 0; f < 2; f++) {
+            GLenum face = f ? GL_BACK : GL_FRONT;
+            glStencilFuncSeparate(face, s->st[f][0], s->st[f][1], s->st[f][2]);
+            glStencilOpSeparate(face, s->st[f][3], s->st[f][4], s->st[f][5]);
+        }
+    } else {
+        glStencilFunc(s->st[0][0], s->st[0][1], s->st[0][2]);
+        glStencilOp(s->st[0][3], s->st[0][4], s->st[0][5]);
+    }
+#else
     for (int f = 0; f < 2; f++) {
         GLenum face = f ? GL_BACK : GL_FRONT;
         glStencilFuncSeparate(face, s->st[f][0], s->st[f][1], s->st[f][2]);
         glStencilOpSeparate(face, s->st[f][3], s->st[f][4], s->st[f][5]);
     }
+#endif
     glPolygonOffset(s->poly_factor, s->poly_units);
     glLineWidth(s->line_width);
-    glPointSize(s->point_size);
-    glAlphaFunc(s->alpha_func, s->alpha_ref);
     glSampleCoverage(s->sample_cov, s->sample_inv);
-    glShadeModel(s->shade_model);
-    glLogicOp(s->logic_op);
-    for (unsigned i = 0; i < ARRAY_SIZE(snap_hints); i++) glHint(snap_hints[i], s->hints[i]);
-    for (unsigned i = 0; i < ARRAY_SIZE(snap_enables); i++) snap_set_enable(snap_enables[i], s->enables[i]);
+    if (fixed) {
+        glPointSize(s->point_size);
+        glAlphaFunc(s->alpha_func, s->alpha_ref);
+        glShadeModel(s->shade_model);
+        glLogicOp(s->logic_op);
+        for (unsigned i = 0; i < ARRAY_SIZE(snap_hints); i++) glHint(snap_hints[i], s->hints[i]);
+        for (unsigned i = 0; i < ARRAY_SIZE(snap_enables); i++) snap_set_enable(snap_enables[i], s->enables[i]);
 
-    /* Positions, spot directions and clip planes were read in eye space; set
-     * them under an identity modelview so they come back unchanged. */
-    glMatrixMode(GL_MODELVIEW);
-    glPushMatrix();
-    glLoadIdentity();
-    for (int i = 0; i < 8; i++) {
-        const SnapLight *l = &s->light[i];
-        GLenum n = GL_LIGHT0 + i;
-        glLightfv(n, GL_AMBIENT, l->amb);
-        glLightfv(n, GL_DIFFUSE, l->dif);
-        glLightfv(n, GL_SPECULAR, l->spec);
-        glLightfv(n, GL_POSITION, l->pos);
-        glLightfv(n, GL_SPOT_DIRECTION, l->spot_dir);
-        glLightf(n, GL_SPOT_EXPONENT, l->spot_exp);
-        glLightf(n, GL_SPOT_CUTOFF, l->spot_cut);
-        glLightf(n, GL_CONSTANT_ATTENUATION, l->att[0]);
-        glLightf(n, GL_LINEAR_ATTENUATION, l->att[1]);
-        glLightf(n, GL_QUADRATIC_ATTENUATION, l->att[2]);
+        /* Positions, spot directions and clip planes were read in eye space; set
+         * them under an identity modelview so they come back unchanged. */
+        glMatrixMode(GL_MODELVIEW);
+        glPushMatrix();
+        glLoadIdentity();
+        for (int i = 0; i < 8; i++) {
+            const SnapLight *l = &s->light[i];
+            GLenum n = GL_LIGHT0 + i;
+            glLightfv(n, GL_AMBIENT, l->amb);
+            glLightfv(n, GL_DIFFUSE, l->dif);
+            glLightfv(n, GL_SPECULAR, l->spec);
+            glLightfv(n, GL_POSITION, l->pos);
+            glLightfv(n, GL_SPOT_DIRECTION, l->spot_dir);
+            glLightf(n, GL_SPOT_EXPONENT, l->spot_exp);
+            glLightf(n, GL_SPOT_CUTOFF, l->spot_cut);
+            glLightf(n, GL_CONSTANT_ATTENUATION, l->att[0]);
+            glLightf(n, GL_LINEAR_ATTENUATION, l->att[1]);
+            glLightf(n, GL_QUADRATIC_ATTENUATION, l->att[2]);
+        }
+        for (int i = 0; i < 6; i++) {
+            double eq[4] = { s->clip[i][0], s->clip[i][1], s->clip[i][2], s->clip[i][3] };
+            glClipPlane(GL_CLIP_PLANE0 + i, eq);
+        }
+        glPopMatrix();
+        glLightModelfv(GL_LIGHT_MODEL_AMBIENT, s->lm_amb);
+        glLightModeli(GL_LIGHT_MODEL_TWO_SIDE, s->lm_two);
+        glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT, s->mat_amb);
+        glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE, s->mat_dif);
+        glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, s->mat_spec);
+        glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, s->mat_emi);
+        glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, s->mat_shin);
+        glFogi(GL_FOG_MODE, s->fog_mode);
+        glFogf(GL_FOG_DENSITY, s->fog_density);
+        glFogf(GL_FOG_START, s->fog_start);
+        glFogf(GL_FOG_END, s->fog_end);
+        glFogfv(GL_FOG_COLOR, s->fog_color);
+        glColor4fv(s->cur_color);
+        glNormal3fv(s->cur_normal);
+        glPointParameterf(GL_POINT_SIZE_MIN, s->pt_min);
+        glPointParameterf(GL_POINT_SIZE_MAX, s->pt_max);
+        glPointParameterfv(GL_POINT_DISTANCE_ATTENUATION, s->pt_att);
+        glPointParameterf(GL_POINT_FADE_THRESHOLD_SIZE, s->pt_fade);
+    } else {
+        if (s->hints[4]) glHint(GL_GENERATE_MIPMAP_HINT, s->hints[4]);
+        for (unsigned i = 0; i < 9; i++) snap_set_enable(snap_enables[i], s->enables[i]);
     }
-    for (int i = 0; i < 6; i++) {
-        GLdouble eq[4] = { s->clip[i][0], s->clip[i][1], s->clip[i][2], s->clip[i][3] };
-        glClipPlane(GL_CLIP_PLANE0 + i, eq);
-    }
-    glPopMatrix();
-    glLightModelfv(GL_LIGHT_MODEL_AMBIENT, s->lm_amb);
-    glLightModeli(GL_LIGHT_MODEL_TWO_SIDE, s->lm_two);
-    glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT, s->mat_amb);
-    glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE, s->mat_dif);
-    glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, s->mat_spec);
-    glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, s->mat_emi);
-    glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, s->mat_shin);
-    glFogi(GL_FOG_MODE, s->fog_mode);
-    glFogf(GL_FOG_DENSITY, s->fog_density);
-    glFogf(GL_FOG_START, s->fog_start);
-    glFogf(GL_FOG_END, s->fog_end);
-    glFogfv(GL_FOG_COLOR, s->fog_color);
-    glColor4fv(s->cur_color);
-    glNormal3fv(s->cur_normal);
-    glPointParameterf(GL_POINT_SIZE_MIN, s->pt_min);
-    glPointParameterf(GL_POINT_SIZE_MAX, s->pt_max);
-    glPointParameterfv(GL_POINT_DISTANCE_ATTENUATION, s->pt_att);
-    glPointParameterf(GL_POINT_FADE_THRESHOLD_SIZE, s->pt_fade);
 
     for (int u = 0; u < s->units; u++) {
         const SnapUnit *t = &s->unit[u];
         glActiveTexture(GL_TEXTURE0 + u);
-        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, t->mode);
-        glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, t->color);
-        glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, t->combine_rgb);
-        glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_ALPHA, t->combine_a);
-        for (int k = 0; k < 3; k++) {
-            glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_RGB + k, t->src_rgb[k]);
-            glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_ALPHA + k, t->src_a[k]);
-            glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_RGB + k, t->op_rgb[k]);
-            glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_ALPHA + k, t->op_a[k]);
-        }
-        glTexEnvf(GL_TEXTURE_ENV, GL_RGB_SCALE, t->rgb_scale);
-        glTexEnvf(GL_TEXTURE_ENV, GL_ALPHA_SCALE, t->a_scale);
-        glTexEnvi(GL_POINT_SPRITE, GL_COORD_REPLACE, t->coord_replace);
-        glMultiTexCoord4fv(GL_TEXTURE0 + u, t->cur_tex);
-        snap_set_enable(GL_TEXTURE_2D, t->tex2d);
-        snap_set_enable(GL_TEXTURE_RECTANGLE_ARB, t->rect);
         glBindTexture(GL_TEXTURE_2D, t->bind2d);
         glBindTexture(GL_TEXTURE_RECTANGLE_ARB, t->bindrect);
-        snap_set_stack(GL_TEXTURE, GL_TEXTURE_STACK_DEPTH, t->mat_depth, (GLfloat (*)[16])t->mat);
+        if (fixed) {
+            glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, t->mode);
+            glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, t->color);
+            glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, t->combine_rgb);
+            glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_ALPHA, t->combine_a);
+            for (int k = 0; k < 3; k++) {
+                glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_RGB + k, t->src_rgb[k]);
+                glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_ALPHA + k, t->src_a[k]);
+                glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_RGB + k, t->op_rgb[k]);
+                glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_ALPHA + k, t->op_a[k]);
+            }
+            glTexEnvf(GL_TEXTURE_ENV, GL_RGB_SCALE, t->rgb_scale);
+            glTexEnvf(GL_TEXTURE_ENV, GL_ALPHA_SCALE, t->a_scale);
+            glTexEnvi(GL_POINT_SPRITE, GL_COORD_REPLACE, t->coord_replace);
+            glMultiTexCoord4fv(GL_TEXTURE0 + u, t->cur_tex);
+            snap_set_enable(GL_TEXTURE_2D, t->tex2d);
+            snap_set_enable(GL_TEXTURE_RECTANGLE_ARB, t->rect);
+            snap_set_stack(GL_TEXTURE, GL_TEXTURE_STACK_DEPTH, t->mat_depth, (GLfloat (*)[16])t->mat);
+        }
     }
     glActiveTexture(s->active_tex ? s->active_tex : GL_TEXTURE0);
-    snap_set_stack(GL_PROJECTION, GL_PROJECTION_STACK_DEPTH, s->proj_depth, (GLfloat (*)[16])s->proj);
-    snap_set_stack(GL_MODELVIEW, GL_MODELVIEW_STACK_DEPTH, s->mv_depth, (GLfloat (*)[16])s->mv);
+    if (fixed) {
+        snap_set_stack(GL_PROJECTION, GL_PROJECTION_STACK_DEPTH, s->proj_depth, (GLfloat (*)[16])s->proj);
+        snap_set_stack(GL_MODELVIEW, GL_MODELVIEW_STACK_DEPTH, s->mv_depth, (GLfloat (*)[16])s->mv);
+    }
     glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, s->fbo);
     glBindRenderbufferEXT(GL_RENDERBUFFER_EXT, s->rb);
-    glUseProgram(s->program);
-    for (unsigned i = 1; i < GLES_MAX_ATTRIBS; i++) glVertexAttrib4fv(i, s->vattr[i]);
+#ifdef GLES_HOST_ANGLE
+    if (!fixed)
+#endif
+    {
+        glUseProgram(s->program);
+        for (unsigned i = 1; i < GLES_MAX_ATTRIBS; i++) glVertexAttrib4fv(i, s->vattr[i]);
+    }
     while (glGetError() != GL_NO_ERROR) {
     }
 }
@@ -523,6 +633,10 @@ static void snap_put_textures(SnapW *w)
     SnapW tw = { body };
     uint32_t count = 0;
     GLint unpack = 4;
+#ifdef GLES_HOST_ANGLE
+    GLuint read_fbo = 0;
+    glGenFramebuffersEXT(1, &read_fbo);
+#endif
 
     for (GLuint name = 1, gap = 0; snap_scan(&name, &gap); name++) {
         GLenum target = GL_TEXTURE_2D;
@@ -530,6 +644,12 @@ static void snap_put_textures(SnapW *w)
         gap = 0;
         while (glGetError() != GL_NO_ERROR) {
         }
+#ifdef GLES_HOST_ANGLE
+        if (angle_current && g_hash_table_contains(angle_current->rect_size, GUINT_TO_POINTER(name))) {
+            target = GL_TEXTURE_RECTANGLE_ARB;
+        }
+        glBindTexture(target, name);
+#else
         glBindTexture(GL_TEXTURE_2D, name);
         if (glGetError() != GL_NO_ERROR) {
             target = GL_TEXTURE_RECTANGLE_ARB;
@@ -539,6 +659,7 @@ static void snap_put_textures(SnapW *w)
                 continue;
             }
         }
+#endif
         count++;
         sw32(&tw, name);
         sw32(&tw, target);
@@ -547,12 +668,39 @@ static void snap_put_textures(SnapW *w)
                                         GL_TEXTURE_WRAP_T, GL_GENERATE_MIPMAP, GL_TEXTURE_MAX_LEVEL };
             for (unsigned i = 0; i < ARRAY_SIZE(p); i++) {
                 GLint v = 0;
+#ifdef GLES_HOST_ANGLE
+                if (p[i] == GL_GENERATE_MIPMAP && !gles_fixed_host()) {
+                    sw32(&tw, 0);
+                    continue;
+                }
+#endif
                 glGetTexParameteriv(target, p[i], &v);
                 sw32(&tw, v);
             }
         }
         for (GLint lvl = 0; lvl < 13; lvl++) {
             GLint wd = 0, ht = 0, ifmt = 0;
+#ifdef GLES_HOST_ANGLE
+            GLESAngleTexMeta *meta = angle_current
+                ? g_hash_table_lookup(angle_current->tex_meta, GUINT_TO_POINTER((name << 4) | (unsigned)lvl))
+                : NULL;
+            if (!meta || meta->w <= 0 || meta->h <= 0) break;
+            wd = meta->w;
+            ht = meta->h;
+            ifmt = meta->ifmt;
+            g_autofree uint8_t *px = g_malloc0((size_t)wd * ht * 4);
+            if (read_fbo && (lvl == 0 || !gles_fixed_host())) {
+                glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, read_fbo);
+                glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, GL_TEXTURE_2D, name, lvl);
+                if (glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT) == GL_FRAMEBUFFER_COMPLETE_EXT) {
+                    glGetIntegerv(GL_PACK_ALIGNMENT, &unpack);
+                    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+                    glReadPixels(0, 0, wd, ht, GL_RGBA, GL_UNSIGNED_BYTE, px);
+                    glPixelStorei(GL_PACK_ALIGNMENT, unpack);
+                }
+                glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, GL_TEXTURE_2D, 0, 0);
+            }
+#else
             glGetTexLevelParameteriv(target, lvl, GL_TEXTURE_WIDTH, &wd);
             glGetTexLevelParameteriv(target, lvl, GL_TEXTURE_HEIGHT, &ht);
             glGetTexLevelParameteriv(target, lvl, GL_TEXTURE_INTERNAL_FORMAT, &ifmt);
@@ -563,6 +711,7 @@ static void snap_put_textures(SnapW *w)
             glPixelStorei(GL_PACK_ALIGNMENT, 1);
             glGetTexImage(target, lvl, GL_RGBA, GL_UNSIGNED_BYTE, px);
             glPixelStorei(GL_PACK_ALIGNMENT, unpack);
+#endif
             sw32(&tw, lvl + 1);
             sw32(&tw, wd);
             sw32(&tw, ht);
@@ -571,6 +720,12 @@ static void snap_put_textures(SnapW *w)
         }
         sw32(&tw, 0);
     }
+#ifdef GLES_HOST_ANGLE
+    if (read_fbo) {
+        glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
+        glDeleteFramebuffersEXT(1, &read_fbo);
+    }
+#endif
     sw32(w, count);
     g_byte_array_append(w->b, body->data, body->len);
     g_byte_array_free(body, true);
@@ -616,7 +771,7 @@ static void snap_get_textures(SnapR *r)
         glTexParameteri(target, GL_TEXTURE_MAG_FILTER, p[1]);
         glTexParameteri(target, GL_TEXTURE_WRAP_S, p[2]);
         glTexParameteri(target, GL_TEXTURE_WRAP_T, p[3]);
-        if (target == GL_TEXTURE_2D) {
+        if (target == GL_TEXTURE_2D && gles_fixed_host()) {
             glTexParameteri(target, GL_GENERATE_MIPMAP, p[4]);
         }
         glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, p[5]);
@@ -689,11 +844,15 @@ static void snap_put_framebuffers(SnapW *w)
                 GLint rect = 0;
                 glGetFramebufferAttachmentParameterivEXT(GL_FRAMEBUFFER_EXT, snap_attachments[i],
                     GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL_EXT, &lvl);
+#ifdef GLES_HOST_ANGLE
+                rect = angle_current && g_hash_table_contains(angle_current->rect_size, GUINT_TO_POINTER(obj));
+#else
                 /* The texture target is not an attachment query in GL 2.1:
                  * a rectangle texture refuses a 2D bind. */
                 glBindTexture(GL_TEXTURE_RECTANGLE_ARB, obj);
                 rect = glGetError() == GL_NO_ERROR;
                 glBindTexture(GL_TEXTURE_RECTANGLE_ARB, 0);
+#endif
                 target = rect ? GL_TEXTURE_RECTANGLE_ARB : GL_TEXTURE_2D;
             }
             sw32(&fw, type);
@@ -735,6 +894,12 @@ static void snap_put_glsl(SnapW *w)
     gpointer k, v;
 
     sw32(w, *next);
+#ifdef GLES_HOST_ANGLE
+    if (gles_fixed_host()) {
+        sw32(w, 0);
+        return;
+    }
+#endif
     sw32(w, *t ? g_hash_table_size(*t) : 0);
     if (!*t) return;
     for (int pass = 0; pass < 2; pass++) {
@@ -891,7 +1056,14 @@ static void snap_get_glsl(SnapR *r)
             GLint loc = (GLint)sr32(r);
             if (loc >= 0) glBindAttribLocation(pr, loc, name);
         }
-        if (linked) { gles_link_program(pr); gles_fetch_link(pr); }
+        if (linked) {
+#ifdef GLES_HOST_ANGLE
+            gles_clip_link(pr);
+#else
+            gles_link_program(pr);
+#endif
+            gles_fetch_link(pr);
+        }
         for (uint32_t k = 0; k < MIN(nsh, 16); k++) glDeleteShader(shs[k]);  /* freed with the program */
         g_hash_table_insert(*t, GUINT_TO_POINTER(guest), GUINT_TO_POINTER(pr));
         uint32_t nuni = sr32(r);
@@ -1209,13 +1381,13 @@ static uint32_t snap_get_tables(SnapR *r, GHashTable *buffers, GHashTable *surfa
 static void snap_put_query(SnapW *w, GLESHost *h, uint32_t id, GLESQuery *q, bool deleted)
 {
     GLuint result=0;
-    if(h->active_query==id)glEndQuery(GL_SAMPLES_PASSED);
+    if(h->active_query==id)glEndQuery(GLES_QUERY_HOST_TARGET(q->target));
     if(q->begun) {
         if(q->restored)result=q->saved;
         else {glGetQueryObjectuiv(q->host,GL_QUERY_RESULT,&result);result=gles_query_combine(q,result);}
     }
     sw32(w,id);sw32(w,q->target);sw32(w,q->begun);sw32(w,q->ended);sw32(w,result);sw32(w,deleted);
-    if(h->active_query==id){q->partial=result;glBeginQuery(GL_SAMPLES_PASSED,q->host);}
+    if(h->active_query==id){q->partial=result;glBeginQuery(GLES_QUERY_HOST_TARGET(q->target),q->host);}
 }
 static void snap_put_queries(SnapW *w, GLESHost *h)
 {
@@ -1251,7 +1423,7 @@ static void snap_restore_queries(GLESHost *h)
     GHashTableIter it;gpointer value;g_hash_table_iter_init(&it,h->queries);
     while(g_hash_table_iter_next(&it,NULL,&value)){GLESQuery *q=value;glGenQueries(1,&q->host);}
     GLESQuery *active=h->deleted_query?h->deleted_query:g_hash_table_lookup(h->queries,GUINT_TO_POINTER(h->active_query));
-    if(active){if(h->deleted_query)glGenQueries(1,&active->host);active->partial=active->saved;active->restored=false;glBeginQuery(GL_SAMPLES_PASSED,active->host);}
+    if(active){if(h->deleted_query)glGenQueries(1,&active->host);active->partial=active->saved;active->restored=false;glBeginQuery(GLES_QUERY_HOST_TARGET(active->target),active->host);}
 }
 
 /* Save one context: its own fields, and when it is the context that carries
@@ -1439,6 +1611,13 @@ static bool gles_snapshot_load(const uint8_t *p, size_t n)
     return true;
 }
 
+#ifdef GLES_HOST_ANGLE
+GByteArray *gles_angle_snapshot_save(void);
+bool gles_angle_snapshot_load(const uint8_t *p, size_t n);
+GByteArray *gles_angle_snapshot_save(void) { return gles_snapshot_save(); }
+bool gles_angle_snapshot_load(const uint8_t *p, size_t n) { return gles_snapshot_load(p, n); }
+static void gles_snapshot_register(void) {}
+#else
 typedef struct {
     uint32_t len;
     uint8_t *data;
@@ -1448,7 +1627,11 @@ static GLESSnap gles_snap;
 
 static int gles_snap_pre_save(void *opaque)
 {
+#ifdef GLES_HOST_WITH_ANGLE
+    GByteArray *b = gles_on_angle ? gles_angle_snapshot_save() : gles_snapshot_save();
+#else
     GByteArray *b = gles_snapshot_save();
+#endif
     gles_snap.len = b->len;
     gles_snap.data = (uint8_t *)g_byte_array_free(b, false);
     return 0;
@@ -1464,7 +1647,12 @@ static int gles_snap_post_save(void *opaque)
 
 static int gles_snap_post_load(void *opaque, int version_id)
 {
+#ifdef GLES_HOST_WITH_ANGLE
+    bool ok = gles_on_angle ? gles_angle_snapshot_load(gles_snap.data, gles_snap.len)
+                            : gles_snapshot_load(gles_snap.data, gles_snap.len);
+#else
     bool ok = gles_snapshot_load(gles_snap.data, gles_snap.len);
+#endif
     gles_snap_post_save(opaque);
     return ok ? 0 : -EINVAL;
 }
@@ -1491,3 +1679,4 @@ static void gles_snapshot_register(void)
         vmstate_register(NULL, 0, &vmstate_gles_host, &gles_snap);
     }
 }
+#endif

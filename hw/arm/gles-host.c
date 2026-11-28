@@ -752,6 +752,8 @@ void gles_angle_host_set_debug(bool on);
 bool gles_angle_host_debug(void);
 uint64_t gles_angle_host_ram_gen(uint64_t addr, uint64_t len);
 bool gles_angle_host_available(void);
+GByteArray *gles_angle_snapshot_save(void);
+bool gles_angle_snapshot_load(const uint8_t *p, size_t n);
 #define GLES_ON_ANGLE(call) do { if (gles_on_angle) return call; } while (0)
 #define GLES_ON_ANGLE_VOID(call) do { if (gles_on_angle) { call; return; } } while (0)
 #else
@@ -766,9 +768,9 @@ static Error *gles_save_blocker;
 
 static bool gles_begin_context(void)
 {
-#ifdef GLES_HOST_EAGL
-    /* The CGL backend saves live GL state (gles-host-snapshot.c.inc); the
-     * iOS-host EAGL backend cannot yet. */
+#if defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
+    /* The CGL and ANGLE backends save live GL state (gles-host-snapshot.c.inc);
+     * the iOS-host EAGL backend cannot yet. */
     if (!qatomic_read(&gles_live_contexts)) {
         error_setg(&gles_save_blocker,
                    "Live OpenGL ES state cannot be saved (including accelerated system UI)");
@@ -10420,11 +10422,7 @@ static int64_t gles_context_operation(unsigned slot, unsigned ctx, unsigned argc
 }
 
 static void gles_drop_all(void);
-#ifdef GLES_HOST_ANGLE
-static void gles_snapshot_register(void) {} /* migration blocker is held for live EGL state */
-#else
 #include "gles-host-snapshot.c.inc"
-#endif
 
 /* A guest reboot cannot send destruction calls for its old processes.
  * Drop every native context and DMA alias before the new kernel runs.
@@ -10451,9 +10449,11 @@ static void gles_drop_all(void)
 
 void gles_host_reset(void)
 {
-    GLES_ON_ANGLE_VOID(gles_angle_host_reset());
 #if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
     gles_snapshot_register();
+#endif
+    GLES_ON_ANGLE_VOID(gles_angle_host_reset());
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
     gles_drop_all();
 #endif
 }
@@ -10673,6 +10673,6 @@ void gles_host_class_init(ObjectClass *oc)
 {
     object_class_property_add_str(oc, "gl-renderer", gles_get_renderer, gles_set_renderer);
     object_class_property_set_description(oc, "gl-renderer",
-        "The GL bridge's host renderer: cgl, or angle (experimental; no snapshots)");
+        "The GL bridge's host renderer: cgl, or angle");
 }
 #endif

@@ -120,6 +120,7 @@
     F(glGetVertexAttribPointerv) \
     F(glGetVertexAttribfv) \
     F(glGetVertexAttribiv) \
+    F(glHint) \
     F(glIsEnabled) \
     F(glIsFenceNV) \
     F(glIsFramebuffer) \
@@ -332,6 +333,7 @@ GLES_ANGLE_FUNCTIONS(GLES_ANGLE_DECLARE)
 #define glGetVertexAttribPointerv (*gles_angle_fn_glGetVertexAttribPointerv)
 #define glGetVertexAttribfv (*gles_angle_fn_glGetVertexAttribfv)
 #define glGetVertexAttribiv (*gles_angle_fn_glGetVertexAttribiv)
+#define glHint (*gles_angle_fn_glHint)
 #define glIsEnabled (*gles_angle_fn_glIsEnabled)
 #define glIsFenceNV (*gles_angle_fn_glIsFenceNV)
 #define glIsFramebuffer (*gles_angle_fn_glIsFramebuffer)

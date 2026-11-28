@@ -160,11 +160,11 @@ int main(void)
         assert(!"fault did not abort");
     }
     assert(!gles_execution_busy && held);
-    assert(host_leaves == 0);
+    assert(host_leaves == 3);
     fake_next_cpu = &fake_cpu[1];
     cpu.kind = 0;
     assert(qc_handle_gles(&cpu, &args) == 73);
-    assert(host_leaves == 1);
+    assert(host_leaves == 4);
     bql_unlock();
     puts(
         "PASS: native draw permits I/O, GL wait releases BQL, renderer serialized, fault retry releases gate");
