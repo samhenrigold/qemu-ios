@@ -116,6 +116,7 @@
     F(glGetTexParameteriv) \
     F(glGetUniformLocation) \
     F(glGetUniformfv) \
+    F(glGetUniformiv) \
     F(glGetVertexAttribPointerv) \
     F(glGetVertexAttribfv) \
     F(glGetVertexAttribiv) \
@@ -327,6 +328,7 @@ GLES_ANGLE_FUNCTIONS(GLES_ANGLE_DECLARE)
 #define glGetTexParameteriv (*gles_angle_fn_glGetTexParameteriv)
 #define glGetUniformLocation (*gles_angle_fn_glGetUniformLocation)
 #define glGetUniformfv (*gles_angle_fn_glGetUniformfv)
+#define glGetUniformiv (*gles_angle_fn_glGetUniformiv)
 #define glGetVertexAttribPointerv (*gles_angle_fn_glGetVertexAttribPointerv)
 #define glGetVertexAttribfv (*gles_angle_fn_glGetVertexAttribfv)
 #define glGetVertexAttribiv (*gles_angle_fn_glGetVertexAttribiv)

@@ -22,6 +22,8 @@ static size_t gles_extension_prefix_end(const char *source)
 
 typedef struct {
     GLint sampler, scale, clip[2];
+    struct { GLint sampler, inv; } rect[8];
+    unsigned rect_count;
     GArray *uniforms;
     GLint max_name;
 } GLESFetchProgram;
@@ -49,7 +51,8 @@ static bool gles_fetch_private_name(const char *name)
     return !strcmp(name, "qemu_fetch_sampler") ||
            !strcmp(name, "qemu_fetch_scale") ||
            !strcmp(name, "qemu_clip_enabled0") ||
-           !strcmp(name, "qemu_clip_enabled1");
+           !strcmp(name, "qemu_clip_enabled1") ||
+           !strncmp(name, "qemu_rect_inv_", 14);
 }
 
 static void gles_fetch_forget(GLuint program)
@@ -64,7 +67,27 @@ static void gles_fetch_link(GLuint program)
     gles_fetch_forget(program);
     GLint sampler = glGetUniformLocation(program, "qemu_fetch_sampler");
     GLint clip = glGetUniformLocation(program, "qemu_clip_enabled0");
-    if (sampler < 0 && clip < 0) {
+    GLint count = 0;
+    glGetProgramiv(program, GL_ACTIVE_UNIFORMS, &count);
+    struct { GLint sampler, inv; } rect[8];
+    unsigned rect_count = 0;
+    for (GLuint i = 0; i < count; i++) {
+        char name[1024];
+        GLsizei length;
+        GLint size;
+        GLenum type;
+        glGetActiveUniform(program, i, sizeof(name), &length, &size, &type, name);
+        if (!strncmp(name, "qemu_rect_inv_", 14) && rect_count < ARRAY_SIZE(rect)) {
+            GLint inv = glGetUniformLocation(program, name);
+            GLint s = glGetUniformLocation(program, name + 14);
+            if (inv >= 0 && s >= 0) {
+                rect[rect_count].sampler = s;
+                rect[rect_count].inv = inv;
+                rect_count++;
+            }
+        }
+    }
+    if (sampler < 0 && clip < 0 && !rect_count) {
         return;
     }
     GLESFetchProgram *p = g_new0(GLESFetchProgram, 1);
@@ -72,9 +95,9 @@ static void gles_fetch_link(GLuint program)
     p->clip[0] = clip;
     p->clip[1] = glGetUniformLocation(program, "qemu_clip_enabled1");
     p->scale = glGetUniformLocation(program, "qemu_fetch_scale");
+    p->rect_count = rect_count;
+    memcpy(p->rect, rect, sizeof(rect));
     p->uniforms = g_array_new(false, false, sizeof(GLuint));
-    GLint count = 0;
-    glGetProgramiv(program, GL_ACTIVE_UNIFORMS, &count);
     for (GLuint i = 0; i < count; i++) {
         char name[1024];
         GLsizei length;

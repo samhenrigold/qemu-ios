@@ -18,6 +18,12 @@ static char *gles_clip_insert(const char *source, const char *prefix,
     return g_string_free(s, false);
 }
 
+#ifdef GLES_HOST_ANGLE
+#define GLES_CLIP_PREC "highp "
+#else
+#define GLES_CLIP_PREC ""
+#endif
+
 static char *gles_clip_vertex_glsl(const char *source)
 {
     if (!strstr(source, "gl_ClipDistance"))
@@ -52,8 +58,8 @@ static char *gles_clip_vertex_glsl(const char *source)
         bounded,
         "#define main qemu_clip_vertex_main\n"
         "#define QEMU_APPLE_clip_distance 1\n"
-        "float qemu_clip_distance[8];\n"
-        "varying vec4 qemu_clip_varying0;\nvarying vec4 qemu_clip_varying1;\n",
+        GLES_CLIP_PREC "float qemu_clip_distance[8];\n"
+        "varying " GLES_CLIP_PREC "vec4 qemu_clip_varying0;\nvarying " GLES_CLIP_PREC "vec4 qemu_clip_varying1;\n",
         "\n#undef main\nvoid main(){\n"
         "for(int i=0;i<8;i++)qemu_clip_distance[i]=1.0;\n"
         "qemu_clip_vertex_main();\n"
@@ -68,8 +74,8 @@ static char *gles_clip_fragment_glsl(const char *source)
     return gles_clip_insert(
         source,
         "#define main qemu_clip_fragment_main\n"
-        "varying vec4 qemu_clip_varying0;\nvarying vec4 qemu_clip_varying1;\n"
-        "uniform vec4 qemu_clip_enabled0;\nuniform vec4 qemu_clip_enabled1;\n",
+        "varying " GLES_CLIP_PREC "vec4 qemu_clip_varying0;\nvarying " GLES_CLIP_PREC "vec4 qemu_clip_varying1;\n"
+        "uniform " GLES_CLIP_PREC "vec4 qemu_clip_enabled0;\nuniform " GLES_CLIP_PREC "vec4 qemu_clip_enabled1;\n",
         "\n#undef main\nvoid main(){\n"
         "if(any(lessThan(mix(vec4(1.0),qemu_clip_varying0,qemu_clip_enabled0),vec4(0.0)))||"
         "any(lessThan(mix(vec4(1.0),qemu_clip_varying1,qemu_clip_enabled1),vec4(0.0))))discard;\n"

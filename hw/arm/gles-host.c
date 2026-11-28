@@ -6273,8 +6273,10 @@ static char *gles_es2_string(CPUState *cpu, uint32_t ptr, int32_t len)
 
 #include "gles-framebuffer-fetch.h"
 static GLuint gles_glsl_host(uint32_t guest);
-#if !defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
 #include "gles-clip-distance.h"
+#endif
+#if !defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
 
 /* Bind attribute locations preserved by gles_es2_glsl() from GLSL ES
  * EXT_separate_shader_objects layout(location = N) qualifiers, which desktop
@@ -6948,7 +6950,7 @@ static int64_t gles_es2_draw(CPUState *cpu, bool elements, const uint32_t *a)
     if (!count || !gles_refresh_surfaces(cpu)) {
         return count ? -1 : 0;
     }
-#if !defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
     GLESFetchProgram *clip = gles_fetch_program(gles_glsl_host(gh.program));
     if (clip && clip->clip[0] >= 0 && gh.clip_enabled) {
         GLint samples = 0; glGetIntegerv(GL_SAMPLES, &samples);
@@ -7009,11 +7011,36 @@ static int64_t gles_es2_draw(CPUState *cpu, bool elements, const uint32_t *a)
             g_string_free(line, true);
         }
     }
-#if !defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
     if (clip && clip->clip[0] >= 0) {
         GLfloat enabled[8];
         for (unsigned k=0;k<8;k++) enabled[k] = !!(gh.clip_enabled & (1u<<k));
         glUniform4fv(clip->clip[0],1,enabled);glUniform4fv(clip->clip[1],1,enabled+4);
+    }
+#endif
+#ifdef GLES_HOST_ANGLE
+    unsigned rect_swapped = 0;
+    GLint rect_old[8] = { 0 };
+    GLenum rect_active = GL_TEXTURE0 + (angle_current ? angle_current->active_unit : 0);
+    if (clip && clip->rect_count && angle_current) {
+        GLuint prog = gles_glsl_host(gh.program);
+        for (unsigned k = 0; k < clip->rect_count; k++) {
+            GLint unit = 0;
+            glGetUniformiv(prog, clip->rect[k].sampler, &unit);
+            if (unit < 0 || unit >= 8) continue;
+            GLuint tex = angle_current->rect[unit];
+            if (!tex) continue;
+            unsigned size = GPOINTER_TO_UINT(g_hash_table_lookup(angle_current->rect_size, GUINT_TO_POINTER(tex)));
+            GLfloat w = MAX(size >> 16, 1), h = MAX(size & 0xffff, 1);
+            glUniform2f(clip->rect[k].inv, 1.0f / w, 1.0f / h);
+            if (!(rect_swapped & (1u << unit))) {
+                rect_swapped |= 1u << unit;
+                glActiveTexture(GL_TEXTURE0 + unit);
+                glGetIntegerv(GL_TEXTURE_BINDING_2D, &rect_old[unit]);
+                glBindTexture(GL_TEXTURE_2D, tex);
+            }
+        }
+        if (rect_swapped) glActiveTexture(rect_active);
     }
 #endif
     if (gles_guest_fault_pending()) {
@@ -7032,6 +7059,16 @@ static int64_t gles_es2_draw(CPUState *cpu, bool elements, const uint32_t *a)
     } else {
         glDrawArrays(mode, 0, count);            /* `first` applied by the fetch */
     }
+#ifdef GLES_HOST_ANGLE
+    if (rect_swapped) {
+        for (unsigned u = 0; u < 8; u++) {
+            if (!(rect_swapped & (1u << u))) continue;
+            glActiveTexture(GL_TEXTURE0 + u);
+            glBindTexture(GL_TEXTURE_2D, rect_old[u]);
+        }
+        glActiveTexture(rect_active);
+    }
+#endif
     if (diagnostic) {
         GLint viewport[4], pack;
         uint8_t pixel[4] = {0};
@@ -7428,6 +7465,49 @@ static int64_t gles_resolve_multisample(CPUState *cpu)
 
 /* The ES 2.0 slots. False means "not an ES 2.0 slot", for the caller's
  * unhandled-slot warning. */
+#ifdef GLES_HOST_ANGLE
+/* Rewrite ES 2.0 shaders that sample GL_ARB_texture_rectangle (iOS 10 CoreAnimation)
+ * into sampler2D + scaled coordinates (qemu_tex2DRect + qemu_rect_inv_<name>). */
+static char *gles_angle_rect_glsl(const char *src)
+{
+    if (!strstr(src, "sampler2DRect") && !strstr(src, "GL_ARB_texture_rectangle")) {
+        return g_strdup(src);
+    }
+    GRegex *ext = g_regex_new("(?m)^[ \\t]*#extension[ \\t]+GL_ARB_texture_rectangle[^\\n]*\\n?", 0, 0, NULL);
+    g_autofree char *s1 = g_regex_replace_literal(ext, src, -1, 0, "", 0, NULL);
+    g_regex_unref(ext);
+
+    GString *decls = g_string_new("lowp vec4 qemu_tex2DRect(sampler2D s, highp vec2 inv, highp vec2 uv) { return texture2D(s, uv * inv); }\n");
+    GRegex *decl_re = g_regex_new("\\bsampler2DRect\\s+([A-Za-z_][A-Za-z0-9_]*)", 0, 0, NULL);
+    GMatchInfo *mi = NULL;
+    GString *body = g_string_new(s1);
+    if (g_regex_match(decl_re, s1, 0, &mi)) {
+        while (g_match_info_matches(mi)) {
+            g_autofree char *name = g_match_info_fetch(mi, 1);
+            g_string_append_printf(decls, "uniform highp vec2 qemu_rect_inv_%s;\n", name);
+            g_autofree char *pat = g_strdup_printf("\\btexture2DRect\\s*\\(\\s*%s\\s*,", name);
+            g_autofree char *rep = g_strdup_printf("qemu_tex2DRect(%s, qemu_rect_inv_%s,", name, name);
+            GRegex *call_re = g_regex_new(pat, 0, 0, NULL);
+            g_autofree char *next = g_regex_replace_literal(call_re, body->str, -1, 0, rep, 0, NULL);
+            g_regex_unref(call_re);
+            g_string_assign(body, next);
+            g_match_info_next(mi, NULL);
+        }
+    }
+    g_match_info_free(mi);
+    g_regex_unref(decl_re);
+
+    GRegex *type_re = g_regex_new("\\bsampler2DRect\\b", 0, 0, NULL);
+    g_autofree char *s2 = g_regex_replace_literal(type_re, body->str, -1, 0, "sampler2D", 0, NULL);
+    g_regex_unref(type_re);
+    g_string_free(body, true);
+
+    char *out = gles_clip_insert(s2, decls->str, "");
+    g_string_free(decls, true);
+    return out;
+}
+#endif
+
 static bool gles_es2_call(CPUState *cpu, uint32_t slot, uint32_t argc,
                           const uint32_t *ga, int64_t *r)
 {
@@ -7556,7 +7636,16 @@ static bool gles_es2_call(CPUState *cpu, uint32_t slot, uint32_t argc,
         }
         g_autofree char *fetched = gles_es2_fetch_glsl(src->str);
 #ifdef GLES_HOST_ANGLE
-        glsl = g_strdup(fetched);               /* an ES host compiles ES GLSL as it is */
+        glsl = gles_angle_rect_glsl(fetched);   /* ES host compiles ES GLSL directly, with rect rewrite */
+        {
+            GLint shader_type = 0;
+            glGetShaderiv(a[0], GL_SHADER_TYPE, &shader_type);
+            if (shader_type == GL_VERTEX_SHADER) {
+                char *clipped = gles_clip_vertex_glsl(glsl);
+                g_free(glsl);
+                glsl = clipped;
+            }
+        }
 #else
         glsl = gles_es2_glsl(fetched);
 #if !defined(GLES_HOST_EAGL)
@@ -7601,6 +7690,8 @@ static bool gles_es2_call(CPUState *cpu, uint32_t slot, uint32_t argc,
         }
 #if !defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
         gles_link_program(a[0]);
+#elif defined(GLES_HOST_ANGLE)
+        gles_clip_link(a[0]);
 #else
         glLinkProgram(a[0]);
 #endif
@@ -7948,7 +8039,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
 
     case GLES_SLOT_ENABLE:
-#if !defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
         if (gh.api_version == 2 && a[0] >= 0x3000 && a[0] < 0x3008) {
             gh.clip_enabled |= 1u << (a[0]-0x3000); return 0;
         }
@@ -7961,7 +8052,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
 
     case GLES_SLOT_DISABLE:
-#if !defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
         if (gh.api_version == 2 && a[0] >= 0x3000 && a[0] < 0x3008) {
             gh.clip_enabled &= ~(1u << (a[0]-0x3000)); return 0;
         }
@@ -8851,7 +8942,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
     case GLES_SLOT_GET_FLOATV: {
         uint32_t pname = a[0];
         unsigned n = gles_query_count(pname);
-#if !defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
         if (gh.api_version == 2 && pname >= 0x3000 && pname < 0x3008) n = 1;
 #endif
         union { GLint i[16]; GLfloat f[16]; GLboolean b[16]; } v = { 0 };
@@ -8867,7 +8958,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
             return gles_reject(GL_INVALID_ENUM);
         }
         switch (pname) {
-#if !defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
         case 0x3000 ... 0x3007:
             if (gh.api_version == 2) v.i[0] = !!(gh.clip_enabled & (1u << (pname - 0x3000)));
             else emulated = false;
@@ -9231,7 +9322,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         gles_surface_forget(a[0]);
         return 0;
     case GLES_SLOT_IS_ENABLED:
-#if !defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
         if (gh.api_version == 2 && a[0] >= 0x3000 && a[0] < 0x3008)
             return !!(gh.clip_enabled & (1u << (a[0]-0x3000)));
 #endif
