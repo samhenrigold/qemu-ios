@@ -132,6 +132,24 @@ static OSStatus coreaudio_set_out_framesize(AudioDeviceID id, UInt32 *framesize)
                                       framesize);
 }
 
+static OSStatus coreaudio_get_out_streamformat(AudioDeviceID id,
+                                               AudioStreamBasicDescription *d)
+{
+    UInt32 size = sizeof(*d);
+    AudioObjectPropertyAddress addr = {
+        kAudioDevicePropertyStreamFormat,
+        kAudioDevicePropertyScopeOutput,
+        kAudioObjectPropertyElementMain
+    };
+
+    return AudioObjectGetPropertyData(id,
+                                      &addr,
+                                      0,
+                                      NULL,
+                                      &size,
+                                      d);
+}
+
 static OSStatus coreaudio_set_out_streamformat(AudioDeviceID id,
                                                AudioStreamBasicDescription *d)
 {
@@ -148,6 +166,23 @@ static OSStatus coreaudio_set_out_streamformat(AudioDeviceID id,
                                       NULL,
                                       size,
                                       d);
+}
+
+static bool coreaudio_streamformat_compatible(
+    const AudioStreamBasicDescription *actual,
+    const struct audio_pcm_info *info)
+{
+    unsigned bits = audio_format_bits(info->af);
+
+    return actual->mFormatID == kAudioFormatLinearPCM &&
+           (actual->mFormatFlags & kLinearPCMFormatFlagIsFloat) != 0 &&
+           (actual->mFormatFlags & (kLinearPCMFormatFlagIsNonInterleaved |
+                                    kLinearPCMFormatFlagIsBigEndian)) == 0 &&
+           actual->mBitsPerChannel == bits &&
+           actual->mFramesPerPacket == 1 &&
+           actual->mChannelsPerFrame > 0 &&
+           actual->mBytesPerFrame == actual->mChannelsPerFrame * (bits / 8) &&
+           actual->mSampleRate >= 8000;
 }
 
 static const AudioObjectPropertyAddress rate_addr = {
@@ -766,41 +801,61 @@ static OSStatus init_out_device(CoreaudioVoiceOut *core)
         return status;
     }
 
-    /* set Samplerate */
-    status = coreaudio_set_out_streamformat(device_id,
-                                            &stream_basic_description);
-    if (status == kAudioHardwareBadObjectError) {
-        return 0;
-    }
-    if (status != kAudioHardwareNoError) {
-        coreaudio_playback_logerr(status,
-                                  "Could not set samplerate %lf",
-                                  stream_basic_description.mSampleRate);
-        return status;
-    }
-
     /*
-     * Ask the device what it is ACTUALLY running, rather than assuming it took
-     * what we just asked for. Setting the stream format can succeed without
-     * giving us the channel count we requested -- a multi-channel output (the
-     * Studio Display's speakers report 8) stays multi-channel, and then the
-     * IOProc's buffer is dev_nchannels wide while our samples are 2 wide. The
-     * old code wrote stereo frames into it contiguously, so every frame landed
-     * at the wrong stride and the result was unintelligible garbage for any
-     * audio at all, guest-generated or not.
+     * Read what the device is already running before asking it to change.
+     * Fixed-format Core Audio devices (such as 16 kHz MFi hearing aids) can
+     * reject AudioObjectSetPropertyData(kAudioDevicePropertyStreamFormat) with
+     * kAudioHardwareIllegalOperationError even when passed their own format.
+     * Skip the set when the device already matches, and fall back to its
+     * current format when a refused set still leaves compatible interleaved
+     * float32 PCM (scattering into dev_nchannels in out_device_ioproc).
      */
     {
         AudioStreamBasicDescription actual = { 0 };
-        UInt32 sz = sizeof(actual);
-        AudioObjectPropertyAddress addr = {
-            kAudioDevicePropertyStreamFormat,
-            kAudioDevicePropertyScopeOutput,
-            kAudioObjectPropertyElementMain
-        };
-        OSStatus s2 = AudioObjectGetPropertyData(device_id, &addr,
-                                                 0, NULL, &sz, &actual);
+        OSStatus actual_status = coreaudio_get_out_streamformat(device_id,
+                                                                &actual);
+        bool already_matches =
+            actual_status == kAudioHardwareNoError &&
+            coreaudio_streamformat_compatible(&actual, &core->hw.info) &&
+            actual.mSampleRate == stream_basic_description.mSampleRate &&
+            actual.mChannelsPerFrame ==
+                stream_basic_description.mChannelsPerFrame;
 
-        core->dev_nchannels = (s2 == kAudioHardwareNoError &&
+        if (!already_matches) {
+            status = coreaudio_set_out_streamformat(device_id,
+                                                    &stream_basic_description);
+            if (status == kAudioHardwareBadObjectError) {
+                return 0;
+            }
+            if (status != kAudioHardwareNoError) {
+                actual_status = coreaudio_get_out_streamformat(device_id,
+                                                               &actual);
+                if (actual_status != kAudioHardwareNoError ||
+                    !coreaudio_streamformat_compatible(&actual,
+                                                       &core->hw.info)) {
+                    coreaudio_playback_logerr(
+                        status,
+                        "Could not set samplerate %lf",
+                        stream_basic_description.mSampleRate);
+                    return status;
+                }
+                info_report("coreaudio: device refused format change, keeping "
+                            "%.0f Hz %u ch float32",
+                            actual.mSampleRate,
+                            (unsigned)actual.mChannelsPerFrame);
+            } else {
+                actual_status = coreaudio_get_out_streamformat(device_id,
+                                                               &actual);
+            }
+        }
+
+        if (actual_status == kAudioHardwareNoError &&
+            actual.mSampleRate >= 8000 &&
+            (int)actual.mSampleRate != core->hw.info.freq) {
+            audio_pcm_hw_set_freq_out(&core->hw, (int)actual.mSampleRate);
+        }
+
+        core->dev_nchannels = (actual_status == kAudioHardwareNoError &&
                                actual.mChannelsPerFrame)
                               ? actual.mChannelsPerFrame
                               : core->hw.info.nchannels;
@@ -854,6 +909,10 @@ static void fini_out_device(CoreaudioVoiceOut *core)
     OSStatus status;
     UInt32 isrunning;
 
+    if (!core->device_id) {
+        return;
+    }
+
     AudioObjectRemovePropertyListener(core->device_id, &rate_addr,
                                       handle_rate_change, core);
 
@@ -886,6 +945,10 @@ static void update_out_device_playback_state(CoreaudioVoiceOut *core)
 {
     OSStatus status;
     UInt32 isrunning;
+
+    if (!core->device_id) {
+        return;
+    }
 
     status = coreaudio_get_out_isrunning(core->device_id, &isrunning);
     if (status != kAudioHardwareNoError) {
@@ -969,6 +1032,10 @@ static int coreaudio_init_out(HWVoiceOut *hw, struct audsettings *as)
 
     ca_tap_init(&core->hw);
 
+    core->device_frame_size = core->frame_size_setting;
+    core->hw.samples = core->buffer_count * core->device_frame_size;
+    audio_generic_initialize_buffer_out(&core->hw);
+
     status = AudioObjectAddPropertyListener(kAudioObjectSystemObject,
                                             &voice_out_addr,
                                             handle_voice_out_change,
@@ -979,23 +1046,17 @@ static int coreaudio_init_out(HWVoiceOut *hw, struct audsettings *as)
         return -1;
     }
 
-    if (init_out_device(core)) {
-        status = AudioObjectRemovePropertyListener(kAudioObjectSystemObject,
-                                                   &voice_out_addr,
-                                                   handle_voice_out_change,
-                                                   core);
-        if (status != kAudioHardwareNoError) {
-            coreaudio_playback_logerr(status,
-                                      "Could not remove voice property change listener");
-        }
-
-        return -1;
+    /*
+     * Keep the default-device listener alive even when the initial output
+     * device cannot be opened, so switching to another output device later
+     * recovers audio instead of leaving the voice permanently dead.
+     */
+    if (init_out_device(core) == kAudioHardwareNoError && core->device_id) {
+        /* Pay the expensive first AudioDeviceStart here, at device open during
+         * machine bring-up, not on the guest's timeline (see
+         * update_out_device_playback_state). */
+        update_out_device_playback_state(core);
     }
-
-    /* Pay the expensive first AudioDeviceStart here, at device open during
-     * machine bring-up, not on the guest's timeline (see
-     * update_out_device_playback_state). */
-    update_out_device_playback_state(core);
 
     return 0;
 }
