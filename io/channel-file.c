@@ -217,9 +217,9 @@ static int qio_channel_file_set_blocking(QIOChannel *ioc,
                                          Error **errp)
 {
 #ifdef WIN32
-    /* not implemented */
-    error_setg_errno(errp, errno, "Failed to set FD nonblocking");
-    return -1;
+    /* Regular files on Windows are always synchronous; treat as a no-op so
+     * file: migration / snapshot save works instead of failing with EIO. */
+    return 0;
 #else
     QIOChannelFile *fioc = QIO_CHANNEL_FILE(ioc);
 
