@@ -4,11 +4,12 @@
  * SLICE:gles-refusals hw/arm/gles-host.c range /* ---------------------------------------------------------------- refusals | /* Only expose formats our decoder accepts
  * SLICE hw/arm/gles-host.c range enum { GLES_CHARGE_TEXTURE | /* Gives back every image
  * SLICE hw/arm/gles-host.c define GLES_PRIVATE_NAME
+ * SLICE hw/arm/gles-host.c define GLES_MAX_ATTRIBS
  * SLICE hw/arm/gles-host.c define GLES_MAX_STRING
  * SLICE hw/arm/gles-host.c fn gles_private_name gles_es2_glsl gles_reject gles_texture_begin
  * SLICE:fetch hw/arm/gles-framebuffer-fetch.h file
  * SLICE:clip hw/arm/gles-clip-distance.h file
- * SLICE:link hw/arm/gles-host.c fn gles_link_program
+ * SLICE:link hw/arm/gles-host.c fn gles_bind_layout_locations gles_link_program
  * CFLAGS -I$ROOT/include -I$ROOT/hw/arm -Wno-pointer-to-int-cast -Wno-pointer-bool-conversion -framework OpenGL -framework VideoToolbox -framework CoreVideo -framework CoreMedia -framework CoreFoundation
  * PKG glib-2.0
  * VARIANT -DTEST_FETCH_BARRIERS=0

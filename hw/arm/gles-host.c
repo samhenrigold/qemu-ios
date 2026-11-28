@@ -6236,10 +6236,58 @@ static GLuint gles_glsl_host(uint32_t guest);
 #if !defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
 #include "gles-clip-distance.h"
 
+/* Bind attribute locations preserved by gles_es2_glsl() from GLSL ES
+ * EXT_separate_shader_objects layout(location = N) qualifiers, which desktop
+ * GLSL 1.20 rejects. Per the extension spec, layout(location) overrides any
+ * prior glBindAttribLocation(). */
+static void gles_bind_layout_locations(GLuint program)
+{
+    GLuint shaders[16];
+    GLsizei count = 0;
+    glGetAttachedShaders(program, ARRAY_SIZE(shaders), &count, shaders);
+    for (GLsizei i = 0; i < count; i++) {
+        GLint type = 0;
+        glGetShaderiv(shaders[i], GL_SHADER_TYPE, &type);
+        if (type != GL_VERTEX_SHADER) {
+            continue;
+        }
+        g_autofree char *source = gles_clip_source(shaders[i]);
+        if (!source || !strstr(source, "/*qemu_loc=")) {
+            continue;
+        }
+        GRegex *re = g_regex_new(
+            "(?:/\\*qemu_loc=([0-9]+)\\*/[ \\t\\r\\n]*attribute"
+            "|attribute[ \\t\\r\\n]+/\\*qemu_loc=([0-9]+)\\*/)"
+            "[ \\t\\r\\n]+(?:(?:lowp|mediump|highp)[ \\t\\r\\n]+)?"
+            "[A-Za-z_][A-Za-z0-9_]*[ \\t\\r\\n]+([A-Za-z_][A-Za-z0-9_]*)",
+            0, 0, NULL);
+        GMatchInfo *mi = NULL;
+        for (g_regex_match(re, source, 0, &mi);
+             g_match_info_matches(mi);
+             g_match_info_next(mi, NULL)) {
+            g_autofree char *loc_s = g_match_info_fetch(mi, 1);
+            if (!loc_s || !loc_s[0]) {
+                g_free(loc_s);
+                loc_s = g_match_info_fetch(mi, 2);
+            }
+            g_autofree char *name = g_match_info_fetch(mi, 3);
+            if (loc_s && loc_s[0] && name && name[0]) {
+                unsigned long loc = strtoul(loc_s, NULL, 10);
+                if (loc < GLES_MAX_ATTRIBS) {
+                    glBindAttribLocation(program, (GLuint)loc, name);
+                }
+            }
+        }
+        g_match_info_free(mi);
+        g_regex_unref(re);
+    }
+}
+
 /* Capture only a private built-in position output, without adding guest
  * attributes/uniforms. An unsupported capture link falls back to normal link. */
 static void gles_link_program(GLuint program)
 {
+    gles_bind_layout_locations(program);
     bool capture = false;
     if (gles_fetch_capture_supported()) {
         GLuint shaders[16];
@@ -6323,6 +6371,7 @@ static char *gles_es2_glsl(const char *src)
         if (!strncmp(t, "#version", 8) ||
             (!strncmp(t, "#extension", 10) &&       /* dFdx/dFdy/fwidth are core in GLSL 1.20, which knows no OES name */
              (g_strstr_len(t, p + n - t, "GL_OES_standard_derivatives") ||
+              g_strstr_len(t, p + n - t, "GL_EXT_separate_shader_objects") ||
               (g_strstr_len(t, p + n - t, "GL_APPLE_clip_distance") &&
                !strstr(src, "gl_ClipDistance"))))) {
             g_string_append_c(out, '\n');           /* keep line numbers */
@@ -6339,6 +6388,21 @@ static char *gles_es2_glsl(const char *src)
         p += n;
     }
     g_string_free(es, true);
+    if (strstr(out->str, "layout")) {
+        /* EXT_separate_shader_objects allows layout(location = N) on vertex
+         * attributes in ES 2.0, which desktop GLSL 1.20 rejects. Preserve the
+         * location in a comment so gles_bind_layout_locations() binds it
+         * before linking. */
+        GRegex *layout_loc = g_regex_new(
+            "\\blayout[ \\t]*\\([ \\t]*location[ \\t]*=[ \\t]*([0-9]+)[ \\t]*\\)[ \\t]*",
+            0, 0, NULL);
+        g_autofree char *rewritten = g_regex_replace(
+            layout_loc, out->str, out->len, 0, "/*qemu_loc=\\1*/ ", 0, NULL);
+        g_regex_unref(layout_loc);
+        if (rewritten) {
+            g_string_assign(out, rewritten);
+        }
+    }
     if (!strstr(src, "gl_ClipDistance") && strstr(src, "GL_APPLE_clip_distance")) {
         g_string_replace(out, "GL_APPLE_clip_distance", "QEMU_APPLE_clip_distance", 0);
         g_string_insert(out, strlen("#version 120\n"), "#define QEMU_APPLE_clip_distance 1\n");
@@ -7128,6 +7192,41 @@ static bool gles_program_uniform(CPUState *cpu, uint32_t slot, uint32_t argc,
 #include "gles-queries.h"
 #endif
 
+/* EXT_debug_label (877-878) and EXT_debug_marker (879-881): iOS 10 frameworks
+ * and Unity/GLKit apps call these unconditionally without checking
+ * GL_EXTENSIONS. Treat them as no-ops (and return an empty label for
+ * glGetObjectLabelEXT per the spec) rather than refusing them. */
+static bool gles_debug_marker_call(CPUState *cpu, uint32_t slot, uint32_t argc,
+                                   const uint32_t *a, int64_t *r)
+{
+    switch (slot) {
+    case 877: /* glLabelObjectEXT(type, object, length, label) */
+    case 879: /* glInsertEventMarkerEXT(length, marker) */
+    case 880: /* glPushGroupMarkerEXT(length, marker) */
+    case 881: /* glPopGroupMarkerEXT() */
+        *r = 0;
+        return true;
+    case 878: { /* glGetObjectLabelEXT(type, object, bufSize, length, label) */
+        if (argc < 5 || (int32_t)a[2] < 0) {
+            *r = gles_reject(GL_INVALID_VALUE);
+            return true;
+        }
+        GLsizei zero = 0;
+        char nul = '\0';
+        if (a[3]) {
+            gles_es2_write(cpu, a[3], &zero, sizeof(zero));
+        }
+        if ((int32_t)a[2] > 0 && a[4]) {
+            gles_es2_write(cpu, a[4], &nul, 1);
+        }
+        *r = 0;
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
 /* The ES 2.0 slots. False means "not an ES 2.0 slot", for the caller's
  * unhandled-slot warning. */
 static bool gles_es2_call(CPUState *cpu, uint32_t slot, uint32_t argc,
@@ -7145,6 +7244,9 @@ static bool gles_es2_call(CPUState *cpu, uint32_t slot, uint32_t argc,
         return true;
     }
     if (gles_program_uniform(cpu, slot, argc, ga, r)) {
+        return true;
+    }
+    if (gles_debug_marker_call(cpu, slot, argc, ga, r)) {
         return true;
     }
 
