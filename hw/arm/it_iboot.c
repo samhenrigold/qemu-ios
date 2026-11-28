@@ -44,8 +44,16 @@ static uint32_t iboot_inline_epoch(const uint8_t *image, size_t size)
                 continue;
             }
             uint32_t s = iboot_u32(image + at) & 0xfffff;         /* image offset: iBoot runs at a 1 MiB boundary */
-            panics |= s < size && memmem(image + s, size - s < 64 ? size - s : 64,
-                                         panic_text, sizeof(panic_text) - 1);
+            if (s < size) {
+                size_t avail = size - s < 64 ? size - s : 64;
+                size_t plen = sizeof(panic_text) - 1;
+                for (size_t k = 0; k + plen <= avail; k++) {
+                    if (!memcmp(image + s + k, panic_text, plen)) {
+                        panics = true;
+                        break;
+                    }
+                }
+            }
         }
         if (!panics) {
             continue;

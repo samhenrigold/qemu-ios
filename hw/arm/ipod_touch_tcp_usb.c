@@ -33,13 +33,7 @@
  *    state the machine happens to be in.
  */
 #include "hw/arm/ipod_touch_tcp_usb.h"
-
-#include <sys/types.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <sys/un.h>
-#include <netdb.h>
+#include "qemu/sockets.h"
 #include "trace.h"
 #include "hw/trace-printf.h"
 
@@ -85,13 +79,22 @@ void tcp_usb_init(tcp_usb_state_t *_state, tcp_usb_callback_t _cb, tcp_usb_close
 	_state->owns_packet = false;
 }
 
+static void tcp_usb_close_fd(int fd)
+{
+#ifdef _WIN32
+	closesocket(fd);
+#else
+	close(fd);
+#endif
+}
+
 void tcp_usb_cleanup(tcp_usb_state_t *_state)
 {
 	if (_state->socket >= 0) {
 		/* Drop the handler first - the main loop must not be left polling a
 		 * descriptor that is closed, or worse, recycled by a later open(). */
 		qemu_set_fd_handler(_state->socket, NULL, NULL, NULL);
-		close(_state->socket);
+		tcp_usb_close_fd(_state->socket);
 		_state->socket = -1;
 	}
 
@@ -199,9 +202,9 @@ static void tcp_usb_pump(tcp_usb_state_t *state, int _can_read, int _can_write)
 		/* fall through */
 	case tcp_usb_read_request:
 		if (state->amount_done < sizeof(*state->header)) {
-			ret = read(state->socket,
+			ret = recv(state->socket,
 					((char *)state->header) + state->amount_done,
-					sizeof(*state->header) - state->amount_done);
+					sizeof(*state->header) - state->amount_done, 0);
 			switch (tcp_usb_classify(ret, "reading request header")) {
 			case TCP_USB_IO_AGAIN:
 				return;
@@ -229,7 +232,7 @@ static void tcp_usb_pump(tcp_usb_state_t *state, int _can_read, int _can_write)
 			size_t len = tcp_usb_payload_len(state->header);
 			size_t got = state->amount_done - sizeof(*state->header);
 
-			ret = read(state->socket, state->buffer + got, len - got);
+			ret = recv(state->socket, state->buffer + got, len - got, 0);
 			switch (tcp_usb_classify(ret, "reading request data")) {
 			case TCP_USB_IO_AGAIN:
 				return;
@@ -265,9 +268,9 @@ static void tcp_usb_pump(tcp_usb_state_t *state, int _can_read, int _can_write)
 		/* fall through */
 	case tcp_usb_write_response:
 		if (state->amount_done < sizeof(*state->header)) {
-			ret = write(state->socket,
+			ret = send(state->socket,
 					((char *)state->header) + state->amount_done,
-					sizeof(*state->header) - state->amount_done);
+					sizeof(*state->header) - state->amount_done, 0);
 			switch (tcp_usb_classify(ret, "writing response header")) {
 			case TCP_USB_IO_AGAIN:
 				return;
@@ -293,7 +296,7 @@ static void tcp_usb_pump(tcp_usb_state_t *state, int _can_read, int _can_write)
 			size_t len = tcp_usb_payload_len(state->header);
 			size_t sent = state->amount_done - sizeof(*state->header);
 
-			ret = write(state->socket, state->buffer + sent, len - sent);
+			ret = send(state->socket, state->buffer + sent, len - sent, 0);
 			switch (tcp_usb_classify(ret, "writing response data")) {
 			case TCP_USB_IO_AGAIN:
 				return;
@@ -320,9 +323,9 @@ static void tcp_usb_pump(tcp_usb_state_t *state, int _can_read, int _can_write)
 
 	case tcp_usb_write_request:
 		if (state->amount_done < sizeof(*state->header)) {
-			ret = write(state->socket,
+			ret = send(state->socket,
 					((char *)state->header) + state->amount_done,
-					sizeof(*state->header) - state->amount_done);
+					sizeof(*state->header) - state->amount_done, 0);
 			switch (tcp_usb_classify(ret, "writing request header")) {
 			case TCP_USB_IO_AGAIN:
 				return;
@@ -345,7 +348,7 @@ static void tcp_usb_pump(tcp_usb_state_t *state, int _can_read, int _can_write)
 			size_t len = tcp_usb_payload_len(state->header);
 			size_t sent = state->amount_done - sizeof(*state->header);
 
-			ret = write(state->socket, state->buffer + sent, len - sent);
+			ret = send(state->socket, state->buffer + sent, len - sent, 0);
 			switch (tcp_usb_classify(ret, "writing request data")) {
 			case TCP_USB_IO_AGAIN:
 				return;
@@ -370,9 +373,9 @@ static void tcp_usb_pump(tcp_usb_state_t *state, int _can_read, int _can_write)
 		/* fall through */
 	case tcp_usb_read_response:
 		if (state->amount_done < sizeof(*state->header)) {
-			ret = read(state->socket,
+			ret = recv(state->socket,
 					((char *)state->header) + state->amount_done,
-					sizeof(*state->header) - state->amount_done);
+					sizeof(*state->header) - state->amount_done, 0);
 			switch (tcp_usb_classify(ret, "reading response header")) {
 			case TCP_USB_IO_AGAIN:
 				return;
@@ -402,7 +405,7 @@ static void tcp_usb_pump(tcp_usb_state_t *state, int _can_read, int _can_write)
 			size_t len = tcp_usb_payload_len(state->header);
 			size_t got = state->amount_done - sizeof(*state->header);
 
-			ret = read(state->socket, state->buffer + got, len - got);
+			ret = recv(state->socket, state->buffer + got, len - got, 0);
 			switch (tcp_usb_classify(ret, "reading response data")) {
 			case TCP_USB_IO_AGAIN:
 				return;
@@ -474,6 +477,7 @@ int tcp_usb_connect(tcp_usb_state_t *_state, const char *_host, uint32_t _port)
 	char port[16];
 	int fd;
 
+#ifndef _WIN32
 	if (_host[0] == '/') {   /* the bridge's Unix socket */
 		struct sockaddr_un su = { .sun_family = AF_UNIX };
 		if (strlen(_host) >= sizeof(su.sun_path)) {
@@ -485,11 +489,12 @@ int tcp_usb_connect(tcp_usb_state_t *_state, const char *_host, uint32_t _port)
 			return -EIO;
 		}
 		if (connect(fd, (struct sockaddr *)&su, sizeof(su)) < 0) {
-			close(fd);
+			tcp_usb_close_fd(fd);
 			return -EIO;
 		}
 		goto connected;
 	}
+#endif
 
 	snprintf(port, sizeof(port), "%u", _port);
 	if (getaddrinfo(_host, port, &hints, &res) != 0 || !res) {
@@ -503,7 +508,7 @@ int tcp_usb_connect(tcp_usb_state_t *_state, const char *_host, uint32_t _port)
 	}
 
 	if (connect(fd, res->ai_addr, res->ai_addrlen) < 0) {
-		close(fd);
+		tcp_usb_close_fd(fd);
 		freeaddrinfo(res);
 		return -EIO;
 	}
@@ -511,17 +516,24 @@ int tcp_usb_connect(tcp_usb_state_t *_state, const char *_host, uint32_t _port)
 
 	/* Every control transfer is a round trip; Nagle would add 40ms to each. */
 	int one = 1;
-	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof(one));
 
+#ifndef _WIN32
 connected:
+#endif
 
 	_state->socket = fd;
 	_state->closed = 0;
 	_state->state = tcp_usb_idle;
 	_state->amount_done = 0;
 
+#ifdef _WIN32
+	u_long nb = 1;
+	ioctlsocket(fd, FIONBIO, &nb);
+#else
 	int flags = fcntl(fd, F_GETFL, 0);
 	fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+#endif
 	/* Read-only to start; the write handler is armed on demand (see the note on
 	 * tcp_usb_callback) only while a write is pending, or the loop spins. */
 	qemu_set_fd_handler(fd, tcp_usb_read_callback, NULL, _state);

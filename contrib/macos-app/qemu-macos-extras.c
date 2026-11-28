@@ -819,7 +819,7 @@ const char *qemu_ios_build_id(void)
         }
 #else
         g_autofree char *sum = g_compute_checksum_for_string(
-            G_CHECKSUM_SHA256, QEMU_FULL_VERSION " " __DATE__ " " __TIME__, -1);
+            G_CHECKSUM_SHA256, QEMU_VERSION " " __DATE__ " " __TIME__, -1);
         if (sum) {
             snprintf(identity, sizeof(identity), "%.32s", sum);
         }

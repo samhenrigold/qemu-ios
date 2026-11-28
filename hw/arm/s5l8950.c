@@ -369,7 +369,12 @@ static void a6_qemu_call(CPUARMState *env, const ARMCPRegInfo *ri,
         if (n && n <= 65536 && off <= s->restore_size &&
             n <= s->restore_size - off) {
             g_autofree uint8_t *buffer = g_malloc(n);
+#ifdef _WIN32
+            ssize_t count = _lseeki64(s->restore_fd, (int64_t)off, SEEK_SET) >= 0
+                ? read(s->restore_fd, buffer, n) : -1;
+#else
             ssize_t count = pread(s->restore_fd, buffer, n, off);
+#endif
             if (count >= 0 && !guest_copy(cpu, q.args.ag.buffer_guest_ptr,
                                           buffer, count, true)) {
                 q.retval = count;
@@ -1522,7 +1527,11 @@ static void a6_init(MachineState *machine)
     gles_host_set_a6(true);
     if (s->restore_image) {
         struct stat st;
+#ifdef _WIN32
+        s->restore_fd = open(s->restore_image, O_RDONLY | O_BINARY);
+#else
         s->restore_fd = open(s->restore_image, O_RDONLY | O_CLOEXEC);
+#endif
         if (s->restore_fd < 0 || fstat(s->restore_fd, &st) ||
             !S_ISREG(st.st_mode)) {
             error_report("Cannot open regular restore-image file");

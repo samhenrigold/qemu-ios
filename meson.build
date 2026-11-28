@@ -1233,6 +1233,15 @@ cocoa = dependency('appleframeworks',
 # guest's GLES HLE probe fails cleanly.
 host_opengl = dependency('appleframeworks', modules: 'OpenGL',
                          required: false)
+# IOSurface (and the CoreFoundation dictionary that configures one) is not
+# optional garnish here: it is the render target the iOS present path reads,
+# which is what keeps a tile-based GPU from being drained by a glReadPixels
+# every frame. gles-host.c falls back to that readback if any of it is missing
+# at RUNTIME, but the link needs all three.
+host_gles = dependency('appleframeworks',
+                       modules: ['OpenGLES', 'Foundation', 'IOSurface',
+                                 'CoreFoundation'],
+                       required: false)
 # The ANGLE renderer: on macOS beside CGL (chosen per boot with -M ...,gl-renderer=angle) unless
 # -Dltm_angle_only=true is set; on Linux/Windows (where Apple OpenGL/OpenGLES frameworks do not exist)
 # it builds standalone as the sole GL renderer. It needs ANGLE's headers to build and opens libEGL
@@ -1257,15 +1266,6 @@ if angle_prefix != ''
     link_args: angle_link_args,
     dependencies: angle_deps)
 endif
-# IOSurface (and the CoreFoundation dictionary that configures one) is not
-# optional garnish here: it is the render target the iOS present path reads,
-# which is what keeps a tile-based GPU from being drained by a glReadPixels
-# every frame. gles-host.c falls back to that readback if any of it is missing
-# at RUNTIME, but the link needs all three.
-host_gles = dependency('appleframeworks',
-                       modules: ['OpenGLES', 'Foundation', 'IOSurface',
-                                 'CoreFoundation'],
-                       required: false)
 
 vmnet = dependency('appleframeworks', modules: 'vmnet', required: get_option('vmnet'))
 if vmnet.found() and not cc.has_header_symbol('vmnet/vmnet.h',
@@ -1347,11 +1347,16 @@ if not get_option('slirp').auto() or have_system
   # with both patches (the app's static native root) is used as found; one without them
   # (Homebrew's, or one from older patches) gives way to the patched subproject, static so
   # the binaries gain no runtime dylib.
-  if slirp.found() and not (cc.has_function('slirp_destination_class', dependencies: slirp,
+  if slirp.found() and slirp.type_name() != 'internal' and not (cc.has_function('slirp_destination_class', dependencies: slirp,
                                             prefix: '#include <libslirp.h>') and
                             cc.has_function('slirp_add_guestfwd_connector', dependencies: slirp,
                                             prefix: '#include <libslirp.h>'))
     slirp = subproject('slirp', default_options: ['default_library=static']).get_variable('libslirp_libdep')
+    if host_os == 'windows'
+      slirp = declare_dependency(dependencies: slirp, compile_args: ['-DLIBSLIRP_STATIC'])
+    endif
+  elif host_os == 'windows' and slirp.found() and slirp.type_name() == 'internal'
+    slirp = declare_dependency(dependencies: slirp, compile_args: ['-DLIBSLIRP_STATIC'])
   endif
 endif
 

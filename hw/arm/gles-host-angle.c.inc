@@ -11,6 +11,12 @@
 #include <dlfcn.h>
 #endif
 #include "gles-host-angle-gl.h"
+#ifndef EGL_PLATFORM_ANGLE_ANGLE
+#define EGL_PLATFORM_ANGLE_ANGLE 0x3202
+#endif
+#ifndef EGL_PLATFORM_ANGLE_TYPE_ANGLE
+#define EGL_PLATFORM_ANGLE_TYPE_ANGLE 0x3203
+#endif
 #ifndef EGL_PLATFORM_ANGLE_TYPE_DEFAULT_ANGLE
 #define EGL_PLATFORM_ANGLE_TYPE_DEFAULT_ANGLE 0x3206
 #endif

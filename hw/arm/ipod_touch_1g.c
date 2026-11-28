@@ -367,10 +367,18 @@ static void n45_write32(IPodTouch1GMachineState *s, hwaddr addr, uint32_t v)
 static bool n45_iboot_checks_epoch(IPodTouch1GMachineState *s, size_t size)
 {
     static const char needle[] = "Epoch Mismatch";
+    size_t nlen = sizeof(needle) - 1;
     g_autofree uint8_t *image = g_malloc(size);
 
-    return address_space_read(s->nsas, N45_IBOOT_BASE, MEMTXATTRS_UNSPECIFIED, image, size) != MEMTX_OK ||
-           memmem(image, size, needle, sizeof(needle) - 1) != NULL;
+    if (address_space_read(s->nsas, N45_IBOOT_BASE, MEMTXATTRS_UNSPECIFIED, image, size) != MEMTX_OK) {
+        return true;
+    }
+    for (size_t i = 0; i + nlen <= size; i++) {
+        if (!memcmp(image + i, needle, nlen)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /* Re-staged on every reset, so a warm reboot enters the same iBoot. */

@@ -1119,10 +1119,16 @@ static void iop_control_message(S5L8930IOPState *s, hwaddr item)
 static bool iop_fmi_v2(S5L8930IOPState *s)
 {
     uint32_t len = MIN(s->fw_size, FW_MAX_SIZE);
+    size_t nlen = strlen(FMI_V2_MARKER);
     g_autofree uint8_t *img = g_malloc(len);
 
     iop_read(s->fw_base, img, len);
-    return memmem(img, len, FMI_V2_MARKER, strlen(FMI_V2_MARKER)) != NULL;
+    for (size_t i = 0; i + nlen <= len; i++) {
+        if (!memcmp(img + i, FMI_V2_MARKER, nlen)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /* The firmware's 'cnfg' block (ring table, message buffer), found once per load. */
@@ -1680,6 +1686,7 @@ static void s5l8930_iop_realize(DeviceState *dev, Error **errp)
             }
         }
     }
+#ifndef _WIN32
     /* Make the fixed filenames/format marker durable before any ownership
      * can reference them. Operations never create new entries afterward. */
     const char *write_dir = s->overlay_dir ? s->overlay_dir : s->nand_dir;
@@ -1692,6 +1699,7 @@ static void s5l8930_iop_realize(DeviceState *dev, Error **errp)
         return;
     }
     close(dirfd);
+#endif
     s->vm_state_entry = qemu_add_vm_change_state_handler(iop_vm_state, s);
 }
 

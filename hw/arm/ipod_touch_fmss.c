@@ -9,7 +9,9 @@
 #include "system/address-spaces.h"
 #include "qemu/coroutine.h"
 #include "qemu/aio-wait.h"
+#ifndef _WIN32
 #include <sys/mman.h>
+#endif
 #include <sys/stat.h>
 #include "trace.h"
 #include "hw/trace-printf.h"
@@ -719,6 +721,24 @@ static void fmss_try_map_packed(IPodTouchFMSSState *s)
         return;                       /* a directory, or nothing: legacy path */
     }
 
+#ifdef _WIN32
+    HANDLE fh = CreateFileA(s->nand_path, GENERIC_READ, FILE_SHARE_READ, NULL,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (fh == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    HANDLE mh = CreateFileMappingA(fh, NULL, PAGE_READONLY, 0, 0, NULL);
+    CloseHandle(fh);
+    if (!mh) {
+        return;
+    }
+    p = MapViewOfFile(mh, FILE_MAP_READ, 0, 0, 0);
+    CloseHandle(mh);
+    if (!p) {
+        return;
+    }
+#define FMSS_UNMAP(ptr, sz) UnmapViewOfFile(ptr)
+#else
     fd = open(s->nand_path, O_RDONLY);
     if (fd < 0) {
         return;
@@ -728,10 +748,12 @@ static void fmss_try_map_packed(IPodTouchFMSSState *s)
     if (p == MAP_FAILED) {
         return;
     }
+#define FMSS_UNMAP(ptr, sz) munmap((void *)(ptr), (sz))
+#endif
 
     if ((size_t)st.st_size < 24 || memcmp(p, magic, sizeof(magic)) != 0) {
         fprintf(stderr, "[fmss] %s is not a packed NAND image\n", s->nand_path);
-        munmap((void *)p, st.st_size);
+        FMSS_UNMAP(p, st.st_size);
         return;
     }
 
@@ -741,7 +763,7 @@ static void fmss_try_map_packed(IPodTouchFMSSState *s)
         fprintf(stderr, "[fmss] %s has %u+%u byte pages, expected %u+%u\n",
                 s->nand_path, page_size, spare_size,
                 NAND_BYTES_PER_PAGE, NAND_BYTES_PER_SPARE);
-        munmap((void *)p, st.st_size);
+        FMSS_UNMAP(p, st.st_size);
         return;
     }
 
@@ -761,9 +783,10 @@ static void fmss_try_map_packed(IPodTouchFMSSState *s)
         fprintf(stderr, "[fmss] packed NAND %s is truncated (index wants %zu of "
                 "%zu bytes); ignoring it\n", s->nand_path, index_bytes,
                 (size_t)st.st_size - 24);
-        munmap(p, st.st_size);
+        FMSS_UNMAP(p, st.st_size);
         return;
     }
+#undef FMSS_UNMAP
 
     s->packed = p;
     s->packed_size = st.st_size;
