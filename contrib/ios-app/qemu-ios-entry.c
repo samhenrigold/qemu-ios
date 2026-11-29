@@ -24,6 +24,10 @@ int qemu_ios_main(int argc, char **argv)
 {
     int status;
 
+    /* Embedded Light Touch apps advertise the virtual access point as "Light Touch"
+     * unless overridden via IT_WIFI_SSID. Standalone CLI runs keep "qemu-ios". */
+    g_setenv("IT_WIFI_SSID", "Light Touch", FALSE);
+
     qemu_init(argc, argv);
 
     /*

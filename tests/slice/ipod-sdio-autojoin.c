@@ -23,6 +23,7 @@
  * (the code before the fix).
  *
  * SLICE include/hw/net/bcm_fullmac.h define CDC_|BDC_|WLC_|BSS_INFO_|ISCAN_|WL_CNT_|SCAN_COMPLETE|BCM_FULLMAC_CONTROL
+ * SLICE include/hw/net/bcm_fullmac.h fn bcm_fake_ssid bcm_bss_info_total
  * SLICE hw/arm/bcm_fullmac.c define FAKE_SSID
  * SLICE hw/arm/bcm_fullmac.c fn cdc_hdrlen sdio_send_assoc_events sdio_handle_set_ssid sdio_autojoin sdio_arm_autojoin bcm_fullmac_cdc
  * PKG glib-2.0

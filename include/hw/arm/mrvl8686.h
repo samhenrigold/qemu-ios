@@ -93,6 +93,20 @@
 
 /* The one access point: open, 802.11b/g, channel 6. */
 #define MRVL_AP_SSID            "qemu-ios"
+
+static inline const char *mrvl_ap_ssid(size_t *out_len)
+{
+    const char *env = getenv("IT_WIFI_SSID");
+    const char *ssid = (env && env[0]) ? env : MRVL_AP_SSID;
+    size_t len = strlen(ssid);
+    if (len > 32) {
+        len = 32;
+    }
+    if (out_len) {
+        *out_len = len;
+    }
+    return ssid;
+}
 #define MRVL_AP_CHANNEL         6
 
 #define MRVL_UPQ_SLOTS          16

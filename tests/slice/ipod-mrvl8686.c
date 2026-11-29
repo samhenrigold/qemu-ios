@@ -4,6 +4,7 @@
  * the association answered as 0x8012. The model's core section is compiled as it is.
  *
  * SLICE include/hw/arm/mrvl8686.h define MRVL_
+ * SLICE include/hw/arm/mrvl8686.h fn mrvl_ap_ssid
  * SLICE include/hw/arm/mrvl8686.h range typedef enum { | \n#ifndef MRVL8686_CORE_ONLY
  * SLICE:core hw/arm/mrvl8686.c range /* mrvl8686 core: begin | /* mrvl8686 core: end
  */
@@ -11,6 +12,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #define MIN(a,b) ((a)<(b)?(a):(b))
 #define MAX(a,b) ((a)>(b)?(a):(b))

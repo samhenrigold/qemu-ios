@@ -1,5 +1,6 @@
 /* Extended scan response bytes and cancellation, shared across transports.
  * SLICE include/hw/net/bcm_fullmac.h define BDC_|BCMETH_|ETHER_TYPE_BRCM|WL_EVENT_MSG_LEN|WLC_|CDC_|WL_CNT_|ISCAN_|ESCAN_|BSS_INFO_|BSS_CAP_|SCAN_COMPLETE|BCM_FULLMAC_
+ * SLICE include/hw/net/bcm_fullmac.h fn bcm_fake_ssid bcm_bss_info_total
  * SLICE hw/arm/bcm_fullmac.c define FAKE_SSID
  * SLICE hw/arm/bcm_fullmac.c fn sdio_bdc_hdrlen bcm_fullmac_event_data sdpcm_send_event bcm_fullmac_credit_map sdio_send_assoc_events fill_bss_info sdio_scan_complete bcm_escan_request cdc_hdrlen bcm_fullmac_cdc
  * PKG glib-2.0

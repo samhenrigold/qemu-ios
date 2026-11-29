@@ -53,12 +53,12 @@ static void bcm_fullmac_event_data(BCMFullmacState *s, uint32_t event_type,
     const uint8_t *our_mac = s->mac;
     unsigned bdclen = sdio_bdc_hdrlen(s);
     uint8_t frame[BDC_MAX_HDRLEN + 14 + 10 + WL_EVENT_MSG_LEN +
-                  ESCAN_RESULTS_FIXED + BSS_INFO_TOTAL];
+                  ESCAN_RESULTS_FIXED + BSS_INFO_TOTAL_MAX];
     /* wl_event_msg is 48 bytes through ifidx/bsscfgidx; payload starts
      * there. Keep four trailing bytes AFTER the payload as well: native
      * N42 handleEventPacket (807d185e..1860) rejects length <= end of data.
      * Empty events have always retained this padding for older guests. */
-    assert(data_len <= ESCAN_RESULTS_FIXED + BSS_INFO_TOTAL);
+    assert(data_len <= ESCAN_RESULTS_FIXED + BSS_INFO_TOTAL_MAX);
     uint32_t framelen = bdclen + 14 + 10 + WL_EVENT_MSG_LEN + data_len;
     uint8_t *p = frame;
 
@@ -147,14 +147,18 @@ const uint8_t bcm_fullmac_default_bssid[6] = {0x02, 0x00, 0x5e,
 static void fill_bss_info(BCMFullmacState *s, uint8_t *bi)
 {
     static const uint8_t rates[] = {0x82, 0x84, 0x8b, 0x96};
+    size_t ssid_len;
+    const char *ssid = bcm_fake_ssid(&ssid_len);
+    uint32_t ie_len = BSS_INFO_IE_FIXED + (uint32_t)ssid_len;
+    uint32_t bss_total = BSS_INFO_LEN + ie_len;
 
     stl_le_p(bi + BSS_INFO_OFF_VERSION, BSS_INFO_VERSION);
-    stl_le_p(bi + BSS_INFO_OFF_LENGTH, BSS_INFO_TOTAL);
+    stl_le_p(bi + BSS_INFO_OFF_LENGTH, bss_total);
     memcpy(bi + BSS_INFO_OFF_BSSID, s->bssid, sizeof(s->bssid));
     stw_le_p(bi + BSS_INFO_OFF_BEACON, 100);
     stw_le_p(bi + BSS_INFO_OFF_CAPABILITY, BSS_CAP_ESS); /* open: no privacy */
-    bi[BSS_INFO_OFF_SSID_LEN] = strlen(FAKE_SSID);
-    memcpy(bi + BSS_INFO_OFF_SSID, FAKE_SSID, strlen(FAKE_SSID));
+    bi[BSS_INFO_OFF_SSID_LEN] = ssid_len;
+    memcpy(bi + BSS_INFO_OFF_SSID, ssid, ssid_len);
     stl_le_p(bi + BSS_INFO_OFF_RATE_COUNT, sizeof(rates));
     memcpy(bi + BSS_INFO_OFF_RATES, rates, sizeof(rates));
     bi[BSS_INFO_OFF_CHANNEL] = 6;
@@ -172,13 +176,13 @@ static void fill_bss_info(BCMFullmacState *s, uint8_t *bi)
      * scan finds (WiFiNetworkGet11dCountryCodeFromIe) where the SIM gives none.
      */
     stw_le_p(bi + BSS_INFO_OFF_IE_OFFSET, BSS_INFO_LEN);
-    stl_le_p(bi + BSS_INFO_OFF_IE_LENGTH, BSS_INFO_IE_LEN);
+    stl_le_p(bi + BSS_INFO_OFF_IE_LENGTH, ie_len);
 
     uint8_t *ie = bi + BSS_INFO_LEN;
     *ie++ = 0x00; /* SSID */
-    *ie++ = strlen(FAKE_SSID);
-    memcpy(ie, FAKE_SSID, strlen(FAKE_SSID));
-    ie += strlen(FAKE_SSID);
+    *ie++ = ssid_len;
+    memcpy(ie, ssid, ssid_len);
+    ie += ssid_len;
     *ie++ = 0x01; /* supported rates */
     *ie++ = sizeof(rates);
     memcpy(ie, rates, sizeof(rates));
@@ -214,9 +218,10 @@ static void fill_iscan_results(BCMFullmacState *s, uint8_t *p)
      * the driver never comes back for the second batch, so the pane hangs
      * mid-push. SUCCESS in one shot is the sequence this build tolerates.
      */
+    uint32_t bss_total = bcm_bss_info_total();
     s->iscan_reported = true;
     stl_le_p(p + ISCAN_OFF_STATUS, WL_SCAN_RESULTS_SUCCESS);
-    stl_le_p(p + ISCAN_OFF_BUFLEN, ISCAN_RESULTS_FIXED + BSS_INFO_TOTAL);
+    stl_le_p(p + ISCAN_OFF_BUFLEN, ISCAN_RESULTS_FIXED + bss_total);
     stl_le_p(p + ISCAN_OFF_VERSION, BSS_INFO_VERSION);
     stl_le_p(p + ISCAN_OFF_COUNT, 1);
     fill_bss_info(s, p + ISCAN_OFF_BSS);
@@ -234,17 +239,18 @@ static void sdio_scan_complete(void *opaque)
     BCMFullmacState *s = (BCMFullmacState *)opaque;
 
     if (s->escan_pending) {
-        uint8_t result[ESCAN_RESULTS_FIXED + BSS_INFO_TOTAL] = {0};
+        uint8_t result[ESCAN_RESULTS_FIXED + BSS_INFO_TOTAL_MAX] = {0};
+        uint32_t result_len = ESCAN_RESULTS_FIXED + bcm_bss_info_total();
         s->escan_pending = false;
         s->iscan_reported = true;
         stl_le_p(result + 4, 1); /* escan result version, not BSS version */
         stw_le_p(result + 8, s->escan_sync_id);
         if (!s->escan_status) {
-            stl_le_p(result, sizeof(result));
+            stl_le_p(result, result_len);
             stw_le_p(result + 10, 1);
             fill_bss_info(s, result + ESCAN_RESULTS_FIXED);
             bcm_fullmac_event_data(s, WLC_E_ESCAN_RESULT, ESCAN_STATUS_PARTIAL,
-                                   0, result, sizeof(result));
+                                   0, result, result_len);
         }
         stl_le_p(result, ESCAN_RESULTS_FIXED);
         stw_le_p(result + 10, 0);
@@ -368,7 +374,7 @@ static void sdio_autojoin(void *opaque)
         return;
     }
     trace_sdio("[SDIO] no join requested: associating with '%s' anyway\n",
-               FAKE_SSID);
+               bcm_fake_ssid(NULL));
     sdio_send_assoc_events(s);
 }
 
@@ -495,9 +501,10 @@ void bcm_fullmac_cdc(BCMFullmacState *s, const uint8_t *cdc, uint32_t len,
     /* A few gets have to carry something believable once the model claims to
      * be associated - an all-zero BSSID reads as "not associated". */
     if (!(flags & CDC_DCMD_SET)) {
-        if (cmd == WLC_GET_BSS_INFO && payload_len >= 4 + BSS_INFO_TOTAL) {
+        uint32_t bss_total = bcm_bss_info_total();
+        if (cmd == WLC_GET_BSS_INFO && payload_len >= 4 + bss_total) {
             /* Four byte buffer length, then the structure itself. */
-            stl_le_p(reply + hdrlen, BSS_INFO_TOTAL);
+            stl_le_p(reply + hdrlen, bss_total);
             fill_bss_info(s, reply + hdrlen + 4);
         } else if (cmd == WLC_GET_BSSID && payload_len >= sizeof(s->bssid)) {
             memcpy(reply + hdrlen, s->bssid, sizeof(s->bssid));
@@ -508,7 +515,7 @@ void bcm_fullmac_cdc(BCMFullmacState *s, const uint8_t *cdc, uint32_t len,
         } else if (cmd == WLC_GET_RATE && payload_len >= 4) {
             stl_le_p(reply + hdrlen, 108); /* 54 Mbit, in 500 kbit units */
         } else if (cmd == WLC_GET_VAR && g_str_equal(iovar, "iscanresults") &&
-                   payload_len >= ISCAN_TOTAL) {
+                   payload_len >= ISCAN_OFF_BSS + bss_total) {
             fill_iscan_results(s, reply + hdrlen);
         } else if (cmd == WLC_GET_VAR && g_str_equal(iovar, "counters") &&
                    payload_len >= WL_CNT_OFF_RXBEACONMBSS + 4 &&
@@ -545,9 +552,11 @@ void bcm_fullmac_cdc(BCMFullmacState *s, const uint8_t *cdc, uint32_t len,
                 payload_len - 1);
         } else if (cmd == WLC_GET_SSID && payload_len >= 4) {
             /* wlc_ssid_t: a length word then up to 32 bytes. */
-            uint32_t n = MIN(strlen(FAKE_SSID), payload_len - 4);
+            size_t ssid_len;
+            const char *ssid = bcm_fake_ssid(&ssid_len);
+            uint32_t n = MIN(ssid_len, payload_len - 4);
             stl_le_p(reply + hdrlen, n);
-            memcpy(reply + hdrlen + 4, FAKE_SSID, n);
+            memcpy(reply + hdrlen + 4, ssid, n);
         }
     }
 

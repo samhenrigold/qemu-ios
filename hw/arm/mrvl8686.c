@@ -102,11 +102,13 @@ static void mrvl_event(Mrvl8686Card *c, uint32_t id)
 static uint32_t mrvl_ap_ies(uint8_t *p)
 {
     static const uint8_t rates[] = { 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24 };
+    size_t ssid_len;
+    const char *ssid = mrvl_ap_ssid(&ssid_len);
     uint8_t *q = p;
     *q++ = 0;
-    *q++ = strlen(MRVL_AP_SSID);
-    memcpy(q, MRVL_AP_SSID, strlen(MRVL_AP_SSID));
-    q += strlen(MRVL_AP_SSID);
+    *q++ = ssid_len;
+    memcpy(q, ssid, ssid_len);
+    q += ssid_len;
     *q++ = 1;
     *q++ = sizeof(rates);
     memcpy(q, rates, sizeof(rates));
@@ -124,6 +126,8 @@ static uint32_t mrvl_ap_ies(uint8_t *p)
  */
 static bool mrvl_scan_hears_ap(Mrvl8686Card *c, const uint8_t *body, uint32_t n)
 {
+    size_t ssid_len;
+    const char *ssid = mrvl_ap_ssid(&ssid_len);
     bool channel_ok = true;
     for (uint32_t off = 7; off + 4 <= n;) {
         uint16_t type = lduw_le_p(body + off), len = lduw_le_p(body + off + 2);
@@ -132,7 +136,7 @@ static bool mrvl_scan_hears_ap(Mrvl8686Card *c, const uint8_t *body, uint32_t n)
             break;
         }
         if (type == MRVL_TLV_SSID && len &&
-            (len != strlen(MRVL_AP_SSID) || memcmp(v, MRVL_AP_SSID, len))) {
+            (len != ssid_len || memcmp(v, ssid, len))) {
             return false;
         }
         if (type == MRVL_TLV_CHANLIST) {

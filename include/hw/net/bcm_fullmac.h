@@ -124,8 +124,32 @@
 #define BSS_INFO_LEN 0x7c
 #define BSS_CAP_ESS 0x0001
 /* SSID, supported rates, DS parameter set and country, appended as beacon IEs. */
-#define BSS_INFO_IE_LEN (2 + 8 + 2 + 4 + 2 + 1 + 2 + 6)
+#define BSS_INFO_IE_FIXED (2 + 2 + 4 + 2 + 1 + 2 + 6)
+#define BSS_INFO_IE_LEN (BSS_INFO_IE_FIXED + 8)
 #define BSS_INFO_TOTAL (BSS_INFO_LEN + BSS_INFO_IE_LEN)
+#define BSS_INFO_IE_MAX (BSS_INFO_IE_FIXED + 32)
+#define BSS_INFO_TOTAL_MAX (BSS_INFO_LEN + BSS_INFO_IE_MAX)
+
+static inline const char *bcm_fake_ssid(size_t *out_len)
+{
+    const char *env = getenv("IT_WIFI_SSID");
+    const char *ssid = (env && env[0]) ? env : "qemu-ios";
+    size_t len = strlen(ssid);
+    if (len > 32) {
+        len = 32;
+    }
+    if (out_len) {
+        *out_len = len;
+    }
+    return ssid;
+}
+
+static inline uint32_t bcm_bss_info_total(void)
+{
+    size_t ssid_len;
+    bcm_fake_ssid(&ssid_len);
+    return BSS_INFO_LEN + BSS_INFO_IE_FIXED + (uint32_t)ssid_len;
+}
 
 /*
  * wl_iscan_results_t, the reply to get_var iscanresults: a status word followed
