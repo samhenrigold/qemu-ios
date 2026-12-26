@@ -89,6 +89,7 @@ SYMS=(
     qemu_ios_audio_capture_start
     qemu_ios_audio_capture_read
     qemu_ios_audio_capture_stop
+    qemu_ios_ui_microphone
     qemu_ios_ui_paste
     qemu_ios_ui_guest_pasteboard
     qemu_ios_agent_request

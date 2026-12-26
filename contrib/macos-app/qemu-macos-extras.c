@@ -590,6 +590,21 @@ bool qemu_ios_ui_hardware_keyboard(bool attached)
     return true;
 }
 
+static void headset_bh(void *opaque)
+{
+    object_property_set_bool(qdev_get_machine(), "headset", (uintptr_t)opaque, NULL);
+}
+
+void qemu_ios_ui_microphone(bool allowed)
+{
+#ifdef CONFIG_AUDIO_COREAUDIO
+    coreaudio_set_microphone(allowed);
+#endif
+    if (qemu_ios_ui_ready() && object_property_find(qdev_get_machine(), "headset")) {
+        aio_bh_schedule_oneshot(qemu_get_aio_context(), headset_bh, (void *)(uintptr_t)allowed);
+    }
+}
+
 /* --- network restrict flip ----------------------------------------------- */
 #ifdef CONFIG_SLIRP
 #include "net/slirp.h"

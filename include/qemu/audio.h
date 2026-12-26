@@ -161,6 +161,12 @@ size_t audio_be_read(AudioBackend *be, SWVoiceIn *sw, void *pcm_buf, size_t size
 void audio_be_set_active_in(AudioBackend *be, SWVoiceIn *sw, bool on);
 bool audio_be_is_active_in(AudioBackend *be, SWVoiceIn *sw);
 
+/*
+ * Whether the coreaudio backend may open the Mac's default input while a guest records (also the backend's
+ * "microphone" property). Off until called; at any time, from any thread. Turned off, a device in use closes.
+ */
+void coreaudio_set_microphone(bool allowed);
+
 void audio_cleanup(void);
 
 typedef struct st_sample st_sample;

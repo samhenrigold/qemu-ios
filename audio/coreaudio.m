@@ -25,6 +25,7 @@
 #include "qemu/osdep.h"
 #include <CoreAudio/CoreAudio.h>
 #include <AudioToolbox/AudioQueue.h>
+#include <AVFoundation/AVFoundation.h>
 #include <pthread.h>            /* pthread_X */
 
 #include "qemu/main-loop.h"
@@ -1092,15 +1093,34 @@ static void coreaudio_enable_out(HWVoiceOut *hw, bool enable)
     update_out_device_playback_state(core);
 }
 
+/*
+ * The Mac's default input, as the guest's microphone. It is open only while the guest records (the voice is enabled)
+ * and the host application allows it (coreaudio_set_microphone, or the backend's "microphone"; off at first), and
+ * macOS asks the user the first time it would be. Opening a device can take a second (a Bluetooth headset) and the
+ * user's answer minutes, so both happen on a queue of their own, in order; the guest hears silence until then.
+ */
 typedef struct CoreaudioVoiceIn {
     HWVoiceIn hw;
-    AudioQueueRef queue;
-    AudioQueueBufferRef buffers[3];
+    AudioQueueRef queue;            /* only while open; on coreaudio_in_work */
     pthread_mutex_t mutex;
     uint8_t *ring;
     size_t capacity, head, tail, level;
     bool enabled;
 } CoreaudioVoiceIn;
+
+static CoreaudioVoiceIn *coreaudio_in;      /* the one voice (max_voices_in), on coreaudio_in_work */
+static bool coreaudio_microphone;
+
+static dispatch_queue_t coreaudio_in_work(void)
+{
+    static dispatch_queue_t work;
+    static dispatch_once_t once;
+
+    dispatch_once(&once, ^{
+        work = dispatch_queue_create("qemu.microphone", DISPATCH_QUEUE_SERIAL);
+    });
+    return work;
+}
 
 static void coreaudio_capture(void *opaque, AudioQueueRef queue,
                              AudioQueueBufferRef buffer,
@@ -1122,8 +1142,7 @@ static void coreaudio_capture(void *opaque, AudioQueueRef queue,
         left -= count;
     }
     pthread_mutex_unlock(&core->mutex);
-    /* AudioQueue owns conversion from the host device to this PCM format.
-     * Keep buffers queued across pause/resume; never allocate on its callback. */
+    /* AudioQueue owns conversion from the host device to this PCM format. */
     AudioQueueEnqueueBuffer(queue, buffer, 0, NULL);
 }
 
@@ -1145,75 +1164,141 @@ static size_t coreaudio_read(HWVoiceIn *hw, void *buffer, size_t size)
     return done;
 }
 
+static void coreaudio_in_update(void);
+
+/* Whether macOS lets us record. Where the user hasn't been asked, asks, and looks again once they answered. */
+static bool coreaudio_in_permitted(void)
+{
+    switch ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]) {
+    case AVAuthorizationStatusAuthorized:
+        return true;
+    case AVAuthorizationStatusNotDetermined:
+        [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {
+            dispatch_async(coreaudio_in_work(), ^{
+                coreaudio_in_update();
+            });
+        }];
+        return false;
+    default:
+        warn_report_once("coreaudio: macOS doesn't allow the microphone; the guest records silence");
+        return false;
+    }
+}
+
+/* Opens or closes the device, as the voice and the application's permission now stand. On coreaudio_in_work. */
+static void coreaudio_in_update(void)
+{
+    CoreaudioVoiceIn *core = coreaudio_in;
+
+    if (!core) {
+        return;
+    }
+    if (!qatomic_read(&core->enabled) || !qatomic_read(&coreaudio_microphone)) {
+        if (core->queue) {
+            AudioQueueDispose(core->queue, true);   /* no callback runs once this returns */
+            core->queue = NULL;
+        }
+        return;
+    }
+    if (core->queue || !coreaudio_in_permitted()) {
+        return;
+    }
+
+    AudioStreamBasicDescription format = {
+        .mSampleRate = core->hw.info.freq,
+        .mFormatID = kAudioFormatLinearPCM,
+        .mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+        .mBytesPerPacket = core->hw.info.bytes_per_frame,
+        .mFramesPerPacket = 1,
+        .mBytesPerFrame = core->hw.info.bytes_per_frame,
+        .mChannelsPerFrame = core->hw.info.nchannels,
+        .mBitsPerChannel = 16,
+    };
+    OSStatus status = AudioQueueNewInput(&format, coreaudio_capture, core, NULL, NULL, 0, &core->queue);
+
+    for (unsigned i = 0; !status && i < 3; i++) {
+        AudioQueueBufferRef buffer;
+
+        status = AudioQueueAllocateBuffer(core->queue, 512 * format.mBytesPerFrame, &buffer);
+        if (!status) {
+            status = AudioQueueEnqueueBuffer(core->queue, buffer, 0, NULL);
+        }
+    }
+    if (!status) {
+        status = AudioQueueStart(core->queue, NULL);
+    }
+    if (status) {
+        error_report("coreaudio: Could not open the microphone (status %d)", (int)status);
+        if (core->queue) {
+            AudioQueueDispose(core->queue, true);
+            core->queue = NULL;
+        }
+    }
+}
+
+void coreaudio_set_microphone(bool allowed)
+{
+    qatomic_set(&coreaudio_microphone, allowed);
+    dispatch_async(coreaudio_in_work(), ^{
+        coreaudio_in_update();
+    });
+}
+
 static int coreaudio_init_in(HWVoiceIn *hw, audsettings *requested)
 {
     CoreaudioVoiceIn *core = (CoreaudioVoiceIn *)hw;
-    audsettings settings = *requested;
-    settings.fmt = AUDIO_FORMAT_S16;
-    settings.big_endian = false;
-    if (settings.nchannels < 1 || settings.nchannels > 2 || settings.freq <= 0) {
-        return -1;
-    }
-    AudioStreamBasicDescription format = {
-        .mSampleRate = settings.freq,
-        .mFormatID = kAudioFormatLinearPCM,
-        .mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
-        .mBytesPerPacket = settings.nchannels * 2,
-        .mFramesPerPacket = 1,
-        .mBytesPerFrame = settings.nchannels * 2,
-        .mChannelsPerFrame = settings.nchannels,
-        .mBitsPerChannel = 16,
+    /* One channel: a microphone has one, and the mixer gives it to both of the guest's. */
+    audsettings settings = {
+        .freq = requested->freq, .nchannels = 1, .fmt = AUDIO_FORMAT_S16, .big_endian = false,
     };
+
     if (pthread_mutex_init(&core->mutex, NULL)) {
-        return -1;
-    }
-    core->capacity = 4096 * format.mBytesPerFrame;
-    core->ring = g_malloc(core->capacity);
-    OSStatus status = AudioQueueNewInput(&format, coreaudio_capture, core,
-                                         NULL, NULL, 0, &core->queue);
-    for (unsigned i = 0; !status && i < ARRAY_SIZE(core->buffers); i++) {
-        status = AudioQueueAllocateBuffer(core->queue, 512 * format.mBytesPerFrame,
-                                           &core->buffers[i]);
-        if (!status) {
-            status = AudioQueueEnqueueBuffer(core->queue, core->buffers[i], 0, NULL);
-        }
-    }
-    if (status) {
-        error_report("coreaudio: Could not initialize microphone (status %d)", (int)status);
-        if (core->queue) {
-            AudioQueueDispose(core->queue, true);
-        }
-        core->queue = NULL;
-        g_free(core->ring);
-        pthread_mutex_destroy(&core->mutex);
         return -1;
     }
     audio_pcm_init_info(&hw->info, &settings);
     hw->samples = 4096;
+    core->capacity = hw->samples * hw->info.bytes_per_frame;
+    core->ring = g_malloc(core->capacity);
+    dispatch_sync(coreaudio_in_work(), ^{
+        coreaudio_in = core;
+    });
     return 0;
 }
 
 static void coreaudio_enable_in(HWVoiceIn *hw, bool enabled)
 {
     CoreaudioVoiceIn *core = (CoreaudioVoiceIn *)hw;
+
     pthread_mutex_lock(&core->mutex);
-    core->enabled = enabled;
+    qatomic_set(&core->enabled, enabled);
     core->head = core->tail = core->level = 0;
     pthread_mutex_unlock(&core->mutex);
-    OSStatus status = enabled ? AudioQueueStart(core->queue, NULL) : AudioQueuePause(core->queue);
-    if (status) {
-        error_report("coreaudio: Could not %s microphone (status %d)",
-                     enabled ? "start" : "pause", (int)status);
-    }
+    dispatch_async(coreaudio_in_work(), ^{
+        coreaudio_in_update();
+    });
 }
 
 static void coreaudio_fini_in(HWVoiceIn *hw)
 {
     CoreaudioVoiceIn *core = (CoreaudioVoiceIn *)hw;
-    /* Synchronous disposal retires callbacks before their ring/lock is freed. */
-    AudioQueueDispose(core->queue, true);
+
+    qatomic_set(&core->enabled, false);
+    dispatch_sync(coreaudio_in_work(), ^{
+        coreaudio_in_update();
+        coreaudio_in = NULL;
+    });
     pthread_mutex_destroy(&core->mutex);
     g_free(core->ring);
+}
+
+static bool coreaudio_get_microphone(Object *obj, Error **errp)
+{
+    return qatomic_read(&coreaudio_microphone);
+}
+
+static void coreaudio_set_microphone_property(Object *obj, bool allowed, Error **errp)
+{
+    coreaudio_set_microphone(allowed);
 }
 
 static void audio_coreaudio_class_init(ObjectClass *klass, const void *data)
@@ -1221,14 +1306,13 @@ static void audio_coreaudio_class_init(ObjectClass *klass, const void *data)
     AudioMixengBackendClass *k = AUDIO_MIXENG_BACKEND_CLASS(klass);
 
     k->max_voices_out = 1;
-    /* Off: every board opens a capture voice, and the app has no microphone usage description. Turn it on with
-     * that string and qualified capture (docs/n42/README.md, Known limitations). */
-    k->max_voices_in = 0;
+    k->max_voices_in = 1;
     k->voice_size_out = sizeof(CoreaudioVoiceOut);
     k->voice_size_in = sizeof(CoreaudioVoiceIn);
     k->init_in = coreaudio_init_in;
     k->fini_in = coreaudio_fini_in;
     k->read = coreaudio_read;
+    k->run_buffer_in = audio_generic_run_buffer_in;
     k->enable_in = coreaudio_enable_in;
 
     k->init_out = coreaudio_init_out;
@@ -1242,6 +1326,8 @@ static void audio_coreaudio_class_init(ObjectClass *klass, const void *data)
     /* wrapper for audio_generic_put_buffer_out */
     k->put_buffer_out = coreaudio_put_buffer_out;
     k->enable_out = coreaudio_enable_out;
+
+    object_class_property_add_bool(klass, "microphone", coreaudio_get_microphone, coreaudio_set_microphone_property);
 }
 
 static const TypeInfo audio_types[] = {
