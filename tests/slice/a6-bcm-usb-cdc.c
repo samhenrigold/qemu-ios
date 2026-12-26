@@ -67,14 +67,16 @@ typedef struct {
     uint32_t fws_tlv;
 } BCMFullmacState;
 typedef struct {
-    int parent_obj;
+    struct {
+        bool attached;
+    } parent_obj;
     bool running, control_notified, control_prefixed;
     uint8_t control_prefix[16];
     uint16_t interrupt_seq, bulk_rx_seq, bulk_tx_seq;
     size_t bulk_rx_offset;
     BCMFullmacState fullmac;
     GQueue *control_rx, *data_rx;
-    int *remote_wake;
+    int *remote_wake, *device_ready;
 } BCMHSICState;
 static BCMHSICState *transport;
 static void bcm_fullmac_output(void *, unsigned, const uint8_t *, uint32_t);

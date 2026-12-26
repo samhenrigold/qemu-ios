@@ -4,12 +4,14 @@
  * its network interface. AppleBCMWLAN (4.3, 8F190) sends WLC_UP in the middle of initFirmware and attaches its
  * IO80211Interface only later; a join reported in between reaches AppleBCMWLAN::setLinkState with no interface
  * and panics (fault_addr 0xc4, pc 0x80656f7c; LightTouchMac matrix 09-29, 8F190/8G4 run 2 under host load).
- * The first host command that needs the interface is its multicast filter (set_var mcast_list).
+ * The first host command that needs the interface is its multicast filter (set_var mcast_list), or, on some boots
+ * of 9B176, a scan with no multicast filter to follow.
  *
  * Drives the production bcm_fullmac_cdc / sdio_arm_autojoin / sdio_autojoin with fake timers and the 8F190
  * driver's own command order, no emulator:
  *   - WLC_UP, then a minute of guest time with the rest of initFirmware still running: no join events
  *   - set_var mcast_list: the join follows after the auto-join delay, AUTH ASSOC SET_SSID LINK, once
+ *   - an iscan first and no mcast_list: the join follows once the scan's results are read
  *   - a firmware re-init (WLC_UP again, no machine reset, interface still attached) joins again
  *   - IT_WIFI_AUTOJOIN=0: never
  *
@@ -147,6 +149,17 @@ int main(void)
     cdc(WLC_SET_VAR, 1, "mcast_list", 10);
     advance(120 * NANOSECONDS_PER_SECOND);
     assert(!joined());
-    puts("PASS: no join before mcast_list; one join after it; again after a re-init; none with IT_WIFI_AUTOJOIN=0");
+
+    memset(&s, 0, sizeof(s)); nevents = 0; join_t.armed = scan_t.armed = 0;
+    s.scan_timer = &scan_t; s.join_timer = &join_t; s.iscan_reported = true;
+    unsetenv("IT_WIFI_AUTOJOIN");
+    init_firmware();
+    cdc(WLC_SET_VAR, 1, "iscan", 16);
+    s.iscan_reported = true;                 /* the driver has read iscanresults */
+    advance(9 * NANOSECONDS_PER_SECOND);
+    nevents = 0;                             /* the scan's own completion */
+    advance(2 * NANOSECONDS_PER_SECOND);
+    assert(joined());
+    puts("PASS: no join before mcast_list or a scan; one join after it; again after a re-init; none with IT_WIFI_AUTOJOIN=0");
     return 0;
 }

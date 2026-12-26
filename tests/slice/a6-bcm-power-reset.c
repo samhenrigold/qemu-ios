@@ -1,6 +1,7 @@
 /* Physical module reset must detach and discard firmware/queues, whereas
  * release reattaches once. No general USB link-reset behavior is changed.
- * SLICE hw/usb/dev-bcm-hsic.c fn bcm_power_reset
+ * HOST_READY takes only running firmware off the bus and back, its state kept.
+ * SLICE hw/usb/dev-bcm-hsic.c fn bcm_power_reset bcm_host_ready
  * PKG glib-2.0
  */
 #include <glib.h>
@@ -82,6 +83,18 @@ int main(void)
     assert(s.dev.attached && attached == 1);
     bcm_power_reset(&s, 0, 0);
     assert(attached == 1);
+    bcm_host_ready(&s, 0, 0); /* the ROM does not follow the line */
+    assert(s.dev.attached && detached == 1);
+    s.running = true;
+    s.bulk_rx_seq = 4;
+    bcm_host_ready(&s, 0, 1);
+    assert(attached == 1);
+    bcm_host_ready(&s, 0, 0);
+    bcm_host_ready(&s, 0, 0);
+    assert(!s.dev.attached && detached == 2);
+    bcm_host_ready(&s, 0, 1);
+    assert(s.dev.attached && attached == 2);
+    assert(s.running && s.bulk_rx_seq == 4 && firmware_reset == 1);
     g_queue_free(s.control_rx);
     g_queue_free(s.data_rx);
     puts(

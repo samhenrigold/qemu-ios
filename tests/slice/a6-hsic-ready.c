@@ -8,7 +8,7 @@
 #include <stdio.h>
 typedef struct {
     bool attached, bcm;
-    int reset;
+    int reset, host_ready;
 } USBDevice;
 #define OBJECT(x) (x)
 #define DEVICE(x) (x)
@@ -19,9 +19,8 @@ static void *object_dynamic_cast(USBDevice *d, const char *t)
 }
 static int *qdev_get_gpio_in_named(USBDevice *d, const char *n, int i)
 {
-    (void)n;
     (void)i;
-    return &d->reset;
+    return strcmp(n, "host-ready") ? &d->reset : &d->host_ready;
 }
 typedef struct USBPort {
     char path[16];
@@ -92,6 +91,12 @@ int main(void)
     assert(!gpio.levels[57]);
     p4.dev = &wifi;
     wifi.bcm = true;
+    a6_hsic_ready(&s, 1, 1);
+    assert(wifi.host_ready && gpio.levels[57]); /* the module follows the line itself */
+    a6_hsic_ready(&s, 0, 0);
+    assert(wifi.host_ready);
+    a6_hsic_ready(&s, 1, 0);
+    assert(!wifi.host_ready && !gpio.levels[57]);
     a6_wlan_reset(&s, 0, 0);
     assert(wifi.reset == 1 && !gpio.levels[57]);
     a6_wlan_reset(&s, 0, 1);

@@ -51,7 +51,7 @@ struct BCMHSICState {
     uint16_t interrupt_seq, bulk_rx_seq, bulk_tx_seq;
     size_t bulk_rx_offset;
     unsigned bulk_error_log;
-    qemu_irq remote_wake;
+    qemu_irq remote_wake, device_ready;
 };
 
 static const USBDescStrings bcm_strings = {
@@ -374,6 +374,9 @@ static void bcm_fullmac_output(void *opaque, unsigned channel,
      * suspended the HSIC link (the host never enables USB remote wakeup) to
      * resume, and drops the request once the host polls it again. */
     qemu_irq_raise(s->remote_wake);
+    if (!s->parent_obj.attached) {
+        qemu_irq_raise(s->device_ready); /* the host answers with HOST_READY */
+    }
 }
 
 static bool bcm_fullmac_ready(void *opaque)
@@ -620,6 +623,24 @@ static void bcm_power_reset(void *opaque, int pin, int level)
     }
 }
 
+/* iOS 5.0 drops HOST_READY after 5 s without traffic (the DT's idle-disconnect)
+ * and expects the module to leave the bus, then to come back with the firmware
+ * still running when it raises the line. The ROM does not follow the line. */
+static void bcm_host_ready(void *opaque, int pin, int level)
+{
+    BCMHSICState *s = BCM_HSIC(opaque);
+    USBDevice *dev = USB_DEVICE(s);
+
+    if (!s->running || dev->attached == !!level) {
+        return;
+    }
+    if (level) {
+        usb_device_attach(dev, &error_abort);
+    } else {
+        usb_device_detach(dev);
+    }
+}
+
 static void bcm_realize(USBDevice *dev, Error **errp)
 {
     BCMHSICState *s = BCM_HSIC(dev);
@@ -645,7 +666,9 @@ static void bcm_realize(USBDevice *dev, Error **errp)
     }
     dev->auto_attach = 1;
     qdev_init_gpio_in_named(DEVICE(dev), bcm_power_reset, "reset", 1);
+    qdev_init_gpio_in_named(DEVICE(dev), bcm_host_ready, "host-ready", 1);
     qdev_init_gpio_out_named(DEVICE(dev), &s->remote_wake, "remote-wake", 1);
+    qdev_init_gpio_out_named(DEVICE(dev), &s->device_ready, "device-ready", 1);
 }
 static void bcm_reset(USBDevice *dev)
 {

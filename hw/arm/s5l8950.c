@@ -90,6 +90,7 @@ typedef struct S5L8950Board {
     unsigned battery_mah;
     unsigned cdma_channels, cdma_version;
     uint32_t ae2_sram_base, ae2_sram_size;
+    uint32_t usb_sram;          /* 64 KiB, the EHCI's; 0: none in the DT */
     unsigned buttons[4];        /* GPIO of Home, Hold, volume up, volume down */
     unsigned wlan_port;         /* EHCI root port, 1-based */
     unsigned wlan_ready, wlan_host_ready, modem_ready, modem_host_ready; /* GPIO */
@@ -253,6 +254,7 @@ static const S5L8950Board board_n94 = {
     .cdma_version = 3,
     .ae2_sram_base = 0x34000000,
     .ae2_sram_size = 0x30000,
+    .usb_sram = 0x34030000,
     .buttons = {0, 1, 3, 2},
     .wlan_port = 3,
     .wlan_ready = 31,           /* 0x307 */
@@ -369,7 +371,7 @@ struct S5L8950State {
     uint32_t iop_other_mask;
     uint32_t nand_dll_control;
     MemoryRegion ram, low_ram, sram, peripheral, aic;
-    MemoryRegion ae2_sram;
+    MemoryRegion ae2_sram, usb_sram;
     unsigned ae2_accesses;
     unsigned ae2_unimplemented_accesses;
     unsigned audio_accesses;
@@ -443,8 +445,11 @@ static void a6_hsic_ready(void *opaque, int link, int level)
     if (s->hsic_bus) {
         QTAILQ_FOREACH(port, &s->hsic_bus->used, next)
         {
-            if (!strcmp(port->path, path) && port->dev && port->dev->attached) {
-                attached = true;
+            if (!strcmp(port->path, path) && port->dev) {
+                if (link && object_dynamic_cast(OBJECT(port->dev), "usb-bcm-hsic")) {
+                    qemu_set_irq(qdev_get_gpio_in_named(DEVICE(port->dev), "host-ready", 0), level);
+                }
+                attached = port->dev->attached;
                 break;
             }
         }
@@ -1725,8 +1730,18 @@ static void a6_wire_remote_wake(Notifier *notifier, void *opaque)
     S5L8950State *s = S5L8950_MACHINE(qdev_get_machine());
     USBPort *port;
 
-    /* the 4S's DT has no such lines, nor the iPad 3's */
-    if (!s->hsic_bus || !s->board->hsic_modem) {
+    if (!s->hsic_bus) {
+        return;
+    }
+    QTAILQ_FOREACH(port, &s->hsic_bus->used, next)
+    {
+        if (port->dev && object_dynamic_cast(OBJECT(port->dev), "usb-bcm-hsic")) {
+            qdev_connect_gpio_out_named(DEVICE(port->dev), "device-ready", 0,
+                                        qdev_get_gpio_in(s->gpio, s->board->wlan_ready));
+        }
+    }
+    /* the 4S's DT has no remote_wake lines, nor the iPad 3's */
+    if (!s->board->hsic_modem) {
         return;
     }
     s5l8930_gpio_set_rest_level(s->gpio, 10, false);
@@ -1811,6 +1826,11 @@ static void a6_init(MachineState *machine)
     memory_region_init_ram(&s->ae2_sram, NULL, "a6.ae2-sram", b->ae2_sram_size,
                            &error_fatal);
     memory_region_add_subregion(memory, b->ae2_sram_base, &s->ae2_sram);
+    if (b->usb_sram) {
+        /* iOS 5's DT gives the EHCI this as reg 1, and its driver keeps the queue heads and transfers there. */
+        memory_region_init_ram(&s->usb_sram, NULL, "a5.usb-sram", 0x10000, &error_fatal);
+        memory_region_add_subregion(memory, b->usb_sram, &s->usb_sram);
+    }
     for (int i = 0; i < 2; i++) {
         Object *cpu = object_new(machine->cpu_type);
         s->cpu[i] = ARM_CPU(cpu);
@@ -2720,7 +2740,8 @@ static void a5x_class_init(ObjectClass *klass, const void *data)
     MachineClass *mc = MACHINE_CLASS(klass);
     static GlobalProperty defaults[] = {
         { "usb-bcm-hsic", "chip", "0x4330" },
-        { "usb-bcm-hsic", "module", "P=J1" },
+        /* Mike, "J1/J2" in every driver from 9B176 on; "P=J1" comes only later */
+        { "usb-bcm-hsic", "module", "P=J2" },
     };
 
     compat_props_add(mc->compat_props, a6_device_defaults,

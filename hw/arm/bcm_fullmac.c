@@ -635,6 +635,9 @@ void bcm_fullmac_cdc(BCMFullmacState *s, const uint8_t *cdc, uint32_t len,
      * IOEthernetController::setMulticastList, called once the network stack
      * has attached it (3.1.3 AppleBCM4325, 4.2-4.3 AppleBCMWLAN and 5.x
      * AppleBCMWLANCore all send it before they could join).
+     * A scan needs the interface as well (wifid asks through it). 9B176 may
+     * have no mcast_list at all: when wifid gets to the interface before
+     * initDongle ends, enabling it fails and only wifid's scans follow.
      * Firmware coming up is not in a BSS: after the driver's watchdog reset
      * (a command-queue stall under host load re-downloads the firmware
      * without a machine reset) the join has to happen again, and the
@@ -646,8 +649,8 @@ void bcm_fullmac_cdc(BCMFullmacState *s, const uint8_t *cdc, uint32_t len,
             sdio_arm_autojoin(s);
         }
     }
-    if (cmd == WLC_SET_VAR && g_str_equal(iovar, "mcast_list") &&
-        !s->host_netif) {
+    if (cmd == WLC_SET_VAR && !s->host_netif &&
+        (g_str_equal(iovar, "mcast_list") || g_str_equal(iovar, "iscan"))) {
         s->host_netif = true;
         sdio_arm_autojoin(s);
     }
