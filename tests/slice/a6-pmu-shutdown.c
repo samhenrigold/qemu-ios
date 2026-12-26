@@ -1,8 +1,8 @@
 /* Exercise the production PMU transport: hibernate must retain the VM, while
  * the native final standby command must exit even without a host request,
  * and only that exit confirms the guest's shutdown (qemu_ios_ui's clean stop).
- * SLICE:types hw/arm/s5l8950.c typedef A6PMU
- * SLICE hw/arm/s5l8950.c fn a6_pmu_event a6_pmu_send
+ * SLICE:types hw/arm/s5l8950_i2c.c typedef A6PMU
+ * SLICE hw/arm/s5l8950_i2c.c fn a6_pmu_event a6_pmu_send
  */
 #include <assert.h>
 #include <stdbool.h>

@@ -1,5 +1,5 @@
 /* Native THS7383 receive window and connection event.
- * SLICE hw/arm/s5l8950.c fn a6_tristar_recv a6_tristar_reset
+ * SLICE hw/arm/s5l8950_i2c.c fn a6_tristar_recv a6_tristar_reset
  * CFLAGS -Wall -Werror
  */
 #include <assert.h>

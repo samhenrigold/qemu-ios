@@ -2,7 +2,7 @@
  * Reading a result must preserve its paired byte and must not acknowledge
  * the event; cancelling or resetting a conversion must stop its timer.
  *
- * SLICE hw/arm/s5l8950.c fn a6_pmu_cancel_resume a6_pmu_set_ap_power a6_pmu_irq_update a6_pmu_take_suspend a6_pmu_button a6_pmu_adc_complete a6_pmu_event a6_pmu_send a6_pmu_recv a6_pmu_reset
+ * SLICE hw/arm/s5l8950_i2c.c fn a6_pmu_cancel_resume a6_pmu_set_ap_power a6_pmu_irq_update a6_pmu_take_suspend a6_pmu_button a6_pmu_adc_complete a6_pmu_event a6_pmu_send a6_pmu_recv a6_pmu_reset
  */
 #include <assert.h>
 #include <stdbool.h>
