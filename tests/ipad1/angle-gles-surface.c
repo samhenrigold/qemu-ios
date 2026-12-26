@@ -65,12 +65,11 @@ static bool physical_memory_get_dirty_flag(ram_addr_t at, unsigned client)
 { return memcmp(ram + at, seen + at, TARGET_PAGE_SIZE) != 0; }
 #define DIRTY_CLIENTS_ALL 0xff
 static void physical_memory_set_dirty_range(ram_addr_t at, ram_addr_t len, uint8_t mask) {}
-static bool physical_memory_test_and_clear_dirty(ram_addr_t at, ram_addr_t len, unsigned client,
-                                                 unsigned long *bmap)
+static void physical_memory_clear_dirty_pages(const ram_addr_t *pages, unsigned n, unsigned client)
 {
-    bool d = memcmp(ram + at, seen + at, len) != 0;
-    memcpy(seen + at, ram + at, len);
-    return d;
+    for (unsigned i = 0; i < n; i++) {
+        memcpy(seen + pages[i], ram + pages[i], TARGET_PAGE_SIZE);
+    }
 }
 #include "helpers.h"
 static int gles_strict = 1, gles_prof;

@@ -80,12 +80,12 @@ static bool physical_memory_get_dirty_flag(ram_addr_t at, unsigned client)
 /* the writeback's stores to a surface's pages: dirty here is "differs from seen", already exact */
 #define DIRTY_CLIENTS_ALL 0xff
 static void physical_memory_set_dirty_range(ram_addr_t at, ram_addr_t len, uint8_t mask) {}
-static bool physical_memory_test_and_clear_dirty(ram_addr_t at, ram_addr_t len, unsigned client,
-                                                 unsigned long *bmap)
+static void physical_memory_clear_dirty_pages(const ram_addr_t *pages, unsigned n, unsigned client)
 {
-    bool d = memcmp(ram + at, seen + at, len) != 0;
-    memcpy(seen + at, ram + at, len); dirty_clears += d;
-    return d;
+    for (unsigned i = 0; i < n; i++) {
+        memcpy(seen + pages[i], ram + pages[i], TARGET_PAGE_SIZE);
+    }
+    dirty_clears++;   /* only called for pages found dirty */
 }
 static uint32_t gles_cur_ctx;
 static int cpu_memory_rw_debug(CPUState *cpu,vaddr at,void *p,size_t n,bool write)

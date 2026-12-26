@@ -5441,14 +5441,15 @@ uint64_t gles_host_ram_gen(uint64_t addr, uint64_t len)
     return gen;
 }
 
-/* Where the RAM block holding RAM offset `ram` ends: blocks can lie back to back in the offsets. */
-static ram_addr_t gles_ram_block_end(ram_addr_t ram)
+/* The RAM block holding RAM offset `ram`, as offsets [*start, end): blocks can lie back to back. */
+static ram_addr_t gles_ram_block(ram_addr_t ram, ram_addr_t *start)
 {
     ram_addr_t offset, end;
 
     WITH_RCU_READ_LOCK_GUARD() {
         RAMBlock *rb = qemu_ram_block_from_host(qemu_map_ram_ptr(NULL, ram), false, &offset);
-        end = qemu_ram_get_offset(rb) + qemu_ram_get_used_length(rb);
+        *start = qemu_ram_get_offset(rb);
+        end = *start + qemu_ram_get_used_length(rb);
     }
     return end;
 }
@@ -5459,11 +5460,10 @@ static bool gles_surface_changed(GLESSurface *s)
     bool changed = !s->npages;
 
     for (unsigned i = 0, j; i < s->npages; i = j) {
-        /* one bitmap scan per physically contiguous run, inside one RAM block: a clear may not cross one (the
-         * guest can map DRAM's last page and the next block's first at consecutive addresses) */
-        ram_addr_t end = gles_ram_block_end(s->pages[i]);
-        for (j = i + 1; j < s->npages && s->pages[j] == s->pages[j - 1] + TARGET_PAGE_SIZE && s->pages[j] < end;
-             j++) {
+        /* one clear per run of pages in one RAM block, which a clear may not leave, however scattered in it (a Retina
+         * iPad's screen is 3,072 pages that needn't touch): each walks every TLB entry to re-arm write tracking */
+        ram_addr_t start, end = gles_ram_block(s->pages[i], &start);
+        for (j = i + 1; j < s->npages && s->pages[j] >= start && s->pages[j] < end; j++) {
         }
         bool any = false;
 
@@ -5486,9 +5486,7 @@ static bool gles_surface_changed(GLESSurface *s)
         if (!any) {
             continue;
         }
-        /* one clear per run: each clear walks every TLB entry to re-arm write tracking */
-        physical_memory_test_and_clear_dirty(s->pages[i], (ram_addr_t)(j - i) * TARGET_PAGE_SIZE,
-                                             DIRTY_MEMORY_VGA, NULL);
+        physical_memory_clear_dirty_pages(&s->pages[i], j - i, DIRTY_MEMORY_VGA);
     }
     for (unsigned i = 0; i < s->npages && !changed; i++) {
         size_t page = s->pages[i] >> TARGET_PAGE_BITS;

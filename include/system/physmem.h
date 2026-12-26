@@ -39,6 +39,11 @@ uint64_t physical_memory_set_dirty_lebitmap(unsigned long *bitmap,
 
 void physical_memory_dirty_bits_cleared(ram_addr_t start, ram_addr_t length);
 
+/* Clear `client`'s dirty bit of `n` pages of one RAM block, in any order, and re-arm write tracking once for the span
+ * they lie in: re-arming walks every TLB entry, so scattered pages are not to be cleared one by one. */
+void physical_memory_clear_dirty_pages(const ram_addr_t *pages, unsigned n,
+                                       unsigned client);
+
 uint64_t physical_memory_test_and_clear_dirty(ram_addr_t start,
                                               ram_addr_t length,
                                               unsigned client,
