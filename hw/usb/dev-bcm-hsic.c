@@ -39,6 +39,8 @@ struct BCMHSICState {
     unsigned log_count;
     GByteArray *download;
     uint32_t dl_state, dl_size;
+    uint32_t chip;
+    char *module;
     bool dl_started, running;
     bool reset_asserted;
     BCMFullmacState fullmac;
@@ -55,7 +57,7 @@ struct BCMHSICState {
 static const USBDescStrings bcm_strings = {
     [1] = "s=B2",
     [2] = "P=N41 V=t",
-    [3] = "QEMU-BCM4334",
+    [3] = "QEMU-BCM433x",
 };
 static const USBDescDevice bcm_device = {
     .bcdUSB = 0x0200,
@@ -91,6 +93,18 @@ static const USBDescDevice bcm_device = {
 static const USBDesc bcm_desc = {
     .id = {.idVendor = 0x0a5c,
            .idProduct = 0xbd1a,
+           .bcdDevice = 0x0001,
+           .iManufacturer = 1,
+           .iProduct = 2,
+           .iSerialNumber = 3},
+    .high = &bcm_device,
+    .str = bcm_strings,
+};
+
+/* The 4330's product, whose HSICProductInfo has the iPhone 4S's module. */
+static const USBDesc bcm4330_desc = {
+    .id = {.idVendor = 0x0a5c,
+           .idProduct = 0xbd19,
            .bcdDevice = 0x0001,
            .iManufacturer = 1,
            .iProduct = 2,
@@ -202,14 +216,18 @@ static bool bcm_download_data(BCMHSICState *s, const uint8_t *data, size_t size)
  * the SW-region bit boundaries at OTP+38/+3A, then fetches 16-bit CIS words.
  * Expose one bounded, immutable virtual module identity. Calibration remains
  * supplied by the native firmware/NVRAM templates, as on the other profiles. */
-static bool bcm_otp_word(uint32_t address, uint32_t *value)
+static bool bcm_otp_word(uint32_t chip, const char *module, uint32_t address,
+                         uint32_t *value)
 {
-    static const uint8_t version[] = "\x05\x00"
-                                     "s=B2\0M=HEIN P=N41 V=t\0\0\0\xff";
+    static const uint8_t head[] = {0x15, 0, 0x05, 0x00, 's', '=', 'B', '2', 0};
     const uint32_t base = 0x18000800;
     const unsigned start = 0x40;
-    const unsigned tuple_size = 2 + sizeof(version) - 1;
+    /* CISTPL_VERS_1: its version, the chip's and the module's identities, and
+     * the end. The driver matches them against its HSICProductInfo. */
+    const unsigned text = sizeof(head) + strlen(module);
+    const unsigned tuple_size = text + 4;
     const unsigned end = (start + tuple_size + 1 + 1) & ~1u;
+    const unsigned bounds = chip == 0x4330 ? 0x28 : 0x38;
     unsigned offset;
     uint32_t word = 0;
 
@@ -217,19 +235,21 @@ static bool bcm_otp_word(uint32_t address, uint32_t *value)
         return false;
     }
     offset = address - base;
-    if (offset == 0x38 || offset == 0x3a) {
-        *value = (offset == 0x38 ? start : end) << 3;
+    if (offset == bounds || offset == bounds + 2) {
+        *value = (offset == bounds ? start : end) << 3;
         return true;
     }
     for (unsigned i = 0; i < 2; i++) {
         unsigned pos = offset + i;
         uint8_t byte = 0xff;
-        if (pos == start) {
-            byte = 0x15; /* CISTPL_VERS_1 */
-        } else if (pos == start + 1) {
-            byte = sizeof(version) - 1;
-        } else if (pos >= start + 2 && pos < start + tuple_size) {
-            byte = version[pos - start - 2];
+        if (pos == start + 1) {
+            byte = tuple_size - 2;
+        } else if (pos >= start && pos < start + sizeof(head)) {
+            byte = head[pos - start];
+        } else if (pos >= start + sizeof(head) && pos < start + text) {
+            byte = module[pos - start - sizeof(head)];
+        } else if (pos >= start + text && pos < start + text + 3) {
+            byte = 0;
         }
         word |= (uint32_t)byte << (i * 8);
     }
@@ -244,7 +264,7 @@ static int bcm_vendor_control(BCMHSICState *s, int request, int value,
     if (request == 0xc111 && length == 16) {
         uint32_t word;
         uint32_t address = ((uint32_t)(uint16_t)index << 16) | (uint16_t)value;
-        if (!bcm_otp_word(address, &word)) {
+        if (!bcm_otp_word(s->chip, s->module, address, &word)) {
             return -1;
         }
         memset(data, 0, 16);
@@ -261,8 +281,8 @@ static int bcm_vendor_control(BCMHSICState *s, int request, int value,
          * Broadcom's runtime sentinel. Apple's native check at 8089fbb4
          * compares all eight bytes against { A123, 1 } before enabling I/O;
          * returning that sentinel before download breaks chip selection. */
-        stl_le_p(reply, s->running ? 0xa123 : 0x4334);
-        stl_le_p(reply + 4, s->running ? 1 : 2);
+        stl_le_p(reply, s->running ? 0xa123 : s->chip);
+        stl_le_p(reply + 4, s->running ? 1 : s->chip == 0x4330 ? 4 : 2);
         break;
     case 3: /* DL_START */
         bcm_download_reset(s);
@@ -611,7 +631,18 @@ static void bcm_realize(USBDevice *dev, Error **errp)
     s->fullmac.fws_supported = true;
     s->fullmac.fw_version = "wl0: version 6.10 (qemu-ios virtual FullMAC)";
     bcm_fullmac_setup_net(&s->fullmac, DEVICE(dev), TYPE_BCM_HSIC, "wifi0");
+    if (!s->module) {
+        s->module = g_strdup("M=HEIN P=N41 V=t"); /* the iPhone 5's */
+    }
+    if (s->chip == 0x4330) {
+        dev->usb_desc = &bcm4330_desc;
+    }
     usb_desc_init(dev);
+    if (s->chip == 0x4330) {
+        /* 11A465 takes this one's identity from its USB names (80854ba8). */
+        usb_desc_set_string(dev, 1, "s=B2");
+        usb_desc_set_string(dev, 2, s->module);
+    }
     dev->auto_attach = 1;
     qdev_init_gpio_in_named(DEVICE(dev), bcm_power_reset, "reset", 1);
     qdev_init_gpio_out_named(DEVICE(dev), &s->remote_wake, "remote-wake", 1);
@@ -643,6 +674,10 @@ static char *bcm_get_boot_status(Object *obj, Error **errp)
         s->running ? "true" : "false");
 }
 static const Property bcm_properties[] = {
+    /* 0x4334 (the iPhone 5's) or 0x4330 (the 4S's, by its machine's default) */
+    DEFINE_PROP_UINT32("chip", BCMHSICState, chip, 0x4334),
+    /* the board's module (unset: the iPhone 5's), as the driver's HSICProductInfo has it */
+    DEFINE_PROP_STRING("module", BCMHSICState, module),
     DEFINE_PROP_MACADDR("mac", BCMHSICState, fullmac.conf.macaddr),
 };
 

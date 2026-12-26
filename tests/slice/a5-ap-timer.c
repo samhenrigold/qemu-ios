@@ -48,6 +48,9 @@ int main(void)
     assert(!timer[0].at); /* not enabled */
     a5_ap_timer_write(&s, 0, 0, 1);
     assert(timer[0].at == now + 1000 * 41 && !timer[1].at);
+    now += 5;
+    a5_ap_timer_write(&s, 0, 0, 1);
+    assert(timer[0].at == now - 5 + 1000 * 41); /* already on: the count goes on */
     now = timer[0].at;
     a5_ap_timer_expired(&s, 0);
     assert(s.local_timer[0][2] == 1 && !cpu[0].fiq); /* nobody to take it yet */

@@ -557,8 +557,13 @@ static void a5_ap_timer_write(S5L8950State *s, int cpu, unsigned reg,
     if (reg == 2) {
         s->local_timer[cpu][2] &= ~value;
     } else {
+        /* only a new count, or the timer going on or off, starts it over */
+        bool start = reg == 1 || ((s->local_timer[cpu][0] ^ value) & 1);
+
         s->local_timer[cpu][reg] = value;
-        a5_ap_timer_start(s, cpu, s->local_timer[cpu][1]);
+        if (start) {
+            a5_ap_timer_start(s, cpu, s->local_timer[cpu][1]);
+        }
     }
     a5_ap_timer_update(s, cpu);
 }
@@ -910,6 +915,11 @@ static uint64_t a6_unimplemented_read(void *opaque, hwaddr offset,
     }
     if (offset >= 0xf100000 && offset < 0xf107000 && size == 4) {
         return a6_pmgr_read(s, offset - 0xf100000);
+    }
+    /* The A5's mipi-dsim reg[1], the panel clock's adaptive clocking: ready.
+     * The panel is woken through it (iPhonEmu). */
+    if (s->board->a5 && offset == 0xf110000) {
+        return 0x100;
     }
     if (current_cpu == CPU(s->iop_cpu) && s->unimplemented_iop++ < 2048)
         qemu_log_mask(LOG_UNIMP,
@@ -2098,15 +2108,25 @@ static void a6_init(MachineState *machine)
         sysbus_realize_and_unref(SYS_BUS_DEVICE(display), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(display), 0, 0x3a100000);
         sysbus_mmio_map(SYS_BUS_DEVICE(display), 1, 0x39200000);
-        /* N42 clcd/dma-channels names channel 40's destination explicitly
-         * as 3a20103c. Route that DMA FIFO aperture to the same pipe command
-         * FIFO the AP accesses at 3a10103c. Other offsets in the DMA aperture
-         * remain unmodeled rather than aliasing an unqualified register bank. */
-        memory_region_init_alias(
-            &s->display_dma_fifo, OBJECT(s), "a6.display-dma-fifo",
-            sysbus_mmio_get_region(SYS_BUS_DEVICE(display), 0), 0x103c, 4);
-        memory_region_add_subregion_overlap(memory, 0x3a20103c,
-                                            &s->display_dma_fifo, 1);
+        if (b->a5) {
+            /* DT rgbout and tv-out: the second display's own pipe, control
+             * block and SDO, as on the A4, and nothing of the panel's. */
+            sysbus_mmio_map(SYS_BUS_DEVICE(display), 3, 0x3a200000);
+            sysbus_mmio_map(SYS_BUS_DEVICE(display), 4, 0x39400000);
+            sysbus_mmio_map(SYS_BUS_DEVICE(display), 5, 0x39600000);
+            sysbus_connect_irq(SYS_BUS_DEVICE(display), 2,
+                               qemu_allocate_irq(a6_irq, s, 44));
+        } else {
+            /* N42 clcd/dma-channels names channel 40's destination explicitly
+             * as 3a20103c. Route that DMA FIFO aperture to the same pipe command
+             * FIFO the AP accesses at 3a10103c. Other offsets in the DMA aperture
+             * remain unmodeled rather than aliasing an unqualified register bank. */
+            memory_region_init_alias(
+                &s->display_dma_fifo, OBJECT(s), "a6.display-dma-fifo",
+                sysbus_mmio_get_region(SYS_BUS_DEVICE(display), 0), 0x103c, 4);
+            memory_region_add_subregion_overlap(memory, 0x3a20103c,
+                                                &s->display_dma_fifo, 1);
+        }
         sysbus_connect_irq(SYS_BUS_DEVICE(display), 0,
                            qemu_allocate_irq(a6_irq, s, 43));
         sysbus_connect_irq(SYS_BUS_DEVICE(display), 1,
@@ -2504,10 +2524,17 @@ static void a6_instance_finalize(Object *obj)
     timer_free(S5L8950_MACHINE(obj)->ap_off_timer);
 }
 
+static GlobalProperty a5_device_defaults[] = {
+    { "usb-bcm-hsic", "chip", "0x4330" },
+    { "usb-bcm-hsic", "module", "M=UNO3 P=N94 V=m" },
+};
+
 static void a5_class_init(ObjectClass *klass, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(klass);
 
+    compat_props_add(mc->compat_props, a5_device_defaults,
+                     G_N_ELEMENTS(a5_device_defaults));
     compat_props_add(mc->compat_props, a6_device_defaults,
                      G_N_ELEMENTS(a6_device_defaults));
     mc->desc = board_n94.desc;
