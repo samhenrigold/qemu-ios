@@ -37,6 +37,11 @@ typedef struct {
     bool mca;
     uint32_t regs[1024], tone_hz, in_rate, in_level, in_tail;
     uint64_t tone_frame;
+    const char *mic_file; /* none here: tests/slice/i2s-mic-file.c */
+    const uint8_t *mic_pcm;
+    uint32_t mic_frames, mic_rate;
+    unsigned mic_channels;
+    uint64_t mic_frame;
     unsigned rx_pos;
     uint8_t in_ring[I2S_RING], rx_frame[128];
 } S5L8930I2SState;

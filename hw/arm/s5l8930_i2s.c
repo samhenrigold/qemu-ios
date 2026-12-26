@@ -23,7 +23,12 @@
  * the same paced rate and the FIFO hands out bytes a QEMU input voice (the
  * Mac's microphone under coreaudio) has queued, or silence. The test-only
  * "tone-hz" property replaces the input with a synthetic stereo sine at the
- * port's frame rate, so capture can be checked headless.
+ * port's frame rate, so capture can be checked headless. "mic-file" does with a
+ * 16-bit PCM WAV file: the guest hears it once, from the moment the property is
+ * set (at any time: qom-set /machine/i2s[0] on the A5 machine) or, if the guest
+ * isn't recording then, from when it starts; then silence. "" goes back to the
+ * input voice. A guest can record on and on (iOS 5's Siri keeps the port
+ * running between questions), so its start alone is no cue.
  *
  * Use `-audio driver=wav,path=out.wav` (or coreaudio): the card resolves
  * its backend from the default audiodev list, as the iPod's I2S does.
@@ -118,6 +123,12 @@ struct S5L8930I2SState {
     uint8_t in_ring[I2S_RING];
     uint32_t in_head, in_tail, in_level;
     uint64_t tone_frame;            /* frames of the synthetic tone handed out */
+    char *mic_file;                 /* property: a WAV file in place of the host's microphone */
+    char *mic;                      /* its bytes */
+    const uint8_t *mic_pcm;
+    uint32_t mic_frames, mic_rate;
+    unsigned mic_channels;
+    uint64_t mic_frame;             /* frames of it handed out */
     unsigned in_rate;
     uint8_t rx_frame[32 * 4];        /* up to 32 MCA slots, S16 or padded S32 */
     unsigned rx_pos;                /* bytes of rx_frame already read */
@@ -265,13 +276,66 @@ static void i2s_in_cb(void *opaque, int avail)
     }
 }
 
+static char *i2s_get_mic_file(Object *obj, Error **errp)
+{
+    return g_strdup(S5L8930_I2S(obj)->mic_file);
+}
+
+static void i2s_set_mic_file(Object *obj, const char *path, Error **errp)
+{
+    S5L8930I2SState *s = S5L8930_I2S(obj);
+    g_autofree char *mic = NULL;
+    gsize size;
+    g_autoptr(GError) err = NULL;
+    const uint8_t *b;
+    unsigned channels = 0;
+    uint32_t rate = 0;
+
+    if (!*path) {
+        g_clear_pointer(&s->mic_file, g_free);
+        g_clear_pointer(&s->mic, g_free);
+        s->in_rate = 0;             /* the voice opens at the next start */
+        return;
+    }
+    if (!g_file_get_contents(path, &mic, &size, &err)) {
+        error_setg(errp, "mic-file: %s", err->message);
+        return;
+    }
+    b = (const uint8_t *)mic;
+    if (size >= 12 && !memcmp(b, "RIFF", 4) && !memcmp(b + 8, "WAVE", 4)) {
+        for (gsize at = 12; size - at >= 8;) {
+            const uint8_t *chunk = b + at;
+            gsize len = MIN(ldl_le_p(chunk + 4), size - at - 8);
+
+            if (!memcmp(chunk, "fmt ", 4) && len >= 16 &&
+                lduw_le_p(chunk + 22) == 16) {
+                channels = lduw_le_p(chunk + 10);
+                rate = ldl_le_p(chunk + 12);
+            } else if (!memcmp(chunk, "data", 4) && channels && rate) {
+                g_free(s->mic);
+                s->mic = g_steal_pointer(&mic);
+                s->mic_pcm = chunk + 8;
+                s->mic_channels = channels;
+                s->mic_rate = rate;
+                s->mic_frames = len / (2 * channels);
+                s->mic_frame = 0;
+                g_free(s->mic_file);
+                s->mic_file = g_strdup(path);
+                return;
+            }
+            at += MIN(8 + len + (len & 1), size - at);
+        }
+    }
+    error_setg(errp, "mic-file: %s is not a 16-bit PCM WAV file", path);
+}
+
 static void i2s_set_in_rate(S5L8930I2SState *s, unsigned rate)
 {
     struct audsettings as = {
         .freq = rate, .nchannels = 2, .fmt = AUDIO_FORMAT_S16, .big_endian = false,
     };
 
-    if (rate == s->in_rate || s->tone_hz) {
+    if (rate == s->in_rate || s->tone_hz || s->mic_file) {
         s->in_rate = rate;
         return;
     }
@@ -294,6 +358,15 @@ static void i2s_next_frame(S5L8930I2SState *s)
 
         stw_le_p(stereo, v);
         stw_le_p(stereo + 2, v);
+    } else if (s->mic_file) {
+        uint64_t at = s->mic_frame++ * s->mic_rate / (s->in_rate ? s->in_rate : 44100);
+
+        if (at < s->mic_frames) {
+            const uint8_t *frame = s->mic_pcm + at * 2 * s->mic_channels;
+
+            memcpy(stereo, frame, 2);
+            memcpy(stereo + 2, frame + (s->mic_channels > 1 ? 2 : 0), 2);
+        }
     } else if (s->in_level >= 4) {
         for (int i = 0; i < 4; i++) {
             stereo[i] = s->in_ring[s->in_tail];
@@ -627,6 +700,7 @@ static void s5l8930_i2s_init(Object *obj)
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->iomem);
     memory_region_init_io(&s->fifo, obj, &i2s_fifo_ops, s, "s5l8930.i2s-fifo", 4);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->fifo);
+    object_property_add_str(obj, "mic-file", i2s_get_mic_file, i2s_set_mic_file);
 }
 
 static int s5l8930_i2s_post_load(void *opaque, int version_id)

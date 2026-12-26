@@ -1893,6 +1893,7 @@ static void a6_init(MachineState *machine)
             qdev_prop_set_bit(port, "audio-out", i == 0);
             qdev_prop_set_uint8(port, "port", i);
             qdev_prop_set_uint64(port, "bclk-nco", 0x3f100114 + i * 0x10);
+            object_property_add_child(OBJECT(s), "i2s[*]", OBJECT(port));
             sysbus_realize_and_unref(SYS_BUS_DEVICE(port), &error_fatal);
             sysbus_mmio_map(SYS_BUS_DEVICE(port), 0, 0x34190000 + i * 0x1000);
         }
