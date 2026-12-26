@@ -5,7 +5,7 @@
  * app's snapshot froze an A4 device for seconds, logging "handle the unwanted JPEG interrupts" (LightTouchMac issue
  * 123). The status stays readable: only the line falls.
  *
- * SLICE hw/arm/s5l8920_jpeg.c define R_INT_ACK|R_INT_STATUS
+ * SLICE hw/arm/s5l8920_jpeg.c define R_INT_ACK|R_INT_STATUS|R_VERSION
  * SLICE hw/arm/s5l8920_jpeg.c fn jpeg_update_irq jpeg_complete jpeg_read
  */
 #include <assert.h>
@@ -17,6 +17,7 @@ typedef int qemu_irq;
 typedef struct S5L8920JPEGState {
     uint32_t regs[0x100];
     uint32_t pending;
+    uint32_t version;
     qemu_irq irq;
 } S5L8920JPEGState;
 #define qemu_irq_raise(i) ((i) = 1)
@@ -38,5 +39,7 @@ int main(void) {
     s.regs[R_INT_STATUS / 4] = 0;
     jpeg_update_irq(&s);
     assert(s.irq == 0);                                 /* a reset takes it down unread */
+    s.version = 0x2005d;
+    assert(jpeg_read(&s, R_VERSION, 4) == 0x2005d);     /* the board's, reset or not */
     puts("PASS: reading the JPEG block's status drops its interrupt line");
 }

@@ -19,6 +19,11 @@
  *   0x70 start (1)                                 0x78 software reset (1, self-clearing)
  *   0x7c timer, 0x80 timer status                  0x98 bits 23..5 the destination's size, bit 24 its check
  *   0x9c stream status: bit 0 the stream overflowed
+ *   0x8c the block's version, the same from iOS 5's driver to 10's: 4 and 0x10001 before the A5, 0x1000e the A5's,
+ *        0x2005d the A5X's, A6's and A6X's (iOS 7 on's DT names its last byte: jpeg hw-type "o0e01", "o5d01",
+ *        "o5d03", "o5d04"). From 0x1000e on the driver names the pixels' layout, a source's as a destination's:
+ *        pitch 0x54, Cb/Cr plane 0xa4 (0: packed) and pitch 0xa8, and the rectangle's corner at 0xa0. Any other
+ *        version it takes for a later block than it knows, which it lets decode straight into BGRA.
  *   0x400 + 0x100 n quantization table n (64 words, natural order: the driver's standard table reads 16 11 10)
  *   0x800/0x840 DC luminance bits/values, 0x880/0x8c0 AC luminance, 0xc00/0xc40 DC chrominance, 0xc80/0xcc0 AC
  * IT_JPEG_TRACE=FILE logs each operation and keeps each size's last stream as FILE.WxH.jpg.
@@ -58,6 +63,9 @@
 #define R_DEC_LENGTH    0x94            /* ... and its length */
 #define R_DEC_CHROMA    0xa4            /* the Cb/Cr plane of a 4:2:0 picture, 0 for a packed one */
 #define R_DEC_CPITCH    0xa8
+#define R_VERSION       0x8c
+#define R_COMP_MODE     0x68            /* bits 7..4 an encode's source: 0 4:2:0 planes, 2 'yuvs', 6 '2vuy' */
+#define R_ORIGIN        0xa0            /* bits 14..2 x, 30..18 y, in pixels of the surface */
 #define R_DEC_SCALE     0x100           /* the DCT scaling: 1/2^n */
 #define R_QTBL(n)       (0x400 + (n) * 0x100)
 
@@ -77,6 +85,7 @@ struct S5L8920JPEGState {
     hwaddr (*xlate)(void *opaque, unsigned sid, uint32_t va);
     void *xlate_opaque;
     uint32_t dart_sid;
+    uint32_t version;
     QEMUTimer *done;
     uint32_t pending;               /* the status the running operation ends with */
     FILE *trace;
@@ -750,15 +759,21 @@ static void jpeg_decode_start(S5L8920JPEGState *s)
         ok = jpeg_decode(&f, planes);
     }
     if (ok) {
-        /* The block this driver finds (version 0: none of its output-format controls) writes what Celestial asks
-         * it for (fjds_createPixelBufferFromJPEGData): a 4:2:2 picture as packed 'yuvf', anything else as '420f',
-         * its luma rows then its Cb/Cr rows, each as wide as the picture's whole MCUs; the driver names only the
-         * surface. A driver that programs the planes (R_DEC_CHROMA) gets them where it says. */
-        bool packed = !r[R_DEC_CHROMA / 4] && f.ncomp == 3 && f.comp[0].h == 2 && f.comp[0].v == 1;
+        /* The driver of a block before the A5's names only the surface, and it writes what Celestial asks it for
+         * (fjds_createPixelBufferFromJPEGData): a 4:2:2 picture as packed 'yuvf', anything else as '420f', its
+         * luma rows then its Cb/Cr rows, each as wide as the picture's whole MCUs. From the A5's on the driver
+         * programs the pitch: the picture's own size, packed unless it names a Cb/Cr plane. */
+        bool placed = r[R_DEC_PITCH / 4];
+        bool packed = placed ? !r[R_DEC_CHROMA / 4] : f.ncomp == 3 && f.comp[0].h == 2 && f.comp[0].v == 1;
         bool planar = !packed, cfirst = (r[R_DEC_FORMAT / 4] & 3) == 3;
+        unsigned left = extract32(r[R_ORIGIN / 4], 2, 13), top = extract32(r[R_ORIGIN / 4], 18, 13);
         unsigned pitch = r[R_DEC_PITCH / 4], cpitch = r[R_DEC_CPITCH / 4];
         ow = (f.mcux * 8 * f.hmax) >> scale;
         oh = (f.mcuy * 8 * f.vmax) >> scale;
+        if (placed) {
+            ow = f.w >> scale;
+            oh = f.h >> scale;
+        }
         if (!pitch) {
             pitch = planar ? ow : ow * 2;
         }
@@ -785,13 +800,14 @@ static void jpeg_decode_start(S5L8920JPEGState *s)
                     p[0] = y0; p[1] = cb; p[2] = y1; p[3] = cr;
                 }
             }
-            ok = jpeg_dma(s, r[R_DEC_OUT / 4] + y * pitch, row, planar ? ow : ow * 2, true);
+            ok = jpeg_dma(s, r[R_DEC_OUT / 4] + (top + y) * pitch + left * (planar ? 1 : 2), row,
+                          planar ? ow : ow * 2, true);
             if (ok && planar && !(y & 1)) {
                 for (unsigned x = 0; x < ow; x += 2) {
                     row[x] = SAMPLE(1, x << scale, sy);
                     row[x + 1] = SAMPLE(2, x << scale, sy);
                 }
-                ok = jpeg_dma(s, chroma + (y / 2) * cpitch, row, ow & ~1u, true);
+                ok = jpeg_dma(s, chroma + ((top + y) / 2) * cpitch + left, row, MIN(ROUND_UP(ow, 2), cpitch), true);
             }
         }
 #undef SAMPLE
@@ -812,12 +828,53 @@ static void jpeg_decode_start(S5L8920JPEGState *s)
     jpeg_finish(s, ok ? INT_DEC_DONE : INT_CORRUPT);
 }
 
+/* An encode's source, whatever its layout, as rows of 'yuvs' of w * 2 bytes; w is even.
+ * shortcut: an RGB565 source (mode 4) is read as 'yuvs'; convert it when a system is seen to encode one. */
+static bool jpeg_source(S5L8920JPEGState *s, uint8_t *yuvs, unsigned w, unsigned h)
+{
+    const uint32_t *r = s->regs;
+    unsigned pitch = r[R_DEC_PITCH / 4];
+    unsigned left = extract32(r[R_ORIGIN / 4], 2, 13), top = extract32(r[R_ORIGIN / 4], 18, 13);
+    bool planar = r[R_DEC_CHROMA / 4], cfirst = extract32(r[R_COMP_MODE / 4], 4, 4) == 6;
+    g_autofree uint8_t *luma = g_malloc(w), *chroma = g_malloc(w);
+
+    if (!pitch) {
+        pitch = w * 2;                  /* the driver of a block before the A5's names no pitch */
+    }
+    for (unsigned y = 0; y < h; y++) {
+        uint8_t *row = yuvs + (size_t)y * w * 2;
+        uint32_t src = r[R_SRC / 4] + (top + y) * pitch;
+
+        if (!planar) {
+            if (!jpeg_dma(s, src + left * 2, row, w * 2, false)) {
+                return false;
+            }
+            for (unsigned x = 0; cfirst && x < w * 2; x += 2) {
+                uint8_t c = row[x];
+                row[x] = row[x + 1];
+                row[x + 1] = c;
+            }
+            continue;
+        }
+        if (!jpeg_dma(s, src + left, luma, w, false) ||
+            (!(y & 1) && !jpeg_dma(s, r[R_DEC_CHROMA / 4] + ((top + y) / 2) * r[R_DEC_CPITCH / 4] + left, chroma, w,
+                                   false))) {
+            return false;
+        }
+        for (unsigned x = 0; x < w; x++) {
+            row[x * 2] = luma[x];
+            row[x * 2 + 1] = chroma[x];
+        }
+    }
+    return true;
+}
+
 static void jpeg_start(S5L8920JPEGState *s)
 {
     uint32_t *r = s->regs;
     unsigned mode = r[R_MODE / 4] & 0xf, w = r[R_WIDTH / 4], h = r[R_HEIGHT / 4];
     bool v2 = mode == 2;
-    unsigned stride = w * 2;            /* ponytail: packed rows assumed; find the stride register if a surface pads */
+    unsigned stride = w * 2;
     size_t in = (size_t)stride * h;
     size_t cap = r[R_STREAM_BOUND / 4] & 0xffffe0, len = 0;
     uint8_t qt[2][64];
@@ -850,7 +907,7 @@ static void jpeg_start(S5L8920JPEGState *s)
         g_autofree uint8_t *src = g_malloc(in);
         g_autofree uint8_t *dst = g_malloc(cap);
 
-        if (jpeg_dma(s, r[R_SRC / 4], src, in, false)) {
+        if (jpeg_source(s, src, w, h)) {
             len = jpeg_encode(src, w, h, stride, v2, qt, huff, dst, cap, &overflow);
             ok = jpeg_dma(s, r[R_DST / 4], dst, MIN(len, cap), true);
             if (s->trace_path && !overflow) {
@@ -894,6 +951,9 @@ static uint64_t jpeg_read(void *opaque, hwaddr addr, unsigned size)
 
     if (addr == R_INT_STATUS) {
         qemu_irq_lower(s->irq);
+    }
+    if (addr == R_VERSION) {
+        return s->version;
     }
     return s->regs[addr / 4];
 }
@@ -978,6 +1038,7 @@ static const VMStateDescription jpeg_vmstate = {
 
 static const Property jpeg_properties[] = {
     DEFINE_PROP_UINT32("dart-sid", S5L8920JPEGState, dart_sid, 0),
+    DEFINE_PROP_UINT32("version", S5L8920JPEGState, version, 0),
 };
 
 static void jpeg_class_init(ObjectClass *klass, const void *data)

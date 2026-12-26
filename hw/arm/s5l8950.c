@@ -101,6 +101,7 @@ typedef struct S5L8950Board {
     unsigned tristar_irq;       /* GPIO; 0: a 30-pin dock */
     uint32_t scaler_base[2], jpeg_base[2];
     unsigned jpeg_irq[2];       /* 0: none */
+    uint32_t jpeg_version;      /* its last byte is the DT's: jpeg hw-type, iOS 7 on */
     uint32_t wlan_ehci;         /* a second EHCI, for the Wi-Fi alone; 0: the first has it */
     unsigned wlan_ehci_irq;
     const uint8_t *product_id;  /* what iBoot puts in the DT; NULL: left alone */
@@ -178,6 +179,7 @@ static const S5L8950Board board_n42 = {
     .scaler_base = {0x38300000, 0x38400000},
     .jpeg_base = {0x38200000, 0x38500000},
     .jpeg_irq = {118, 126},
+    .jpeg_version = 0x2005d,
     .gpio_ports = 29,
     .console_uart = 6,
     .battery_mah = 1440,
@@ -216,6 +218,7 @@ static const S5L8950Board board_n94 = {
     .scaler_base = {0x38300000, 0x38400000},
     .jpeg_base = {0x38200000},
     .jpeg_irq = {118},
+    .jpeg_version = 0x1000e,
     .gpio_ports = 28,
     .console_uart = 0,
     .battery_mah = 1432,
@@ -253,6 +256,7 @@ static const S5L8950Board board_j1 = {
     .scaler_base = {0x38400000, 0x38500000},
     .jpeg_base = {0x38200000, 0x38300000},
     .jpeg_irq = {118, 166},
+    .jpeg_version = 0x2005d,
     .gpio_ports = 29,
     .console_uart = 0,
     .battery_mah = 11560,
@@ -290,6 +294,7 @@ static const S5L8950Board board_p101 = {
     .scaler_base = {0x38300000, 0x38400000},
     .jpeg_base = {0x38200000, 0x38500000},
     .jpeg_irq = {118, 126},
+    .jpeg_version = 0x2005d,
     .gpio_ports = 29,
     .console_uart = 6,
     .battery_mah = 11560,
@@ -2277,6 +2282,7 @@ static void a6_init(MachineState *machine)
         for (unsigned i = 0; i < 2 && b->jpeg_irq[i]; i++) {
             DeviceState *jpeg = qdev_new("s5l8920.jpeg");
             qdev_prop_set_uint32(jpeg, "dart-sid", i);
+            qdev_prop_set_uint32(jpeg, "version", b->jpeg_version);
             s5l8920_jpeg_set_iommu(jpeg, a6_jpeg_xlate, dart);
             sysbus_realize_and_unref(SYS_BUS_DEVICE(jpeg), &error_fatal);
             sysbus_mmio_map(SYS_BUS_DEVICE(jpeg), 0, b->jpeg_base[i]);
