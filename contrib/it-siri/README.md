@@ -1,9 +1,9 @@
 # Siri on the emulated iPhone 4S
 
 `ace_server.py` answers the guest's own Siri (iOS 5.1.1 checked) from the Mac.
-Apple's server for these versions is gone for our purposes: it wants
-authentication data a real iPhone makes with Apple, which nothing here has,
-makes or looks for. The stock client doesn't need it for another server. Its
+Apple's server is never contacted: the client's session with it starts with
+authentication data a real iPhone makes, which nothing here has, makes or looks
+for. The stock client doesn't need any for another server. Its
 `com.apple.assistant` preferences name the server and turn its authentication
 off, so no guest binary, certificate or host name is changed.
 
