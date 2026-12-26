@@ -3,13 +3,14 @@
  * the event; cancelling or resetting a conversion must stop its timer.
  *
  * SLICE:map hw/arm/s5l8950_i2c.c typedef A6PMUMap
- * SLICE hw/arm/s5l8950_i2c.c fn a6_pmu_map a6_pmu_cancel_resume a6_pmu_set_ap_power a6_pmu_irq_update a6_pmu_take_suspend a6_pmu_button a6_pmu_adc_complete a6_pmu_event a6_pmu_send a6_pmu_recv a6_pmu_reset
+ * SLICE hw/arm/s5l8950_i2c.c fn a6_pmu_map a6_pmu_cancel_resume a6_pmu_set_ap_power a6_pmu_irq_update a6_pmu_take_suspend a6_pmu_button a6_pmu_adc_complete a6_pmu_event a6_pmu_send a6_pmu_rtc_clock a6_pmu_recv a6_pmu_reset
  */
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 typedef struct QEMUTimer {
     bool armed;
     int64_t deadline;
@@ -19,6 +20,7 @@ typedef struct A6PMU {
     bool address, adc_probe, thermal_sensors, battery_swi, usb_power;
     uint16_t adc_input;
     uint32_t rtc_latch, chip;
+    int64_t clock_offset;
     int irq, ap_power, gpio[17];
     unsigned log_count;
     bool ap_off, ap_waking;
@@ -74,10 +76,12 @@ static void timer_del(QEMUTimer *t)
     t->armed = false;
 }
 static uint32_t rtc_seconds;
-static uint32_t a6_pmu_rtc_clock(void)
+static void qemu_get_timedate(struct tm *tm, int offset)
 {
-    return rtc_seconds;
+    time_t t = (time_t)rtc_seconds + offset;
+    gmtime_r(&t, tm);
 }
+#define mktimegm timegm
 #include "map.h"
 #include "slice.h"
 static void address(A6PMU *s, uint8_t reg)
@@ -177,6 +181,14 @@ int main(void)
     for (unsigned i = 0; i < 4; i++)
         word |= (unsigned)a6_pmu_recv(&s) << (i * 8);
     assert(word == 0x13000000);
+    /* a machine with an rtc-epoch: the host's clock moved */
+    s.clock_offset = -0x1000;
+    address(&s, 0x64);
+    word = 0;
+    for (unsigned i = 0; i < 4; i++)
+        word |= (unsigned)a6_pmu_recv(&s) << (i * 8);
+    assert(word == 0x12fff000);
+    s.clock_offset = 0;
     write_reg(&s, 0xa5, 0x42);
     write_reg(&s, 0x1b, 2);
     a6_pmu_button(&s, false);

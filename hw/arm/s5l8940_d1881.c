@@ -45,6 +45,7 @@
 #include "qemu/module.h"
 #include "hw/arm/ipod_touch_guard.h"
 #include "qemu/timer.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/i2c/i2c.h"
 #include "hw/core/irq.h"
 #include "hw/arm/ipod_touch_guard.h"
@@ -90,6 +91,7 @@ struct S5L8940D1881State {
     uint8_t ptr;
     bool ptr_set;           /* the first byte of a write names the register */
     uint32_t rtc_latch;     /* the counter as of the read of its first byte */
+    int64_t clock_offset;   /* the machine's rtc-epoch less the host's clock, 0 without one */
     uint32_t vbat_mv;       /* "vbat-mv": the battery's voltage, ADC muxes 0 and 4 */
 };
 
@@ -193,7 +195,7 @@ static uint8_t d1881_recv(I2CSlave *i2c)
     uint8_t v;
 
     if (s->ptr == D1881_RTC_COUNT) {
-        s->rtc_latch = qemu_clock_get_ns(QEMU_CLOCK_HOST) / NANOSECONDS_PER_SECOND;
+        s->rtc_latch = qemu_clock_get_ns(QEMU_CLOCK_HOST) / NANOSECONDS_PER_SECOND + s->clock_offset;
     }
     if (s->ptr >= D1881_RTC_COUNT && s->ptr < D1881_RTC_COUNT + 4) {
         v = s->rtc_latch >> (8 * (s->ptr - D1881_RTC_COUNT));
@@ -268,6 +270,10 @@ static const VMStateDescription vmstate_d1881 = {
     }
 };
 
+static const Property d1881_properties[] = {
+    DEFINE_PROP_INT64("clock-offset", S5L8940D1881State, clock_offset, 0),
+};
+
 static void d1881_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
@@ -277,6 +283,7 @@ static void d1881_class_init(ObjectClass *klass, const void *data)
     k->send = d1881_send;
     k->recv = d1881_recv;
     dc->vmsd = &vmstate_d1881;
+    device_class_set_props(dc, d1881_properties);
     device_class_set_legacy_reset(dc, d1881_reset);
 }
 

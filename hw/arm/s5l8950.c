@@ -345,6 +345,7 @@ struct S5L8950State {
     unsigned ae2_accesses;
     unsigned ae2_unimplemented_accesses;
     unsigned audio_accesses;
+    uint64_t rtc_epoch;     /* "rtc-epoch": the PMU clock at power-on (Unix seconds), 0 = the host's */
     ARMCPU *ae2_cpu;
     MemoryRegion ae2_mem, ae2_low_ram, ae2_dram, ae2_cached_dram;
     MemoryRegion ae2_peripheral, ae2_high_sram, ae2_unimplemented, ae2_control;
@@ -1895,8 +1896,12 @@ static void a6_init(MachineState *machine)
                            qemu_allocate_irq(a6_irq, s, 18 + i));
     }
     s->ap_off_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, a6_ap_cut, s);
+    /* the PMU's clock and the agent's time sync agree on a pinned date */
+    int64_t clock_offset = s->rtc_epoch ? (int64_t)s->rtc_epoch - ipod_agent_rtc_now() : 0;
+    ipod_agent_set_clock_offset(s->agent, clock_offset);
     if (b->pmu == 0x1881) {
         s->pmu = DEVICE(i2c_slave_new(TYPE_S5L8940_D1881, b->pmu_address));
+        object_property_set_int(OBJECT(s->pmu), "clock-offset", clock_offset, &error_fatal);
         i2c_slave_realize_and_unref(I2C_SLAVE(s->pmu), s->i2c[0]->bus,
                                     &error_fatal);
         qdev_connect_gpio_out(
@@ -1904,6 +1909,7 @@ static void a6_init(MachineState *machine)
     } else {
         s->pmu = DEVICE(i2c_slave_new("a6.d1972-registers", b->pmu_address));
         qdev_prop_set_uint32(s->pmu, "chip", b->pmu);
+        object_property_set_int(OBJECT(s->pmu), "clock-offset", clock_offset, &error_fatal);
         qdev_prop_set_bit(s->pmu, "adc-probe", s->pmu_adc_probe);
         qdev_prop_set_bit(s->pmu, "battery-swi", s->battery_probe);
         i2c_slave_realize_and_unref(I2C_SLAVE(s->pmu), s->i2c[0]->bus,
@@ -2026,6 +2032,8 @@ static void a6_init(MachineState *machine)
             object_property_set_str(OBJECT(bb), "smsc", "+10000000000",
                                     &error_fatal);
             object_property_set_bool(OBJECT(bb), "gps", true, &error_fatal);
+            object_property_set_uint(OBJECT(bb), "rtc-epoch", s->rtc_epoch,
+                                     &error_fatal);
             object_property_add_child(OBJECT(s), "baseband-modem", OBJECT(bb));
             qdev_realize_and_unref(bb, NULL, &error_fatal);
             s->baseband_usb = DEVICE(modem);
@@ -2623,6 +2631,8 @@ static void a6_instance_init(Object *obj)
     s->board = &board_n42;
     object_property_add_bool(obj, "quiet-boot", a6_get_quiet_boot,
                              a6_set_quiet_boot);
+    /* -M ...,rtc-epoch=N: the PMU clock reads N (Unix seconds) at power-on and runs on; 0 is the host's */
+    object_property_add_uint64_ptr(obj, "rtc-epoch", &s->rtc_epoch, OBJ_PROP_FLAG_READWRITE);
     /* These switches originally gated hardware bring-up. The normal device
      * now includes that hardware; keep the properties for compatibility with
      * older launch configurations and targeted development. */

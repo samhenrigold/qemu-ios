@@ -51,6 +51,7 @@ typedef struct A6PMU {
     bool usb_power;
     uint16_t adc_input;
     uint32_t rtc_latch;
+    int64_t clock_offset;   /* the machine's rtc-epoch less the host's clock, 0 without one */
     qemu_irq irq, ap_power;
     qemu_irq gpio[17];
     bool ap_off, ap_waking;
@@ -241,11 +242,11 @@ static int a6_pmu_send(I2CSlave *dev, uint8_t data)
 /* N42 D1972 getRTC at 80bddfa0 reads64..67 twice until equal.
  * PMURTC adds its persisted offset at A5..A8 (80be56e4/80be57b4).
  * Reuse the older Dialog model's QEMU RTC clock, with a coherent LE read. */
-static uint32_t a6_pmu_rtc_clock(void)
+static uint32_t a6_pmu_rtc_clock(const A6PMU *s)
 {
     struct tm tm;
     qemu_get_timedate(&tm, 0);
-    return (uint32_t)mktimegm(&tm);
+    return (uint32_t)(mktimegm(&tm) + s->clock_offset);
 }
 static uint8_t a6_pmu_recv(I2CSlave *dev)
 {
@@ -278,7 +279,7 @@ static uint8_t a6_pmu_recv(I2CSlave *dev)
         value |= 0x40;
     }
     if (reg == m->rtc) {
-        s->rtc_latch = a6_pmu_rtc_clock();
+        s->rtc_latch = a6_pmu_rtc_clock(s);
     }
     if (reg >= m->rtc && reg < m->rtc + 4) {
         value = s->rtc_latch >> (8 * (reg - m->rtc));
@@ -328,6 +329,7 @@ static void a6_pmu_finalize(Object *obj)
 static const Property a6_pmu_properties[] = {
     /* the part's number: 0x1972, 0x1974 or 0x2018 */
     DEFINE_PROP_UINT32("chip", A6PMU, chip, 0x1972),
+    DEFINE_PROP_INT64("clock-offset", A6PMU, clock_offset, 0),
     DEFINE_PROP_BOOL("adc-probe", A6PMU, adc_probe, false),
     DEFINE_PROP_BOOL("thermal-sensors", A6PMU, thermal_sensors, true),
     DEFINE_PROP_BOOL("battery-swi", A6PMU, battery_swi, false),
