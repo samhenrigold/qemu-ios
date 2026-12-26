@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """A local stand-in for Siri's server, for a guest whose own Siri points at it.
 
-It speaks ACE, the protocol of iOS 5's assistantd: an HTTP-like header, then
-one zlib stream each way, whose packets are a property list (type 2) or a ping
-(3, answered by 4). It binds to loopback only, never talks to Apple, and never
+It speaks ACE, the protocol of iOS 5 to 10's assistantd: an HTTP-like header,
+then one zlib stream each way, whose packets are a property list (type 2), a
+ping (3, answered by 4) or, from iOS 8, speech (7). It binds to loopback only, never talks to Apple, and never
 asks for, reads or keeps a token: the guest's Siri runs with its own
 "Authentication Disabled" preference (README.md).
 
@@ -29,7 +29,6 @@ SYSTEM, SPEECH = "com.apple.ace.system", "com.apple.ace.speech"
 ASSISTANT = "com.apple.ace.assistant"
 MAGIC = b"\xaa\xcc\xee\x02"
 MAX_PACKET = 8 << 20
-FRAMES = 10     # 20 ms Speex frames in each of assistantd's packets
 
 
 def log(*words):
@@ -50,6 +49,18 @@ def flat(obj):
     return {"$class": obj["class"], "$group": obj["group"], **rest} | {k: flat(v) for k, v in obj["properties"].items()}
 
 
+def binary_speech(body):
+    """iOS 8's speech packet: the question's id, a sequence number, and the frames, each with its length."""
+    at = 1 + body[0]
+    to, packets = body[1:at].decode(), []
+    count, at = struct.unpack(">H", body[at + 2:at + 4])[0], at + 4
+    for _ in range(count):
+        size = struct.unpack(">H", body[at:at + 2])[0]
+        packets.append(body[at + 2:at + 2 + size])
+        at += 2 + size
+    return to, packets
+
+
 def ogg_crc(page):
     crc = 0
     for byte in page:
@@ -59,21 +70,24 @@ def ogg_crc(page):
     return crc
 
 
-def ogg_speex(packets, rate):
-    """The guest's bare Speex packets as an Ogg file, one a page."""
-    mode = {8000: 0, 16000: 1, 32000: 2}[rate]
-    head = struct.pack("<8s20s13i", b"Speex   ", b"1.2", 1, 80, rate, mode, 4,
-                       1, -1, rate // 50, 1, FRAMES, 0, 0, 0)
-    vendor = b"it-siri"
-    pages = [head, struct.pack("<I", len(vendor)) + vendor + bytes(4), *packets]
+def ogg_file(codec, packets):
+    """The guest's bare Speex or Opus packets as an Ogg file, one a page, and its seconds."""
+    vendor = struct.pack("<I", 7) + b"it-siri" + bytes(4)
+    if "OPUS" in codec:
+        seconds, clock = 0.02, 48000    # iOS 8 to 10: a 20 ms frame in each
+        pages = [struct.pack("<8sBBHIhB", b"OpusHead", 1, 1, 0, 16000, 0, 0), b"OpusTags" + vendor, *packets]
+    else:
+        seconds, clock = 0.2, 8000 if "_NB_" in codec else 16000    # 10 frames of 20 ms in each
+        pages = [struct.pack("<8s20s13i", b"Speex   ", b"1.2", 1, 80, clock, clock // 16000, 4,
+                             1, -1, clock // 50, 1, 10, 0, 0, 0), vendor, *packets]
     out = b""
     for i, body in enumerate(pages):
         flags = 2 if i == 0 else 4 if i == len(pages) - 1 else 0
         lacing = b"\xff" * (len(body) // 255) + bytes([len(body) % 255])
-        page = struct.pack("<4sBBqIIIB", b"OggS", 0, flags, max(0, i - 1) * FRAMES * rate // 50,
+        page = struct.pack("<4sBBqIIIB", b"OggS", 0, flags, round(max(0, i - 1) * seconds * clock),
                            1, i, 0, len(lacing)) + lacing + body
         out += page[:22] + struct.pack("<I", ogg_crc(page)) + page[26:]
-    return out
+    return out, len(packets) * seconds
 
 
 def answer(text, zone):
@@ -96,8 +110,8 @@ class Speech:
         self.codec, self.packets = codec, []
 
     def ogg(self, options):
-        ogg = ogg_speex(self.packets, 8000 if "_NB_" in self.codec else 16000)
-        log(f"speech: {self.codec}, {len(self.packets) * FRAMES / 50:.1f} s")
+        ogg, seconds = ogg_file(self.codec, self.packets)
+        log(f"speech: {self.codec}, {seconds:.1f} s")
         if options.save:
             with open(os.path.join(options.save, f"{datetime.datetime.now():%H%M%S}.ogg"), "wb") as f:
                 f.write(ogg)
@@ -198,9 +212,11 @@ class Session(socketserver.StreamRequestHandler):
                 data = inflate.unconsumed_tail
                 while len(buffer) >= 5:
                     kind, size = struct.unpack(">BI", buffer[:5])
-                    if kind != 2:
+                    if kind not in (2, 7):
                         if kind == 3:
                             self.send_packet(b"\x04", buffer[1:5])
+                        elif kind != 4:
+                            log("packet of unknown kind", buffer[:16].hex())
                         buffer = buffer[5:]
                         continue
                     if size > MAX_PACKET:
@@ -208,7 +224,13 @@ class Session(socketserver.StreamRequestHandler):
                         return
                     if len(buffer) < 5 + size:
                         break
-                    obj, buffer = plistlib.loads(buffer[5:5 + size]), buffer[5 + size:]
+                    body, buffer = buffer[5:5 + size], buffer[5 + size:]
+                    if kind == 7:
+                        to, packets = binary_speech(body)
+                        if to in self.speech:
+                            self.speech[to].packets += packets
+                        continue
+                    obj = plistlib.loads(body)
                     self.flat = "$class" in obj
                     self.command(obj["$class"] if self.flat else obj.get("class", ""), obj.get("aceId"), obj.get("refId"),
                                  obj if self.flat else obj.get("properties", {}))
@@ -223,7 +245,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--port", type=int, default=4430)
     p.add_argument("--transcript", default="What time is it", help="what was said, without a recognizer")
-    p.add_argument("--recognizer", help="a command that takes an Ogg Speex file and prints what it says")
+    p.add_argument("--recognizer", help="a command that takes an Ogg Speex or Opus file and prints what it says")
     p.add_argument("--save", help="a folder to keep each request's audio in")
     options = p.parse_args()
     with Server(("127.0.0.1", options.port), Session) as server:

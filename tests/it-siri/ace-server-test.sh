@@ -1,9 +1,9 @@
 #!/bin/bash
-# contrib/it-siri/ace_server.py by a client of its own, as iOS 5 and 6 write their objects and as 7 on do: a session is
+# contrib/it-siri/ace_server.py by a client of its own, as iOS 5 and 6 write their objects and speech and as 7 and 8 on do: a session is
 # made, a spoken question gets its words, an answer and an end, in the client's own shape, a ping its pong, and a plain
 # GET an answer that isn't ACE.
 exec python3 - "$(dirname "$0")/../../contrib/it-siri/ace_server.py" <<'PY'
-import plistlib, socket, struct, subprocess, sys, zlib
+import glob, os, plistlib, socket, struct, subprocess, sys, tempfile, zlib
 
 shapes = set()
 
@@ -54,8 +54,14 @@ def session(flat):
     assert loaded["class"] == "AssistantLoaded" and loaded["refId"] == "A"
     send(struct.pack(">BI", 3, 7))
     assert packet() == (4, 7)
-    command("StartSpeechRequest", "B", codec="Speex_WB_Quality8")
-    command("SpeechPacket", "C", "B", packets=[bytes(99)] * 3)
+    command("StartSpeechRequest", "B", codec="OPUS_Mono_16000Hz" if flat else "Speex_WB_Quality8")
+    frames = [b"first", b"second frame", b"third"]
+    if flat:    # as iOS 8 sends it: two packets, of one frame and of two
+        for n, some in enumerate((frames[:1], frames[1:])):
+            body = b"\x01B" + struct.pack(">HH", n, len(some)) + b"".join(struct.pack(">H", len(x)) + x for x in some)
+            send(struct.pack(">BI", 7, len(body)) + body)
+    else:
+        command("SpeechPacket", "C", "B", packets=frames)
     command("FinishSpeech", "D", "B")
     heard, view, done = (packet()[1] for _ in range(3))
     assert {heard["refId"], view["refId"], done["refId"]} == {"B"}
@@ -63,8 +69,14 @@ def session(flat):
     assert [t["properties"]["text"] for t in phrase["interpretations"][0]["properties"]["tokens"]] == "Who are you".split()
     assert "Siri" in view["properties"]["views"][0]["properties"]["speakableText"]
     assert done["class"] == "RequestCompleted"
+    kept = max(glob.glob(folder + "/*.ogg"))
+    ogg = open(kept, "rb").read()
+    os.unlink(kept)
+    assert ogg.count(b"OggS") == 5 and (b"OpusHead" if flat else b"Speex   ") in ogg
+    assert [x in ogg for x in frames] == [True] * 3
 
-server = subprocess.Popen([sys.executable, sys.argv[1], "--port", "0", "--transcript", "Who are you"],
+folder = tempfile.mkdtemp()
+server = subprocess.Popen([sys.executable, sys.argv[1], "--port", "0", "--transcript", "Who are you", "--save", folder],
                           stderr=subprocess.PIPE, text=True)
 try:
     port = int(server.stderr.readline().rsplit(":", 1)[1])
@@ -78,4 +90,5 @@ try:
         assert shapes == {"$class" if flat else "class"}, shapes
 finally:
     server.kill()
+    os.rmdir(folder)
 PY
