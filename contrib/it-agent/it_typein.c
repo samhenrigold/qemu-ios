@@ -26,6 +26,8 @@ static void (*addTimer)(ID,ID,ID);
 static ID (*mainLoop)(void);
 static double (*currentTime)(void);
 static int pid, springboard;
+/* From iOS 9 an app asks UIKit whether it is in front: SpringBoard's services want an entitlement it lacks. */
+static int ask_app;
 static pthread_mutex_t focus_lock = PTHREAD_MUTEX_INITIALIZER;
 static int cached_foreground;
 
@@ -119,6 +121,10 @@ static void tick(ID timer,void *unused)
     ID pool=msg(msg(getClass("NSAutoreleasePool"),sel("alloc")),sel("init"));
     ID app=msg(getClass("UIApplication"),sel("sharedApplication"));
     if(!app)goto out;
+    if(ask_app) {
+        int active=(int)msg(app,sel("applicationState"))==0;
+        pthread_mutex_lock(&focus_lock);cached_foreground=active;pthread_mutex_unlock(&focus_lock);
+    }
     int64_t pending=call(0x166,0,springboard ? 0 : pid,0);
     if(pending>0 && current_foreground()) {
         cookie=pending;
@@ -211,7 +217,7 @@ static void *setup(void *unused)
     processID=dlsym(sbs,"SBSProcessIDForDisplayIdentifier");
     serverPort=dlsym(sbs,"SBSSpringBoardServerPort");screenLock=dlsym(sbs,"SBGetScreenLockStatus");
     ID *modes=dlsym(cf,"kCFRunLoopCommonModes");
-    if(!releaseCF||!createBytes||!timerCreate||!addTimer||!mainLoop||!currentTime||!frontmost||!processID||!serverPort||!screenLock||!modes)return 0;
+    if(!releaseCF||!createBytes||!timerCreate||!addTimer||!mainLoop||!currentTime||!modes)return 0;
     pid=getpid();
     /* SpringBoard needs its measured cold-launch grace period. Ordinary apps
      * can start once their run loop is live; they must not inherit that delay. */
@@ -227,8 +233,12 @@ static void *setup(void *unused)
             if(!springboard)delay=0.25;
         }
     }
+    double *version=dlsym(cf,"kCFCoreFoundationVersionNumber");
+    ask_app=!springboard && version && *version>=1240; /* 9.0 */
+    if(!ask_app && (!frontmost||!processID||!serverPort||!screenLock))return 0;
     ID timer=timerCreate(0,currentTime()+delay,0.05,0,0,tick,0);
     if(timer){addTimer(mainLoop(),timer,*modes);releaseCF(timer);}
+    if(ask_app)return 0;
     /* SBS performs synchronous Mach IPC. Never call it on SpringBoard's
      * main thread: that same thread serves the request. The worker publishes
      * focus only while input or a routed UI request needs it. */

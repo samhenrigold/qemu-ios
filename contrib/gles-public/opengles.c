@@ -1831,3 +1831,11 @@ void *EAGLGetCurrentMacroContextPrivate(void)
 /* The engine's context of an EAGLContext (the stock one's is its private block's +0xc: here the GC). */
 void *GLIContextFromEAGLContext(EAGLContext *c);
 void *GLIContextFromEAGLContext(EAGLContext *c) { return c ? c->_private->gc : 0; }
+
+/* From iOS 9 launchd takes DYLD_INSERT_LIBRARIES out of the apps' jobs, so nothing inserts it_typein there. This
+ * library is in every app, and opens it where the device has it (once: dyld keeps one image of a file). */
+__attribute__((constructor)) static void fe_open_typein(void)
+{
+    static const char typein[] = "/usr/lib/it_typein.dylib";
+    if (!access(typein, 0)) dlopen(typein, RTLD_NOW);
+}
