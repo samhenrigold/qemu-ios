@@ -106,8 +106,8 @@ def answer(text, zone):
 
 
 class Speech:
-    def __init__(self, codec):
-        self.codec, self.packets = codec, []
+    def __init__(self, codec, dictation):
+        self.codec, self.dictation, self.packets = codec, dictation, []
         self.server_ends, self.checked, self.said = False, 0, ""
 
     def keep(self, options):
@@ -172,6 +172,9 @@ class Session(socketserver.StreamRequestHandler):
         log("heard:", text)
         if text:
             self.recognized(text, to)
+        if speech.dictation:
+            return      # the keyboard's: its words are all it wants
+        if text:
             self.say(answer(text, self.zone), to)
         else:
             self.say("Sorry, I didn\u2019t catch that.", to)
@@ -193,7 +196,7 @@ class Session(socketserver.StreamRequestHandler):
             except (ValueError, OSError, zoneinfo.ZoneInfoNotFoundError):
                 pass    # the Mac's
         elif name in ("StartSpeechRequest", "StartSpeechDictation"):
-            self.speech[me] = Speech(p.get("codec", ""))
+            self.speech[me] = Speech(p.get("codec", ""), name == "StartSpeechDictation")
         elif name == "SpeechPacket" and to in self.speech:
             self.listen(to, p.get("packets", []))
         elif name == "EnableServerEndpointer" and to in self.speech:

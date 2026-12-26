@@ -78,6 +78,14 @@ def session(flat):
     assert ogg.count(b"OggS") == 5 and (b"OpusHead" if flat else b"Speex   ") in ogg
     assert [x in ogg for x in frames] == [True] * 3
 
+    command("StartSpeechDictation", "H", codec="Speex_WB_Quality8")     # the keyboard's: words and no answer
+    command("SpeechPacket", "I", "H", packets=frames)
+    command("FinishSpeech", "J", "H")
+    assert packet()[1]["class"] == "SpeechRecognized"
+    send(struct.pack(">BI", 3, 8))
+    assert packet() == (4, 8)
+    os.unlink(glob.glob(folder + "/*.ogg")[0])
+
     if flat:    # and as iOS 9 ends it: the server hears that no more words came and answers; the client's end is late
         command("StartSpeechRequest", "E", codec="OPUS_Mono_16000Hz")
         command("EnableServerEndpointer", "F", "E")
