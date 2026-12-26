@@ -108,27 +108,34 @@ def answer(text, zone):
 class Speech:
     def __init__(self, codec):
         self.codec, self.packets = codec, []
+        self.server_ends, self.checked, self.said = False, 0, ""
 
-    def ogg(self, options):
+    def keep(self, options):
         ogg, seconds = ogg_file(self.codec, self.packets)
         log(f"speech: {self.codec}, {seconds:.1f} s")
         if options.save:
             with open(os.path.join(options.save, f"{datetime.datetime.now():%H%M%S}.ogg"), "wb") as f:
                 f.write(ogg)
-        return ogg
 
     def text(self, options):
-        ogg = self.ogg(options)
         if not options.recognizer or not self.packets:
             return options.transcript
         with tempfile.NamedTemporaryFile(suffix=".ogg") as f:
-            f.write(ogg)
+            f.write(ogg_file(self.codec, self.packets)[0])
             f.flush()
             done = subprocess.run([*shlex.split(options.recognizer), f.name],
                                   capture_output=True, text=True, timeout=30)
         if done.returncode:
             log("recognizer failed:", done.stderr.strip()[-500:])
         return done.stdout.strip()
+
+    def over(self, options):
+        """Whether the question has ended, where the guest leaves that to the server: a second brought no new words."""
+        seconds = ogg_file(self.codec, self.packets)[1]
+        if not self.server_ends or seconds - self.checked < 1:
+            return False
+        before, self.checked, self.said = self.said, seconds, self.text(options)
+        return self.said != "" and self.said == before
 
 
 class Session(socketserver.StreamRequestHandler):
@@ -158,6 +165,22 @@ class Session(socketserver.StreamRequestHandler):
         recognition = ace(SPEECH, "Recognition", phrases=[phrase])
         self.send(ace(SPEECH, "SpeechRecognized", sessionId=str(uuid.uuid4()), recognition=recognition), to)
 
+    def heard(self, to):
+        speech = self.speech.pop(to)
+        speech.keep(self.server.options)
+        text = speech.text(self.server.options)
+        log("heard:", text)
+        if text:
+            self.recognized(text, to)
+            self.say(answer(text, self.zone), to)
+        else:
+            self.say("Sorry, I didn\u2019t catch that.", to)
+
+    def listen(self, to, packets):
+        self.speech[to].packets += packets
+        if self.speech[to].over(self.server.options):
+            self.heard(to)
+
     def command(self, name, me, to, p):
         log("<-", name)
         if name == "CreateAssistant":
@@ -172,20 +195,16 @@ class Session(socketserver.StreamRequestHandler):
         elif name in ("StartSpeechRequest", "StartSpeechDictation"):
             self.speech[me] = Speech(p.get("codec", ""))
         elif name == "SpeechPacket" and to in self.speech:
-            self.speech[to].packets += p.get("packets", [])
+            self.listen(to, p.get("packets", []))
+        elif name == "EnableServerEndpointer" and to in self.speech:
+            self.speech[to].server_ends = True
         elif name == "FinishSpeech" and to in self.speech:
-            text = self.speech.pop(to).text(self.server.options)
-            log("heard:", text)
-            if text:
-                self.recognized(text, to)
-                self.say(answer(text, self.zone), to)
-            else:
-                self.say("Sorry, I didn\u2019t catch that.", to)
+            self.heard(to)
         elif name == "StartRequest":
             self.say(answer(p.get("utterance", ""), self.zone), me)
         elif name in ("CancelRequest", "CancelSpeech"):
             if to in self.speech:
-                self.speech.pop(to).ogg(self.server.options)
+                self.speech.pop(to).keep(self.server.options)
             self.send(ace(SYSTEM, "CancelSucceeded"), me)
         elif name in ("GetSessionCertificate", "CreateSessionInfoRequest"):
             # Apple's own authentication: nothing here can or should answer it, and the guest goes on without.
@@ -228,7 +247,7 @@ class Session(socketserver.StreamRequestHandler):
                     if kind == 7:
                         to, packets = binary_speech(body)
                         if to in self.speech:
-                            self.speech[to].packets += packets
+                            self.listen(to, packets)
                         continue
                     obj = plistlib.loads(body)
                     self.flat = "$class" in obj

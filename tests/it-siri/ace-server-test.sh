@@ -1,7 +1,7 @@
 #!/bin/bash
-# contrib/it-siri/ace_server.py by a client of its own, as iOS 5 and 6 write their objects and speech and as 7 and 8 on do: a session is
-# made, a spoken question gets its words, an answer and an end, in the client's own shape, a ping its pong, and a plain
-# GET an answer that isn't ACE.
+# contrib/it-siri/ace_server.py by a client of its own, as iOS 5 and 6 write their objects and speech and as 7 and 8
+# on do: a session is made, a spoken question gets its words, an answer and an end, in the client's own shape, a ping
+# its pong, and a plain GET an answer that isn't ACE.
 exec python3 - "$(dirname "$0")/../../contrib/it-siri/ace_server.py" <<'PY'
 import glob, os, plistlib, socket, struct, subprocess, sys, tempfile, zlib
 
@@ -40,6 +40,10 @@ def session(flat):
         body = plistlib.dumps(obj, fmt=plistlib.FMT_BINARY)
         send(struct.pack(">BI", 2, len(body)) + body)
 
+    def speech(to, n, some):
+        body = bytes([len(to)]) + to + struct.pack(">HH", n, len(some)) + b"".join(struct.pack(">H", len(x)) + x for x in some)
+        send(struct.pack(">BI", 7, len(body)) + body)
+
     def packet():
         nonlocal buffer
         while len(buffer) < 5 or buffer[0] == 2 and len(buffer) < 5 + struct.unpack(">I", buffer[1:5])[0]:
@@ -57,9 +61,8 @@ def session(flat):
     command("StartSpeechRequest", "B", codec="OPUS_Mono_16000Hz" if flat else "Speex_WB_Quality8")
     frames = [b"first", b"second frame", b"third"]
     if flat:    # as iOS 8 sends it: two packets, of one frame and of two
-        for n, some in enumerate((frames[:1], frames[1:])):
-            body = b"\x01B" + struct.pack(">HH", n, len(some)) + b"".join(struct.pack(">H", len(x)) + x for x in some)
-            send(struct.pack(">BI", 7, len(body)) + body)
+        speech(b"B", 0, frames[:1])
+        speech(b"B", 1, frames[1:])
     else:
         command("SpeechPacket", "C", "B", packets=frames)
     command("FinishSpeech", "D", "B")
@@ -74,6 +77,19 @@ def session(flat):
     os.unlink(kept)
     assert ogg.count(b"OggS") == 5 and (b"OpusHead" if flat else b"Speex   ") in ogg
     assert [x in ogg for x in frames] == [True] * 3
+
+    if flat:    # and as iOS 9 ends it: the server hears that no more words came and answers; the client's end is late
+        command("StartSpeechRequest", "E", codec="OPUS_Mono_16000Hz")
+        command("EnableServerEndpointer", "F", "E")
+        for n in range(2):
+            send(struct.pack(">BI", 3, n))
+            assert packet() == (4, n)       # not yet
+            speech(b"E", n, frames[:1] * 50)
+        assert [packet()[1]["class"] for _ in range(3)] == ["SpeechRecognized", "AddViews", "RequestCompleted"]
+        os.unlink(glob.glob(folder + "/*.ogg")[0])
+        command("FinishSpeech", "G", "E")
+        send(struct.pack(">BI", 3, 9))
+        assert packet() == (4, 9)
 
 folder = tempfile.mkdtemp()
 server = subprocess.Popen([sys.executable, sys.argv[1], "--port", "0", "--transcript", "Who are you", "--save", folder],
