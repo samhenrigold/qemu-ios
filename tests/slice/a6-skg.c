@@ -146,7 +146,7 @@ int main(void)
         aes_write(&s, 0x430, 3, 4);
         aes_write(&s, 0x424, count, 4);
         aes_write(&s, 0x428, 1, 4);
-        assert(aes_read(&s, 0x430, 4) == 2 && aes_read(&s, 0x42c, 4) == 0);
+        assert(aes_read(&s, 0x430, 4) == 1 && aes_read(&s, 0x42c, 4) == 0);
         assert(aes_read(&s, 0x400, 4) == 0);
         AESContext c = {.setup = (15 << 21) | AES_ENCRYPT};
         uint8_t block[16] = {0};
@@ -160,7 +160,7 @@ int main(void)
     aes_write(&s, 0x430, 3, 4);
     aes_write(&s, 0x424, 0, 4);
     aes_write(&s, 0x428, 1, 4);
-    assert(aes_read(&s, 0x430, 4) == 1 && !(s.secret_valid & 0x80));
+    assert(aes_read(&s, 0x430, 4) == 2 && !(s.secret_valid & 0x80));
     AESContext c = {.setup = 15 << 21};
     uint8_t block[16] = {0};
     assert(!aes_apply(&s, &c, block, 16, true));

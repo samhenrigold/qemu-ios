@@ -170,9 +170,11 @@ struct S5L8930CDMAState {
     uint32_t paced_base, paced_ports;
     CDMAChannel ch[CDMA_CHANNELS];
     AESContext aes[AES_CONTEXTS];
-    /* Experimental A6 SKG: register layout established from 10A405 CDMA.
-     * The AES feedback candidate is not qualified against physical A6 vectors.
-     * Opt-in only; never replace an unsupported operation with a success. */
+    /* A6 SKG: register layout from 10A405's CDMA driver. Status 0x430: 1 done,
+     * 2 failed (write to clear); 10A405, 10B350, 13G36 and 14G61 poll it so,
+     * without a timeout. The AES feedback candidate is not qualified against
+     * physical A6 vectors; never replace an unsupported operation with a
+     * success. */
     bool skg_probe;
     bool nand_file_aes;
     uint32_t secret_ctrl, secret_seed[8], skg_slot, skg_count, skg_control;
@@ -1329,9 +1331,9 @@ static void aes_write(void *opaque, hwaddr offset, uint64_t value,
             s->skg_control = v;
             if (v == 1) {
                 s->secret_valid &= ~(1u << 7);
-                s->skg_status |= aes_skg_candidate(s) ? 2 : 1;
+                s->skg_status |= aes_skg_candidate(s) ? 1 : 2;
             } else if (v) {
-                s->skg_status |= 1;
+                s->skg_status |= 2;
             }
             return;
         case 0x430: s->skg_status &= ~(v & 3); return;

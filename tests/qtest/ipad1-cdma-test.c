@@ -165,7 +165,7 @@ static void test_skg_candidate(void)
         qtest_writel(qts, AES_BASE + 0x424, count);
         qtest_writel(qts, AES_BASE + 0x428, 1);
         g_assert_cmphex(qtest_readl(qts, AES_BASE + 0x42c), ==, 0);
-        g_assert_cmphex(qtest_readl(qts, AES_BASE + 0x430), ==, 2);
+        g_assert_cmphex(qtest_readl(qts, AES_BASE + 0x430), ==, 1);
         skg_encrypt_zero(out);
         g_assert_cmpmem(out, sizeof(out), expected[count - 1], sizeof(out));
     }
@@ -173,7 +173,7 @@ static void test_skg_candidate(void)
     qtest_writel(qts, AES_BASE + 0x430, 3);
     qtest_writel(qts, AES_BASE + 0x424, 0);
     qtest_writel(qts, AES_BASE + 0x428, 1);
-    g_assert_cmphex(qtest_readl(qts, AES_BASE + 0x430), ==, 1);
+    g_assert_cmphex(qtest_readl(qts, AES_BASE + 0x430), ==, 2);
     qtest_writel(qts, AES_BASE + 0x430, 3);
     g_assert_cmphex(qtest_readl(qts, AES_BASE + 0x430), ==, 0);
 }
