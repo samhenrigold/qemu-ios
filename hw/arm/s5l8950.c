@@ -154,6 +154,31 @@ static const MTSensorProfile a5_mt_profile = {
     .frame_height = 7360,
 };
 
+/*
+ * The Retina iPads' sensor, the original iPad's (mt_profile_k48) but for
+ * frame_y0. iOS places a touch at the fingertip, off the contact's center by
+ * the ellipse a frame reports (MultitouchHID, _mthm_ComputeFingerEllipseTipOffset_mm);
+ * with the K48's frame that was 12.5 of 1024 points too high. Measured as the
+ * K48's: a Safari page marks each touch at its pageX/pageY, sixteen taps, on
+ * J1 9B176 and 11D257 and P101 10A407 (x and the scale were right).
+ */
+static const MTSensorProfile retina_ipad_mt_profile = {
+    .family_id = 0x13,
+    .rows = 40,
+    .cols = 50,
+    .bcd_version = 0x146,
+    .surface_width = 14745,
+    .surface_height = 19660,
+    .region_desc = {0x01, 0x01, 0x00, 0x28, 0x01, 0x00, 0x1e, 0x00},
+    .region_desc_len = 8,
+    .region_param = {0x00, 0x00, 0x09, 0x00, 0x64, 0x02},
+    .region_param_len = 6,
+    .frame_x0 = -72,
+    .frame_width = 14566,
+    .frame_y0 = -205,
+    .frame_height = 19465,
+};
+
 /* N42's original iBoot copies this product identity into the IPSW device
  * tree's reserved slot. MobileGestalt's MGIsDeviceOfType uses these bytes,
  * separately from hw.model, to select native hardware such as the GPS. */
@@ -245,7 +270,7 @@ static const S5L8950Board board_j1 = {
     .width = 2048,
     .height = 1536,
     .edp = true,
-    .touch = &mt_profile_k48,
+    .touch = &retina_ipad_mt_profile,
     .touch_atn = 57,
     .touch_spi = 1,
     .pmu = 0x1974,
@@ -281,7 +306,7 @@ static const S5L8950Board board_p101 = {
     .width = 2048,
     .height = 1536,
     .edp = true,
-    .touch = &mt_profile_k48,
+    .touch = &retina_ipad_mt_profile,
     .touch_atn = 203,
     .touch_spi = 3,
     .pmu = 0x2018,
