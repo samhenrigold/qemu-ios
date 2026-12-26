@@ -548,6 +548,15 @@ void HELPER(wfe)(CPUARMState *env)
 #endif
 }
 
+void HELPER(wfe_pause)(CPUARMState *env)
+{
+    uint32_t us = env_archcpu(env)->wfe_us;
+
+    if (us) {
+        g_usleep(us);
+    }
+}
+
 void HELPER(yield)(CPUARMState *env)
 {
     CPUState *cs = env_cpu(env);

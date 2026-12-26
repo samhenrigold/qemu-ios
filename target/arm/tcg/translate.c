@@ -3363,11 +3363,14 @@ static bool trans_WFE(DisasContext *s, arg_WFE *a)
      * For Cortex-M, we implement the architectural WFE behavior (sleeping
      * until an event occurs or the Event Register is set).
      * For other profiles, we currently treat this as a NOP or yield,
-     * to preserve existing performance characteristics.
+     * to preserve existing performance characteristics, unless the CPU
+     * says how long a WFE takes ("wfe-us").
      */
     if (!(tb_cflags(s->base.tb) & CF_PARALLEL)) {
         gen_update_pc(s, curr_insn_len(s));
         s->base.is_jmp = DISAS_WFE;
+    } else {
+        gen_helper_wfe_pause(tcg_env);
     }
     return true;
 }
