@@ -180,12 +180,25 @@ static const MTSensorProfile retina_ipad_mt_profile = {
     .frame_height = 19465,
 };
 
-/* N42's original iBoot copies this product identity into the IPSW device
- * tree's reserved slot. MobileGestalt's MGIsDeviceOfType uses these bytes,
- * separately from hw.model, to select native hardware such as the GPS. */
+/* Each board's original iBoot copies this product identity, the model's and not the unit's, into the IPSW device
+ * tree's reserved slot. MobileGestalt's MGIsDeviceOfType and MGGetProductType use these bytes, separately from
+ * hw.model, to select native hardware such as the GPS. Zeroed, iOS 7's VirtualAudio (11D257) takes the board for one
+ * it doesn't know, which has no category to record in: no app and no Siri gets the microphone ('nohw'). */
 static const uint8_t a6_n42_product_id[20] = {
     0x93, 0xea, 0x0f, 0xa9, 0x8b, 0x3e, 0x08, 0x14, 0xa0, 0x74,
     0xa3, 0x4f, 0xd5, 0x59, 0x84, 0x84, 0x30, 0xe8, 0xa7, 0xca,
+};
+static const uint8_t a5_n94_product_id[20] = {
+    0xc0, 0x79, 0xcf, 0x0f, 0x89, 0x3f, 0xe5, 0x1f, 0x5f, 0xe7,
+    0xe1, 0x9c, 0xe5, 0xa2, 0x4f, 0x81, 0xcd, 0x85, 0x4a, 0xeb,
+};
+static const uint8_t a5_j1_product_id[20] = {
+    0x24, 0x29, 0xe6, 0x98, 0x20, 0xaf, 0xff, 0xe9, 0x52, 0x3f,
+    0x8c, 0xfc, 0x60, 0x8c, 0x9a, 0x9b, 0x89, 0x2e, 0x20, 0x31,
+};
+static const uint8_t a6_p101_product_id[20] = {
+    0x47, 0x99, 0xd6, 0x14, 0x72, 0x21, 0x7d, 0x4d, 0x8d, 0xb0,
+    0xa1, 0x84, 0x64, 0xdc, 0xcd, 0xd9, 0x9c, 0x1c, 0xc9, 0xc8,
 };
 
 static const S5L8950Board board_n42 = {
@@ -261,6 +274,7 @@ static const S5L8950Board board_n94 = {
     .wlan_host_ready = 47,      /* 0x507 */
     .modem_ready = 17,          /* 0x201 */
     .modem_host_ready = 56,     /* 0x700 */
+    .product_id = a5_n94_product_id,
 };
 
 /* The Wi-Fi iPads (3rd and 4th generation): J1AP is the A5's kind of board, P101AP the A6's. */
@@ -299,6 +313,7 @@ static const S5L8950Board board_j1 = {
     .wlan_ehci_irq = 162,
     .wlan_ready = 66,           /* 0x802 */
     .wlan_host_ready = 70,      /* 0x806 */
+    .product_id = a5_j1_product_id,
 };
 
 static const S5L8950Board board_p101 = {
@@ -336,6 +351,7 @@ static const S5L8950Board board_p101 = {
     .wlan_port = 2,
     .wlan_ready = 196,          /* 0x1804 */
     .wlan_host_ready = 11,      /* 0x103 */
+    .product_id = a6_p101_product_id,
 };
 
 static void a6_mouse_event(void *opaque, int x, int y, int z, int buttons)
