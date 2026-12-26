@@ -34,7 +34,11 @@ static void header(CS42L65State *s, unsigned op, unsigned reg, bool increment,
 }
 int main(void)
 {
-    CS42L65State s;
+    CS42L65State s = {.part = 0xa81};
+    /* The iPad 4's part, as AppleCS42L81Audio (10A407: 805dd894) wants it. */
+    cs42l65_reset((DeviceState *)&s);
+    assert(s.regs[1] == 0x42 && s.regs[2] == 0xa8 && s.regs[3] == 0x10);
+    s.part = 0xa65;
     cs42l65_reset((DeviceState *)&s);
     /* Exact first transaction observed from the original N42 driver. */
     header(&s, 0x6d, 1, true, 3);

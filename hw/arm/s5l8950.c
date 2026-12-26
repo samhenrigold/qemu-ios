@@ -95,6 +95,7 @@ typedef struct S5L8950Board {
     unsigned wlan_ready, wlan_host_ready, modem_ready, modem_host_ready; /* GPIO */
     bool hsic_modem;            /* the MDM9615, on the EHCI beside the Wi-Fi */
     bool edp;                   /* an iPad's panel: no MIPI DSI */
+    const char *codec;          /* on the A6's SPI port the touch leaves free */
     const char *accel_dt, *gyro_dt; /* the DT's orientation rows, its bytes in hex */
     uint8_t gyro_address, als_address; /* on i2c2; the ALS on i2c1 on the 4S */
     unsigned speaker_amps;      /* CS35L19s on i2c0, from 0x40 */
@@ -174,6 +175,7 @@ static const S5L8950Board board_n42 = {
     .pmu = 0x1972,
     .pmu_address = 0x74,
     .pmu_irq = 6,
+    .codec = "cs42l65",
     .speaker_amps = 1,
     .tristar_irq = 31,
     .scaler_base = {0x38300000, 0x38400000},
@@ -289,6 +291,7 @@ static const S5L8950Board board_p101 = {
     .gyro_dt = "00ff0000ff0000000000ff00",
     .gyro_address = 0x68,
     .als_address = 0x39,
+    .codec = "cs42l81",
     .speaker_amps = 2,
     .tristar_irq = 39,
     .scaler_base = {0x38300000, 0x38400000},
@@ -1855,7 +1858,7 @@ static void a6_init(MachineState *machine)
         DeviceState *spi = qdev_new(TYPE_IPOD_TOUCH_SPI);
         unsigned codec_spi = b->touch_spi == 1 ? 3 : 1;
         qdev_prop_set_uint8(spi, "index", codec_spi);
-        qdev_prop_set_string(spi, "peripheral", "cs42l65");
+        qdev_prop_set_string(spi, "peripheral", b->codec);
         qdev_prop_set_uint32(spi, "trace-transfer-limit", 512);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(spi), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(spi), 0,

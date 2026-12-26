@@ -7,6 +7,9 @@
  * checks 42 a6 5x. Other registers currently retain writes. Clocking, analog
  * controls and interrupt/status side effects remain to be qualified; this
  * register-port model does not claim a working codec or audio stream.
+ *
+ * The iPad 4's CS42L81 has the same port and register pages, and its identity
+ * is 42 a8 1x (AppleCS42L81Audio, 10A407: 805dd894).
  */
 #include "qemu/osdep.h"
 #include "qemu/module.h"
@@ -15,11 +18,13 @@
 #include "migration/vmstate.h"
 
 #define TYPE_CS42L65 "cs42l65"
+#define TYPE_CS42L81 "cs42l81"
 OBJECT_DECLARE_SIMPLE_TYPE(CS42L65State, CS42L65)
 #define CS42L65_REGS 65536
 
 struct CS42L65State {
     SSIPeripheral parent_obj;
+    uint16_t part;              /* a65 or a81, as in the identity's digits */
     uint8_t regs[CS42L65_REGS];
     uint8_t command, header_pos, high;
     bool autoincrement;
@@ -79,8 +84,8 @@ static void cs42l65_reset(DeviceState *dev)
     CS42L65State *s = CS42L65(dev);
     memset(s->regs, 0, sizeof(s->regs));
     s->regs[1] = 0x42;
-    s->regs[2] = 0xa6;
-    s->regs[3] = 0x50;
+    s->regs[2] = s->part >> 4;
+    s->regs[3] = s->part << 4;
     s->command = s->header_pos = s->high = 0;
     s->autoincrement = false;
     s->address = s->remaining = 0;
@@ -105,6 +110,16 @@ static void cs42l65_realize(SSIPeripheral *dev, Error **errp)
     cs42l65_reset(DEVICE(dev));
 }
 
+static void cs42l65_init(Object *obj)
+{
+    CS42L65(obj)->part = 0xa65;
+}
+
+static void cs42l81_init(Object *obj)
+{
+    CS42L65(obj)->part = 0xa81;
+}
+
 static void cs42l65_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
@@ -120,10 +135,17 @@ static const TypeInfo cs42l65_info = {
     .name = TYPE_CS42L65,
     .parent = TYPE_SSI_PERIPHERAL,
     .instance_size = sizeof(CS42L65State),
+    .instance_init = cs42l65_init,
     .class_init = cs42l65_class_init,
+};
+static const TypeInfo cs42l81_info = {
+    .name = TYPE_CS42L81,
+    .parent = TYPE_CS42L65,
+    .instance_init = cs42l81_init,
 };
 static void cs42l65_register_types(void)
 {
     type_register_static(&cs42l65_info);
+    type_register_static(&cs42l81_info);
 }
 type_init(cs42l65_register_types)
