@@ -40,6 +40,11 @@ typedef struct {
     uint64_t deadline;
 } QEMUTimer;
 typedef struct {
+    unsigned buttons[4];
+} S5L8950Board;
+static const S5L8950Board n42 = {.buttons = {0, 1, 2, 3}};
+typedef struct {
+    const S5L8950Board *board;
     ARMCPU *cpu[2];
     bool button_down[4];
     void *gpio, *pmu;
@@ -142,7 +147,7 @@ int main(void)
 {
     ARMCPU cores[2] = {{.id = 0}, {.id = 1}};
     QEMUTimer timer = {0};
-    S5L8950State s = {.cpu = {&cores[0], &cores[1]},
+    S5L8950State s = {.board = &n42, .cpu = {&cores[0], &cores[1]},
                       .ap_off_timer = &timer,
                       .pkg_token = 123,
                       .agent_token = 456,
