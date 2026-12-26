@@ -43,9 +43,11 @@
  */
 #include "qemu/osdep.h"
 #include "qemu/module.h"
+#include "hw/arm/ipod_touch_guard.h"
 #include "qemu/timer.h"
 #include "hw/i2c/i2c.h"
 #include "hw/core/irq.h"
+#include "hw/arm/ipod_touch_guard.h"
 #include "hw/arm/s5l8950.h"
 #include "migration/vmstate.h"
 #include "system/runstate.h"
@@ -161,7 +163,7 @@ static int d1881_send(I2CSlave *i2c, uint8_t data)
         return 0;
     }
     trace_s5l8940_d1881_write(s->ptr, data);
-    s->regs[s->ptr] = data;
+    s->regs[IT_IDX("d1881", s->ptr, ARRAY_SIZE(s->regs))] = data;
     if (s->ptr == D1881_SYS_CONTROL && data == D1881_SYS_RESTART) {
         if (s->regs[D1881_HALT_REASON] & D1881_HALT_ON_CABLE) {
             s5l8950_guest_shutdown();

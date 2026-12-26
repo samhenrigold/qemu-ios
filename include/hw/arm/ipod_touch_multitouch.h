@@ -321,6 +321,7 @@ typedef struct IPodTouchMultitouchState {
     int64_t last_motion_ns;
     uint32_t report_hz;    /* "report-hz": frames a second while touched; 0, IT_MT_HZ or 60 */
     bool hold_atn;        /* active-low attention remains asserted until frame pickup */
+    bool host_turned;     /* host touches come from a panel its UI is turned a quarter on (the iPads') */
 } IPodTouchMultitouchState;
 
 /*

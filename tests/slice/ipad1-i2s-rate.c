@@ -40,6 +40,7 @@ typedef struct S5L8930I2SState {
     uint8_t port;
     Clock *lrclk;
     uint64_t nco_base;
+    uint32_t bclk_nco;     /* 0: the port's own */
     uint32_t nco_ref_hz;   /* 0: the A4's PMGR NCO */
     unsigned rate;
     void *voice, *audio_be;

@@ -31,6 +31,7 @@ typedef struct {
 typedef struct {
     int host_mtt[5][2];
     uint8_t host_mtt_axes[5];
+    bool host_turned;
 } IPodTouchMultitouchState;
 typedef IPodTouchMultitouchState DeviceState;
 typedef void QemuConsole;
@@ -80,6 +81,12 @@ int main(void)
     send(&s, INPUT_MULTI_TOUCH_TYPE_DATA, -1, 0, 1);
     send(&s, INPUT_MULTI_TOUCH_TYPE_BEGIN, 5, 0, 0);
     assert(calls == 4);
+    /* A turned panel's top left is the digitizer's (portrait, y up) top right. */
+    s.host_turned = true;
+    send(&s, INPUT_MULTI_TOUCH_TYPE_DATA, 0, INPUT_AXIS_X, 0);
+    send(&s, INPUT_MULTI_TOUCH_TYPE_DATA, 0, INPUT_AXIS_Y, 0);
+    send(&s, INPUT_MULTI_TOUCH_TYPE_BEGIN, 0, 0, 0);
+    assert(calls == 5 && got_x == 1.0f && got_y == 1.0f);
     puts(
         "PASS: A6 independent contacts, both axes before BEGIN, edge endpoints and cancellation");
     return 0;

@@ -43,6 +43,7 @@ typedef struct A6PMU {
     I2CSlave parent_obj;
     uint8_t regs[256], reg;
     unsigned log_count;
+    uint32_t chip;
     bool address;
     bool adc_probe;
     bool thermal_sensors;
@@ -51,10 +52,33 @@ typedef struct A6PMU {
     uint16_t adc_input;
     uint32_t rtc_latch;
     qemu_irq irq, ap_power;
-    qemu_irq gpio[12];
+    qemu_irq gpio[17];
     bool ap_off, ap_waking;
     QEMUTimer *adc_timer;
 } A6PMU;
+/*
+ * Where each of Dialog's parts keeps the same things, from their drivers'
+ * reads and writes: N42's D1972 (11A465), the iPad 3's D1974 and the iPad 4's
+ * D2018 (11A465 of J1 and P101).
+ */
+typedef struct A6PMUMap {
+    uint8_t event, events;      /* first event register, how many */
+    uint8_t status, mask;       /* first of each */
+    uint8_t standby;            /* 1: standby, 2: hibernate */
+    uint8_t adc;                /* control, then the result's low nibble and high byte */
+    uint8_t adc_start;          /* in control, over the channel */
+    uint8_t adc_event, adc_done; /* the event register, and its bit */
+    uint8_t rtc, gpio, gpios;
+    uint8_t restart, halt;      /* and what tells a restart from a halt under power */
+} A6PMUMap;
+static const A6PMUMap *a6_pmu_map(const A6PMU *s)
+{
+    static const A6PMUMap d1972 = {1, 9, 0x0a, 0x12, 0x1b, 0x48, 0x20, 2, 0x20, 0x64, 0x68, 12, 0x99, 0xb0};
+    static const A6PMUMap d1974 = {1, 10, 0x0b, 0x15, 0x1f, 0x44, 0x20, 10, 0x04, 0x60, 0x64, 16, 0x82, 0xb6};
+    static const A6PMUMap d2018 = {1, 10, 0x0b, 0x15, 0x1f, 0x48, 0x40, 10, 0x04, 0x64, 0x68, 17, 0x86, 0xbb};
+
+    return s->chip == 0x1974 ? &d1974 : s->chip == 0x2018 ? &d2018 : &d1972;
+}
 static void a6_pmu_set_ap_power(A6PMU *s, bool on)
 {
     if (!s->ap_power || s->ap_off != on) {
@@ -66,9 +90,10 @@ static void a6_pmu_set_ap_power(A6PMU *s, bool on)
 }
 static void a6_pmu_irq_update(A6PMU *s)
 {
+    const A6PMUMap *m = a6_pmu_map(s);
     bool pending = false;
-    for (unsigned i = 0; i < 9; i++) {
-        pending |= s->regs[1 + i] & ~s->regs[0x12 + i];
+    for (unsigned i = 0; i < m->events; i++) {
+        pending |= s->regs[m->event + i] & ~s->regs[m->mask + i];
     }
     /* Original DT: PMU interrupt is GPIO 6, active low. */
     qemu_set_irq(s->irq, !pending);
@@ -89,11 +114,12 @@ void a6_pmu_cancel_resume(DeviceState *dev)
 bool a6_pmu_take_suspend(DeviceState *dev)
 {
     A6PMU *s = (A6PMU *)dev;
-    if ((s->regs[0xb0] & 0xd0) != 0x80) {
+    uint8_t halt = a6_pmu_map(s)->halt;
+    if ((s->regs[halt] & 0xd0) != 0x80) {
         return false;
     }
     /* N42 LLB 1000b7f4 consumes this marker with AND2f/OR40. */
-    s->regs[0xb0] = (s->regs[0xb0] & 0x2f) | 0x40;
+    s->regs[halt] = (s->regs[halt] & 0x2f) | 0x40;
     s->ap_waking = false;
     s->ap_off = false;
     return true;
@@ -113,15 +139,17 @@ void a6_pmu_button(DeviceState *dev, bool hold)
 static void a6_pmu_adc_complete(void *opaque)
 {
     A6PMU *s = opaque;
+    const A6PMUMap *m = a6_pmu_map(s);
+    uint8_t adc = m->adc;
     uint16_t raw = s->adc_input & 0xfff;
-    unsigned channel = s->regs[0x48] & 0x1f;
+    unsigned channel = s->regs[adc] & (m->adc_start - 1);
     if (s->thermal_sensors) {
         /* N42's calibration resistor and external NTCs are separate analog
          * inputs. Equal counts make the native calibration correction force
          * the external sensors to the reference resistor's temperature. */
         if (channel == 10) {
             raw = 256;
-        } else if (channel >= 11 && channel <= 14) {
+        } else if (channel >= 11 && channel <= (m->adc_event == 2 ? 14 : 18)) {
             raw = 800;
         }
     }
@@ -136,13 +164,13 @@ static void a6_pmu_adc_complete(void *opaque)
          * built-in one) got past its first SETUP. */
         raw = 0;
     }
-    s->regs[0x49] = raw & 0xf;
-    s->regs[0x4a] = raw >> 4;
-    s->regs[0x48] &= ~0x20;
-    s->regs[2] |= 0x20;
+    s->regs[adc + 1] = raw & 0xf;
+    s->regs[adc + 2] = raw >> 4;
+    s->regs[adc] &= ~m->adc_start;
+    s->regs[m->adc_event] |= m->adc_done;
     a6_pmu_irq_update(s);
     qemu_log_mask(LOG_UNIMP, "A6 PMU ADC channel%u raw%u completed\n",
-                  s->regs[0x48] & 0x1f, raw);
+                  channel, raw);
 }
 static int a6_pmu_event(I2CSlave *dev, enum i2c_event event)
 {
@@ -153,6 +181,7 @@ static int a6_pmu_event(I2CSlave *dev, enum i2c_event event)
 static int a6_pmu_send(I2CSlave *dev, uint8_t data)
 {
     A6PMU *s = (A6PMU *)dev;
+    const A6PMUMap *m = a6_pmu_map(s);
     if (s->address) {
         s->reg = data;
         s->address = false;
@@ -164,12 +193,12 @@ static int a6_pmu_send(I2CSlave *dev, uint8_t data)
             current_cpu ? CPU_GET_CLASS(current_cpu)->get_pc(current_cpu) : 0);
         /* bounded: uint8_t reg addresses the 256-byte register file. */
         s->regs[reg] = data;
-        if (reg >= 0x68 && reg <= 0x73) {
-            trace_a6_pmu_gpio(reg - 0x68, previous, data);
-            qemu_set_irq(s->gpio[reg - 0x68],
+        if (reg >= m->gpio && reg < m->gpio + m->gpios) {
+            trace_a6_pmu_gpio(reg - m->gpio, previous, data);
+            qemu_set_irq(s->gpio[reg - m->gpio],
                          (data & 0x60) == 0x60 || (data & 2));
         }
-        if (reg == 0x1b && (data & 3)) {
+        if (reg == m->standby && (data & 3)) {
             /* Original D1972: hibernate uses B0=80 then 1B|=2;
              * standby (80bdf914) uses 1B|=1 after flash shutdown.
              * Both rail commands are consumed, not persistent bits. */
@@ -183,12 +212,12 @@ static int a6_pmu_send(I2CSlave *dev, uint8_t data)
                 a6_pmu_set_ap_power(s, false);
             }
         }
-        if (reg == 0x99 && (data & 0x29) == 0x29) {
+        if (reg == m->restart && (data & 0x29) == 0x29) {
             /* Original D1972 halt with VBUS writes B0=90, then uses
              * restart 99|=29 to enter iBoot's off-but-charging state.
              * As on the A4 PMU, this is a completed guest shutdown,
              * distinct from an ordinary restart or retained-RAM sleep. */
-            if ((s->regs[0xb0] & 0xd0) == 0x90) {
+            if ((s->regs[m->halt] & 0xd0) == 0x90) {
                 qatomic_set(&a6_guest_shutdown, 1);
                 qemu_system_shutdown_request(SHUTDOWN_CAUSE_GUEST_SHUTDOWN);
             } else {
@@ -196,11 +225,11 @@ static int a6_pmu_send(I2CSlave *dev, uint8_t data)
             }
         }
         if (s->adc_probe) {
-            if (reg == 0x48) {
-                if ((data & 0x20) && !(previous & 0x20)) {
+            if (reg == m->adc) {
+                if ((data & m->adc_start) && !(previous & m->adc_start)) {
                     timer_mod(s->adc_timer,
                               qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 1000000);
-                } else if (!(data & 0x20)) {
+                } else if (!(data & m->adc_start)) {
                     timer_del(s->adc_timer);
                 }
             }
@@ -221,6 +250,7 @@ static uint32_t a6_pmu_rtc_clock(void)
 static uint8_t a6_pmu_recv(I2CSlave *dev)
 {
     A6PMU *s = (A6PMU *)dev;
+    const A6PMUMap *m = a6_pmu_map(s);
     /* bounded: uint8_t reg addresses the 256-byte register file. */
     uint8_t reg = s->reg++, value = s->regs[reg];
     /* D1972 STATUS A/B (original N42 11A465): power source reads
@@ -228,27 +258,27 @@ static uint8_t a6_pmu_recv(I2CSlave *dev)
      * VBUS, then 80be1f4e checks A bit6 for a selected/valid source;
      * 80be415c uses B bits1/2 for the charging phase.
      * This fixed virtual supply complements the full HDQ battery. */
-    if (reg == 0x0a) {
+    if (reg == m->status) {
         value = (value & ~0x48) | (s->usb_power ? 0x48 : 0);
-    } else if (reg == 0x0b) {
+    } else if (reg == m->status + 1) {
         value = (value & ~0x06) | (s->usb_power ? 0x02 : 0);
     }
-    if (s->battery_swi && reg == 0x0c) {
+    if (s->battery_swi && reg == m->status + 2) {
         /* Original N42 GPIO getter80b0b5ec reads pin5 in bank0C.
          * It releases the wire by setting control6D mode60 (input).
          * The HDQ line has a pull-up; output mode follows data bit1.
          * Preserve other GPIO inputs and let a driven reset go low. */
-        uint8_t control = s->regs[0x6d];
+        uint8_t control = s->regs[m->gpio + 5];
         bool high = (control & 0x60) == 0x60 || (control & 2);
         value = (value & ~0x20) | (high ? 0x20 : 0);
     }
-    if (reg == 0x64) {
+    if (reg == m->rtc) {
         s->rtc_latch = a6_pmu_rtc_clock();
     }
-    if (reg >= 0x64 && reg <= 0x67) {
-        value = s->rtc_latch >> (8 * (reg - 0x64));
+    if (reg >= m->rtc && reg < m->rtc + 4) {
+        value = s->rtc_latch >> (8 * (reg - m->rtc));
     }
-    if (reg >= 1 && reg <= 9) {
+    if (reg >= m->event && reg < m->event + m->events) {
         s->regs[reg] = 0;
         a6_pmu_irq_update(s);
     }
@@ -262,7 +292,7 @@ static void a6_pmu_init(Object *obj)
     A6PMU *s = (A6PMU *)obj;
     qdev_init_gpio_out(DEVICE(obj), &s->irq, 1);
     qdev_init_gpio_out_named(DEVICE(obj), &s->ap_power, "ap-power", 1);
-    qdev_init_gpio_out_named(DEVICE(obj), s->gpio, "gpio", 12);
+    qdev_init_gpio_out_named(DEVICE(obj), s->gpio, "gpio", ARRAY_SIZE(s->gpio));
     s->adc_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, a6_pmu_adc_complete, s);
 }
 static void a6_pmu_reset(DeviceState *dev)
@@ -279,9 +309,9 @@ static void a6_pmu_reset(DeviceState *dev)
     s->rtc_latch = 0;
     memset(s->regs, 0, sizeof(s->regs));
     if (s->battery_swi) {
-        s->regs[0x6d] = 0x60; /* released battery single-wire input */
+        s->regs[a6_pmu_map(s)->gpio + 5] = 0x60; /* released battery single-wire input */
     }
-    memset(s->regs + 0x12, 0xff, 9);
+    memset(s->regs + a6_pmu_map(s)->mask, 0xff, a6_pmu_map(s)->events);
     s->reg = 0;
     s->address = false;
     a6_pmu_irq_update(s);
@@ -291,6 +321,8 @@ static void a6_pmu_finalize(Object *obj)
     timer_free(((A6PMU *)obj)->adc_timer);
 }
 static const Property a6_pmu_properties[] = {
+    /* the part's number: 0x1972, 0x1974 or 0x2018 */
+    DEFINE_PROP_UINT32("chip", A6PMU, chip, 0x1972),
     DEFINE_PROP_BOOL("adc-probe", A6PMU, adc_probe, false),
     DEFINE_PROP_BOOL("thermal-sensors", A6PMU, thermal_sensors, true),
     DEFINE_PROP_BOOL("battery-swi", A6PMU, battery_swi, false),

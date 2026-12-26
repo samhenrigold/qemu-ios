@@ -86,12 +86,12 @@ typedef struct {
 } USBBus;
 /* the board table's fields this check's functions read */
 typedef struct {
-    bool a5;
+    bool a5, hsic_modem;
     uint64_t ram_size;
     unsigned wlan_port, wlan_ready, modem_ready;
     const uint8_t *product_id;
 } S5L8950Board;
-static const S5L8950Board n42 = {.ram_size = 0x40000000ULL, .wlan_port = 4, .wlan_ready = 57, .modem_ready = 211};
+static const S5L8950Board n42 = {.hsic_modem = true, .ram_size = 0x40000000ULL, .wlan_port = 4, .wlan_ready = 57, .modem_ready = 211};
 typedef struct {
     USBBus *hsic_bus;
     GPIO *gpio;

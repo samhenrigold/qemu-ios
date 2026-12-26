@@ -59,6 +59,8 @@
 #define TYPE_S5L8950_MACHINE MACHINE_TYPE_NAME("iPhone-5")
 OBJECT_DECLARE_SIMPLE_TYPE(S5L8950State, S5L8950_MACHINE)
 #define TYPE_S5L8940_MACHINE MACHINE_TYPE_NAME("iPhone-4S")
+#define TYPE_S5L8945_MACHINE MACHINE_TYPE_NAME("iPad-3")
+#define TYPE_S5L8955_MACHINE MACHINE_TYPE_NAME("iPad-4")
 #define A6_RAM_BASE 0x80000000ULL
 #define A6_IRQS 192
 
@@ -79,6 +81,9 @@ typedef struct S5L8950Board {
     uint32_t panel_id;
     const MTSensorProfile *touch;
     unsigned touch_atn;         /* GPIO */
+    unsigned touch_spi;
+    uint32_t pmu;               /* Dialog's part number, and where it answers on i2c0 */
+    uint8_t pmu_address;
     unsigned pmu_irq;           /* GPIO, active low */
     unsigned gpio_ports;
     unsigned console_uart;
@@ -88,6 +93,16 @@ typedef struct S5L8950Board {
     unsigned buttons[4];        /* GPIO of Home, Hold, volume up, volume down */
     unsigned wlan_port;         /* EHCI root port, 1-based */
     unsigned wlan_ready, wlan_host_ready, modem_ready, modem_host_ready; /* GPIO */
+    bool hsic_modem;            /* the MDM9615, on the EHCI beside the Wi-Fi */
+    bool edp;                   /* an iPad's panel: no MIPI DSI */
+    const char *accel_dt, *gyro_dt; /* the DT's orientation rows, its bytes in hex */
+    uint8_t gyro_address, als_address; /* on i2c2; the ALS on i2c1 on the 4S */
+    unsigned speaker_amps;      /* CS35L19s on i2c0, from 0x40 */
+    unsigned tristar_irq;       /* GPIO; 0: a 30-pin dock */
+    uint32_t scaler_base[2], jpeg_base[2];
+    unsigned jpeg_irq[2];       /* 0: none */
+    uint32_t wlan_ehci;         /* a second EHCI, for the Wi-Fi alone; 0: the first has it */
+    unsigned wlan_ehci_irq;
     const uint8_t *product_id;  /* what iBoot puts in the DT; NULL: left alone */
 } S5L8950Board;
 
@@ -154,7 +169,15 @@ static const S5L8950Board board_n42 = {
     .panel_id = 0x00a1d13c,
     .touch = &a6_mt_profile,
     .touch_atn = 201,
+    .touch_spi = 1,
+    .pmu = 0x1972,
+    .pmu_address = 0x74,
     .pmu_irq = 6,
+    .speaker_amps = 1,
+    .tristar_irq = 31,
+    .scaler_base = {0x38300000, 0x38400000},
+    .jpeg_base = {0x38200000, 0x38500000},
+    .jpeg_irq = {118, 126},
     .gpio_ports = 29,
     .console_uart = 6,
     .battery_mah = 1440,
@@ -163,6 +186,7 @@ static const S5L8950Board board_n42 = {
     .ae2_sram_base = 0x40000000,
     .ae2_sram_size = 3 * MiB,
     .buttons = {0, 1, 2, 3},
+    .hsic_modem = true,
     .wlan_port = 4,
     .wlan_ready = 57,
     .wlan_host_ready = 54,
@@ -181,7 +205,17 @@ static const S5L8950Board board_n94 = {
     .panel_id = 0x00a1d13c,
     .touch = &a5_mt_profile,
     .touch_atn = 0x15,
+    .touch_spi = 1,
+    .pmu = 0x1881,
+    .pmu_address = 0x74,
     .pmu_irq = 13,
+    .accel_dt = "ff00000000ff00000000ff00",
+    .gyro_dt = "ff00000000ff000000000100",
+    .gyro_address = 0x6a,
+    .als_address = 0x49,
+    .scaler_base = {0x38300000, 0x38400000},
+    .jpeg_base = {0x38200000},
+    .jpeg_irq = {118},
     .gpio_ports = 28,
     .console_uart = 0,
     .battery_mah = 1432,
@@ -197,11 +231,84 @@ static const S5L8950Board board_n94 = {
     .modem_host_ready = 56,     /* 0x700 */
 };
 
+/* The Wi-Fi iPads (3rd and 4th generation): J1AP is the A5's kind of board, P101AP the A6's. */
+static const S5L8950Board board_j1 = {
+    .desc = "iPad 3 (J1AP, S5L8945/A5X)",
+    .cpu_type = ARM_CPU_TYPE_NAME("cortex-a9"),
+    .a5 = true,
+    .ram_size = 1 * GiB,
+    .width = 2048,
+    .height = 1536,
+    .edp = true,
+    .touch = &mt_profile_k48,
+    .touch_atn = 57,
+    .touch_spi = 1,
+    .pmu = 0x1974,
+    .pmu_address = 0x3c,
+    .pmu_irq = 40,
+    .accel_dt = "0100000000ff000000000100",
+    .gyro_dt = "00ff0000ff0000000000ff00",
+    .gyro_address = 0x68,
+    .als_address = 0x39,
+    .scaler_base = {0x38400000, 0x38500000},
+    .jpeg_base = {0x38200000, 0x38300000},
+    .jpeg_irq = {118, 166},
+    .gpio_ports = 29,
+    .console_uart = 0,
+    .battery_mah = 11560,
+    .cdma_channels = 0x2d,
+    .cdma_version = 3,
+    .ae2_sram_base = 0x34000000,
+    .ae2_sram_size = 0x30000,
+    .buttons = {36, 37, 56, 50},
+    .wlan_port = 2,
+    .wlan_ehci = 0x36c00000,
+    .wlan_ehci_irq = 162,
+    .wlan_ready = 66,           /* 0x802 */
+    .wlan_host_ready = 70,      /* 0x806 */
+};
+
+static const S5L8950Board board_p101 = {
+    .desc = "iPad 4 (P101AP, S5L8955/A6X)",
+    .cpu_type = ARM_CPU_TYPE_NAME("apple-swift"),
+    .ram_size = 1 * GiB,
+    .width = 2048,
+    .height = 1536,
+    .edp = true,
+    .touch = &mt_profile_k48,
+    .touch_atn = 203,
+    .touch_spi = 3,
+    .pmu = 0x2018,
+    .pmu_address = 0x3c,
+    .pmu_irq = 195,
+    .accel_dt = "0100000000ff000000000100",
+    .gyro_dt = "00ff0000ff0000000000ff00",
+    .gyro_address = 0x68,
+    .als_address = 0x39,
+    .speaker_amps = 2,
+    .tristar_irq = 39,
+    .scaler_base = {0x38300000, 0x38400000},
+    .jpeg_base = {0x38200000, 0x38500000},
+    .jpeg_irq = {118, 126},
+    .gpio_ports = 29,
+    .console_uart = 6,
+    .battery_mah = 11560,
+    .cdma_channels = 0x2c,
+    .cdma_version = 5,
+    .ae2_sram_base = 0x34000000,
+    .ae2_sram_size = 0x30000,
+    .buttons = {0, 1, 3, 12},
+    .wlan_port = 2,
+    .wlan_ready = 196,          /* 0x1804 */
+    .wlan_host_ready = 11,      /* 0x103 */
+};
+
 static void a6_mouse_event(void *opaque, int x, int y, int z, int buttons)
 {
     IPodTouchMultitouchState *mt = opaque;
-    mt->touch_x = x / 32768.0f;
-    mt->touch_y = 1.0f - y / 32768.0f;
+    float px = x / 32768.0f, py = 1.0f - y / 32768.0f;
+    mt->touch_x = mt->host_turned ? py : px;
+    mt->touch_y = mt->host_turned ? 1.0f - px : py;
     if (buttons && !mt->touch_down) {
         ipod_touch_multitouch_on_touch(mt);
     } else if (!buttons && mt->touch_down) {
@@ -296,7 +403,8 @@ static void a6_hsic_ready(void *opaque, int link, int level)
                      level);
         return;
     }
-    const char *path = link ? (s->board->wlan_port == 3 ? "3" : "4") : "2";
+    char wlan[2] = {(char)('0' + s->board->wlan_port), 0};
+    const char *path = link ? wlan : "2";
     bool attached = false;
     USBPort *port;
     if (s->hsic_bus) {
@@ -324,7 +432,7 @@ static void a6_wlan_reset(void *opaque, int pin, int level)
     if (s->hsic_bus) {
         QTAILQ_FOREACH(port, &s->hsic_bus->used, next)
         {
-            if (!strcmp(port->path, "4") && port->dev &&
+            if (port->dev &&
                 object_dynamic_cast(OBJECT(port->dev), "usb-bcm-hsic")) {
                 qemu_set_irq(
                     qdev_get_gpio_in_named(DEVICE(port->dev), "reset", 0),
@@ -334,7 +442,7 @@ static void a6_wlan_reset(void *opaque, int pin, int level)
             }
         }
     }
-    qemu_set_irq(qdev_get_gpio_in(s->gpio, 57), ready);
+    qemu_set_irq(qdev_get_gpio_in(s->gpio, s->board->wlan_ready), ready);
 }
 
 /* The existing qemu-ios guest-services ABI, shared with the other machines.
@@ -1302,7 +1410,7 @@ static void a6_ae2_init(S5L8950State *s, MemoryRegion *memory)
                           1ULL << 32);
     memory_region_add_subregion_overlap(&s->ae2_mem, 0, &s->ae2_unimplemented,
                                         -1);
-    if (!s->board->a5) {
+    if (s->board->ae2_sram_base != 0x34000000) {
         memory_region_init_alias(&s->ae2_high_sram, OBJECT(s),
                                  "a6.ae2-physical-sram", &s->ae2_sram, 0,
                                  s->board->ae2_sram_size);
@@ -1355,7 +1463,8 @@ static void a6_reset_soc(S5L8950State *s)
     memset(s->ipi_mask, 0, sizeof(s->ipi_mask));
     memset(s->claimed, 0, sizeof(s->claimed));
     memset(s->local_timer, 0, sizeof(s->local_timer));
-    s->global_config = 0;
+    /* iBoot's: the A5's kernel waits on its timer before the IOP, which sets this again, is up */
+    s->global_config = s->board->a5 ? 0x70 : 0;
     memset(s->pmgr, 0, sizeof(s->pmgr));
     s->pmgr_transition_done = 0;
     s->pmgr_transition_pending = false;
@@ -1594,8 +1703,8 @@ static void a6_wire_remote_wake(Notifier *notifier, void *opaque)
     S5L8950State *s = S5L8950_MACHINE(qdev_get_machine());
     USBPort *port;
 
-    /* the A5's DT has no such lines */
-    if (!s->hsic_bus || s->board->a5) {
+    /* the 4S's DT has no such lines, nor the iPad 3's */
+    if (!s->hsic_bus || !s->board->hsic_modem) {
         return;
     }
     s5l8930_gpio_set_rest_level(s->gpio, 10, false);
@@ -1718,15 +1827,17 @@ static void a6_init(MachineState *machine)
      * GPIO interrupt 201 (port 25, pin 1). The shared Samsung SPI model
      * accepts the native C1F57 firmware's 64452-byte download burst. */
     DeviceState *touch_spi = qdev_new(TYPE_IPOD_TOUCH_SPI);
-    qdev_prop_set_uint8(touch_spi, "index", 1);
+    qdev_prop_set_uint8(touch_spi, "index", b->touch_spi);
     qdev_prop_set_string(touch_spi, "peripheral", "multitouch");
     qdev_prop_set_uint32(touch_spi, "tx-fifo-depth", 0x10000);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(touch_spi), &error_fatal);
-    sysbus_mmio_map(SYS_BUS_DEVICE(touch_spi), 0, 0x32100000);
+    sysbus_mmio_map(SYS_BUS_DEVICE(touch_spi), 0,
+                    0x32000000 + b->touch_spi * 0x100000);
     sysbus_connect_irq(SYS_BUS_DEVICE(touch_spi), 0,
-                       qemu_allocate_irq(a6_irq, s, 29));
+                       qemu_allocate_irq(a6_irq, s, 28 + b->touch_spi));
     IPodTouchMultitouchState *mt = IPOD_TOUCH_SPI(touch_spi)->mt;
     mt->profile = b->touch;
+    mt->host_turned = b->width > b->height;
     mt->hold_atn = true;
     qdev_connect_gpio_out_named(DEVICE(mt), "atn", 0,
                                 qdev_get_gpio_in(gpio, b->touch_atn));
@@ -1748,13 +1859,15 @@ static void a6_init(MachineState *machine)
          * already used for touch. Its codec register-port protocol is
          * qualified separately in the CS42L65 model. */
         DeviceState *spi = qdev_new(TYPE_IPOD_TOUCH_SPI);
-        qdev_prop_set_uint8(spi, "index", 3);
+        unsigned codec_spi = b->touch_spi == 1 ? 3 : 1;
+        qdev_prop_set_uint8(spi, "index", codec_spi);
         qdev_prop_set_string(spi, "peripheral", "cs42l65");
         qdev_prop_set_uint32(spi, "trace-transfer-limit", 512);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(spi), &error_fatal);
-        sysbus_mmio_map(SYS_BUS_DEVICE(spi), 0, 0x32300000);
+        sysbus_mmio_map(SYS_BUS_DEVICE(spi), 0,
+                        0x32000000 + codec_spi * 0x100000);
         sysbus_connect_irq(SYS_BUS_DEVICE(spi), 0,
-                           qemu_allocate_irq(a6_irq, s, 31));
+                           qemu_allocate_irq(a6_irq, s, 28 + codec_spi));
         /* Native i2s-1,samsung ports. Reuse the existing PCM/rate model;
          * codec LRCLK and A6 clock-source routing need qualification. */
         for (int i = 0; i < 3; i++) {
@@ -1789,57 +1902,63 @@ static void a6_init(MachineState *machine)
                            qemu_allocate_irq(a6_irq, s, 18 + i));
     }
     s->ap_off_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, a6_ap_cut, s);
-    if (b->a5) {
-        I2CSlave *pmu = i2c_slave_new(TYPE_S5L8940_D1881, 0x74);
-        s->pmu = DEVICE(pmu);
-        i2c_slave_realize_and_unref(pmu, s->i2c[0]->bus, &error_fatal);
+    if (b->pmu == 0x1881) {
+        s->pmu = DEVICE(i2c_slave_new(TYPE_S5L8940_D1881, b->pmu_address));
+        i2c_slave_realize_and_unref(I2C_SLAVE(s->pmu), s->i2c[0]->bus,
+                                    &error_fatal);
         qdev_connect_gpio_out(
-            DEVICE(pmu), 0,
-            qemu_irq_invert(qdev_get_gpio_in(gpio, b->pmu_irq)));
-        i2c_slave_create_simple(s->i2c[0]->bus, TYPE_CS42L63, 0x4a);
-        i2c_slave_create_simple(s->i2c[1]->bus, TYPE_S5L8930_TSL2581, 0x49);
+            s->pmu, 0, qemu_irq_invert(qdev_get_gpio_in(gpio, b->pmu_irq)));
+    } else {
+        s->pmu = DEVICE(i2c_slave_new("a6.d1972-registers", b->pmu_address));
+        qdev_prop_set_uint32(s->pmu, "chip", b->pmu);
+        qdev_prop_set_bit(s->pmu, "adc-probe", s->pmu_adc_probe);
+        qdev_prop_set_bit(s->pmu, "battery-swi", s->battery_probe);
+        i2c_slave_realize_and_unref(I2C_SLAVE(s->pmu), s->i2c[0]->bus,
+                                    &error_fatal);
+        qdev_connect_gpio_out(s->pmu, 0, qdev_get_gpio_in(gpio, b->pmu_irq));
+        qdev_connect_gpio_out_named(s->pmu, "ap-power", 0,
+                                    qemu_allocate_irq(a6_ap_power, s, 0));
+    }
+    if (b != &board_n42) {
+        if (b->a5) {
+            i2c_slave_create_simple(s->i2c[0]->bus, TYPE_CS42L63, 0x4a);
+        }
+        i2c_slave_create_simple(s->i2c[b->edp ? 2 : 1]->bus,
+                                TYPE_S5L8930_TSL2581, b->als_address);
         i2c_slave_create_simple(s->i2c[1]->bus, TYPE_S5L8930_AK8975, 0x0d);
         /* LIS331DLH and AP3GDL, mounted as the DT's orientation rows say */
         I2CSlave *accel = i2c_slave_new(TYPE_LIS302DL, 0x19);
         qdev_prop_set_uint8(DEVICE(accel), "whoami", 0x32);
         qdev_prop_set_string(DEVICE(accel), "dt-orientation",
-                             "ff00000000ff00000000ff00");
+                             b->accel_dt);
         i2c_slave_realize_and_unref(accel, s->i2c[2]->bus, &error_fatal);
         lis302dl_apply_orientation(LIS302DL(accel), 1);
         LIS302DL(accel)->motion = true;
-        I2CSlave *gyro = i2c_slave_new(TYPE_S5L8930_L3G4200D, 0x6a);
+        I2CSlave *gyro =
+            i2c_slave_new(TYPE_S5L8930_L3G4200D, b->gyro_address);
         qdev_prop_set_string(DEVICE(gyro), "dt-orientation",
-                             "ff00000000ff000000000100");
+                             b->gyro_dt);
         i2c_slave_realize_and_unref(gyro, s->i2c[2]->bus, &error_fatal);
         s5l8930_l3g_set_accel(DEVICE(gyro), LIS302DL(accel));
-    } else {
-        I2CSlave *pmu = i2c_slave_new("a6.d1972-registers", 0x74);
-        s->pmu = DEVICE(pmu);
-        qdev_prop_set_bit(DEVICE(pmu), "adc-probe", s->pmu_adc_probe);
-        qdev_prop_set_bit(DEVICE(pmu), "battery-swi", s->battery_probe);
-        i2c_slave_realize_and_unref(pmu, s->i2c[0]->bus, &error_fatal);
-        qdev_connect_gpio_out(DEVICE(pmu), 0, qdev_get_gpio_in(gpio, b->pmu_irq));
-        qdev_connect_gpio_out_named(DEVICE(pmu), "ap-power", 0,
-                                    qemu_allocate_irq(a6_ap_power, s, 0));
-        if (s->backlight_probe) {
-            I2CSlave *backlight = i2c_slave_new("a6.backlight-registers", 0x63);
-            i2c_slave_realize_and_unref(backlight, s->i2c[0]->bus, &error_fatal);
-        }
-        if (s->audio_ports_probe) {
-            I2CSlave *amp = i2c_slave_new("cs35l19", 0x40);
-            qdev_prop_set_bit(DEVICE(amp), "trace-regs", true);
-            i2c_slave_realize_and_unref(amp, s->i2c[0]->bus, &error_fatal);
-        }
-        if (s->tristar_probe) {
-            /* Original N42 DT: i2c0/tristar reg=0x1a. */
-            I2CSlave *tristar = i2c_slave_new("a6.tristar-registers", 0x1a);
-            i2c_slave_realize_and_unref(tristar, s->i2c[0]->bus, &error_fatal);
-            /* N42 DT GPIO31, native cfg204: active-high level interrupt.
-             * An absent accessory has no pending status. The GPIO model's
-             * default high is appropriate for older active-low devices only. */
-            s5l8930_gpio_set_rest_level(gpio, 31, false);
-            qdev_connect_gpio_out(DEVICE(tristar), 0, qdev_get_gpio_in(gpio, 31));
-        }
+    }
+    if (s->backlight_probe && b == &board_n42) {
+        i2c_slave_create_simple(s->i2c[0]->bus, "a6.backlight-registers", 0x63);
+    }
+    for (unsigned i = 0; s->audio_ports_probe && i < b->speaker_amps; i++) {
+        I2CSlave *amp = i2c_slave_new("cs35l19", 0x40 + i);
+        qdev_prop_set_bit(DEVICE(amp), "trace-regs", true);
+        i2c_slave_realize_and_unref(amp, s->i2c[0]->bus, &error_fatal);
+    }
+    if (s->tristar_probe && b->tristar_irq) {
+        /* Original N42 DT: i2c0/tristar reg=0x1a, GPIO31, native cfg204:
+         * active-high level interrupt. An absent accessory has no pending
+         * status. The GPIO model's default high is appropriate for older
+         * active-low devices only. */
+        I2CSlave *tristar = i2c_slave_new("a6.tristar-registers", 0x1a);
+        i2c_slave_realize_and_unref(tristar, s->i2c[0]->bus, &error_fatal);
+        s5l8930_gpio_set_rest_level(gpio, b->tristar_irq, false);
+        qdev_connect_gpio_out(DEVICE(tristar), 0,
+                              qdev_get_gpio_in(gpio, b->tristar_irq));
     }
     if (s->usb_host_probe) {
         /* N42's DT advertises the A4 PHY and S5L8900 device-controller
@@ -1868,30 +1987,47 @@ static void a6_init(MachineState *machine)
         /* N42's native DT usb-complex range starts at 0x36100000:
          * EHCI child +0x300000, OHCI children +0x400000/+0x500000.
          * Reuse qemu-ios's existing A4 host-controller models. */
-        DeviceState *host = qdev_new(TYPE_EXYNOS4210_EHCI);
+        DeviceState *host;
+        if (b->wlan_ehci) {
+            /* the iPad 3's second complex, for the Wi-Fi alone; first, so usb-bus.0 is the Wi-Fi's on every board */
+            host = qdev_new(TYPE_EXYNOS4210_EHCI);
+            sysbus_realize_and_unref(SYS_BUS_DEVICE(host), &error_fatal);
+            s->hsic_bus = &SYS_BUS_EHCI(host)->ehci.bus;
+            sysbus_mmio_map(SYS_BUS_DEVICE(host), 0, b->wlan_ehci);
+            sysbus_connect_irq(SYS_BUS_DEVICE(host), 0,
+                               qemu_allocate_irq(a6_irq, s, b->wlan_ehci_irq));
+        }
+        host = qdev_new(TYPE_EXYNOS4210_EHCI);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(host), &error_fatal);
-        s->hsic_bus = &SYS_BUS_EHCI(host)->ehci.bus;
+        if (!s->hsic_bus) {
+            s->hsic_bus = &SYS_BUS_EHCI(host)->ehci.bus;
+        }
         sysbus_mmio_map(SYS_BUS_DEVICE(host), 0, 0x36400000);
         sysbus_connect_irq(SYS_BUS_DEVICE(host), 0,
                            qemu_allocate_irq(a6_irq, s, 12));
         qemu_add_machine_init_done_notifier(&a6_remote_wake_notifier);
         if (s->hsic_ready_probe) {
-            s5l8930_gpio_set_rest_level(gpio, b->modem_ready, false);
+            if (!b->edp) {
+                s5l8930_gpio_set_rest_level(gpio, b->modem_ready, false);
+            }
             s5l8930_gpio_set_rest_level(gpio, b->wlan_ready, false);
-            qdev_connect_gpio_out(gpio, b->modem_host_ready,
-                                  qemu_allocate_irq(a6_hsic_ready, s, 0));
+            if (!b->edp) {
+                qdev_connect_gpio_out(gpio, b->modem_host_ready,
+                                      qemu_allocate_irq(a6_hsic_ready, s, 0));
+            }
             qdev_connect_gpio_out(gpio, b->wlan_host_ready,
                                   qemu_allocate_irq(a6_hsic_ready, s, 1));
             /* shortcut: the D1881's GPIO registers aren't known, so the 4S's
              * Wi-Fi chip isn't reset with the driver; find them for a
              * driver that restarts it. */
-            if (!b->a5) {
+            if (b->pmu != 0x1881) {
                 qdev_connect_gpio_out_named(
-                    s->pmu, "gpio", 10, qemu_allocate_irq(a6_wlan_reset, s, 0));
+                    s->pmu, "gpio", b->edp ? 3 : 10,
+                    qemu_allocate_irq(a6_wlan_reset, s, 0));
             }
         }
         /* The 4S's modem is an MDM6610, which nothing here models. */
-        if (s->baseband && !b->a5) {
+        if (s->baseband && b->hsic_modem) {
             DeviceState *bb = qdev_new(TYPE_IOS_BASEBAND);
             USBDevice *modem = USB_DEVICE(qdev_new("usb-mdm9x15"));
 
@@ -2102,7 +2238,8 @@ static void a6_init(MachineState *machine)
         qdev_prop_set_bit(display, "h5p", true);
         /* the last 9 MiB of DRAM but the PRAM's, where iBoot puts it */
         qdev_prop_set_uint64(display, "fb-base",
-                             A6_RAM_BASE + b->ram_size - 9 * MiB);
+                             A6_RAM_BASE + b->ram_size -
+                                 (b->edp ? 16 : 9) * MiB);
         qdev_prop_set_uint16(display, "width", b->width);
         qdev_prop_set_uint16(display, "height", b->height);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(display), &error_fatal);
@@ -2131,6 +2268,7 @@ static void a6_init(MachineState *machine)
                            qemu_allocate_irq(a6_irq, s, 43));
         sysbus_connect_irq(SYS_BUS_DEVICE(display), 1,
                            qemu_allocate_irq(a6_irq, s, 42));
+        if (!b->edp) {
         /* Original N42 DT: Samsung DSIM-1, four lanes, first reg window
          * 0x39500000, IRQ 41. The native AppleSamsungMIPIDSIController uses
          * the shared STATUS/CLKCTRL/PKTHDR register contract. The second
@@ -2144,6 +2282,7 @@ static void a6_init(MachineState *machine)
         sysbus_mmio_map(SYS_BUS_DEVICE(dsi), 0, 0x39500000);
         sysbus_connect_irq(SYS_BUS_DEVICE(dsi), 0,
                            qemu_allocate_irq(a6_irq, s, 41));
+        }
         /* Original N42 scaler/dart-nrt compatibility includes the shared
          * Samsung M2 and S5L8930 DART interfaces. Mapper-scaler uses SIDs 2/3;
          * the existing scaler model consumes SID 2. Its reported 0x20007 is
@@ -2152,15 +2291,14 @@ static void a6_init(MachineState *machine)
             sysbus_create_simple(TYPE_S5L8930_DART, 0x38b00000, NULL);
         /* N42's two JPEG providers retain the Samsung codec interface and
          * share mapper-jpeg (streams 0/1) on dart-nrt. */
-        for (unsigned i = 0; i < (b->a5 ? 1 : 2); i++) {
+        for (unsigned i = 0; i < 2 && b->jpeg_irq[i]; i++) {
             DeviceState *jpeg = qdev_new("s5l8920.jpeg");
             qdev_prop_set_uint32(jpeg, "dart-sid", i);
             s5l8920_jpeg_set_iommu(jpeg, a6_jpeg_xlate, dart);
             sysbus_realize_and_unref(SYS_BUS_DEVICE(jpeg), &error_fatal);
-            sysbus_mmio_map(SYS_BUS_DEVICE(jpeg), 0,
-                            i ? 0x38500000 : 0x38200000);
+            sysbus_mmio_map(SYS_BUS_DEVICE(jpeg), 0, b->jpeg_base[i]);
             sysbus_connect_irq(SYS_BUS_DEVICE(jpeg), 0,
-                               qemu_allocate_irq(a6_irq, s, i ? 126 : 118));
+                               qemu_allocate_irq(a6_irq, s, b->jpeg_irq[i]));
         }
         /* Both DT siblings are named "scaler": retain their distinct reg,
          * interrupt and device_type properties. Native HAL objects confirm
@@ -2168,7 +2306,7 @@ static void a6_init(MachineState *machine)
          * reference the same mapper-scaler (streams 2/3). */
         for (unsigned i = 0; i < 2; i++) {
             DeviceState *scaler = sysbus_create_simple(
-                "ipodtouch.scaler", 0x38300000 + i * 0x100000,
+                "ipodtouch.scaler", b->scaler_base[i],
                 qemu_allocate_irq(a6_irq, s, 9 + i));
             ipod_scaler_set_iommu(scaler, a6_scaler_xlate, dart, 2);
             ipod_scaler_set_version(scaler, 0x20007);
@@ -2374,7 +2512,7 @@ void s5l8950_press_button(IPodTouchButton button, bool down)
     if (down && !was_down && s->pmu &&
         (button == IPOD_TOUCH_BUTTON_HOME ||
          button == IPOD_TOUCH_BUTTON_POWER)) {
-        if (s->board->a5) {
+        if (s->board->pmu == 0x1881) {
             qemu_irq_pulse(qdev_get_gpio_in_named(
                 s->pmu, "button", button == IPOD_TOUCH_BUTTON_POWER));
         } else {
@@ -2547,6 +2685,61 @@ static void a5_instance_init(Object *obj)
     S5L8950_MACHINE(obj)->board = &board_n94;
 }
 
+static void a5x_class_init(ObjectClass *klass, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(klass);
+    static GlobalProperty defaults[] = {
+        { "usb-bcm-hsic", "chip", "0x4330" },
+        { "usb-bcm-hsic", "module", "P=J1" },
+    };
+
+    compat_props_add(mc->compat_props, a6_device_defaults,
+                     G_N_ELEMENTS(a6_device_defaults));
+    compat_props_add(mc->compat_props, defaults, G_N_ELEMENTS(defaults));
+    mc->desc = board_j1.desc;
+    mc->default_cpu_type = board_j1.cpu_type;
+    mc->default_ram_size = board_j1.ram_size;
+}
+
+static void a5x_instance_init(Object *obj)
+{
+    S5L8950_MACHINE(obj)->board = &board_j1;
+}
+
+static const TypeInfo a5x_machine = {
+    .name = TYPE_S5L8945_MACHINE,
+    .parent = TYPE_S5L8950_MACHINE,
+    .class_init = a5x_class_init,
+    .instance_init = a5x_instance_init,
+};
+
+static void a6x_class_init(ObjectClass *klass, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(klass);
+    static GlobalProperty defaults[] = {
+        { "usb-bcm-hsic", "module", "M=HEIN V=u" },
+    };
+
+    compat_props_add(mc->compat_props, a6_device_defaults,
+                     G_N_ELEMENTS(a6_device_defaults));
+    compat_props_add(mc->compat_props, defaults, G_N_ELEMENTS(defaults));
+    mc->desc = board_p101.desc;
+    mc->default_cpu_type = board_p101.cpu_type;
+    mc->default_ram_size = board_p101.ram_size;
+}
+
+static void a6x_instance_init(Object *obj)
+{
+    S5L8950_MACHINE(obj)->board = &board_p101;
+}
+
+static const TypeInfo a6x_machine = {
+    .name = TYPE_S5L8955_MACHINE,
+    .parent = TYPE_S5L8950_MACHINE,
+    .class_init = a6x_class_init,
+    .instance_init = a6x_instance_init,
+};
+
 static const TypeInfo a5_machine = {
     .name = TYPE_S5L8940_MACHINE,
     .parent = TYPE_S5L8950_MACHINE,
@@ -2567,5 +2760,7 @@ static void a6_register_types(void)
 {
     type_register_static(&a6_machine);
     type_register_static(&a5_machine);
+    type_register_static(&a5x_machine);
+    type_register_static(&a6x_machine);
 }
 type_init(a6_register_types)

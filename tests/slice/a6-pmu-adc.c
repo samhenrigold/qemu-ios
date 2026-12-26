@@ -2,7 +2,8 @@
  * Reading a result must preserve its paired byte and must not acknowledge
  * the event; cancelling or resetting a conversion must stop its timer.
  *
- * SLICE hw/arm/s5l8950_i2c.c fn a6_pmu_cancel_resume a6_pmu_set_ap_power a6_pmu_irq_update a6_pmu_take_suspend a6_pmu_button a6_pmu_adc_complete a6_pmu_event a6_pmu_send a6_pmu_recv a6_pmu_reset
+ * SLICE:map hw/arm/s5l8950_i2c.c typedef A6PMUMap
+ * SLICE hw/arm/s5l8950_i2c.c fn a6_pmu_map a6_pmu_cancel_resume a6_pmu_set_ap_power a6_pmu_irq_update a6_pmu_take_suspend a6_pmu_button a6_pmu_adc_complete a6_pmu_event a6_pmu_send a6_pmu_recv a6_pmu_reset
  */
 #include <assert.h>
 #include <stdbool.h>
@@ -17,8 +18,8 @@ typedef struct A6PMU {
     uint8_t regs[256], reg;
     bool address, adc_probe, thermal_sensors, battery_swi, usb_power;
     uint16_t adc_input;
-    uint32_t rtc_latch;
-    int irq, ap_power, gpio[12];
+    uint32_t rtc_latch, chip;
+    int irq, ap_power, gpio[17];
     unsigned log_count;
     bool ap_off, ap_waking;
     QEMUTimer *adc_timer;
@@ -77,6 +78,7 @@ static uint32_t a6_pmu_rtc_clock(void)
 {
     return rtc_seconds;
 }
+#include "map.h"
 #include "slice.h"
 static void address(A6PMU *s, uint8_t reg)
 {
@@ -271,6 +273,24 @@ int main(void)
     s.regs[0x48] = 0x2a;
     a6_pmu_adc_complete(&s);
     assert((s.regs[0x49] | (s.regs[0x4a] << 4)) == 0xabc);
+    /* The iPads' parts: control at 44 and 48, started by bit 5 and bit 6, done in bit 2 of the tenth event. */
+    static const struct { unsigned chip, control, start; } ipads[] = {{0x1974, 0x44, 0x20}, {0x2018, 0x48, 0x40}};
+    for (unsigned i = 0; i < 2; i++) {
+        A6PMU p = {.adc_probe = true, .adc_input = 0xabc, .adc_timer = &timer, .chip = ipads[i].chip};
+        a6_pmu_reset(&p);
+        timer.armed = false;
+        write_reg(&p, ipads[i].control, 2);
+        assert(!timer.armed);
+        write_reg(&p, ipads[i].control, ipads[i].start | 2);
+        assert(timer.armed);
+        write_reg(&p, 0x1e, 0xfb);
+        assert(irq_level == 1);
+        a6_pmu_adc_complete(&p);
+        assert(irq_level == 0 && p.regs[ipads[i].control] == 2 &&
+               p.regs[ipads[i].control + 1] == 0xc && p.regs[ipads[i].control + 2] == 0xab);
+        address(&p, 0x0a);
+        assert(a6_pmu_recv(&p) == 4 && irq_level == 1);
+    }
     puts(
         "PASS: D1972 ADC, independent thermal inputs, event, power and RTC contracts; battery SWI isolation");
 }
