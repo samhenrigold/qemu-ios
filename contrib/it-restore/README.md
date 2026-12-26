@@ -30,7 +30,7 @@ The tools call the matching native restore and System libraries during
 preparation. The optional MobileGestalt worker generates each device's cache
 from those libraries. FirmwareKit stages and validates the resulting records.
 
-For 12A365, 13A344 and 14G61, the restore ramdisk's MobileGestalt variant cannot answer all
+For iOS 8 to 10, the restore ramdisk's MobileGestalt variant cannot answer all
 normal-system capability questions. `build.sh` also builds `it_mobilegestalt`
 from our source; keep it beside `it_initialize`. FirmwareKit validates the
 matching native build/library and stages the worker in the temporary ramdisk.
@@ -55,7 +55,7 @@ sequence remain unchanged; no cache aliases or delayed-root workaround is
 needed. The worker is removed before normal boot, and the other restore tools
 retain their existing disk-access entitlement template.
 
-14G61 uses the native `systemgroup.com.apple.mobilegestaltcache` container under
+iOS 10, from after 10.0, uses the native `systemgroup.com.apple.mobilegestaltcache` container under
 Data's `containers/Shared/SystemGroup`, with root ownership, rather than the older
 mobile cache path. Generation and remount verification select that path for this
 exact build. FirmwareKit also includes the staged initializer and cache worker in

@@ -2124,8 +2124,8 @@ static void a6_init(MachineState *machine)
     qdev_prop_set_uint32(cdma, "num-channels", s->board->cdma_channels);
     qdev_prop_set_uint8(cdma, "version", b->cdma_version);
     qdev_prop_set_bit(cdma, "nand-file-aes", true);
-    /* AppleKeyStore derives its keys with it (6.0 to 9.x) and waits forever. */
-    qdev_prop_set_bit(cdma, "skg-probe", !b->a5);
+    /* AppleKeyStore derives its keys with it (5.x on the A5, 6.0 to 9.x on the A6) and waits forever. */
+    qdev_prop_set_bit(cdma, "skg-probe", true);
     if (s->audio_ports_probe) {
         qdev_prop_set_uint32(cdma, "paced-base", 0x34190000);
         qdev_prop_set_uint32(cdma, "paced-ports", b->a5 ? 4 : 8);

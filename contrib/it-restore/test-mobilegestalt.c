@@ -120,11 +120,14 @@ int main(void)
     original_uuid = NULL;
     /* A native mobile reader must be able to read a new root-owned iOS 10
      * cache. Exercise the atomic writer under a restrictive inherited umask;
-     * legacy caches must remain private to their mobile owner. */
-    const char *builds[] = {"14G61", "12A365"};
+     * 10.0's and older caches must remain private to their mobile owner. */
+    const char *builds[] = {"14A403", "14G61"};
     for (unsigned i = 0; i < 2; i++) {
         CFDictionarySetValue((CFMutableDictionaryRef)plan, CFSTR("Build"),
                              CFSTR(builds[i]));
+        if (i == 1)
+            CFDictionarySetValue((CFMutableDictionaryRef)plan, CFSTR("SystemGroup"),
+                                 CFSTR("yes"));
         CFDictionarySetValue(cache, CFSTR("CacheVersion"), CFSTR(builds[i]));
         CFDataRef input = CFPropertyListCreateData(
             NULL, cache, kCFPropertyListBinaryFormat_v1_0, 0, NULL);
@@ -138,9 +141,9 @@ int main(void)
         assert(apply_plan_at(stderr, 0, target) == 0);
         umask(mask);
         assert(stat(target, &after) == 0);
-        assert(requested_uid == (i == 0 ? 0 : 501) &&
+        assert(requested_uid == (i == 1 ? 0 : 501) &&
                requested_gid == requested_uid);
-        assert((after.st_mode & 0777) == (i == 0 ? 0644 : 0600));
+        assert((after.st_mode & 0777) == (i == 1 ? 0644 : 0600));
         CFDictionaryRef written = read_plist(target);
         assert(valid_cache(written, 1));
         CFRelease(written);
