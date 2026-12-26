@@ -88,6 +88,7 @@ typedef struct S5L8900I2SPort {
     hwaddr base;
     unsigned dmac, dma_req, ready_irq;
     bool host_output;                /* the Mac plays its samples */
+    unsigned input_rate;             /* the guest records from it at this rate, by request line dma_req + 1 (0: no) */
 } S5L8900I2SPort;
 
 typedef struct S5L8900Board {

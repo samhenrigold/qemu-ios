@@ -172,6 +172,7 @@ typedef struct S5L8920Board {
     /* The vibration motor: whether there is one, and the PWM channel driving it (DT pwm/vibrator's reg). */
     bool vibrator;
     uint8_t vibrator_pwm;
+    bool headset;                        /* records through a headset (its Mikey a CD3282); else its own microphone */
     S5L8920I2CDevice i2c[8];             /* in creation order (the snapshot's) */
     const char *accel_dt;                /* the DT accelerometer's "orientation" (ios_dt_mount) */
     uint8_t compass_orientation;         /* the AK8973 model's orientation (the DT compass node's encoding) */
@@ -201,6 +202,7 @@ static const S5L8920Board s5l8920_n18 = {
         { 0, 0x3a, TYPE_CD3272MIKEY },
         { 2, 0x1d, TYPE_LIS302DL },       /* its DT interrupt (0xa2) is not driven */
     },
+    .headset = true,
     .accel_dt = "04000000",
     .pwroff_knob = { 57, 67, 240 },      /* off a 4.2.1 screendump of the sheet */
     /* A BCM4329 B1: AppleBCMWLAN's "N18 - 4329 B1" (s=B1, P=N18 -> 4329b1/n18.bin, whose version this is). */
@@ -578,6 +580,9 @@ static void s5l8920_i2c_create(S5L8920MachineState *s, int n)
             qdev_prop_set_uint8(DEVICE(slave), "backlight-level-reg", 0);
             qdev_prop_set_uint8(DEVICE(slave), "backlight-led-reg", 0);
         }
+        if (s->board->headset && !strcmp(d->type, TYPE_CD3272MIKEY)) {
+            qdev_prop_set_bit(DEVICE(slave), "cd3282", true);
+        }
         i2c_slave_realize_and_unref(slave, bus, &error_fatal);
         if (d->irq_pin) {
             qdev_connect_gpio_out(DEVICE(slave), 0,
@@ -605,6 +610,8 @@ static void s5l8920_i2c_create(S5L8920MachineState *s, int n)
              * (listed first) */
             object_property_add_alias(OBJECT(s), "compass-heading", OBJECT(slave), "heading");
             s5l8930_ak8973_set_accel(DEVICE(slave), s->accel);
+        } else if (s->board->headset && !strcmp(d->type, TYPE_CD3272MIKEY)) {
+            cd3272_mikey_connect(DEVICE(slave), DEVICE(s->pmu), 7, -1, s->codec);     /* DT mikey interrupts 0x17 */
         } else if (object_dynamic_cast(OBJECT(slave), TYPE_CS42L58)) {   /* or the 3GS's CS42L61 */
             s->codec = DEVICE(slave);
         }

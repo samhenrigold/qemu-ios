@@ -254,6 +254,48 @@ void pcf50633_set_usb_cable(Pcf50633State *s, bool attached)
     }
 }
 
+/*
+ * The Dialog parts' GPIO inputs, numbered from 0 as the DT's GPIO functions number them (its "gpio3" is 2). The guest
+ * reads whether an input is active, a bit of the status bytes, and an input that becomes so latches its event. On the
+ * D1759 the status is 0x04 bits 0-2, 0x05 bits 5-6 and 0x06 bits 0-2 for inputs 0-2, 3-4 and 5-7 (7E18 c05fbdbc), and
+ * a nibble an input from 0x0b on configures it: its bit 3 makes low the active level, which the driver turns over at
+ * each event (c05fbc58) and takes back out of what it reads. On the D1755 the status is the third byte's bit of the
+ * input's number, as the battery's SWI line (input 5) reads. shortcut: of the events only the wired ones are known, the
+ * D1759's 2 and 7 (DT interrupts 0x16 and 0x0e) and the D1755's 7 (0x17); check another against its DT.
+ */
+static uint8_t pmu_gpio_active(Pcf50633State *s)
+{
+    uint8_t active = s->gpio;
+
+    for (int n = 0; n < 8 && s->event_count == 3; n++) {
+        active ^= (s->regs[0x0b + n / 2] >> (n % 2 ? 7 : 3) & 1) << n;
+    }
+    return active;
+}
+
+static uint8_t pmu_gpio_status(Pcf50633State *s, unsigned status)
+{
+    uint8_t active = pmu_gpio_active(s);
+
+    if (s->event_count != 3) {
+        return status == 2 ? active : 0;
+    }
+    return status == 0 ? active & 7 : status == 1 ? (active >> 3 & 3) << 5 : active >> 5;
+}
+
+static void pmu_set_gpio(void *opaque, int n, int high)
+{
+    Pcf50633State *s = opaque;
+    unsigned event = s->event_count != 3 ? 0x10 + n : n <= 2 ? 0x14 + n : 7 + n;
+
+    if ((s->gpio >> n & 1) != !!high) {
+        s->gpio ^= 1u << n;
+        if (s->event_count != 3 || (pmu_gpio_active(s) >> n & 1)) {
+            pmu_latch_event(s, pmu_event_base(s) + event / 8, 1u << event % 8);
+        }
+    }
+}
+
 /* N45 DT function-button_wake uses EXTON1; its GPIO button is a separate
  * input. Both edges latch even while masked, until the driver reads INT2. */
 void pcf50633_set_exton1(Pcf50633State *s, bool high)
@@ -344,6 +386,8 @@ static uint8_t pcf50633_recv(I2CSlave *i2c)
     }
 
     int res = 0;
+    unsigned event_base = pmu_event_base(s);
+    unsigned event_count = pmu_event_count(s);
 
     if (s->rtc_bcd && reg >= PMU_BCD_RTC && reg < PMU_BCD_RTC + 7) {
         res = pmu_bcd_rtc_read(s, reg);
@@ -361,8 +405,6 @@ static uint8_t pcf50633_recv(I2CSlave *i2c)
         res = (s->rtc_latch >> (8 * (reg - s->rtc_reg))) & 0xff;
         goto done;
     }
-    unsigned event_base = pmu_event_base(s);
-    unsigned event_count = pmu_event_count(s);
     if (reg >= event_base && reg < event_base + event_count) {
         res = s->regs[reg];
         s->regs[reg] = 0;
@@ -401,6 +443,9 @@ static uint8_t pcf50633_recv(I2CSlave *i2c)
             res = s->regs[reg];
     }
 done:
+    if (reg >= event_base + event_count && reg < event_base + 2 * event_count && !s->rtc_bcd) {
+        res |= pmu_gpio_status(s, reg - event_base - event_count);
+    }
     if (reg == s->usb_status_reg) {
         // The live cable level ("usb-status-reg"/"-bits"): the D1759's power-source
         // status 0x04 bit 3 (2.x+), the PCF50633's MBCS1 0x4b USBPRES|USBOK (1.x,
@@ -530,6 +575,7 @@ static void pcf50633_init(Object *obj)
 {
     Pcf50633State *s = PCF50633(obj);
     qdev_init_gpio_out(DEVICE(obj), &s->irq, 1);
+    qdev_init_gpio_in_named(DEVICE(obj), pmu_set_gpio, "gpio", 8);
     qdev_init_gpio_out_named(DEVICE(obj), &s->ap_power, "ap-power", 1);
     s->adc_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, pmu_adc_complete, s);
     /* 7E18: channel 2 thermistor (about 10 kohm), channel 4 battery voltage
@@ -613,7 +659,7 @@ static void pcf50633_finalize(Object *obj)
  * press outstanding restores with it still outstanding. */
 static const VMStateDescription vmstate_pcf50633 = {
     .name = "pcf50633",
-    .version_id = 6,
+    .version_id = 7,
     .minimum_version_id = 1,
     .post_load = pcf50633_post_load,
     .fields = (const VMStateField[]) {
@@ -635,6 +681,7 @@ static const VMStateDescription vmstate_pcf50633 = {
         VMSTATE_INT64_V(drain_updated_ns, Pcf50633State, 4),
         VMSTATE_BOOL_V(exton1, Pcf50633State, 5),
         VMSTATE_BOOL_V(ap_off, Pcf50633State, 6),
+        VMSTATE_UINT8_V(gpio, Pcf50633State, 7),
         VMSTATE_END_OF_LIST()
     }
 };

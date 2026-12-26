@@ -84,6 +84,7 @@ typedef struct Pcf50633State {
 	uint8_t adc_reg;        /* "adc-reg": ADC control, result in the next two bytes */
 	uint8_t brick_mux;      /* "brick-mux": the dock data lines' ADC channel (0xff none) */
 	uint8_t rtc_reg;        /* "rtc-reg": the 32-bit LE seconds counter */
+    uint8_t gpio;          /* the "gpio" inputs' levels */
     bool exton1;           /* PCF50635 wake input level; both edges latch INT2 */
 	uint8_t backlight_enable_reg, backlight_enable_bit, backlight_level_reg, backlight_led_reg;   /* "backlight-*" */
     qemu_irq irq;

@@ -219,8 +219,8 @@
  *     twice over, by frame walk and by reading [this+0x6d] == 0.
  *   - This controller is fully configured. The whole conversation is seven
  *     writes and ZERO reads (enable, clkdiv, txcon, 0x30, txcom, 0x34, txfctl),
- *     so no value this model supplies can be gating anything -- including the
- *     two registers at 0x30/0x34 we do not model.
+ *     so no value this model supplies can be gating anything (0x30/0x34 are the
+ *     receive side's TXCON/TXCOM).
  *
  * What is NOT the problem, though it long looked like it:
  *   - The AMC's buffer aperture. The driver reads a 16-byte header out of it
@@ -652,6 +652,64 @@ static void it_i2s_stall_debug(IPodTouchI2SState *s)
 
 static void it_i2s_update_voice(IPodTouchI2SState *s);
 
+/* The DMA is asked while the RX FIFO holds a frame. Raising the line runs the DMA, whose reads lower it. */
+static void it_i2s_rx_request(IPodTouchI2SState *s)
+{
+    bool want = s->rx_bytes >= sizeof(s->rx_frame);
+
+    if (want != s->rx_req && s->dmac) {
+        s->rx_req = want;
+        pl080_set_dma_request(s->dmac, s->dma_rx_req_id, want);
+    }
+}
+
+static unsigned it_i2s_rx_rate(IPodTouchI2SState *s)
+{
+    return s->input_rate ? s->input_rate : s->as.freq;
+}
+
+/* Whether the guest records, and at what rate, for the microphone (hw/arm/i2s_mic.c). */
+static void it_i2s_rx_update(IPodTouchI2SState *s)
+{
+    bool run = s->host_input && s->enable && (s->rxcom & 0x7) == IT_I2S_CMD_RUN;
+
+    if (run != s->rx_running) {
+        s->rx_running = run;
+        s->rx_bytes = s->rx_pos = 0;
+        s->rx_fraction = 0;
+        s->rx_last_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        it_i2s_rx_request(s);
+    }
+    i2s_mic_run(&s->mic, it_i2s_rx_rate(s), run);
+}
+
+/* The FIFO fills at the frame rate. What a late tick owes comes at once, up to half a lap of the guest's ring. */
+static void it_i2s_rx_fill(IPodTouchI2SState *s)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    uint64_t frames = it_i2s_rx_rate(s) * (uint64_t)(now - s->rx_last_ns) + s->rx_fraction;
+
+    s->rx_last_ns = now;
+    s->rx_fraction = frames % 1000000000ULL;
+    s->rx_bytes = MIN(s->rx_bytes + frames / 1000000000ULL * sizeof(s->rx_frame), IT_I2S_PACE_DEBT_MAX);
+    it_i2s_rx_request(s);
+}
+
+static uint32_t it_i2s_rx_read(IPodTouchI2SState *s, unsigned size)
+{
+    uint32_t v = 0;
+
+    for (unsigned i = 0; i < size && s->rx_bytes; i++, s->rx_bytes--) {
+        if (!s->rx_pos) {
+            i2s_mic_frame(&s->mic, s->rx_frame);
+        }
+        v |= (uint32_t)s->rx_frame[s->rx_pos] << (8 * i);
+        s->rx_pos = (s->rx_pos + 1) % sizeof(s->rx_frame);
+    }
+    it_i2s_rx_request(s);
+    return v;
+}
+
 static void it_i2s_pace_cb(void *opaque)
 {
     IPodTouchI2SState *s = (IPodTouchI2SState *)opaque;
@@ -666,6 +724,9 @@ static void it_i2s_pace_cb(void *opaque)
     }
     it_i2s_pace_drain(s);
     it_i2s_update_dma_req(s);
+    if (s->rx_running) {
+        it_i2s_rx_fill(s);
+    }
     it_i2s_stall_debug(s);
     timer_mod(s->pace_timer,
               qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + IT_I2S_PACE_PERIOD_NS);
@@ -731,7 +792,8 @@ static void it_i2s_drain(IPodTouchI2SState *s, int free_bytes)
             timer_mod(s->pace_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
             break;
         }
-        double gain[2] = { s->output_gain, s->output_gain };
+        double out = s->output_gain * (s->codec ? cs42l58_output_gain(s->codec) : 1.0);
+        double gain[2] = { out, out };
         if (format & 0x100) {
             gain[0] *= lm48821_gain(format & 0xff, 0);
             gain[1] *= lm48821_gain(format & 0xff, 1);
@@ -834,6 +896,7 @@ static void it_i2s_clock_update(void *opaque, ClockEvent event)
     s->as.freq = rate;
     s->pace_debt = 0;
     s->pace_fraction = 0;
+    it_i2s_rx_update(s);
     IT_I2S_DPRINTF("codec LRCLK <- %u Hz\n", rate);
 }
 
@@ -984,7 +1047,7 @@ static void it_i2s_push(IPodTouchI2SState *s, const uint8_t *buf, unsigned len)
         }
         if (!(s->ring_head & 3)) {
             s->ring_format[s->ring_head / 4] = ((uint32_t)s->as.freq << 9) |
-                (s->amplifier ? 0x100 | s->amplifier->control : 0);
+                (s->amplifier && !(s->codec && s->codec->headphones) ? 0x100 | s->amplifier->control : 0);
         }
         s->ring[s->ring_head] = buf[i];
         s->ring_head = (s->ring_head + 1) % IT_I2S_RING_SIZE;
@@ -1159,7 +1222,7 @@ static uint64_t ipod_touch_i2s_read(void *opaque, hwaddr offset, unsigned size)
     case IT_I2S_RXCOM:  val = s->rxcom;  break;
     case IT_I2S_TXFCTL: val = s->txfctl; break;
     case IT_I2S_CLKDIV: val = s->clkdiv; break;
-    case IT_I2S_RXFIFO: val = 0;         break;
+    case IT_I2S_RXFIFO: val = it_i2s_rx_read(s, size); break;
     default:            val = 0;         break;
     }
 
@@ -1208,6 +1271,7 @@ static void ipod_touch_i2s_write(void *opaque, hwaddr offset, uint64_t value,
         } else {
             it_i2s_update_dma_req(s);
         }
+        it_i2s_rx_update(s);
         break;
     case IT_I2S_TXCON:
         s->txcon = value;
@@ -1252,6 +1316,7 @@ static void ipod_touch_i2s_write(void *opaque, hwaddr offset, uint64_t value,
         break;
     case IT_I2S_RXCOM:
         s->rxcom = value;
+        it_i2s_rx_update(s);
         break;
     case IT_I2S_TXFCTL:
         s->txfctl = value;
@@ -1347,6 +1412,7 @@ static void ipod_touch_i2s_reset(DeviceState *dev)
         pl080_set_dma_request(s->dmac, s->dma_req_id, false);
     }
     s->dma_req = false;
+    it_i2s_rx_update(s);
 
     /* After the state wipe, not before: reset runs once after realize and would
      * otherwise throw the queued tone away. */
@@ -1432,10 +1498,20 @@ static void ipod_touch_i2s_realize(DeviceState *dev, Error **errp)
 
     /* A silent sink still has a defined logical sample rate. */
     s->voice_rate = s->as.freq;
-    if (!s->host_output) {
+    if (!s->host_output && !s->host_input) {
         return;     /* the DMA and its pacing run; the PCM goes nowhere */
     }
     s->card_ok = audio_be_check(&s->audio_be, errp);
+    if (s->host_input) {
+        i2s_mic_realize(OBJECT(s), &s->mic, s->audio_be);
+        if (s->dmac) {
+            pl080_attach_paced_peripheral(s->dmac, s->dma_rx_req_id);
+        }
+    }
+    if (!s->host_output) {
+        s->card_ok = false;
+        return;
+    }
     if (!s->card_ok) {
         /* No audio backend registered: run silent but keep the machine alive. */
         warn_report("ipod i2s: no audio card; output will be dropped");
@@ -1465,6 +1541,7 @@ static void ipod_touch_i2s_init(Object *obj)
                           "ipod_touch_i2s", 0x1000);
     sysbus_init_mmio(sbd, &s->iomem);
     sysbus_init_irq(sbd, &s->irq);
+    i2s_mic_init(obj, &s->mic);
     s->ready_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, it_i2s_ready_cb, s);
     s->pace_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, it_i2s_pace_cb, s);
 }
@@ -1506,6 +1583,8 @@ static int i2s_post_load(void *opaque, int version_id)
         audio_be_set_active_out(s->audio_be, s->voice, s->active);
     }
     if (s->dmac) pl080_set_dma_request(s->dmac, s->dma_req_id, s->dma_req);
+    s->rx_running = s->rx_req = false;
+    it_i2s_rx_update(s);
     return 0;
 }
 
@@ -1560,6 +1639,9 @@ static const Property ipod_touch_i2s_properties[] = {
     /* Whether the PCM reaches a host voice: off where the codec's analog side
      * is not modeled (N45's WM8758 drives only the headphone jack). */
     DEFINE_PROP_BOOL("host-output", IPodTouchI2SState, host_output, true),
+    /* Whether the guest records from this port; its dma_rx_req_id is then set too. */
+    DEFINE_PROP_BOOL("host-input", IPodTouchI2SState, host_input, false),
+    DEFINE_PROP_UINT32("input-rate", IPodTouchI2SState, input_rate, 0),
 };
 
 static void ipod_touch_i2s_class_init(ObjectClass *klass, const void *data)

@@ -25,6 +25,7 @@ typedef struct CS42L58State {
 	bool pdn_status63;   /* CS42L63: 0x62 bit 7 does */
 	uint8_t rate_reg;    /* the register whose low five bits select LRCLK */
 	Clock *lrclk;
+	bool headphones;     /* the jack is in use (its Mikey's): the sound goes there, not to the speaker's amplifier */
 	uint8_t volume;      /* CS42L58_VOLUME_*: how cs42l58_output_gain reads the output volume */
 } CS42L58State;
 

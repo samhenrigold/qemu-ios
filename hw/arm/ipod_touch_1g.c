@@ -109,9 +109,12 @@ static const S5L8900Board m68_board = {
     .codec_i2s = { N45_IIS2_BASE, 0, 0, 0x86, .host_output = true },
     /*
      * i2s1 (audio-data,baseband): dmac1, TX config 0x884 (peripheral 2), interrupts <0xaa>, the N45 codec's
-     * wiring. The speaker's path: 1.0's mediaserverd routes every system sound (clicks, lock, ringer) here.
+     * wiring. The speaker's path: 1.0's mediaserverd routes every system sound (clicks, lock, ringer) here. And the
+     * microphone's: AppleBasebandInput (1A543a c02df99c), which is 8 kHz whatever the speaker's rate, one channel in
+     * the left of a 32-bit frame. shortcut: CommCenter tells the modem so (at+xdrv=0,9,4); a firmware that asks for
+     * another rate needs that read. (The WM8758 has a headset's microphone.)
      */
-    .bb_i2s = { N45_IIS1_BASE, 1, N45_I2S1_DMA_REQ_ID, 0xaa, .host_output = true },
+    .bb_i2s = { N45_IIS1_BASE, 1, N45_I2S1_DMA_REQ_ID, 0xaa, .host_output = true, .input_rate = 8000 },
     .i2s_ram_bases = { N45_IIS0_BASE },
     .piezo = false,
     .touch = TYPE_S5L8900_MULTITOUCH_Z1, .touch_atn_irq = 0xa3, .touch_cs_gpio = 0x0705,
@@ -731,6 +734,9 @@ static void n45_i2s_port(IPodTouch1GMachineState *s, MemoryRegion *sysmem, PL080
     qdev_prop_set_uint32(dev, "ready-gpio-group", port->ready_irq / 32);
     qdev_prop_set_uint32(dev, "ready-gpio-bit", port->ready_irq % 32);
     qdev_prop_set_bit(dev, "host-output", port->host_output);
+    qdev_prop_set_bit(dev, "host-input", port->input_rate != 0);
+    qdev_prop_set_uint32(dev, "input-rate", port->input_rate);
+    IPOD_TOUCH_I2S(dev)->dma_rx_req_id = port->dma_req + 1;
     pl080_attach_paced_peripheral(dmac[port->dmac], port->dma_req);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     memory_region_add_subregion(sysmem, port->base, &IPOD_TOUCH_I2S(dev)->iomem);

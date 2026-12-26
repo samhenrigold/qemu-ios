@@ -71,6 +71,9 @@ static unsigned cs42l58_sample_rate(uint8_t control)
  *
  * CS42L61 (n88, 9B206; speaker): 0x21, 8-bit two's complement in 0.5 dB steps, levels 1-16 0xc4 (-30 dB) to 0x18
  * (+12 dB). Level 0 keeps 0xc4 and mutes: 0x07 bit 0 set and 0x67 0x3f, cleared again for any other level.
+ *
+ * CS42L58 (n72, 7E18), with headphones in the jack: 0x1a, the CS42L59's 0.5 dB steps, 0x02 at the top level and 0x80
+ * at level 0. Without them the speaker has an amplifier with a volume of its own (the iPod touch 2G's LM48821).
  */
 double cs42l58_output_gain(CS42L58State *s)
 {
@@ -101,7 +104,12 @@ double cs42l58_output_gain(CS42L58State *s)
         }
         break;
     default:
-        return 1.0;
+        if (!s->headphones) {
+            return 1.0;
+        }
+        if (!(s->regs[0x1a] & 0x80)) {
+            db = (double)((int8_t)(s->regs[0x1a] << 1) / 2 - 2) / 2;
+        }
     }
     return db == -INFINITY ? 0.0 : pow(10.0, db / 20.0);
 }

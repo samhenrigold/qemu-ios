@@ -17,7 +17,7 @@
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #define CLAMP(x, lo, hi) ((x) < (lo) ? (lo) : (x) > (hi) ? (hi) : (x))
 enum { CS42L58_VOLUME_NONE, CS42L58_VOLUME_CS42L59, CS42L58_VOLUME_CS42L61 };
-typedef struct { uint8_t regs[0x80]; uint8_t volume; } CS42L58State;
+typedef struct { uint8_t regs[0x80]; uint8_t volume; bool headphones; } CS42L58State;
 #define I2S_RING 16384
 typedef struct {
     CS42L58State *codec;
