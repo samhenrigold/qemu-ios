@@ -13,12 +13,22 @@ typedef struct {
     bool armed;
     int64_t deadline;
 } QEMUTimer;
+#define NANOSECONDS_PER_SECOND 1000000000LL
+/* the board table's fields this check's functions read */
+typedef struct {
+    bool a5;
+    uint64_t ram_size;
+    unsigned wlan_port, wlan_ready, modem_ready;
+    const uint8_t *product_id;
+} S5L8950Board;
+static const S5L8950Board n42 = {.ram_size = 0x40000000ULL, .wlan_port = 4, .wlan_ready = 57, .modem_ready = 211};
 typedef struct {
     void *cpu[2];
     QEMUTimer *iop_timer;
     int64_t iop_timer_deadline;
     uint32_t iop_timer_control, iop_timer_reload, iop_timer_status,
         iop_other_mask;
+    const S5L8950Board *board;
 } S5L8950State;
 static int64_t now = 1000000;
 static bool irq;
@@ -44,7 +54,7 @@ static unsigned gt_cntfrq_period_ns(void *cpu) { return 41; }
 int main(void)
 {
     QEMUTimer timer = {0};
-    S5L8950State s = {.iop_timer = &timer, .iop_other_mask = UINT32_MAX};
+    S5L8950State s = {.board = &n42, .iop_timer = &timer, .iop_other_mask = UINT32_MAX};
     assert(!a6_iop_timer_write(&s, 0x300c, 4));
     assert(a6_iop_timer_write(&s, 0x2010, 0xe) && !timer.armed);
     a6_iop_timer_write(&s, 0x2020, 2);

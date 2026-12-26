@@ -105,6 +105,7 @@ struct S5L8930I2SState {
     uint8_t port;                   /* property: i2s<port>, selects its NCO */
     Clock *lrclk;                   /* in: the codec's frame clock, followed while the port is the slave */
     CS42L58State *codec;            /* link: the codec this port feeds, whose output volume the host hears */
+    uint64_t bclk_nco;              /* property, A5: this port's NCO in the PMGR; 0 = the A4's */
     uint64_t nco_base;              /* property, S5L8920: the audio complex's NCO for MCLK */
     uint32_t nco_ref_hz;            /* property, S5L8920: that NCO's reference; 0 = the A4's PMGR NCO */
     unsigned rate;                  /* the voice's current frame rate */
@@ -240,7 +241,8 @@ unsigned s5l8930_i2s_rate(unsigned port)
         unsigned hz = !i2s_frame_master(s) ? clock_get_hz(s->lrclk) : i2s_nco_mclk_rate(s);
         return hz >= 8000 && hz <= 192000 ? hz : 44100;
     }
-    bclk = address_space_ldl_le(&address_space_memory, S5L8930_NCO_BCLK(port),
+    bclk = address_space_ldl_le(&address_space_memory,
+                                s->bclk_nco ? s->bclk_nco : S5L8930_NCO_BCLK(port),
                                 MEMTXATTRS_UNSPECIFIED, NULL);
     return bclk >= 64 * 8000 && bclk <= 64 * 192000 ? bclk / 64 : 44100;
 }
@@ -376,7 +378,9 @@ static bool i2s_tx_running(S5L8930I2SState *s)
     if (s->mca) {
         return s->regs[0x18 >> 2] & 1;
     }
-    return s->ctrl_run ? s->regs[I2S_CTRL >> 2] & 1 : s->regs[I2S_TXCOM >> 2] == I2S_CMD_RUN;
+    /* The A5's driver sets FIFO fields above the command. */
+    return s->ctrl_run ? s->regs[I2S_CTRL >> 2] & 1
+                       : (s->regs[I2S_TXCOM >> 2] & 0xff) == I2S_CMD_RUN;
 }
 
 static void i2s_set_rate(S5L8930I2SState *s, unsigned rate)
@@ -527,7 +531,7 @@ static void i2s_write(void *opaque, hwaddr offset, uint64_t value,
     }
     s->regs[offset >> 2] = value;
     if (offset == I2S_RXCOM && s->audio_out) {
-        bool run = value == I2S_CMD_RUN;
+        bool run = (value & 0xff) == I2S_CMD_RUN;
 
         if (run) {
             i2s_set_in_rate(s, s5l8930_i2s_rate(s->port));
@@ -656,6 +660,7 @@ static const Property s5l8930_i2s_properties[] = {
     DEFINE_PROP_BOOL("mca", S5L8930I2SState, mca, false),
     DEFINE_PROP_UINT32("frame-rate", S5L8930I2SState, frame_rate, 48000),
     DEFINE_PROP_UINT8("port", S5L8930I2SState, port, 0),
+    DEFINE_PROP_UINT64("bclk-nco", S5L8930I2SState, bclk_nco, 0),
     DEFINE_PROP_UINT64("nco-base", S5L8930I2SState, nco_base, 0),
     DEFINE_PROP_UINT32("nco-ref-hz", S5L8930I2SState, nco_ref_hz, 0),
     DEFINE_PROP_UINT32("tone-hz", S5L8930I2SState, tone_hz, 0),

@@ -3,7 +3,7 @@
  *
  * Random source, software, mask, destination, IPI and IOP-timer states must give every target (AP CPU 0 and 1, the
  * IOP) the level the per-source rule gives it (a source counts for a target when it is raised or set in software,
- * unmasked, and its destination has the target's bit); an update that changes nothing must not touch a line (every
+ * unmasked, and its destination has the target's bit, but not while the other AP CPU has claimed it, as the A5's do); an update that changes nothing must not touch a line (every
  * raise is a cpu_interrupt that sends the CPU out of its TBs); and a CPU reset, which clears the CPU's
  * interrupt_request, must get a pending line back on the next update.
  *
@@ -41,12 +41,22 @@ static void qemu_set_irq(ARMCPU *cpu, int level)
                                    : cpu->interrupt_request & ~CPU_INTERRUPT_HARD;
 }
 #include "defs.h"
+/* the board table's fields this check's functions read */
+typedef struct {
+    bool a5;
+    uint64_t ram_size;
+    unsigned wlan_port, wlan_ready, modem_ready;
+    const uint8_t *product_id;
+} S5L8950Board;
+static const S5L8950Board n42 = {.ram_size = 0x40000000ULL, .wlan_port = 4, .wlan_ready = 57, .modem_ready = 211};
 typedef struct S5L8950State {
     ARMCPU *iop_cpu, *cpu[2];
     uint32_t iop_timer_status, iop_other_mask;
     uint32_t level[6], software[6], mask[6], destination[A6_IRQS];
     uint32_t routed[3][6];
     uint32_t ipi[2], ipi_mask[2];
+    const S5L8950Board *board;
+    uint32_t claimed[2][6];
 } S5L8950State;
 #include "slice.h"
 
@@ -58,7 +68,8 @@ static bool expected(S5L8950State *s, int target)
     for (int irq = 0; irq < A6_IRQS; irq++) {
         uint32_t bit = 1u << (irq & 31);
         pending |= ((s->level[irq / 32] | s->software[irq / 32]) & ~s->mask[irq / 32] & bit) &&
-                   (s->destination[irq] & (1u << target));
+                   (s->destination[irq] & (1u << target)) &&
+                   !(target < 2 && s->claimed[!target][irq / 32] & bit);
     }
     return pending;
 }
@@ -72,7 +83,7 @@ int main(void)
 {
     ARMCPU iop = {0}, ap0 = {0}, ap1 = {0};
     ARMCPU *targets[3] = {&ap0, &ap1, &iop};
-    S5L8950State s = {.iop_cpu = &iop, .cpu = {&ap0, &ap1}};
+    S5L8950State s = {.board = &n42, .iop_cpu = &iop, .cpu = {&ap0, &ap1}};
     srand(1);
     for (int i = 0; i < A6_IRQS; i++) {
         a6_set_destination(&s, i, 1);
@@ -83,6 +94,9 @@ int main(void)
             s.level[w] = rand() % 4 ? 0 : 1u << (rand() % 32);
             s.software[w] = rand() % 8 ? 0 : 1u << (rand() % 32);
             s.mask[w] = rand() % 2 ? ~0u : ~(s.level[w] | s.software[w]);
+            for (int cpu = 0; cpu < 2; cpu++) {
+                s.claimed[cpu][w] = rand() % 4 ? 0 : s.level[w];
+            }
         }
         for (int k = 0; k < 8; k++) {
             a6_set_destination(&s, rand() % A6_IRQS, rand() % 8);

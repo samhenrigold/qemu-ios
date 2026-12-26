@@ -126,6 +126,11 @@ static uint8_t cs42l58_recv(I2CSlave *i2c)
         (s->regs[CS42L59_REG_PWRCTL] & 3) == 3) {
         res |= CS42L59_PDN_DONE;
     }
+    /* AppleCS42L63Audio powers the part down (0x06 bit 0) as the system shuts
+     * down and waits for this without a limit (10B329, 0x80acbebc; iPhonEmu). */
+    if (s->pdn_status63 && reg == 0x62 && (s->regs[CS42L59_REG_PWRCTL] & 1)) {
+        res |= 0x80;
+    }
 
     if (codec_trace()) {
         TRACE_PRINTF(trace_cs42l58_log, "CODEC R %02x -> %02x\n", reg, res);
@@ -232,6 +237,17 @@ static const TypeInfo cs42l59_info = {
     .instance_init = cs42l59_init,
 };
 
+static void cs42l63_init(Object *obj)
+{
+    CS42L58(obj)->pdn_status63 = true;
+}
+
+static const TypeInfo cs42l63_info = {
+    .name          = TYPE_CS42L63,
+    .parent        = TYPE_CS42L58,
+    .instance_init = cs42l63_init,
+};
+
 static void cs42l61_init(Object *obj)
 {
     CS42L58(obj)->volume = CS42L58_VOLUME_CS42L61;
@@ -248,6 +264,7 @@ static void cs42l58_register_types(void)
     type_register_static(&cs42l58_info);
     type_register_static(&cs42l59_info);
     type_register_static(&cs42l61_info);
+    type_register_static(&cs42l63_info);
 }
 
 type_init(cs42l58_register_types)

@@ -26,6 +26,12 @@ bool s5l8950_guest_shutdown_confirmed(void)
     return qatomic_read(&a6_guest_shutdown);
 }
 
+void s5l8950_guest_shutdown(void)
+{
+    qatomic_set(&a6_guest_shutdown, 1);
+    qemu_system_shutdown_request(SHUTDOWN_CAUSE_GUEST_SHUTDOWN);
+}
+
 /* D1972 register interface with an opt-in ADC experiment. The original N42
  * driver starts conversions with register 48 bit 5 and consumes the completion
  * at event register 2 bit 5 (80bdc86c..c8de). Its result unpacking at

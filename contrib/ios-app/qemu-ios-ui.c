@@ -459,6 +459,7 @@ void qemu_ios_ui_vm_started(void)
 #define A4_PANEL   64, 2047, 2047, 16, 0x900000 / 4
 /* The iPhone 5 takes no panel=: its one size, 640x1136 */
 #define A6_PANEL   640, 640, 1136, 16, 640 * 1136
+#define A5_PANEL   640, 640, 960, 16, 640 * 960
 static const QemuIosDeviceInfo ios_devices[] = {
     /* machine          board    w     h    scale orient cell   usbhost compass charger panel */
     { "iPod-Touch",    "n72ap",  320,  480, 1, 0, false, false, false, false, CLCD_PANEL },
@@ -471,6 +472,7 @@ static const QemuIosDeviceInfo ios_devices[] = {
     { "iPod-Touch-4G", "n81ap",  640,  960, 2, 0, false, true,  false, false, A4_PANEL },
     { "iPhone-4",      "n90ap",  640,  960, 2, 0, true,  true,  true,  false, A4_PANEL },
     /* The A6's EHCI carries its modem and Wi-Fi, no keyboard; no compass or panel= modeled */
+    { "iPhone-4S",     "n94ap",  640,  960, 2, 0, false, false, false, false, A5_PANEL },
     { "iPhone-5",      "n42ap",  640, 1136, 2, 0, true,  false, false, false, A6_PANEL },
 };
 

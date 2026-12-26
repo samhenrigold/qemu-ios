@@ -11,6 +11,7 @@
 
 #define TYPE_CS42L58                 "cs42l58"
 #define TYPE_CS42L59                 "cs42l59"   /* + power-down status, rate in 0x0a */
+#define TYPE_CS42L63                 "cs42l63"   /* the iPhone 4S's: a register file + its power-down status */
 #define TYPE_CS42L61                 "cs42l61"   /* the 3GS's; its output volume, as cs42l58_output_gain reads it */
 OBJECT_DECLARE_SIMPLE_TYPE(CS42L58State, CS42L58)
 
@@ -21,6 +22,7 @@ typedef struct CS42L58State {
 	bool autoinc;
 	uint8_t regs[128];
 	bool pdn_status;     /* CS42L59: 0x38 bit 3 reports power-down done */
+	bool pdn_status63;   /* CS42L63: 0x62 bit 7 does */
 	uint8_t rate_reg;    /* the register whose low five bits select LRCLK */
 	Clock *lrclk;
 	uint8_t volume;      /* CS42L58_VOLUME_*: how cs42l58_output_gain reads the output volume */

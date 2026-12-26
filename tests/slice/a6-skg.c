@@ -48,7 +48,7 @@ typedef struct DeviceState DeviceState;
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #define le32_to_cpu(x) (x)
 #define qemu_log_mask(...) ((void)0)
-static int irq_level[0x2c]; /* includes the A6 display channel */
+static int irq_level[0x2d]; /* includes the A6 display channel */
 static void qemu_set_irq(int irq, int v)
 {
     irq_level[irq] = v;

@@ -14,6 +14,7 @@
 #include "qemu/log.h"
 #include "qemu/module.h"
 #include "qemu/timer.h"
+#include "qemu/units.h"
 #include "qemu/main-loop.h"
 #include "hw/core/boards.h"
 #include "hw/core/irq.h"
@@ -23,6 +24,8 @@
 #include "hw/arm/s5l8930.h"
 #include "hw/arm/s5l8950.h"
 #include "hw/arm/ipod_touch_buttons.h"
+#include "hw/arm/ipod_touch_cs42l58.h"
+#include "hw/arm/ipod_touch_lis302dl.h"
 #include "hw/arm/ipod_touch_mipi_dsi.h"
 #include "hw/arm/ipod_touch_spi.h"
 #include "hw/arm/ipod_touch_usb_otg.h"
@@ -55,10 +58,38 @@
 
 #define TYPE_S5L8950_MACHINE MACHINE_TYPE_NAME("iPhone-5")
 OBJECT_DECLARE_SIMPLE_TYPE(S5L8950State, S5L8950_MACHINE)
+#define TYPE_S5L8940_MACHINE MACHINE_TYPE_NAME("iPhone-4S")
 #define A6_RAM_BASE 0x80000000ULL
-#define A6_RAM_SIZE 0x40000000ULL
 #define A6_IRQS 192
-#define A6_CDMA_CHANNELS 0x2c
+
+/*
+ * What differs between the boards this file makes. The A5 (S5L8940) has the
+ * A6's blocks at the same addresses and interrupts, so the iPhone 4S is the
+ * iPhone 5's machine but for this table and the parts "a5" chooses: Cortex-A9
+ * cores, whose deadline timer is the interrupt controller's rather than the
+ * CPU's, and the 4S's own parts around the SoC. Those, and the A5's side of
+ * the interrupt controller and the PMGR, follow iPhonEmu's iPhone 4S
+ * (github.com/kazin1898/iPhonEmu, docs/n94/hardware.md, same license).
+ */
+typedef struct S5L8950Board {
+    const char *desc, *cpu_type;
+    bool a5;
+    uint64_t ram_size;
+    unsigned width, height;
+    uint32_t panel_id;
+    const MTSensorProfile *touch;
+    unsigned touch_atn;         /* GPIO */
+    unsigned pmu_irq;           /* GPIO, active low */
+    unsigned gpio_ports;
+    unsigned console_uart;
+    unsigned battery_mah;
+    unsigned cdma_channels, cdma_version;
+    uint32_t ae2_sram_base, ae2_sram_size;
+    unsigned buttons[4];        /* GPIO of Home, Hold, volume up, volume down */
+    unsigned wlan_port;         /* EHCI root port, 1-based */
+    unsigned wlan_ready, wlan_host_ready, modem_ready, modem_host_ready; /* GPIO */
+    const uint8_t *product_id;  /* what iBoot puts in the DT; NULL: left alone */
+} S5L8950Board;
 
 /* N42.mtprops supplies C1F57,1 / firmware 0x0264. Sensor geometry below
  * describes the virtual panel; physical N42 electrode geometry is unmeasured.
@@ -84,6 +115,88 @@ static const MTSensorProfile a6_mt_profile = {
     .contact_flags = true,
 };
 
+/*
+ * The iPhone 4S's N1F56,1 sensor (10B329's N94.mtprops: 56264 bytes of
+ * firmware, version 0x0084) under the iPhone 4's 3.5-inch panel, whose
+ * surface and frame it takes (iPhonEmu's mt_profile_n94).
+ */
+static const MTSensorProfile a5_mt_profile = {
+    .family_id = 0x56,
+    .bcd_version = 0x84,
+    .rows = MT_SENSOR_ROWS,
+    .cols = MT_SENSOR_COLUMNS,
+    .surface_width = MT_SENSOR_SURFACE_WIDTH,
+    .surface_height = MT_SENSOR_SURFACE_HEIGHT,
+    .region_desc = {MT_SENSOR_REGION_DESC},
+    .region_desc_len = 1,
+    .region_param = {MT_SENSOR_REGION_PARAM},
+    .region_param_len = 1,
+    .frame_x0 = -69,
+    .frame_width = 4748,
+    .frame_y0 = -215,
+    .frame_height = 7360,
+};
+
+/* N42's original iBoot copies this product identity into the IPSW device
+ * tree's reserved slot. MobileGestalt's MGIsDeviceOfType uses these bytes,
+ * separately from hw.model, to select native hardware such as the GPS. */
+static const uint8_t a6_n42_product_id[20] = {
+    0x93, 0xea, 0x0f, 0xa9, 0x8b, 0x3e, 0x08, 0x14, 0xa0, 0x74,
+    0xa3, 0x4f, 0xd5, 0x59, 0x84, 0x84, 0x30, 0xe8, 0xa7, 0xca,
+};
+
+static const S5L8950Board board_n42 = {
+    .desc = "iPhone 5 (N42AP, S5L8950/A6)",
+    .cpu_type = ARM_CPU_TYPE_NAME("apple-swift"),
+    .ram_size = 1 * GiB,
+    .width = 640,
+    .height = 1136,
+    .panel_id = 0x00a1d13c,
+    .touch = &a6_mt_profile,
+    .touch_atn = 201,
+    .pmu_irq = 6,
+    .gpio_ports = 29,
+    .console_uart = 6,
+    .battery_mah = 1440,
+    .cdma_channels = 0x2c,      /* DT max-channel 0x2b, inclusive */
+    .cdma_version = 5,
+    .ae2_sram_base = 0x40000000,
+    .ae2_sram_size = 3 * MiB,
+    .buttons = {0, 1, 2, 3},
+    .wlan_port = 4,
+    .wlan_ready = 57,
+    .wlan_host_ready = 54,
+    .modem_ready = 211,
+    .modem_host_ready = 17,
+    .product_id = a6_n42_product_id,
+};
+
+static const S5L8950Board board_n94 = {
+    .desc = "iPhone 4S (N94AP, S5L8940/A5)",
+    .cpu_type = ARM_CPU_TYPE_NAME("cortex-a9"),
+    .a5 = true,
+    .ram_size = 512 * MiB,
+    .width = 640,
+    .height = 960,
+    .panel_id = 0x00a1d13c,
+    .touch = &a5_mt_profile,
+    .touch_atn = 0x15,
+    .pmu_irq = 13,
+    .gpio_ports = 28,
+    .console_uart = 0,
+    .battery_mah = 1432,
+    .cdma_channels = 0x2d,      /* DT max-channel 0x2c, inclusive */
+    .cdma_version = 3,
+    .ae2_sram_base = 0x34000000,
+    .ae2_sram_size = 0x30000,
+    .buttons = {0, 1, 3, 2},
+    .wlan_port = 3,
+    .wlan_ready = 31,           /* 0x307 */
+    .wlan_host_ready = 47,      /* 0x507 */
+    .modem_ready = 17,          /* 0x201 */
+    .modem_host_ready = 56,     /* 0x700 */
+};
+
 static void a6_mouse_event(void *opaque, int x, int y, int z, int buttons)
 {
     IPodTouchMultitouchState *mt = opaque;
@@ -100,6 +213,10 @@ static void a6_mouse_event(void *opaque, int x, int y, int z, int buttons)
 
 struct S5L8950State {
     MachineState parent_obj;
+    const S5L8950Board *board;
+    QEMUTimer *ap_timer[2];     /* the A5's: the AIC counts the AP's deadline */
+    int64_t ap_deadline[2];
+    uint32_t claimed[2][6];     /* the A5's: sources a CPU took and is still working through */
     ARMCPU *cpu[2];
     ARMCPU *iop_cpu;
     MemoryRegion iop_mem, iop_dram, iop_phys_dram, iop_periph, iop_fw, iop_ctrl,
@@ -179,7 +296,7 @@ static void a6_hsic_ready(void *opaque, int link, int level)
                      level);
         return;
     }
-    const char *path = link ? "4" : "2";
+    const char *path = link ? (s->board->wlan_port == 3 ? "3" : "4") : "2";
     bool attached = false;
     USBPort *port;
     if (s->hsic_bus) {
@@ -191,7 +308,8 @@ static void a6_hsic_ready(void *opaque, int link, int level)
             }
         }
     }
-    qemu_set_irq(qdev_get_gpio_in(s->gpio, link ? 57 : 211), level && attached);
+    qemu_set_irq(qdev_get_gpio_in(s->gpio, link ? s->board->wlan_ready
+                                             : s->board->modem_ready), level && attached);
 }
 
 /* N42 PMU GPIO10 is the active-low BCM4334 module reset. A powered,
@@ -307,11 +425,11 @@ static void a6_display_update(void *opaque)
         return;
     DisplaySurface *surface = qemu_console_surface(s->console);
     uint8_t *ram = memory_region_get_ram_ptr(&s->ram);
-    for (int y = 0; y < 1136; y++) {
+    for (unsigned y = 0; y < s->board->height; y++) {
         memcpy(surface_data(surface) + y * surface_stride(surface),
                ram + s->framebuffer - A6_RAM_BASE + y * 640 * 4, 640 * 4);
     }
-    dpy_gfx_update(s->console, 0, 0, 640, 1136);
+    dpy_gfx_update(s->console, 0, 0, 640, s->board->height);
 }
 static const GraphicHwOps a6_display_ops = {.gfx_update = a6_display_update};
 
@@ -361,7 +479,8 @@ static void a6_irq_update(S5L8950State *s)
         uint32_t active = (s->level[w] | s->software[w]) & ~s->mask[w];
 
         for (int target = 0; target < 3; target++) {
-            pending[target] |= active & s->routed[target][w];
+            pending[target] |= active & s->routed[target][w] &
+                               ~(target < 2 ? s->claimed[!target][w] : 0);
         }
     }
     if (s->iop_cpu) {
@@ -380,7 +499,68 @@ static void a6_irq_update(S5L8950State *s)
  * timer's conversion and its QEMUTimer inverse, as ARM's timer model does. */
 static unsigned a6_counter_period_ns(S5L8950State *s)
 {
-    return gt_cntfrq_period_ns(s->cpu[0]);
+    /* The A5's cores have no generic timer; its AIC's counter runs at the same 24 MHz. */
+    return s->board->a5 ? NANOSECONDS_PER_SECOND / 24000000
+                        : gt_cntfrq_period_ns(s->cpu[0]);
+}
+
+/*
+ * The A5's per-CPU deadline timer, 0x2010 to 0x2018 of the AIC: bit 0 of the
+ * control enables it, writing the count starts it, and at zero it sets status
+ * bit 0, a FIQ, until that is written back. The kernel acknowledges some FIQs
+ * without a new count, so it counts again from the last one, though not from
+ * less than a millisecond: a deadline a few ticks off would come back at once,
+ * for ever. The FIQ waits for the bits AppleInterruptController sets in the
+ * global configuration when it starts; one before it has a handler is lost,
+ * and with it the clock.
+ */
+static void a5_ap_timer_update(S5L8950State *s, int cpu)
+{
+    qemu_set_irq(qdev_get_gpio_in(DEVICE(s->cpu[cpu]), ARM_CPU_FIQ),
+                 (s->local_timer[cpu][2] & 1) && (s->global_config & 0x70));
+}
+
+static void a5_ap_timer_start(S5L8950State *s, int cpu, uint32_t count)
+{
+    if (!(s->local_timer[cpu][0] & 1)) {
+        timer_del(s->ap_timer[cpu]);
+        return;
+    }
+    s->ap_deadline[cpu] =
+        qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+        MAX((uint64_t)count * a6_counter_period_ns(s), 1);
+    timer_mod(s->ap_timer[cpu], s->ap_deadline[cpu]);
+}
+
+static void a5_ap_timer_expired(S5L8950State *s, int cpu)
+{
+    s->local_timer[cpu][2] |= 1;
+    if (s->local_timer[cpu][1]) {
+        a5_ap_timer_start(s, cpu, MAX(s->local_timer[cpu][1], 24000));
+    }
+    a5_ap_timer_update(s, cpu);
+}
+
+static void a5_ap_timer0_expired(void *opaque)
+{
+    a5_ap_timer_expired(opaque, 0);
+}
+
+static void a5_ap_timer1_expired(void *opaque)
+{
+    a5_ap_timer_expired(opaque, 1);
+}
+
+static void a5_ap_timer_write(S5L8950State *s, int cpu, unsigned reg,
+                              uint32_t value)
+{
+    if (reg == 2) {
+        s->local_timer[cpu][2] &= ~value;
+    } else {
+        s->local_timer[cpu][reg] = value;
+        a5_ap_timer_start(s, cpu, s->local_timer[cpu][1]);
+    }
+    a5_ap_timer_update(s, cpu);
 }
 
 /* Original N42 IOP 247c programs a relative countdown at 2014 in the
@@ -517,27 +697,45 @@ static uint64_t a6_aic_read(void *opaque, hwaddr offset, unsigned size)
     if (offset == 0)
         return 1;
     if (offset == 4)
-        return A6_IRQS;
+        return A6_IRQS | (s->board->a5 ? 1 << 16 : 0);
     if (offset == 0x10)
         return s->global_config;
     if (offset == 0x2000)
         return cpu;
+    if (s->board->a5 && offset == 0x2014) {
+        int64_t ns =
+            s->ap_deadline[cpu] - qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        return !(s->local_timer[cpu][0] & 1) ? s->local_timer[cpu][1]
+               : ns > 0 ? ns / a6_counter_period_ns(s) : 0;
+    }
     if (offset >= 0x2010 && offset <= 0x2018)
         return s->local_timer[cpu][(offset - 0x2010) / 4];
     if (offset == 0x2020)
         return s->ipi_mask[cpu];
     if (offset == 0x2004) {
         for (int i = 0; i < 6; i++) {
-            uint32_t pending = (s->level[i] | s->software[i]) & ~s->mask[i];
+            uint32_t pending = (s->level[i] | s->software[i]) & ~s->mask[i] &
+                               ~s->claimed[!cpu][i];
             for (int bit = 0; bit < 32; bit++)
                 if ((pending & (1u << bit)) &&
                     (s->destination[i * 32 + bit] & (1u << cpu))) {
-                    s->mask[i] |= 1u << bit;
+                    /* The A5's driver doesn't unmask what it took. The other
+                     * CPU leaves it alone until this one reads "none". */
+                    if (s->board->a5) {
+                        s->claimed[cpu][i] |= 1u << bit;
+                    } else {
+                        s->mask[i] |= 1u << bit;
+                    }
                     a6_irq_update(s);
                     return 0x10000 | (i * 32 + bit);
                 }
         }
         uint32_t ipi = s->ipi[cpu] & ~s->ipi_mask[cpu];
+        if (s->board->a5) {
+            memset(s->claimed[cpu], 0, sizeof(s->claimed[cpu]));
+            a6_irq_update(s);
+            return ipi & 1 ? 0x40001 : ipi & 0x80000000u ? 0x40002 : 0;
+        }
         if (ipi & 0x80000000u) {
             s->ipi_mask[cpu] |= 0x80000000u;
             a6_irq_update(s);
@@ -573,9 +771,12 @@ static void a6_aic_write(void *opaque, hwaddr offset, uint64_t value,
                   "A6 AIC CPU%d write +0x%04" HWADDR_PRIx " = 0x%08" PRIx64
                   "\n",
                   cpu, offset, value);
-    if (offset == 0x10)
+    if (offset == 0x10) {
         s->global_config = value;
-    else if (offset == 0x2008) {
+        for (int i = 0; s->board->a5 && i < 2; i++) {
+            a5_ap_timer_update(s, i);
+        }
+    } else if (offset == 0x2008) {
         if (value & 0x80000000u)
             s->ipi[cpu] |= 0x80000000u;
         for (int target = 0; target < 2; target++)
@@ -583,9 +784,14 @@ static void a6_aic_write(void *opaque, hwaddr offset, uint64_t value,
                 s->ipi[target] |= 1;
     } else if (offset == 0x200c)
         s->ipi[cpu] &= ~value;
-    else if (offset >= 0x2010 && offset <= 0x2018)
-        s->local_timer[cpu][(offset - 0x2010) / 4] = value;
-    else if (offset == 0x2020)
+    else if (offset >= 0x2010 && offset <= 0x2018) {
+        if (s->board->a5) {
+            a5_ap_timer_write(s, cpu, (offset - 0x2010) / 4, value);
+        } else {
+            s->local_timer[cpu][(offset - 0x2010) / 4] = value;
+        }
+    }
+    else if (offset == 0x2020 && !s->board->a5)
         s->ipi_mask[cpu] = value;
     else if (offset == 0x2024)
         s->ipi_mask[cpu] |= value;
@@ -638,6 +844,14 @@ static uint32_t a6_pmgr_read(S5L8950State *s, uint32_t reg)
             s->pmgr_transition_pending = false;
         }
         return word % 2 ? (uint32_t)s->pmgr_transition_done : s->pmgr_transition_done >> 32;
+    }
+    /* The A5's requests, done as soon as asked: a CPU or SoC performance
+     * state (busy bit 30, busy byte 16-23) and power domains (pending bits
+     * 16 and up), which its performance controller polls. */
+    if (s->board->a5) {
+        uint32_t busy = reg == 0x38 ? 1u << 30 : reg == 0x300 ? 0xff0000
+                        : reg == 0x2104 ? 0xffff0000 : 0;
+        return s->pmgr[reg / 4] & ~busy;
     }
     return s->pmgr[reg / 4];
 }
@@ -813,7 +1027,7 @@ static void a6_iop_write(void *opaque, hwaddr off, uint64_t value,
     if (off == 0 && value == 1 && current_cpu != CPU(s->iop_cpu)) {
         uint32_t base = s->iop_regs[1];
         if (base < A6_RAM_BASE ||
-            (uint64_t)base + 0x100000 > A6_RAM_BASE + A6_RAM_SIZE) {
+            (uint64_t)base + 0x100000 > A6_RAM_BASE + s->board->ram_size) {
             error_report("A6 IOP firmware base outside DRAM");
             return;
         }
@@ -1015,7 +1229,7 @@ static void a6_ae2_control_write(void *opaque, hwaddr offset, uint64_t value,
     if (offset == 4 && (value & 3) == 3 && (previous & 3) != 3) {
         uint32_t entry = s->ae2_regs[8 / 4];
         if (entry < A6_RAM_BASE ||
-            (uint64_t)entry + 0x100000 > A6_RAM_BASE + A6_RAM_SIZE) {
+            (uint64_t)entry + 0x100000 > A6_RAM_BASE + s->board->ram_size) {
             error_report("A6 AE2 firmware entry outside DRAM");
             return;
         }
@@ -1078,14 +1292,18 @@ static void a6_ae2_init(S5L8950State *s, MemoryRegion *memory)
                           1ULL << 32);
     memory_region_add_subregion_overlap(&s->ae2_mem, 0, &s->ae2_unimplemented,
                                         -1);
-    memory_region_init_alias(&s->ae2_high_sram, OBJECT(s),
-                             "a6.ae2-physical-sram", &s->ae2_sram, 0, 0x300000);
-    memory_region_add_subregion(&s->ae2_mem, 0x40000000, &s->ae2_high_sram);
+    if (!s->board->a5) {
+        memory_region_init_alias(&s->ae2_high_sram, OBJECT(s),
+                                 "a6.ae2-physical-sram", &s->ae2_sram, 0,
+                                 s->board->ae2_sram_size);
+        memory_region_add_subregion(&s->ae2_mem, s->board->ae2_sram_base,
+                                    &s->ae2_high_sram);
+    }
     memory_region_init_alias(&s->ae2_dram, OBJECT(s), "a6.ae2-dram", &s->ram, 0,
-                             A6_RAM_SIZE);
+                             s->board->ram_size);
     memory_region_add_subregion(&s->ae2_mem, A6_RAM_BASE, &s->ae2_dram);
     memory_region_init_alias(&s->ae2_cached_dram, OBJECT(s),
-                             "a6.ae2-cached-dram", &s->ram, 0, A6_RAM_SIZE);
+                             "a6.ae2-cached-dram", &s->ram, 0, s->board->ram_size);
     memory_region_add_subregion(&s->ae2_mem, 0xc0000000, &s->ae2_cached_dram);
     memory_region_init_alias(&s->ae2_peripheral, OBJECT(s),
                              "a6.ae2-peripherals", memory, 0x30000000,
@@ -1095,7 +1313,8 @@ static void a6_ae2_init(S5L8950State *s, MemoryRegion *memory)
      * its heap there. The probe backs that local view with ae2/reg entry
      * 4's AP-visible SRAM; the full physical banking remains unqualified. */
     memory_region_init_alias(&s->ae2_work_sram, OBJECT(s), "a6.ae2-work-sram",
-                             &s->ae2_sram, 0, 0x100000);
+                             &s->ae2_sram, 0,
+                             MIN(s->board->ae2_sram_size, 0x100000));
     memory_region_add_subregion_overlap(&s->ae2_mem, 0x34000000,
                                         &s->ae2_work_sram, 1);
     /* ISA execution probe; the physical AE2 core identity remains unqualified. */
@@ -1124,6 +1343,9 @@ static void a6_reset_soc(S5L8950State *s)
     memset(s->mask, 0xff, sizeof(s->mask));
     memset(s->ipi, 0, sizeof(s->ipi));
     memset(s->ipi_mask, 0, sizeof(s->ipi_mask));
+    memset(s->claimed, 0, sizeof(s->claimed));
+    memset(s->local_timer, 0, sizeof(s->local_timer));
+    s->global_config = 0;
     memset(s->pmgr, 0, sizeof(s->pmgr));
     s->pmgr_transition_done = 0;
     s->pmgr_transition_pending = false;
@@ -1232,20 +1454,14 @@ static void a6_machine_reset(MachineState *machine, ResetType type)
     qemu_devices_reset(type);
 }
 
-/* N42's original iBoot copies this product identity into the IPSW device
- * tree's reserved slot. MobileGestalt's MGIsDeviceOfType uses these bytes,
- * separately from hw.model, to select native hardware such as the GPS. */
-static const uint8_t a6_n42_product_id[20] = {
-    0x93, 0xea, 0x0f, 0xa9, 0x8b, 0x3e, 0x08, 0x14, 0xa0, 0x74,
-    0xa3, 0x4f, 0xd5, 0x59, 0x84, 0x84, 0x30, 0xe8, 0xa7, 0xca,
-};
-
-static void a6_dt_identity(uint8_t *image, size_t length, uint32_t load,
-                           uint32_t arguments)
+static void a6_dt_identity(S5L8950State *s, uint8_t *image, size_t length,
+                           uint32_t load, uint32_t arguments)
 {
+    if (!s->board->product_id) {
+        return;
+    }
     a4_dt_edit(image, length, load, arguments,
-               &(A4DTEdit){"product", "product-id", a6_n42_product_id,
-                           sizeof(a6_n42_product_id)});
+               &(A4DTEdit){"product", "product-id", s->board->product_id, 20});
 }
 
 static void a6_reset(void *opaque)
@@ -1271,7 +1487,7 @@ static void a6_reset(void *opaque)
     uint32_t arguments = ldl_le_p(trailer + 16),
              length = ldl_le_p(trailer + 20);
     if (length > size - 24 || load < A6_RAM_BASE ||
-        (uint64_t)load + length > A6_RAM_BASE + A6_RAM_SIZE) {
+        (uint64_t)load + length > A6_RAM_BASE + s->board->ram_size) {
         error_report("iPhone-5: kboot image outside A6 DRAM");
         exit(1);
     }
@@ -1292,12 +1508,15 @@ static void a6_reset(void *opaque)
      * driver. A silent H4 provider blocks media/flashlight requests and hence
      * SpringBoard input until their RPCs time out. Keep the original node and
      * prepared image intact; describe the hardware this board implements. */
-    if (!s->camera) {
+    if (!s->camera || s->board->a5) {
         a4_dt_edit((uint8_t *)data, length, load, arguments,
                    &(A4DTEdit){"isp", "compatible", "none", 5});
     }
-    a6_dt_identity((uint8_t *)data, length, load, arguments);
+    a6_dt_identity(s, (uint8_t *)data, length, load, arguments);
     a6_reset_soc(s);
+    for (int i = 0; s->board->a5 && i < 2; i++) {
+        timer_del(s->ap_timer[i]);
+    }
     guest_pkg_reset(&s->pkg);
     ipod_agent_reset(s->agent);
     address_space_write(&address_space_memory, load, MEMTXATTRS_UNSPECIFIED,
@@ -1309,7 +1528,7 @@ static void a6_reset(void *opaque)
         off += 20 + (zero ? 0 : bytes);
         if (memcmp(seg, "K48SEG\0\0", 8) || off > size - 24 ||
             pa < A6_RAM_BASE ||
-            (uint64_t)pa + bytes > A6_RAM_BASE + A6_RAM_SIZE) {
+            (uint64_t)pa + bytes > A6_RAM_BASE + s->board->ram_size) {
             error_report("iPhone-5: invalid auxiliary RAM segment");
             exit(1);
         }
@@ -1332,8 +1551,8 @@ static void a6_reset(void *opaque)
     cpu_set_pc(CPU(s->cpu[0]), entry);
     fprintf(
         stderr,
-        "A6 N42AP: original kernel entry=0x%08x bootargs=0x%08x DRAM=0x80000000+1GiB\n",
-        entry, arguments);
+        "%s: original kernel entry=0x%08x bootargs=0x%08x\n",
+        s->board->desc, entry, arguments);
 }
 
 /* Use the existing native launchd halt RPC. The request itself is not proof
@@ -1365,7 +1584,8 @@ static void a6_wire_remote_wake(Notifier *notifier, void *opaque)
     S5L8950State *s = S5L8950_MACHINE(qdev_get_machine());
     USBPort *port;
 
-    if (!s->hsic_bus) {
+    /* the A5's DT has no such lines */
+    if (!s->hsic_bus || s->board->a5) {
         return;
     }
     s5l8930_gpio_set_rest_level(s->gpio, 10, false);
@@ -1412,6 +1632,7 @@ static void a6_init(MachineState *machine)
 {
     S5L8950State *s = S5L8950_MACHINE(machine);
     MemoryRegion *memory = get_system_memory();
+    const S5L8950Board *b = s->board;
     DeviceState *modem_uart = NULL;
     s->restore_fd = -1;
     gles_host_set_a6(true);
@@ -1430,10 +1651,10 @@ static void a6_init(MachineState *machine)
         s->restore_size = st.st_size;
     }
     if (!s->kboot) {
-        error_report("iPhone-5 requires kboot= matching N42AP firmware");
+        error_report("%s requires kboot= matching its firmware", b->desc);
         exit(1);
     }
-    memory_region_init_ram(&s->ram, NULL, "a6.dram", A6_RAM_SIZE, &error_fatal);
+    memory_region_init_ram(&s->ram, NULL, "a6.dram", s->board->ram_size, &error_fatal);
     memory_region_add_subregion(memory, A6_RAM_BASE, &s->ram);
     memory_region_init_alias(&s->low_ram, NULL, "a6.reset-vectors", &s->ram, 0,
                              0x1000);
@@ -1446,14 +1667,18 @@ static void a6_init(MachineState *machine)
     /* Original N42 ae2/reg entry 4: the audio IOP's dedicated 3 MiB SRAM.
      * The AP loads original s5l8950xae2 firmware here. Its processor and
      * control/interrupt contracts are still under bring-up. */
-    memory_region_init_ram(&s->ae2_sram, NULL, "a6.ae2-sram", 0x300000,
+    memory_region_init_ram(&s->ae2_sram, NULL, "a6.ae2-sram", b->ae2_sram_size,
                            &error_fatal);
-    memory_region_add_subregion(memory, 0x40000000, &s->ae2_sram);
+    memory_region_add_subregion(memory, b->ae2_sram_base, &s->ae2_sram);
     for (int i = 0; i < 2; i++) {
         Object *cpu = object_new(machine->cpu_type);
         s->cpu[i] = ARM_CPU(cpu);
         object_property_set_link(cpu, "memory", OBJECT(memory), &error_abort);
-        object_property_set_int(cpu, "cntfrq", 24000000, &error_abort);
+        if (b->a5) {
+            object_property_set_bool(cpu, "has_el3", false, &error_abort);
+        } else {
+            object_property_set_int(cpu, "cntfrq", 24000000, &error_abort);
+        }
         object_property_set_bool(cpu, "start-powered-off", i != 0,
                                  &error_abort);
         qdev_realize(DEVICE(cpu), NULL, &error_fatal);
@@ -1463,9 +1688,17 @@ static void a6_init(MachineState *machine)
     memory_region_init_io(&s->aic, OBJECT(s), &a6_aic_ops, s, "a6.aic-v1",
                           0x10000);
     memory_region_add_subregion(memory, 0x3f200000, &s->aic);
+    if (b->a5) {
+        s->ap_timer[0] =
+            timer_new_ns(QEMU_CLOCK_VIRTUAL, a5_ap_timer0_expired, s);
+        s->ap_timer[1] =
+            timer_new_ns(QEMU_CLOCK_VIRTUAL, a5_ap_timer1_expired, s);
+        /* DT pl310: the L2 controller */
+        sysbus_create_simple("l2x0", 0x3e000000, NULL);
+    }
     DeviceState *gpio = qdev_new(TYPE_S5L8930_GPIO);
     s->gpio = gpio;
-    qdev_prop_set_uint32(gpio, "ports", 29);
+    qdev_prop_set_uint32(gpio, "ports", b->gpio_ports);
     qdev_prop_set_uint32(gpio, "int-groups", 8);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(gpio), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(gpio), 0, 0x3fa00000);
@@ -1483,13 +1716,24 @@ static void a6_init(MachineState *machine)
     sysbus_connect_irq(SYS_BUS_DEVICE(touch_spi), 0,
                        qemu_allocate_irq(a6_irq, s, 29));
     IPodTouchMultitouchState *mt = IPOD_TOUCH_SPI(touch_spi)->mt;
-    mt->profile = &a6_mt_profile;
+    mt->profile = b->touch;
     mt->hold_atn = true;
     qdev_connect_gpio_out_named(DEVICE(mt), "atn", 0,
-                                qdev_get_gpio_in(gpio, 201));
-    qemu_add_mouse_event_handler(a6_mouse_event, mt, 1, "iPhone 5 Touchscreen");
+                                qdev_get_gpio_in(gpio, b->touch_atn));
+    qemu_add_mouse_event_handler(a6_mouse_event, mt, 1, "iPhone Touchscreen");
     ipod_touch_multitouch_register_input(mt);
-    if (s->audio_ports_probe) {
+    if (s->audio_ports_probe && b->a5) {
+        /* DT i2s0 to i2s3 (i2s-1,samsung). The system's sound, i2s0/audio0,
+         * is the CS42L63's; its rate is NCO 0's word in the PMGR. */
+        for (int i = 0; i < 4; i++) {
+            DeviceState *port = qdev_new(TYPE_S5L8930_I2S);
+            qdev_prop_set_bit(port, "audio-out", i == 0);
+            qdev_prop_set_uint8(port, "port", i);
+            qdev_prop_set_uint64(port, "bclk-nco", 0x3f100114 + i * 0x10);
+            sysbus_realize_and_unref(SYS_BUS_DEVICE(port), &error_fatal);
+            sysbus_mmio_map(SYS_BUS_DEVICE(port), 0, 0x34190000 + i * 0x1000);
+        }
+    } else if (s->audio_ports_probe) {
         /* Original N42 DT: SPI3 uses the same spi-1,samsung controller
          * already used for touch. Its codec register-port protocol is
          * qualified separately in the CS42L65 model. */
@@ -1534,33 +1778,58 @@ static void a6_init(MachineState *machine)
         sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
                            qemu_allocate_irq(a6_irq, s, 18 + i));
     }
-    I2CSlave *pmu = i2c_slave_new("a6.d1972-registers", 0x74);
-    s->pmu = DEVICE(pmu);
-    qdev_prop_set_bit(DEVICE(pmu), "adc-probe", s->pmu_adc_probe);
-    qdev_prop_set_bit(DEVICE(pmu), "battery-swi", s->battery_probe);
-    i2c_slave_realize_and_unref(pmu, s->i2c[0]->bus, &error_fatal);
-    qdev_connect_gpio_out(DEVICE(pmu), 0, qdev_get_gpio_in(gpio, 6));
     s->ap_off_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, a6_ap_cut, s);
-    qdev_connect_gpio_out_named(DEVICE(pmu), "ap-power", 0,
-                                qemu_allocate_irq(a6_ap_power, s, 0));
-    if (s->backlight_probe) {
-        I2CSlave *backlight = i2c_slave_new("a6.backlight-registers", 0x63);
-        i2c_slave_realize_and_unref(backlight, s->i2c[0]->bus, &error_fatal);
-    }
-    if (s->audio_ports_probe) {
-        I2CSlave *amp = i2c_slave_new("cs35l19", 0x40);
-        qdev_prop_set_bit(DEVICE(amp), "trace-regs", true);
-        i2c_slave_realize_and_unref(amp, s->i2c[0]->bus, &error_fatal);
-    }
-    if (s->tristar_probe) {
-        /* Original N42 DT: i2c0/tristar reg=0x1a. */
-        I2CSlave *tristar = i2c_slave_new("a6.tristar-registers", 0x1a);
-        i2c_slave_realize_and_unref(tristar, s->i2c[0]->bus, &error_fatal);
-        /* N42 DT GPIO31, native cfg204: active-high level interrupt.
-         * An absent accessory has no pending status. The GPIO model's
-         * default high is appropriate for older active-low devices only. */
-        s5l8930_gpio_set_rest_level(gpio, 31, false);
-        qdev_connect_gpio_out(DEVICE(tristar), 0, qdev_get_gpio_in(gpio, 31));
+    if (b->a5) {
+        I2CSlave *pmu = i2c_slave_new(TYPE_S5L8940_D1881, 0x74);
+        s->pmu = DEVICE(pmu);
+        i2c_slave_realize_and_unref(pmu, s->i2c[0]->bus, &error_fatal);
+        qdev_connect_gpio_out(
+            DEVICE(pmu), 0,
+            qemu_irq_invert(qdev_get_gpio_in(gpio, b->pmu_irq)));
+        i2c_slave_create_simple(s->i2c[0]->bus, TYPE_CS42L63, 0x4a);
+        i2c_slave_create_simple(s->i2c[1]->bus, TYPE_S5L8930_TSL2581, 0x49);
+        i2c_slave_create_simple(s->i2c[1]->bus, TYPE_S5L8930_AK8975, 0x0d);
+        /* LIS331DLH and AP3GDL, mounted as the DT's orientation rows say */
+        I2CSlave *accel = i2c_slave_new(TYPE_LIS302DL, 0x19);
+        qdev_prop_set_uint8(DEVICE(accel), "whoami", 0x32);
+        qdev_prop_set_string(DEVICE(accel), "dt-orientation",
+                             "ff00000000ff00000000ff00");
+        i2c_slave_realize_and_unref(accel, s->i2c[2]->bus, &error_fatal);
+        lis302dl_apply_orientation(LIS302DL(accel), 1);
+        LIS302DL(accel)->motion = true;
+        I2CSlave *gyro = i2c_slave_new(TYPE_S5L8930_L3G4200D, 0x6a);
+        qdev_prop_set_string(DEVICE(gyro), "dt-orientation",
+                             "ff00000000ff000000000100");
+        i2c_slave_realize_and_unref(gyro, s->i2c[2]->bus, &error_fatal);
+        s5l8930_l3g_set_accel(DEVICE(gyro), LIS302DL(accel));
+    } else {
+        I2CSlave *pmu = i2c_slave_new("a6.d1972-registers", 0x74);
+        s->pmu = DEVICE(pmu);
+        qdev_prop_set_bit(DEVICE(pmu), "adc-probe", s->pmu_adc_probe);
+        qdev_prop_set_bit(DEVICE(pmu), "battery-swi", s->battery_probe);
+        i2c_slave_realize_and_unref(pmu, s->i2c[0]->bus, &error_fatal);
+        qdev_connect_gpio_out(DEVICE(pmu), 0, qdev_get_gpio_in(gpio, b->pmu_irq));
+        qdev_connect_gpio_out_named(DEVICE(pmu), "ap-power", 0,
+                                    qemu_allocate_irq(a6_ap_power, s, 0));
+        if (s->backlight_probe) {
+            I2CSlave *backlight = i2c_slave_new("a6.backlight-registers", 0x63);
+            i2c_slave_realize_and_unref(backlight, s->i2c[0]->bus, &error_fatal);
+        }
+        if (s->audio_ports_probe) {
+            I2CSlave *amp = i2c_slave_new("cs35l19", 0x40);
+            qdev_prop_set_bit(DEVICE(amp), "trace-regs", true);
+            i2c_slave_realize_and_unref(amp, s->i2c[0]->bus, &error_fatal);
+        }
+        if (s->tristar_probe) {
+            /* Original N42 DT: i2c0/tristar reg=0x1a. */
+            I2CSlave *tristar = i2c_slave_new("a6.tristar-registers", 0x1a);
+            i2c_slave_realize_and_unref(tristar, s->i2c[0]->bus, &error_fatal);
+            /* N42 DT GPIO31, native cfg204: active-high level interrupt.
+             * An absent accessory has no pending status. The GPIO model's
+             * default high is appropriate for older active-low devices only. */
+            s5l8930_gpio_set_rest_level(gpio, 31, false);
+            qdev_connect_gpio_out(DEVICE(tristar), 0, qdev_get_gpio_in(gpio, 31));
+        }
     }
     if (s->usb_host_probe) {
         /* N42's DT advertises the A4 PHY and S5L8900 device-controller
@@ -1582,8 +1851,10 @@ static void a6_init(MachineState *machine)
         /* The baseband's native UART2 TX platform function polls the UART
          * status before publishing. Reuse the existing Samsung UART model
          * with no external endpoint; an absent modem supplies no RX bytes. */
-        exynos4210_uart_create(0x32700000, 256, 2, NULL,
-                               qemu_allocate_irq(a6_irq, s, 0x17), true);
+        if (!b->a5) {
+            exynos4210_uart_create(0x32700000, 256, 2, NULL,
+                                   qemu_allocate_irq(a6_irq, s, 0x17), true);
+        }
         /* N42's native DT usb-complex range starts at 0x36100000:
          * EHCI child +0x300000, OHCI children +0x400000/+0x500000.
          * Reuse qemu-ios's existing A4 host-controller models. */
@@ -1595,16 +1866,22 @@ static void a6_init(MachineState *machine)
                            qemu_allocate_irq(a6_irq, s, 12));
         qemu_add_machine_init_done_notifier(&a6_remote_wake_notifier);
         if (s->hsic_ready_probe) {
-            s5l8930_gpio_set_rest_level(gpio, 211, false);
-            s5l8930_gpio_set_rest_level(gpio, 57, false);
-            qdev_connect_gpio_out(gpio, 17,
+            s5l8930_gpio_set_rest_level(gpio, b->modem_ready, false);
+            s5l8930_gpio_set_rest_level(gpio, b->wlan_ready, false);
+            qdev_connect_gpio_out(gpio, b->modem_host_ready,
                                   qemu_allocate_irq(a6_hsic_ready, s, 0));
-            qdev_connect_gpio_out(gpio, 54,
+            qdev_connect_gpio_out(gpio, b->wlan_host_ready,
                                   qemu_allocate_irq(a6_hsic_ready, s, 1));
-            qdev_connect_gpio_out_named(s->pmu, "gpio", 10,
-                                        qemu_allocate_irq(a6_wlan_reset, s, 0));
+            /* shortcut: the D1881's GPIO registers aren't known, so the 4S's
+             * Wi-Fi chip isn't reset with the driver; find them for a
+             * driver that restarts it. */
+            if (!b->a5) {
+                qdev_connect_gpio_out_named(
+                    s->pmu, "gpio", 10, qemu_allocate_irq(a6_wlan_reset, s, 0));
+            }
         }
-        if (s->baseband) {
+        /* The 4S's modem is an MDM6610, which nothing here models. */
+        if (s->baseband && !b->a5) {
             DeviceState *bb = qdev_new(TYPE_IOS_BASEBAND);
             USBDevice *modem = USB_DEVICE(qdev_new("usb-mdm9x15"));
 
@@ -1670,9 +1947,19 @@ static void a6_init(MachineState *machine)
                                qemu_allocate_irq(a6_irq, s, 13 + i));
         }
     }
-    /* N42AP's boot-console is UART6, not A4's UART0. */
-    exynos4210_uart_create(0x32b00000, 256, 6, serial_hd(0),
-                           qemu_allocate_irq(a6_irq, s, 0x1b), true);
+    /* N42AP's boot-console is UART6, N94AP's UART0 as the A4's. */
+    exynos4210_uart_create(0x32500000 + b->console_uart * 0x100000, 256,
+                           b->console_uart, serial_hd(0),
+                           qemu_allocate_irq(a6_irq, s, 21 + b->console_uart),
+                           true);
+    if (b->a5) {
+        /* The debug port and Bluetooth's, with nothing on them: their
+         * drivers panic without a FIFO to read. */
+        exynos4210_uart_create(0x32600000, 256, 1, NULL,
+                               qemu_allocate_irq(a6_irq, s, 22), true);
+        exynos4210_uart_create(0x32800000, 256, 3, NULL,
+                               qemu_allocate_irq(a6_irq, s, 24), true);
+    }
     if (s->battery_probe) {
         /* Original N42 10A405 DT: UART5 +02a00000, IRQ26, and child
          * gas-gauge,bq27540|gas-gauge,hdq. Reuse the same UART/HDQ wire
@@ -1681,12 +1968,12 @@ static void a6_init(MachineState *machine)
          * N42 pack's calibrated data-flash contents. */
         s->gauge = qemu_chardev_new(NULL, TYPE_CHARDEV_S5L8930_HDQ, NULL, NULL,
                                     &error_fatal);
-        s5l8930_hdq_set_capacity(s->gauge, 1440);
+        s5l8930_hdq_set_capacity(s->gauge, b->battery_mah);
         s5l8930_hdq_set_battery(s->gauge, 100, true);
         exynos4210_uart_create(0x32a00000, 16, 5, s->gauge,
                                qemu_allocate_irq(a6_irq, s, 26), true);
     }
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; !b->a5 && i < 2; i++) {
         DeviceState *timers = qdev_new(TYPE_OR_IRQ);
         qdev_prop_set_uint16(timers, "num-lines", 2);
         qdev_realize_and_unref(timers, NULL, &error_fatal);
@@ -1699,25 +1986,25 @@ static void a6_init(MachineState *machine)
     }
     DeviceState *cdma = qdev_new(TYPE_S5L8930_CDMA);
     qdev_prop_set_uint64(cdma, "dram-base", A6_RAM_BASE);
-    qdev_prop_set_uint64(cdma, "dram-size", A6_RAM_SIZE);
+    qdev_prop_set_uint64(cdma, "dram-size", s->board->ram_size);
     /* N42 UART0..6 retain URXH +0x24 at their A6 MMIO addresses. An
      * unconnected UART RX must wait for bytes, as on the older boards. */
     qdev_prop_set_uint64(cdma, "uart-base", 0x32500000);
     qdev_prop_set_uint32(cdma, "uart-ports", 7);
     /* Original N42 CDMA v5: max-channel 0x2b, IRQs 51..93. */
-    qdev_prop_set_uint32(cdma, "num-channels", A6_CDMA_CHANNELS);
-    qdev_prop_set_uint8(cdma, "version", 5);
+    qdev_prop_set_uint32(cdma, "num-channels", s->board->cdma_channels);
+    qdev_prop_set_uint8(cdma, "version", b->cdma_version);
     qdev_prop_set_bit(cdma, "nand-file-aes", true);
     /* AppleKeyStore derives its keys with it (6.0 to 9.x) and waits forever. */
-    qdev_prop_set_bit(cdma, "skg-probe", true);
+    qdev_prop_set_bit(cdma, "skg-probe", !b->a5);
     if (s->audio_ports_probe) {
         qdev_prop_set_uint32(cdma, "paced-base", 0x34190000);
-        qdev_prop_set_uint32(cdma, "paced-ports", 8);
+        qdev_prop_set_uint32(cdma, "paced-ports", b->a5 ? 4 : 8);
     }
     sysbus_realize_and_unref(SYS_BUS_DEVICE(cdma), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(cdma), 0, 0x37000000);
     sysbus_mmio_map(SYS_BUS_DEVICE(cdma), 1, 0x37800000);
-    for (int i = 1; i < A6_CDMA_CHANNELS; i++)
+    for (int i = 1; i < s->board->cdma_channels; i++)
         sysbus_connect_irq(SYS_BUS_DEVICE(cdma), i,
                            qemu_allocate_irq(a6_irq, s, 50 + i));
     if (modem_uart) {
@@ -1755,10 +2042,10 @@ static void a6_init(MachineState *machine)
      * window. Cortex-A9 is an ISA bring-up probe pending core-ID validation. */
     memory_region_init(&s->iop_mem, OBJECT(s), "a6.iop-memory", 1ULL << 32);
     memory_region_init_alias(&s->iop_dram, OBJECT(s), "a6.iop-dram", &s->ram, 0,
-                             A6_RAM_SIZE);
+                             s->board->ram_size);
     memory_region_add_subregion(&s->iop_mem, 0xc0000000, &s->iop_dram);
     memory_region_init_alias(&s->iop_phys_dram, OBJECT(s),
-                             "a6.iop-physical-dram", &s->ram, 0, A6_RAM_SIZE);
+                             "a6.iop-physical-dram", &s->ram, 0, s->board->ram_size);
     memory_region_add_subregion(&s->iop_mem, A6_RAM_BASE, &s->iop_phys_dram);
     memory_region_init_alias(&s->iop_periph, OBJECT(s), "a6.iop-peripherals",
                              memory, 0x30000000, 0x10000000);
@@ -1779,7 +2066,7 @@ static void a6_init(MachineState *machine)
     if (s->ae2_probe) {
         a6_ae2_init(s, memory);
     }
-    if (s->camera) {
+    if (s->camera && !b->a5) {
         sysbus_create_simple("img.topaz-hp", 0x38000000,
                              qemu_allocate_irq(a6_irq, s, 48));
         /* N42's original DT names the same MSVDX/MTX decoder family.
@@ -1803,9 +2090,11 @@ static void a6_init(MachineState *machine)
          * It is not yet a claim of complete A6 display hardware support. */
         DeviceState *display = qdev_new(TYPE_S5L8930_DISPLAY);
         qdev_prop_set_bit(display, "h5p", true);
-        qdev_prop_set_uint64(display, "fb-base", 0xbf700000);
-        qdev_prop_set_uint16(display, "width", 640);
-        qdev_prop_set_uint16(display, "height", 1136);
+        /* the last 9 MiB of DRAM but the PRAM's, where iBoot puts it */
+        qdev_prop_set_uint64(display, "fb-base",
+                             A6_RAM_BASE + b->ram_size - 9 * MiB);
+        qdev_prop_set_uint16(display, "width", b->width);
+        qdev_prop_set_uint16(display, "height", b->height);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(display), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(display), 0, 0x3a100000);
         sysbus_mmio_map(SYS_BUS_DEVICE(display), 1, 0x39200000);
@@ -1829,7 +2118,7 @@ static void a6_init(MachineState *machine)
         DeviceState *dsi = qdev_new(TYPE_IPOD_TOUCH_MIPI_DSI);
         IPOD_TOUCH_MIPI_DSI(dsi)->hs_clock_at_reset = true;
         qdev_prop_set_uint32(dsi, "lanes", 4);
-        qdev_prop_set_uint32(dsi, "panel-id", 0x00a1d13c);
+        qdev_prop_set_uint32(dsi, "panel-id", b->panel_id);
         qdev_prop_set_uint32(dsi, "panel-id-len", 4);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dsi), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(dsi), 0, 0x39500000);
@@ -1843,7 +2132,7 @@ static void a6_init(MachineState *machine)
             sysbus_create_simple(TYPE_S5L8930_DART, 0x38b00000, NULL);
         /* N42's two JPEG providers retain the Samsung codec interface and
          * share mapper-jpeg (streams 0/1) on dart-nrt. */
-        for (unsigned i = 0; i < 2; i++) {
+        for (unsigned i = 0; i < (b->a5 ? 1 : 2); i++) {
             DeviceState *jpeg = qdev_new("s5l8920.jpeg");
             qdev_prop_set_uint32(jpeg, "dart-sid", i);
             s5l8920_jpeg_set_iommu(jpeg, a6_jpeg_xlate, dart);
@@ -1866,7 +2155,7 @@ static void a6_init(MachineState *machine)
         }
     } else {
         s->console = graphic_console_init(NULL, 0, &a6_display_ops, s);
-        qemu_console_resize(s->console, 640, 1136);
+        qemu_console_resize(s->console, 640, s->board->height);
     }
     qemu_register_reset(a6_reset, s);
     qemu_register_powerdown_notifier(&a6_powerdown_notifier);
@@ -2028,7 +2317,7 @@ static char *a6_get_timer_status(Object *obj, Error **errp)
         CPUARMState *env = &s->cpu[i]->env;
         /* Expose the actual shared AIC/generic clock so CVAL comparisons
          * use the same domain as the guest's timebase counter. */
-        unsigned period = gt_cntfrq_period_ns(s->cpu[i]);
+        unsigned period = a6_counter_period_ns(s);
         g_string_append_printf(
             out,
             "%s{\"counter_period_ns\":%u"
@@ -2054,11 +2343,10 @@ static char *a6_get_timer_status(Object *obj, Error **errp)
  * separate from these awake GPIO pads. */
 void s5l8950_press_button(IPodTouchButton button, bool down)
 {
-    static const unsigned pins[] = {0, 1, 2, 3};
     S5L8950State *s = (S5L8950State *)object_dynamic_cast(
         OBJECT(qdev_get_machine()), TYPE_S5L8950_MACHINE);
 
-    if (!s || !s->gpio || (unsigned)button >= ARRAY_SIZE(pins)) {
+    if (!s || !s->gpio || (unsigned)button >= ARRAY_SIZE(s->board->buttons)) {
         return;
     }
     bool was_down = s->button_down[button];
@@ -2066,9 +2354,14 @@ void s5l8950_press_button(IPodTouchButton button, bool down)
     if (down && !was_down && s->pmu &&
         (button == IPOD_TOUCH_BUTTON_HOME ||
          button == IPOD_TOUCH_BUTTON_POWER)) {
-        a6_pmu_button(s->pmu, button == IPOD_TOUCH_BUTTON_POWER);
+        if (s->board->a5) {
+            qemu_irq_pulse(qdev_get_gpio_in_named(
+                s->pmu, "button", button == IPOD_TOUCH_BUTTON_POWER));
+        } else {
+            a6_pmu_button(s->pmu, button == IPOD_TOUCH_BUTTON_POWER);
+        }
     }
-    qemu_set_irq(qdev_get_gpio_in(s->gpio, pins[button]), !down);
+    qemu_set_irq(qdev_get_gpio_in(s->gpio, s->board->buttons[button]), !down);
 }
 
 static bool a6_get_button_home(Object *obj, Error **errp)
@@ -2094,10 +2387,10 @@ static void a6_class_init(ObjectClass *klass, const void *data)
     MachineClass *mc = MACHINE_CLASS(klass);
     compat_props_add(mc->compat_props, a6_device_defaults, G_N_ELEMENTS(a6_device_defaults));
     gles_host_class_init(klass);
-    mc->desc = "iPhone 5 (N42AP, S5L8950/A6)";
+    mc->desc = board_n42.desc;
     mc->init = a6_init;
     mc->reset = a6_machine_reset;
-    mc->default_cpu_type = ARM_CPU_TYPE_NAME("apple-swift");
+    mc->default_cpu_type = board_n42.cpu_type;
     /* QEMU counts the storage IOP alongside the two application cores. */
     /* Two application CPUs, the ISP IOP, and the optional AE2 audio CPU.
      * MTTCG reserves one translation context per advertised maximum CPU. */
@@ -2106,7 +2399,7 @@ static void a6_class_init(ObjectClass *klass, const void *data)
     /* the two cores spin on each other's locks against the timebase */
     mc->clock_waits_for_vcpus = true;
     mc->minimum_page_bits = 12;   /* the CPUs never map a page under 4K */
-    mc->default_ram_size = A6_RAM_SIZE;
+    mc->default_ram_size = board_n42.ram_size;
     object_class_property_add_str(klass, "kboot", a6_get_kboot, a6_set_kboot);
     object_class_property_add_str(klass, "nand", a6_get_nand, a6_set_nand);
     object_class_property_add_str(klass, "usb-tcp-addr", a6_get_usb_tcp_addr,
@@ -2180,6 +2473,7 @@ static void a6_set_quiet_boot(Object *obj, bool value, Error **errp)
 static void a6_instance_init(Object *obj)
 {
     S5L8950State *s = S5L8950_MACHINE(obj);
+    s->board = &board_n42;
     object_property_add_bool(obj, "quiet-boot", a6_get_quiet_boot,
                              a6_set_quiet_boot);
     /* These switches originally gated hardware bring-up. The normal device
@@ -2210,6 +2504,29 @@ static void a6_instance_finalize(Object *obj)
     timer_free(S5L8950_MACHINE(obj)->ap_off_timer);
 }
 
+static void a5_class_init(ObjectClass *klass, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(klass);
+
+    compat_props_add(mc->compat_props, a6_device_defaults,
+                     G_N_ELEMENTS(a6_device_defaults));
+    mc->desc = board_n94.desc;
+    mc->default_cpu_type = board_n94.cpu_type;
+    mc->default_ram_size = board_n94.ram_size;
+}
+
+static void a5_instance_init(Object *obj)
+{
+    S5L8950_MACHINE(obj)->board = &board_n94;
+}
+
+static const TypeInfo a5_machine = {
+    .name = TYPE_S5L8940_MACHINE,
+    .parent = TYPE_S5L8950_MACHINE,
+    .class_init = a5_class_init,
+    .instance_init = a5_instance_init,
+};
+
 static const TypeInfo a6_machine = {
     .name = TYPE_S5L8950_MACHINE,
     .parent = TYPE_MACHINE,
@@ -2222,5 +2539,6 @@ static const TypeInfo a6_machine = {
 static void a6_register_types(void)
 {
     type_register_static(&a6_machine);
+    type_register_static(&a5_machine);
 }
 type_init(a6_register_types)

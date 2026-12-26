@@ -28,4 +28,11 @@ bool a6_pmu_take_suspend(DeviceState *dev);
 void a6_pmu_cancel_resume(DeviceState *dev);
 void a6_pmu_reassert(DeviceState *dev);
 
+/* The guest's PMU cut the power: ends the emulator, confirmed (s5l8950_guest_shutdown_confirmed). */
+void s5l8950_guest_shutdown(void);
+
+/* The A5's PMU, a Dialog D1881 (hw/arm/s5l8940_d1881.c), on i2c0 at 0x74. gpio-out 0 is its
+ * interrupt, 1 while an event is pending; gpio-in "button" 0 and 1 are Home and Hold. */
+#define TYPE_S5L8940_D1881 "s5l8940.d1881"
+
 #endif /* HW_ARM_S5L8950_H */

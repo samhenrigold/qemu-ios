@@ -65,7 +65,7 @@
 
 OBJECT_DECLARE_SIMPLE_TYPE(S5L8930CDMAState, S5L8930_CDMA)
 
-#define CDMA_CHANNELS       0x2c /* capacity: A6 DT max-channel 0x2b, inclusive */
+#define CDMA_CHANNELS       0x2d /* capacity: A5 DT max-channel 0x2c, inclusive */
 #define CDMA_LEGACY_CHANNELS S5L8930_CDMA_CHANNELS
 #define CDMA_CHAN_SHIFT     12
 #define AES_CONTEXTS        9

@@ -84,10 +84,19 @@ typedef struct {
         USBPort *first;
     } used;
 } USBBus;
+/* the board table's fields this check's functions read */
+typedef struct {
+    bool a5;
+    uint64_t ram_size;
+    unsigned wlan_port, wlan_ready, modem_ready;
+    const uint8_t *product_id;
+} S5L8950Board;
+static const S5L8950Board n42 = {.ram_size = 0x40000000ULL, .wlan_port = 4, .wlan_ready = 57, .modem_ready = 211};
 typedef struct {
     USBBus *hsic_bus;
     GPIO *gpio;
     USBDevice *baseband_usb;
+    const S5L8950Board *board;
 } S5L8950State;
 typedef int Notifier;
 static S5L8950State *machine;
@@ -235,7 +244,7 @@ int main(void)
     }
     USBPort wlan = {.path = "4", .dev = &bcm.parent_obj};
     USBBus bus = {.used.first = &wlan};
-    S5L8950State s = {.hsic_bus = &bus, .gpio = &gpio,
+    S5L8950State s = {.board = &n42, .hsic_bus = &bus, .gpio = &gpio,
                       .baseband_usb = &mdm.parent_obj};
     machine = &s;
 
