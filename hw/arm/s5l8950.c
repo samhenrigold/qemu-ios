@@ -323,7 +323,6 @@ struct S5L8950State {
     const S5L8950Board *board;
     QEMUTimer *ap_timer[2];     /* the A5's: the AIC counts the AP's deadline */
     int64_t ap_deadline[2];
-    uint32_t claimed[2][6];     /* the A5's: sources a CPU took and is still working through */
     ARMCPU *cpu[2];
     ARMCPU *iop_cpu;
     MemoryRegion iop_mem, iop_dram, iop_phys_dram, iop_periph, iop_fw, iop_ctrl,
@@ -587,8 +586,7 @@ static void a6_irq_update(S5L8950State *s)
         uint32_t active = (s->level[w] | s->software[w]) & ~s->mask[w];
 
         for (int target = 0; target < 3; target++) {
-            pending[target] |= active & s->routed[target][w] &
-                               ~(target < 2 ? s->claimed[!target][w] : 0);
+            pending[target] |= active & s->routed[target][w];
         }
     }
     if (s->iop_cpu) {
@@ -827,28 +825,18 @@ static uint64_t a6_aic_read(void *opaque, hwaddr offset, unsigned size)
         return s->ipi_mask[cpu];
     if (offset == 0x2004) {
         for (int i = 0; i < 6; i++) {
-            uint32_t pending = (s->level[i] | s->software[i]) & ~s->mask[i] &
-                               ~s->claimed[!cpu][i];
+            uint32_t pending = (s->level[i] | s->software[i]) & ~s->mask[i];
             for (int bit = 0; bit < 32; bit++)
                 if ((pending & (1u << bit)) &&
                     (s->destination[i * 32 + bit] & (1u << cpu))) {
-                    /* The A5's driver doesn't unmask what it took. The other
-                     * CPU leaves it alone until this one reads "none". */
-                    if (s->board->a5) {
-                        s->claimed[cpu][i] |= 1u << bit;
-                    } else {
-                        s->mask[i] |= 1u << bit;
-                    }
+                    /* Taken is masked: the driver unmasks it after its handler
+                     * (4180; the A5's 11A465, 80bcda66, as the A6's). */
+                    s->mask[i] |= 1u << bit;
                     a6_irq_update(s);
                     return 0x10000 | (i * 32 + bit);
                 }
         }
         uint32_t ipi = s->ipi[cpu] & ~s->ipi_mask[cpu];
-        if (s->board->a5) {
-            memset(s->claimed[cpu], 0, sizeof(s->claimed[cpu]));
-            a6_irq_update(s);
-            return ipi & 1 ? 0x40001 : ipi & 0x80000000u ? 0x40002 : 0;
-        }
         if (ipi & 0x80000000u) {
             s->ipi_mask[cpu] |= 0x80000000u;
             a6_irq_update(s);
@@ -1461,7 +1449,6 @@ static void a6_reset_soc(S5L8950State *s)
     memset(s->mask, 0xff, sizeof(s->mask));
     memset(s->ipi, 0, sizeof(s->ipi));
     memset(s->ipi_mask, 0, sizeof(s->ipi_mask));
-    memset(s->claimed, 0, sizeof(s->claimed));
     memset(s->local_timer, 0, sizeof(s->local_timer));
     /* iBoot's: the A5's kernel waits on its timer before the IOP, which sets this again, is up */
     s->global_config = s->board->a5 ? 0x70 : 0;
@@ -1527,7 +1514,8 @@ static bool a6_resume(S5L8950State *s)
         cpu_set_pc(CPU(s->cpu[i]), 0);
     }
     for (unsigned i = 0; i < ARRAY_SIZE(s->button_down); i++) {
-        qemu_set_irq(qdev_get_gpio_in(s->gpio, i), !s->button_down[i]);
+        qemu_set_irq(qdev_get_gpio_in(s->gpio, s->board->buttons[i]),
+                     !s->button_down[i]);
     }
     a6_pmu_reassert(s->pmu);
     fprintf(stderr, "A6 N42AP: resume through retained low-DRAM trampoline\n");
