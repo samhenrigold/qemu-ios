@@ -92,7 +92,7 @@ struct S5L8930I2SState {
 
     uint32_t regs[I2S_REGS_SIZE / 4];
     bool audio_out;                 /* property: this port plays on the host */
-    bool audio_in;                  /* property: this port is the one the guest records from */
+    bool audio_in;                  /* property: the guest records from this port */
     /* property "ctrl-run": the S5L8920's controller, which its driver starts with CTRL bit 0
      * (0x7900101) and stops by clearing it (0x7900000, then 0), leaving +0x08 at its frame
      * format (0x78057805); the A4's starts with TXCOM = 6. Bit 1 is the receive side's (0x7900103
@@ -112,7 +112,9 @@ struct S5L8930I2SState {
     uint8_t ring[I2S_RING];
     uint32_t head, tail, level;
 
-    I2SMic mic;                     /* what the RX FIFO reads */
+    I2SMic mic;                     /* the microphone, if it is this port's */
+    S5L8930I2SState *mic_port;      /* link "mic-port": it is that port's, which this one hears too; NULL: this one's */
+    bool recording;
     uint8_t rx_frame[32 * 4];        /* up to 32 MCA slots, S16 or padded S32 */
     unsigned rx_pos;                /* bytes of rx_frame already read */
 
@@ -247,7 +249,7 @@ static void i2s_next_frame(S5L8930I2SState *s)
 {
     uint8_t stereo[4];
 
-    i2s_mic_frame(&s->mic, stereo);
+    i2s_mic_frame(&(s->mic_port ? s->mic_port : s)->mic, stereo);
     unsigned bytes = i2s_sample_bytes(s, true);
     for (unsigned ch = 0; ch < i2s_channels(s, true); ch++) {
         uint16_t sample = lduw_le_p(stereo + (ch % 2) * 2);
@@ -339,7 +341,7 @@ static bool i2s_rx_running(S5L8930I2SState *s)
                        : (s->regs[I2S_RXCOM >> 2] & 0xff) == I2S_CMD_RUN;
 }
 
-/* The microphone follows the port: whether it receives, and its rate. */
+/* The microphone follows the port that receives: whether one does, and its rate. */
 static void i2s_rx_update(S5L8930I2SState *s)
 {
     bool run = i2s_rx_running(s);
@@ -347,7 +349,10 @@ static void i2s_rx_update(S5L8930I2SState *s)
     if (!run) {
         s->rx_pos = 0;
     }
-    i2s_mic_run(&s->mic, s5l8930_i2s_rate(s->port), run);
+    if (run || s->recording) {
+        s->recording = run;
+        i2s_mic_run(&(s->mic_port ? s->mic_port : s)->mic, s5l8930_i2s_rate(s->port), run);
+    }
 }
 
 static void i2s_set_rate(S5L8930I2SState *s, unsigned rate)
@@ -550,7 +555,7 @@ static void s5l8930_i2s_realize(DeviceState *dev, Error **errp)
         warn_report("s5l8930 i2s: no audio backend; output dropped");
         return;
     }
-    if (s->audio_in) {
+    if (s->audio_in && !s->mic_port) {
         i2s_mic_realize(OBJECT(s), &s->mic, s->audio_be);
     }
     if (s->audio_out) {
@@ -619,6 +624,7 @@ static const Property s5l8930_i2s_properties[] = {
     DEFINE_PROP_UINT64("nco-base", S5L8930I2SState, nco_base, 0),
     DEFINE_PROP_UINT32("nco-ref-hz", S5L8930I2SState, nco_ref_hz, 0),
     DEFINE_PROP_LINK("codec", S5L8930I2SState, codec, TYPE_CS42L58, CS42L58State *),
+    DEFINE_PROP_LINK("mic-port", S5L8930I2SState, mic_port, TYPE_S5L8930_I2S, S5L8930I2SState *),
 };
 
 static void s5l8930_i2s_class_init(ObjectClass *klass, const void *data)

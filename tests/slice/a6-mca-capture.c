@@ -33,10 +33,11 @@ static void stl_le_p(void *ptr, uint32_t v)
 typedef struct {
     uint32_t frames[2], used;
 } I2SMic;
-typedef struct {
+typedef struct S5L8930I2SState {
     bool mca;
     uint32_t regs[1024];
     I2SMic mic;
+    struct S5L8930I2SState *mic_port;
     unsigned rx_pos;
     uint8_t rx_frame[128];
 } S5L8930I2SState;

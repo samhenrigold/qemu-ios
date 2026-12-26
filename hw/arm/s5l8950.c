@@ -1935,11 +1935,20 @@ static void a6_init(MachineState *machine)
         sysbus_connect_irq(SYS_BUS_DEVICE(spi), 0,
                            qemu_allocate_irq(a6_irq, s, 28 + codec_spi));
         /* Native i2s-1,samsung ports. Reuse the existing PCM/rate model;
-         * codec LRCLK and A6 clock-source routing need qualification. */
+         * i2s0's NCO word in the PMGR is 64 times the rate (10A551: 2b1100 at
+         * 44.1 kHz, 158880 at 22.05, fa000 at 16); the others' are taken to
+         * follow it as the A5's do. An app with an audio session, Siri among them, records from the
+         * codec's port, i2s0; one without from the MCA's below (10A551). */
+        DeviceState *codec_port = NULL;
         for (int i = 0; i < 3; i++) {
             DeviceState *port = qdev_new(TYPE_S5L8930_I2S);
+            if (i == 0) {
+                codec_port = port;
+            }
             qdev_prop_set_bit(port, "audio-out", i == 0);
+            qdev_prop_set_bit(port, "audio-in", i == 0);
             qdev_prop_set_uint8(port, "port", i);
+            qdev_prop_set_uint64(port, "bclk-nco", 0x3f1002b4 + i * 0x10);
             sysbus_realize_and_unref(SYS_BUS_DEVICE(port), &error_fatal);
             sysbus_mmio_map(SYS_BUS_DEVICE(port), 0, 0x34190000 + i * 0x1000);
         }
@@ -1954,6 +1963,7 @@ static void a6_init(MachineState *machine)
             qdev_prop_set_uint32(port, "frame-rate", 44100);
             qdev_prop_set_bit(port, "audio-out", i == 0);
             qdev_prop_set_bit(port, "audio-in", i == 1);
+            object_property_set_link(OBJECT(port), "mic-port", OBJECT(codec_port), &error_abort);
             qdev_prop_set_uint8(port, "port", 6 + i);
             sysbus_realize_and_unref(SYS_BUS_DEVICE(port), &error_fatal);
             sysbus_mmio_map(SYS_BUS_DEVICE(port), 0, 0x34196000 + i * 0x1000);

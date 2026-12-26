@@ -12,12 +12,14 @@ typedef uint64_t hwaddr;
 typedef struct {
     bool running;
 } I2SMic;
-typedef struct {
+typedef struct S5L8930I2SState {
     bool mca, ctrl_run, audio_out, audio_in;
     unsigned port, head, tail, level, rx_pos;
     uint32_t regs[1024];
     uint8_t ring[I2S_RING];
     I2SMic mic;
+    struct S5L8930I2SState *mic_port;
+    bool recording;
     void *voice, *audio_be;
 } S5L8930I2SState;
 static bool active;
@@ -89,6 +91,15 @@ int main(void)
     i2s_write(&s, 0x2c, 0x109, 4);
     i2s_write(&s, 0x44, 1, 4);
     assert(!active && s.mic.running);
+    /* Two ports, one microphone: the one that isn't recording can't stop it for the other. */
+    S5L8930I2SState two = {.mca = true, .audio_in = true, .port = 6, .mic_port = &s};
+    i2s_write(&two, 0x44, 2, 4);
+    assert(s.mic.running);
+    i2s_write(&s, 0x44, 2, 4);
+    i2s_write(&two, 0x2c, 0x109, 4);
+    assert(s.mic.running && !two.mic.running);
+    i2s_write(&two, 0x44, 2, 4);
+    assert(!s.mic.running);
     puts(
         "PASS: native MCA register layout, TX gate, PCM bytes, W1C and FIFO reset retention");
 }
