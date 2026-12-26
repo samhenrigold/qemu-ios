@@ -107,8 +107,7 @@ from a host HTTP server (Range requests needed, or the player shows a crossed-ou
 44.1 kHz host WAV as 1000.00 Hz for 3.97 s of 4 s, i.e. right pitch and speed. A device-side switch to
 48 kHz (an app setting the preferred hardware rate) is still unobserved.
 Microphone (2026-09-27): i2s0 RX (+0x34 command, +0x38 FIFO) reads frames from a QEMU input voice (the
-Mac's microphone under `-audio coreaudio`) or, with the test-only `-global
-driver=s5l8930.i2s,property=tone-hz,value=N`, a synthetic stereo sine; CDMA ch 0x1b streams it into the
+Mac's microphone under `-audio coreaudio`, once allowed) or a WAV file (`qom-set /machine mic-file`); CDMA ch 0x1b streams it into the
 guest's ring with the same pacing as playback. The since-retired `tests/ipad1/mic-check.py` built `contrib/ipad1-mictest`
 (an AudioQueue input recorder) into a scratch store and checked a 10 s recording in the guest: 1000.0 Hz from
 a 1000 Hz tone (440.0 from 440), 44025 frames/s, 0 discontinuities. Needed on the way: back-to-back chains keep

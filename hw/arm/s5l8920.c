@@ -1115,7 +1115,8 @@ static void s5l8920_init(MachineState *machine)
     /*
      * I2S0, the CS42L58 codec's port: the A4's controller (registers at
      * +0x400, as AppleS5L8920XI2SController writes them), its TX FIFO at
-     * the block's base where CDMA channel 0x15 streams PCM. Without it
+     * the block's base where CDMA channel 0x15 streams PCM, and its RX FIFO
+     * at +4 where channel 0x16 (DT audio-complex) takes it. Without it
      * mediaserverd's stop path never sees the FIFO drain. On the 3GS the port
      * masters the frame clock and its rate is the audio complex's MCLK (the
      * NCO above, from PLL1) over its own dividers; on the iPod touch 3G the
@@ -1125,6 +1126,7 @@ static void s5l8920_init(MachineState *machine)
      */
     dev = qdev_new(TYPE_S5L8930_I2S);
     qdev_prop_set_bit(dev, "audio-out", true);
+    qdev_prop_set_bit(dev, "audio-in", true);
     qdev_prop_set_bit(dev, "ctrl-run", true);   /* AppleS5L8920XI2SController starts TX with CTRL bit 0 */
     qdev_prop_set_uint64(dev, "nco-base", S5L8920_AUDIO_COMPLEX);
     qdev_prop_set_uint32(dev, "nco-ref-hz", S5L8920_NCOREF_HZ);

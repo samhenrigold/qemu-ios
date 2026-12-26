@@ -1891,6 +1891,7 @@ static void a6_init(MachineState *machine)
         for (int i = 0; i < 4; i++) {
             DeviceState *port = qdev_new(TYPE_S5L8930_I2S);
             qdev_prop_set_bit(port, "audio-out", i == 0);
+            qdev_prop_set_bit(port, "audio-in", i == 0);
             qdev_prop_set_uint8(port, "port", i);
             qdev_prop_set_uint64(port, "bclk-nco", 0x3f100114 + i * 0x10);
             object_property_add_child(OBJECT(s), "i2s[*]", OBJECT(port));
