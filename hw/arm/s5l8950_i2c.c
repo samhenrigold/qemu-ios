@@ -272,6 +272,11 @@ static uint8_t a6_pmu_recv(I2CSlave *dev)
         bool high = (control & 0x60) == 0x60 || (control & 2);
         value = (value & ~0x20) | (high ? 0x20 : 0);
     }
+    if (s->chip != 0x1972 && reg == m->status + 3) {
+        /* The iPads' DT: button_halleffect, active low as the other buttons, is GPIO14. Open: no Smart Cover, under
+         * which SpringBoard turns the screen off as it starts. */
+        value |= 0x40;
+    }
     if (reg == m->rtc) {
         s->rtc_latch = a6_pmu_rtc_clock();
     }

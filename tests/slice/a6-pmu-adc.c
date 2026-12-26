@@ -290,6 +290,8 @@ int main(void)
                p.regs[ipads[i].control + 1] == 0xc && p.regs[ipads[i].control + 2] == 0xab);
         address(&p, 0x0a);
         assert(a6_pmu_recv(&p) == 4 && irq_level == 1);
+        address(&p, 0x0e);
+        assert(a6_pmu_recv(&p) == 0x40);    /* the Smart Cover's magnet away */
     }
     puts(
         "PASS: D1972 ADC, independent thermal inputs, event, power and RTC contracts; battery SWI isolation");
