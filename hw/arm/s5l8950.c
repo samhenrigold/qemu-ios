@@ -19,6 +19,7 @@
 #include "hw/core/boards.h"
 #include "hw/core/irq.h"
 #include "hw/core/or-irq.h"
+#include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/arm/exynos4210.h"
 #include "hw/arm/s5l8930.h"
@@ -106,6 +107,7 @@ typedef struct S5L8950Board {
     uint32_t jpeg_version;      /* its last byte is the DT's: jpeg hw-type, iOS 7 on */
     uint32_t wlan_ehci;         /* a second EHCI, for the Wi-Fi alone; 0: the first has it */
     unsigned wlan_ehci_irq;
+    uint32_t i2s_nco;           /* PMGR: i2s0's NCO word, 64 times its rate (2b1100: 44.1 kHz), i2s1's 16 bytes on */
     const uint8_t *product_id;  /* what iBoot puts in the DT; NULL: left alone */
 } S5L8950Board;
 
@@ -235,6 +237,7 @@ static const S5L8950Board board_n42 = {
     .wlan_host_ready = 54,
     .modem_ready = 211,
     .modem_host_ready = 17,
+    .i2s_nco = 0x2b4,
     .product_id = a6_n42_product_id,
 };
 
@@ -274,6 +277,7 @@ static const S5L8950Board board_n94 = {
     .wlan_host_ready = 47,      /* 0x507 */
     .modem_ready = 17,          /* 0x201 */
     .modem_host_ready = 56,     /* 0x700 */
+    .i2s_nco = 0x114,
     .product_id = a5_n94_product_id,
 };
 
@@ -313,6 +317,7 @@ static const S5L8950Board board_j1 = {
     .wlan_ehci_irq = 162,
     .wlan_ready = 66,           /* 0x802 */
     .wlan_host_ready = 70,      /* 0x806 */
+    .i2s_nco = 0x134,
     .product_id = a5_j1_product_id,
 };
 
@@ -351,6 +356,7 @@ static const S5L8950Board board_p101 = {
     .wlan_port = 2,
     .wlan_ready = 196,          /* 0x1804 */
     .wlan_host_ready = 11,      /* 0x103 */
+    .i2s_nco = 0x2b4,      /* the A6's; not seen in use, its codec is i2s0's clock */
     .product_id = a6_p101_product_id,
 };
 
@@ -1915,7 +1921,7 @@ static void a6_init(MachineState *machine)
             qdev_prop_set_bit(port, "audio-out", i == 0);
             qdev_prop_set_bit(port, "audio-in", i == 0);
             qdev_prop_set_uint8(port, "port", i);
-            qdev_prop_set_uint64(port, "bclk-nco", 0x3f100114 + i * 0x10);
+            qdev_prop_set_uint64(port, "bclk-nco", 0x3f100000 + b->i2s_nco + i * 0x10);
             object_property_add_child(OBJECT(s), "i2s[*]", OBJECT(port));
             sysbus_realize_and_unref(SYS_BUS_DEVICE(port), &error_fatal);
             sysbus_mmio_map(SYS_BUS_DEVICE(port), 0, 0x34190000 + i * 0x1000);
@@ -1935,9 +1941,7 @@ static void a6_init(MachineState *machine)
         sysbus_connect_irq(SYS_BUS_DEVICE(spi), 0,
                            qemu_allocate_irq(a6_irq, s, 28 + codec_spi));
         /* Native i2s-1,samsung ports. Reuse the existing PCM/rate model;
-         * i2s0's NCO word in the PMGR is 64 times the rate (10A551: 2b1100 at
-         * 44.1 kHz, 158880 at 22.05, fa000 at 16); the others' are taken to
-         * follow it as the A5's do. An app with an audio session, Siri among them, records from the
+         * An app with an audio session, Siri among them, records from the
          * codec's port, i2s0; one without from the MCA's below (10A551). */
         DeviceState *codec_port = NULL;
         for (int i = 0; i < 3; i++) {
@@ -1948,7 +1952,11 @@ static void a6_init(MachineState *machine)
             qdev_prop_set_bit(port, "audio-out", i == 0);
             qdev_prop_set_bit(port, "audio-in", i == 0);
             qdev_prop_set_uint8(port, "port", i);
-            qdev_prop_set_uint64(port, "bclk-nco", 0x3f1002b4 + i * 0x10);
+            qdev_prop_set_uint64(port, "bclk-nco", 0x3f100000 + b->i2s_nco + i * 0x10);
+            if (i == 0) {
+                qdev_connect_clock_in(port, "lrclk",
+                                      qdev_get_clock_out(DEVICE(object_resolve_path_type("", b->codec, NULL)), "lrclk"));
+            }
             sysbus_realize_and_unref(SYS_BUS_DEVICE(port), &error_fatal);
             sysbus_mmio_map(SYS_BUS_DEVICE(port), 0, 0x34190000 + i * 0x1000);
         }

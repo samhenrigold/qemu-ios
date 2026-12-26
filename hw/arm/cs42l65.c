@@ -9,11 +9,14 @@
  * register-port model does not claim a working codec or audio stream.
  *
  * The iPad 4's CS42L81 has the same port and register pages, and its identity
- * is 42 a8 1x (AppleCS42L81Audio, 10A407: 805dd894).
+ * is 42 a8 1x (AppleCS42L81Audio, 10A407: 805dd894). It is also the clock
+ * master of its I2S port, which the iPhone 5's CS42L65 isn't: "lrclk" is the
+ * frame rate the driver has set.
  */
 #include "qemu/osdep.h"
 #include "qemu/module.h"
 #include "qemu/log.h"
+#include "hw/core/qdev-clock.h"
 #include "hw/ssi/ssi.h"
 #include "migration/vmstate.h"
 
@@ -21,6 +24,7 @@
 #define TYPE_CS42L81 "cs42l81"
 OBJECT_DECLARE_SIMPLE_TYPE(CS42L65State, CS42L65)
 #define CS42L65_REGS 65536
+#define CS42L65_RATE 0x0f
 
 struct CS42L65State {
     SSIPeripheral parent_obj;
@@ -30,7 +34,25 @@ struct CS42L65State {
     bool autoincrement;
     uint16_t address, remaining;
     unsigned bad_commands;
+    Clock *lrclk;
 };
+
+/* What 10A407's driver writes to the rate register for each rate it is asked for. */
+static unsigned cs42l65_sample_rate(uint8_t value)
+{
+    switch (value & 0xf) {
+    case 0x1: return 8000;
+    case 0x2: return 11025;
+    case 0x4: return 12000;
+    case 0x5: return 16000;
+    case 0x6: return 22050;
+    case 0x8: return 24000;
+    case 0x9: return 32000;
+    case 0xa: return 44100;
+    case 0xc: return 48000;
+    default: return 0;
+    }
+}
 
 static uint32_t cs42l65_transfer(SSIPeripheral *dev, uint32_t value)
 {
@@ -42,6 +64,9 @@ static uint32_t cs42l65_transfer(SSIPeripheral *dev, uint32_t value)
             result = s->regs[s->address];
         } else if (s->address < 1 || s->address > 3) {
             s->regs[s->address] = byte;
+            if (s->address == CS42L65_RATE && cs42l65_sample_rate(byte)) {
+                clock_update_hz(s->lrclk, cs42l65_sample_rate(byte));
+            }
         }
         if (s->autoincrement) {
             s->address = (s->address + 1) & (CS42L65_REGS - 1);
@@ -94,7 +119,7 @@ static void cs42l65_reset(DeviceState *dev)
 
 static const VMStateDescription vmstate_cs42l65 = {
     .name = TYPE_CS42L65,
-    .version_id = 1,
+    .version_id = 2,
     .minimum_version_id = 1,
     .fields = (const VMStateField[]){
         VMSTATE_UINT8_ARRAY(regs, CS42L65State, CS42L65_REGS),
@@ -103,7 +128,8 @@ static const VMStateDescription vmstate_cs42l65 = {
         VMSTATE_UINT8(high, CS42L65State),
         VMSTATE_BOOL(autoincrement, CS42L65State),
         VMSTATE_UINT16(address, CS42L65State),
-        VMSTATE_UINT16(remaining, CS42L65State), VMSTATE_END_OF_LIST()}};
+        VMSTATE_UINT16(remaining, CS42L65State),
+        VMSTATE_CLOCK_V(lrclk, CS42L65State, 2), VMSTATE_END_OF_LIST()}};
 
 static void cs42l65_realize(SSIPeripheral *dev, Error **errp)
 {
@@ -113,6 +139,7 @@ static void cs42l65_realize(SSIPeripheral *dev, Error **errp)
 static void cs42l65_init(Object *obj)
 {
     CS42L65(obj)->part = 0xa65;
+    CS42L65(obj)->lrclk = qdev_init_clock_out(DEVICE(obj), "lrclk");
 }
 
 static void cs42l81_init(Object *obj)
