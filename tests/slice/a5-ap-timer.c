@@ -2,7 +2,8 @@
  * until AppleInterruptController sets up the global configuration, taken back by the acknowledgement, and counting
  * again without a new count, never from under a millisecond.
  *
- * SLICE hw/arm/s5l8950.c fn a6_counter_period_ns a5_ap_timer_update a5_ap_timer_start a5_ap_timer_expired a5_ap_timer_write
+ * SLICE hw/arm/s5l8950.c define A6_COUNTER_HZ
+ * SLICE hw/arm/s5l8950.c fn a6_ticks_ns a5_ap_timer_update a5_ap_timer_start a5_ap_timer_expired a5_ap_timer_write
  */
 #include <assert.h>
 #include <stdbool.h>
@@ -33,9 +34,9 @@ static int64_t now = 1000;
 static int64_t qemu_clock_get_ns(int clock) { return now; }
 static void timer_del(QEMUTimer *t) { t->at = 0; }
 static void timer_mod(QEMUTimer *t, int64_t at) { t->at = at; }
-static unsigned gt_cntfrq_period_ns(ARMCPU *cpu) { return 0; }
 static int *qdev_get_gpio_in(ARMCPU *cpu, int n) { assert(n == ARM_CPU_FIQ); return &cpu->fiq; }
 static void qemu_set_irq(int *line, int level) { *line = level; }
+static uint64_t muldiv64_round_up(uint64_t a, uint32_t b, uint32_t c) { return ((unsigned __int128)a * b + c - 1) / c; }
 #include "slice.h"
 
 int main(void)
@@ -47,21 +48,21 @@ int main(void)
     a5_ap_timer_write(&s, 0, 1, 1000);
     assert(!timer[0].at); /* not enabled */
     a5_ap_timer_write(&s, 0, 0, 1);
-    assert(timer[0].at == now + 1000 * 41 && !timer[1].at);
+    assert(timer[0].at == now + 41667 && !timer[1].at);
     now += 5;
     a5_ap_timer_write(&s, 0, 0, 1);
-    assert(timer[0].at == now - 5 + 1000 * 41); /* already on: the count goes on */
+    assert(timer[0].at == now - 5 + 41667); /* already on: the count goes on */
     now = timer[0].at;
     a5_ap_timer_expired(&s, 0);
     assert(s.local_timer[0][2] == 1 && !cpu[0].fiq); /* nobody to take it yet */
     s.global_config = 0x70;
     a5_ap_timer_update(&s, 0);
     assert(cpu[0].fiq && !cpu[1].fiq);
-    assert(timer[0].at == now + 24000 * 41); /* again, but no storm */
+    assert(timer[0].at == now + 1000000); /* again, but no storm */
     a5_ap_timer_write(&s, 0, 2, 1);
     assert(!cpu[0].fiq && timer[0].at);
     a5_ap_timer_write(&s, 0, 1, 7); /* a count the kernel writes is taken as it is */
-    assert(timer[0].at == now + 7 * 41);
+    assert(timer[0].at == now + 292);
     a5_ap_timer_write(&s, 0, 0, 0);
     assert(!timer[0].at);
     puts("ok");

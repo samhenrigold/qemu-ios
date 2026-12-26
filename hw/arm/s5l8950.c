@@ -638,15 +638,21 @@ static void a6_irq_update(S5L8950State *s)
     }
 }
 
-/* AIC and the AP generic timer share a clock. QEMU represents nominal
- * 24 MHz with an integer 41 ns period; using exact 24 MHz for AIC instead
- * makes the guest observe two counters drifting apart. Match the generic
- * timer's conversion and its QEMUTimer inverse, as ARM's timer model does. */
-static unsigned a6_counter_period_ns(S5L8950State *s)
+/*
+ * The AIC's counter, the A5's timers and the A6's generic timer share one 24 MHz clock, so these convert as
+ * gt_ns_to_ticks and gt_ticks_to_ns do: exactly. In whole nanoseconds a tick (41) the guest's time ran 1.6% fast, ahead
+ * of what real time paces: iOS 6 to 10's audio read the microphone's ring before the samples were in it.
+ */
+#define A6_COUNTER_HZ 24000000
+
+static uint64_t a6_ticks(uint64_t ns)
 {
-    /* The A5's cores have no generic timer; its AIC's counter runs at the same 24 MHz. */
-    return s->board->a5 ? NANOSECONDS_PER_SECOND / 24000000
-                        : gt_cntfrq_period_ns(s->cpu[0]);
+    return muldiv64(ns, A6_COUNTER_HZ, NANOSECONDS_PER_SECOND);
+}
+
+static uint64_t a6_ticks_ns(uint64_t ticks)
+{
+    return muldiv64_round_up(ticks, NANOSECONDS_PER_SECOND, A6_COUNTER_HZ);
 }
 
 /*
@@ -673,7 +679,7 @@ static void a5_ap_timer_start(S5L8950State *s, int cpu, uint32_t count)
     }
     s->ap_deadline[cpu] =
         qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-        MAX((uint64_t)count * a6_counter_period_ns(s), 1);
+        MAX(a6_ticks_ns(count), 1);
     timer_mod(s->ap_timer[cpu], s->ap_deadline[cpu]);
 }
 
@@ -730,7 +736,7 @@ static void a6_iop_timer_schedule(S5L8950State *s)
 {
     timer_del(s->iop_timer);
     if ((s->iop_timer_control & 1) && !(s->iop_timer_status & 1)) {
-        uint64_t ns = (uint64_t)s->iop_timer_reload * a6_counter_period_ns(s);
+        uint64_t ns = a6_ticks_ns(s->iop_timer_reload);
         s->iop_timer_deadline =
             qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + MAX(ns, 1);
         timer_mod(s->iop_timer, s->iop_timer_deadline);
@@ -812,7 +818,7 @@ static uint64_t a6_aic_read(void *opaque, hwaddr offset, unsigned size)
             int64_t ns =
                 s->iop_timer_deadline - qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
             return (s->iop_timer_control & 1) && ns > 0
-                       ? ns / a6_counter_period_ns(s)
+                       ? a6_ticks(ns)
                        : 0;
         }
         if (offset == 0x2018)
@@ -841,7 +847,7 @@ static uint64_t a6_aic_read(void *opaque, hwaddr offset, unsigned size)
     int cpu = a6_aic_cpu(s, &offset);
     if (offset == 0x20 || offset == 0x28) {
         uint64_t ticks =
-            qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / a6_counter_period_ns(s);
+            a6_ticks(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
         return offset == 0x20 ? (uint32_t)ticks : ticks >> 32;
     }
     if (offset == 0)
@@ -856,7 +862,7 @@ static uint64_t a6_aic_read(void *opaque, hwaddr offset, unsigned size)
         int64_t ns =
             s->ap_deadline[cpu] - qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
         return !(s->local_timer[cpu][0] & 1) ? s->local_timer[cpu][1]
-               : ns > 0 ? ns / a6_counter_period_ns(s) : 0;
+               : ns > 0 ? a6_ticks(ns) : 0;
     }
     if (offset >= 0x2010 && offset <= 0x2018)
         return s->local_timer[cpu][(offset - 0x2010) / 4];
@@ -980,7 +986,7 @@ static uint32_t a6_pmgr_read(S5L8950State *s, uint32_t reg)
     if (reg >= 0x1704 && reg < 0x172c && word != 4 && word != 5) {
         if (s->pmgr_transition_pending) {
             s->pmgr_transition_done =
-                qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / a6_counter_period_ns(s);
+                a6_ticks(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
             s->pmgr_transition_pending = false;
         }
         return word % 2 ? (uint32_t)s->pmgr_transition_done : s->pmgr_transition_done >> 32;
@@ -2512,7 +2518,7 @@ static char *a6_get_timer_status(Object *obj, Error **errp)
 {
     S5L8950State *s = S5L8950_MACHINE(obj);
     int64_t ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-    uint64_t ticks = ns / a6_counter_period_ns(s);
+    uint64_t ticks = a6_ticks(ns);
     GString *out = g_string_new(NULL);
     g_string_append_printf(out,
                            "{\"virtual_ns\":%" PRId64
@@ -2520,17 +2526,13 @@ static char *a6_get_timer_status(Object *obj, Error **errp)
                            ns, ticks);
     for (int i = 0; i < 2; i++) {
         CPUARMState *env = &s->cpu[i]->env;
-        /* Expose the actual shared AIC/generic clock so CVAL comparisons
-         * use the same domain as the guest's timebase counter. */
-        unsigned period = a6_counter_period_ns(s);
         g_string_append_printf(
             out,
-            "%s{\"counter_period_ns\":%u"
-            ",\"generic_counter_ticks\":%" PRIu64 ",\"physical_ctl\":%" PRIu64
+            "%s{\"physical_ctl\":%" PRIu64
             ",\"physical_cval\":%" PRIu64 ",\"virtual_ctl\":%" PRIu64
             ",\"virtual_cval\":%" PRIu64 ",\"virtual_offset\":%" PRIu64
             ",\"aic_local\":[%u,%u,%u]}",
-            i ? "," : "", period, (uint64_t)ns / period,
+            i ? "," : "",
             env->cp15.c14_timer[GTIMER_PHYS].ctl,
             env->cp15.c14_timer[GTIMER_PHYS].cval,
             env->cp15.c14_timer[GTIMER_VIRT].ctl,

@@ -1280,28 +1280,19 @@ static void aarch64_cpu_set_aarch64(Object *obj, bool value, Error **errp)
     }
 }
 
-unsigned int gt_cntfrq_period_ns(ARMCPU *cpu)
+/*
+ * The generic timer's count at a virtual time, and the first nanosecond at which it has reached a count (so a timer
+ * set for a count never expires before it). Exact: with a whole number of nanoseconds a tick, 24 MHz ran 1.6% fast.
+ */
+uint64_t gt_ns_to_ticks(ARMCPU *cpu, uint64_t ns)
 {
-    /*
-     * The exact approach to calculating guest ticks is:
-     *
-     *     muldiv64(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), cpu->gt_cntfrq_hz,
-     *              NANOSECONDS_PER_SECOND);
-     *
-     * We don't do that. Rather we intentionally use integer division
-     * truncation below and in the caller for the conversion of host monotonic
-     * time to guest ticks to provide the exact inverse for the semantics of
-     * the QEMUTimer scale factor. QEMUTimer's scale facter is an integer, so
-     * it loses precision when representing frequencies where
-     * `(NANOSECONDS_PER_SECOND % cpu->gt_cntfrq) > 0` holds. Failing to
-     * provide an exact inverse leads to scheduling timers with negative
-     * periods, which in turn leads to sticky behaviour in the guest.
-     *
-     * Finally, CNTFRQ is effectively capped at 1GHz to ensure our scale factor
-     * cannot become zero.
-     */
-    return NANOSECONDS_PER_SECOND > cpu->gt_cntfrq_hz ?
-      NANOSECONDS_PER_SECOND / cpu->gt_cntfrq_hz : 1;
+    return muldiv64(ns, MIN(cpu->gt_cntfrq_hz, NANOSECONDS_PER_SECOND), NANOSECONDS_PER_SECOND);
+}
+
+uint64_t gt_ticks_to_ns(ARMCPU *cpu, uint64_t ticks)
+{
+    return ticks > gt_ns_to_ticks(cpu, INT64_MAX) ? INT64_MAX :
+        muldiv64_round_up(ticks, NANOSECONDS_PER_SECOND, MIN(cpu->gt_cntfrq_hz, NANOSECONDS_PER_SECOND));
 }
 
 static void arm_cpu_propagate_feature_implications(ARMCPU *cpu)
@@ -1747,21 +1738,19 @@ static void arm_cpu_realizefn(DeviceState *dev, Error **errp)
     }
 #ifndef CONFIG_USER_ONLY
     {
-        uint64_t scale = gt_cntfrq_period_ns(cpu);
-
-        cpu->gt_timer[GTIMER_PHYS] = timer_new(QEMU_CLOCK_VIRTUAL, scale,
+        cpu->gt_timer[GTIMER_PHYS] = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                                arm_gt_ptimer_cb, cpu);
-        cpu->gt_timer[GTIMER_VIRT] = timer_new(QEMU_CLOCK_VIRTUAL, scale,
+        cpu->gt_timer[GTIMER_VIRT] = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                                arm_gt_vtimer_cb, cpu);
-        cpu->gt_timer[GTIMER_HYP] = timer_new(QEMU_CLOCK_VIRTUAL, scale,
+        cpu->gt_timer[GTIMER_HYP] = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                               arm_gt_htimer_cb, cpu);
-        cpu->gt_timer[GTIMER_SEC] = timer_new(QEMU_CLOCK_VIRTUAL, scale,
+        cpu->gt_timer[GTIMER_SEC] = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                               arm_gt_stimer_cb, cpu);
-        cpu->gt_timer[GTIMER_HYPVIRT] = timer_new(QEMU_CLOCK_VIRTUAL, scale,
+        cpu->gt_timer[GTIMER_HYPVIRT] = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                                   arm_gt_hvtimer_cb, cpu);
-        cpu->gt_timer[GTIMER_S_EL2_PHYS] = timer_new(QEMU_CLOCK_VIRTUAL, scale,
+        cpu->gt_timer[GTIMER_S_EL2_PHYS] = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                                      arm_gt_sel2timer_cb, cpu);
-        cpu->gt_timer[GTIMER_S_EL2_VIRT] = timer_new(QEMU_CLOCK_VIRTUAL, scale,
+        cpu->gt_timer[GTIMER_S_EL2_VIRT] = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                                      arm_gt_sel2vtimer_cb, cpu);
     }
 #endif
