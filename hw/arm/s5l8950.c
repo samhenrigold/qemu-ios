@@ -2005,14 +2005,9 @@ static void a6_init(MachineState *machine)
             }
             qdev_connect_gpio_out(gpio, b->wlan_host_ready,
                                   qemu_allocate_irq(a6_hsic_ready, s, 1));
-            /* shortcut: the D1881's GPIO registers aren't known, so the 4S's
-             * Wi-Fi chip isn't reset with the driver; find them for a
-             * driver that restarts it. */
-            if (b->pmu != 0x1881) {
-                qdev_connect_gpio_out_named(
-                    s->pmu, "gpio", b->edp ? 3 : 10,
-                    qemu_allocate_irq(a6_wlan_reset, s, 0));
-            }
+            qdev_connect_gpio_out_named(
+                s->pmu, "gpio", b->edp ? 3 : 10,
+                qemu_allocate_irq(a6_wlan_reset, s, 0));
         }
         /* The 4S's modem is an MDM6610, which nothing here models. */
         if (s->baseband && b->hsic_modem) {

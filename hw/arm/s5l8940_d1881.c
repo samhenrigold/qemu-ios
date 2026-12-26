@@ -73,6 +73,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(S5L8940D1881State, S5L8940_D1881)
 #define D1881_ADC_RES_L     0x44
 #define D1881_ADC_RES_H     0x45
 #define D1881_RTC_COUNT     0x5d
+#define D1881_GPIO              0x61    /* one register a pin; 10B329 resets the Wi-Fi chip, pin 10, by 6b */
+#define D1881_GPIOS             11
 #define D1881_SYS_CONTROL   0x96
 #define D1881_SYS_RESTART   0x2b
 #define D1881_STANDBY       0x15
@@ -83,6 +85,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(S5L8940D1881State, S5L8940_D1881)
 struct S5L8940D1881State {
     I2CSlave parent_obj;
     qemu_irq irq;
+    qemu_irq gpio[D1881_GPIOS];
     uint8_t regs[256];
     uint8_t ptr;
     bool ptr_set;           /* the first byte of a write names the register */
@@ -176,6 +179,9 @@ static int d1881_send(I2CSlave *i2c, uint8_t data)
         d1881_adc_start(s, data);
     } else if (s->ptr >= D1881_IRQ_MASK_A && s->ptr < D1881_IRQ_MASK_A + D1881_EVENT_COUNT) {
         d1881_update_irq(s);
+    } else if (s->ptr >= D1881_GPIO && s->ptr < D1881_GPIO + D1881_GPIOS) {
+        /* as a6_pmu_send: an input is pulled up, an output follows bit 1 */
+        qemu_set_irq(s->gpio[s->ptr - D1881_GPIO], (data & 0x60) == 0x60 || (data & 2));
     }
     s->ptr++;
     return 0;
@@ -242,6 +248,7 @@ static void d1881_init(Object *obj)
     S5L8940D1881State *s = S5L8940_D1881(obj);
 
     qdev_init_gpio_out(DEVICE(obj), &s->irq, 1);
+    qdev_init_gpio_out_named(DEVICE(obj), s->gpio, "gpio", D1881_GPIOS);
     qdev_init_gpio_in_named(DEVICE(obj), d1881_button, "button", 2);
     s->vbat_mv = 4037;
     object_property_add_uint32_ptr(obj, "vbat-mv", &s->vbat_mv, OBJ_PROP_FLAG_READWRITE);
