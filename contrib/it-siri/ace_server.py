@@ -40,6 +40,16 @@ def ace(group, name, **properties):
     return {"class": name, "group": group, "properties": properties}
 
 
+def flat(obj):
+    """An object as iOS 7 and later write it: $class and $group, with the properties beside them."""
+    if isinstance(obj, list):
+        return [flat(o) for o in obj]
+    if not isinstance(obj, dict) or "properties" not in obj:
+        return obj
+    rest = {k: v for k, v in obj.items() if k not in ("class", "group", "properties")}
+    return {"$class": obj["class"], "$group": obj["group"], **rest} | {k: flat(v) for k, v in obj["properties"].items()}
+
+
 def ogg_crc(page):
     crc = 0
     for byte in page:
@@ -85,13 +95,16 @@ class Speech:
     def __init__(self, codec):
         self.codec, self.packets = codec, []
 
-    def text(self, options):
-        rate = 8000 if "_NB_" in self.codec else 16000
-        ogg = ogg_speex(self.packets, rate)
+    def ogg(self, options):
+        ogg = ogg_speex(self.packets, 8000 if "_NB_" in self.codec else 16000)
         log(f"speech: {self.codec}, {len(self.packets) * FRAMES / 50:.1f} s")
         if options.save:
             with open(os.path.join(options.save, f"{datetime.datetime.now():%H%M%S}.ogg"), "wb") as f:
                 f.write(ogg)
+        return ogg
+
+    def text(self, options):
+        ogg = self.ogg(options)
         if not options.recognizer or not self.packets:
             return options.transcript
         with tempfile.NamedTemporaryFile(suffix=".ogg") as f:
@@ -114,7 +127,7 @@ class Session(socketserver.StreamRequestHandler):
         if to:
             obj["refId"] = to
         log("->", obj["class"])
-        body = plistlib.dumps(obj, fmt=plistlib.FMT_BINARY)
+        body = plistlib.dumps(flat(obj) if self.flat else obj, fmt=plistlib.FMT_BINARY)
         self.send_packet(b"\x02" + struct.pack(">I", len(body)), body)
 
     def say(self, text, to):
@@ -157,7 +170,8 @@ class Session(socketserver.StreamRequestHandler):
         elif name == "StartRequest":
             self.say(answer(p.get("utterance", ""), self.zone), me)
         elif name in ("CancelRequest", "CancelSpeech"):
-            self.speech.pop(to, None)
+            if to in self.speech:
+                self.speech.pop(to).ogg(self.server.options)
             self.send(ace(SYSTEM, "CancelSucceeded"), me)
         elif name in ("GetSessionCertificate", "CreateSessionInfoRequest"):
             # Apple's own authentication: nothing here can or should answer it, and the guest goes on without.
@@ -174,7 +188,7 @@ class Session(socketserver.StreamRequestHandler):
         self.wfile.write(b"HTTP/1.1 200 OK\r\nServer: it-siri\r\nConnection: close\r\n\r\n" + MAGIC)
         self.wfile.flush()
         self.deflate, inflate, buffer = zlib.compressobj(), zlib.decompressobj(), b""
-        self.speech, self.zone = {}, None
+        self.speech, self.zone, self.flat = {}, None, False
         if self.rfile.read(4) != MAGIC:
             log("not an ACE stream")
             return
@@ -195,7 +209,9 @@ class Session(socketserver.StreamRequestHandler):
                     if len(buffer) < 5 + size:
                         break
                     obj, buffer = plistlib.loads(buffer[5:5 + size]), buffer[5 + size:]
-                    self.command(obj.get("class", ""), obj.get("aceId"), obj.get("refId"), obj.get("properties", {}))
+                    self.flat = "$class" in obj
+                    self.command(obj["$class"] if self.flat else obj.get("class", ""), obj.get("aceId"), obj.get("refId"),
+                                 obj if self.flat else obj.get("properties", {}))
         log("session closed")
 
 
