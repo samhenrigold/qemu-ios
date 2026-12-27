@@ -17,6 +17,8 @@ typedef struct {
     unsigned log_count;
     uint32_t dl_state, dl_size;
     bool dl_started, running;
+    uint32_t chip;
+    const char *module;
 } BCMHSICState;
 static uint32_t ldl_le_p(const void *v)
 {
@@ -33,7 +35,7 @@ static void stl_le_p(void *v, uint32_t x)
 #include "slice.h"
 int main(void)
 {
-    BCMHSICState s = {0};
+    BCMHSICState s = {.chip = 0x4334, .module = "M=HEIN P=N41 V=t"};
     uint8_t b[32];
     memset(b, 0xcc, sizeof(b));
     assert(bcm_vendor_control(&s, 0xc105, 1, 0, 8, b + 1) == 8);
@@ -73,6 +75,12 @@ int main(void)
     assert(!strcmp(identity, "M=HEIN P=N41 V=t"));
     identity += strlen(identity) + 1;
     assert(!*identity && !identity[1] && (uint8_t)identity[2] == 0xff);
+    /* the 4330: its own identity and region bounds, the module's name anywhere in the same record */
+    BCMHSICState uno = {.chip = 0x4330, .module = "M=UNO3 P=N94 V=m"};
+    assert(bcm_vendor_control(&uno, 0xc105, 1, 0, 8, b) == 8 && !memcmp(b, "\x30\x43\0\0\4\0\0\0", 8));
+    assert(bcm_vendor_control(&uno, 0xc111, 0x828, 0x1800, 16, b) == 16 && ldl_le_p(b + 12) >> 3 == begin);
+    assert(bcm_vendor_control(&uno, 0xc111, 0x82a, 0x1800, 16, b) == 16 && ldl_le_p(b + 12) >> 3 == end);
+    assert(bcm_vendor_control(&uno, 0xc111, 0x84a, 0x1800, 16, b) == 16 && b[12] == '=' && b[13] == 'U');
     assert(bcm_vendor_control(&s, 0xc111, 0x839, 0x1800, 16, b) == -1);
     assert(bcm_vendor_control(&s, 0xc111, 0x800, 0x1900, 16, b) == -1);
     assert(bcm_vendor_control(&s, 0xc111, 0x838, 0x1800, 17, b) == -1);

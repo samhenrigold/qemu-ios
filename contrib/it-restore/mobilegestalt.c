@@ -172,8 +172,8 @@ static CFDataRef original_data;
 static CFStringRef original_uuid;
 static int system_group_cache(void)
 {
-    return plan &&
-           CFEqual(CFDictionaryGetValue(plan, CFSTR("Build")), CFSTR("14G61"));
+    /* the host's word, from the System's own library: 10.0 has it where 9 does */
+    return plan && CFDictionaryGetValue(plan, CFSTR("SystemGroup"));
 }
 static const char *cache_path(void)
 {

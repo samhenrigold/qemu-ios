@@ -1590,8 +1590,7 @@ static int hvf_sysreg_read(CPUState *cpu, uint32_t reg, uint64_t *val)
 
     switch (reg) {
     case SYSREG_CNTPCT_EL0:
-        *val = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) /
-              gt_cntfrq_period_ns(arm_cpu);
+        *val = gt_ns_to_ticks(arm_cpu, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
         return 0;
     case SYSREG_OSLSR_EL1:
         *val = env->cp15.oslsr_el1;

@@ -23,6 +23,8 @@
  * Settings afterwards stays: Brightness at maximum, Auto-Brightness off, Auto-Lock at Never and Battery
  * Percentage off, each written where that firmware's Settings writes it (see defaults()).
  *
+ * The iPod touch 2G's music library, when it has none (see music_library()).
+ *
  * On an iPhone whose CommCenter reads it (4.x; 1.0's does not), Data Roaming on once per SIM (see
  * roaming()).
  *
@@ -395,8 +397,47 @@ static unsigned defaults(void)
     return 0;
 }
 
-/* Run apply() (what 0 compare, 1 write) or defaults() (2) as mobile in a child; apply()'s result
- * comes back as the exit code. */
+#ifdef IT_PREFS_NO_LOCATION   /* the iPod touch 2G (build-ipod.sh) */
+#define ITSYNC "/System/Library/PrivateFrameworks/ITSync.framework/ITSync"
+#define MUSIC_LIBRARY "/var/mobile/Media/iTunes_Control/iTunes/iTunes Library.itlp/Library.itdb"
+
+/*
+ * As mobile, on 3.1 to 3.1.3: the empty music library an iTunes sync would have left, where there is none. Else
+ * Music's first launch makes it, and then quits. Its SyncHelper (7E18) has itdbprepserver post-process the new
+ * library while Music starts, and means to stay for that (setAutoQuitDisabledUntilSyncEnd:), but the server is done
+ * before Music's run loop first turns. The end comes with the server's file lock and is handled first, which takes
+ * that back; the beginning is a notification, handled second and taken for an iTunes sync, for which Music
+ * terminates 3 s later (_delayedTerminate). The same server makes the library when asked before Music is opened.
+ * Only the 2G on these versions does this: on its 3.0 and 4.2.1, the iPad's 3.2.2 and the 3GS and 3G (whose library
+ * their seal boot makes) Music stays open.
+ */
+static void music_library(void)
+{
+    char build[16] = "";
+    unsigned long n = sizeof(build);
+    int fd = open(MUSIC_LIBRARY, 0);
+    void *itsync, *objc;
+    int (*run)(const void *, int);   /* userInfo; wait for the server's reply */
+    void *(*cls)(const char *), *(*sel)(const char *), *(*msg)(void *, void *, ...);
+
+    if (fd >= 0) {
+        close(fd);
+        return;
+    }
+    /* 7C, 7D and 7E: 3.1 (its betas too) to 3.1.3; 3.0 is 7A */
+    if (sysctlbyname("kern.osversion", build, &n, 0, 0) || build[0] != '7' || build[1] < 'C'
+        || !(itsync = dlopen(ITSYNC, 2))
+        || !(run = dlsym(itsync, "ITDBPrepServerPostProcessRun")) || !(objc = dlopen("/usr/lib/libobjc.A.dylib", 2))
+        || !(cls = dlsym(objc, "objc_getClass")) || !(sel = dlsym(objc, "sel_registerName"))
+        || !(msg = dlsym(objc, "objc_msgSend")))
+        return;
+    msg(cls("NSAutoreleasePool"), sel("new"));
+    say("the music library", run(0, 1) ? " is being made (itdbprepserver)" : " was not made: no itdbprepserver", "");
+}
+#endif
+
+/* Run apply() (what 0 compare, 1 write), defaults() (2) or music_library() (3) as mobile in a child; apply()'s
+ * result comes back as the exit code. */
 static unsigned as_mobile(int what, const char *const *jobs, unsigned njobs)
 {
     int pid = fork(), status = 0;
@@ -407,6 +448,12 @@ static unsigned as_mobile(int what, const char *const *jobs, unsigned njobs)
             say("could not become mobile; changing nothing", "", "");
             _exit(0);
         }
+#ifdef IT_PREFS_NO_LOCATION
+        if (what == 3) {
+            music_library();
+            _exit(0);
+        }
+#endif
         _exit(what == 2 ? (cf_load() ? defaults() : 0) : apply(what, jobs, njobs));
     }
     if (pid < 0 || waitpid(pid, &status, 0) != pid)
@@ -577,6 +624,9 @@ int main(void)
     }
     retire_baked();
     as_mobile(2, jobs, n);          /* first: the seal boot halts 40 s in, and Wi-Fi can take longer */
+#ifdef IT_PREFS_NO_LOCATION
+    as_mobile(3, jobs, n);
+#endif
     roaming();                      /* early, before Wi-Fi: a fallback CommCenter reload must come before the device is in use */
     for (j = 0; j < n && !streq(jobs[j], LOCATIOND_JOB); j++)
         ;

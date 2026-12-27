@@ -172,6 +172,7 @@ typedef struct S5L8920Board {
     /* The vibration motor: whether there is one, and the PWM channel driving it (DT pwm/vibrator's reg). */
     bool vibrator;
     uint8_t vibrator_pwm;
+    bool headset;                        /* records through a headset (its Mikey a CD3282); else its own microphone */
     S5L8920I2CDevice i2c[8];             /* in creation order (the snapshot's) */
     const char *accel_dt;                /* the DT accelerometer's "orientation" (ios_dt_mount) */
     uint8_t compass_orientation;         /* the AK8973 model's orientation (the DT compass node's encoding) */
@@ -201,6 +202,7 @@ static const S5L8920Board s5l8920_n18 = {
         { 0, 0x3a, TYPE_CD3272MIKEY },
         { 2, 0x1d, TYPE_LIS302DL },       /* its DT interrupt (0xa2) is not driven */
     },
+    .headset = true,
     .accel_dt = "04000000",
     .pwroff_knob = { 57, 67, 240 },      /* off a 4.2.1 screendump of the sheet */
     /* A BCM4329 B1: AppleBCMWLAN's "N18 - 4329 B1" (s=B1, P=N18 -> 4329b1/n18.bin, whose version this is). */
@@ -322,6 +324,11 @@ struct S5L8920MachineState {
 
 /* hw/arm/s5l8920_dart.c: IOVA -> PA through a DART (its device as opaque). */
 hwaddr s5l8920_dart_xlate(void *opaque, uint32_t va, unsigned sid);
+
+static hwaddr s5l8920_venc_xlate(void *opaque, unsigned sid, uint32_t va)
+{
+    return s5l8920_dart_xlate(opaque, va, sid);
+}
 
 #define KBOOT_MAGIC "K48KBOOT"
 #define KBOOT_TRAILER_LEN 24
@@ -578,6 +585,9 @@ static void s5l8920_i2c_create(S5L8920MachineState *s, int n)
             qdev_prop_set_uint8(DEVICE(slave), "backlight-level-reg", 0);
             qdev_prop_set_uint8(DEVICE(slave), "backlight-led-reg", 0);
         }
+        if (s->board->headset && !strcmp(d->type, TYPE_CD3272MIKEY)) {
+            qdev_prop_set_bit(DEVICE(slave), "cd3282", true);
+        }
         i2c_slave_realize_and_unref(slave, bus, &error_fatal);
         if (d->irq_pin) {
             qdev_connect_gpio_out(DEVICE(slave), 0,
@@ -605,6 +615,8 @@ static void s5l8920_i2c_create(S5L8920MachineState *s, int n)
              * (listed first) */
             object_property_add_alias(OBJECT(s), "compass-heading", OBJECT(slave), "heading");
             s5l8930_ak8973_set_accel(DEVICE(slave), s->accel);
+        } else if (s->board->headset && !strcmp(d->type, TYPE_CD3272MIKEY)) {
+            cd3272_mikey_connect(DEVICE(slave), DEVICE(s->pmu), 7, -1, s->codec);     /* DT mikey interrupts 0x17 */
         } else if (object_dynamic_cast(OBJECT(slave), TYPE_CS42L58)) {   /* or the 3GS's CS42L61 */
             s->codec = DEVICE(slave);
         }
@@ -1052,7 +1064,8 @@ static void s5l8920_init(MachineState *machine)
      */
     DeviceState *dart0 = sysbus_create_simple("s5l8920.dart", S5L8920_DART_BASE(0),
                                               s5l8920_irq(s, S5L8920_IRQ_DART(0)));
-    sysbus_create_simple("s5l8920.dart", S5L8920_DART_BASE(1), s5l8920_irq(s, S5L8920_IRQ_DART(1)));
+    DeviceState *dart1 = sysbus_create_simple("s5l8920.dart", S5L8920_DART_BASE(1),
+                                              s5l8920_irq(s, S5L8920_IRQ_DART(1)));
 
     /* Display: the S5L8720's M2 CLCD and the same Samsung MIPI-DSIM, a 320x480 panel. */
     dev = qdev_new(TYPE_IPOD_TOUCH_MIPI_DSI);
@@ -1081,7 +1094,19 @@ static void s5l8920_init(MachineState *machine)
     sysbus_create_simple("ipodtouch.swi", S5L8920_SWI_BASE, NULL);
 
     /* VXD, the H.264 decoder (DT vxd: reg 0x85000000, interrupt 0x2a). */
-    sysbus_create_simple("s5l8920.vxd", 0x85000000, s5l8920_irq(s, 0x2a));
+    dev = qdev_new("s5l8920.vxd");
+    qdev_prop_set_bit(dev, "h2", true);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x85000000);
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, s5l8920_irq(s, 0x2a));
+
+    /* The H.264 encoder (DT venc: reg 0x88000000, interrupt 0x26), through dart1. */
+    dev = qdev_new("s5l8920.venc");
+    qdev_prop_set_bit(dev, "h2", true);
+    s5l8920_venc_set_iommu(dev, s5l8920_venc_xlate, dart1);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x88000000);
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, s5l8920_irq(s, 0x26));
 
     /*
      * TV-out: the S5L8720's SDO and mixers (DT tv-out reg 0x5600000,
@@ -1115,7 +1140,8 @@ static void s5l8920_init(MachineState *machine)
     /*
      * I2S0, the CS42L58 codec's port: the A4's controller (registers at
      * +0x400, as AppleS5L8920XI2SController writes them), its TX FIFO at
-     * the block's base where CDMA channel 0x15 streams PCM. Without it
+     * the block's base where CDMA channel 0x15 streams PCM, and its RX FIFO
+     * at +4 where channel 0x16 (DT audio-complex) takes it. Without it
      * mediaserverd's stop path never sees the FIFO drain. On the 3GS the port
      * masters the frame clock and its rate is the audio complex's MCLK (the
      * NCO above, from PLL1) over its own dividers; on the iPod touch 3G the
@@ -1125,6 +1151,7 @@ static void s5l8920_init(MachineState *machine)
      */
     dev = qdev_new(TYPE_S5L8930_I2S);
     qdev_prop_set_bit(dev, "audio-out", true);
+    qdev_prop_set_bit(dev, "audio-in", true);
     qdev_prop_set_bit(dev, "ctrl-run", true);   /* AppleS5L8920XI2SController starts TX with CTRL bit 0 */
     qdev_prop_set_uint64(dev, "nco-base", S5L8920_AUDIO_COMPLEX);
     qdev_prop_set_uint32(dev, "nco-ref-hz", S5L8920_NCOREF_HZ);

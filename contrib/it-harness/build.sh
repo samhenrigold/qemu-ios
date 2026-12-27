@@ -74,10 +74,11 @@ cat > "$APP/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
-# An armv6 executable with the 2010 entry point (LC_UNIXTHREAD, no LC_MAIN) and a signature.
+# An armv6 executable (GUEST_ARCH=armv7: that, for iOS 10, which runs no armv6) with the 2010 entry point (LC_UNIXTHREAD, no LC_MAIN) and a signature.
 cmds="$(xcrun otool -l "$APP/Harness" | awk '$1 == "cmd" { print $2 }')"
-xcrun otool -h "$APP/Harness" | awk 'NR == 4 && !($2 == 12 && $3 == 6 && $5 == 2) { exit 1 }' ||
-    { echo "Harness is not an armv6 executable" >&2; exit 1; }
+xcrun otool -h "$APP/Harness" | awk -v sub_="$([ "${GUEST_ARCH:-armv6}" = armv7 ] && echo 9 || echo 6)" \
+    'NR == 4 && !($2 == 12 && $3 == sub_ && $5 == 2) { exit 1 }' ||
+    { echo "Harness is not an ${GUEST_ARCH:-armv6} executable" >&2; exit 1; }
 for want in LC_UNIXTHREAD LC_CODE_SIGNATURE; do
     grep -qx "$want" <<<"$cmds" || { echo "Harness lacks $want" >&2; exit 1; }
 done

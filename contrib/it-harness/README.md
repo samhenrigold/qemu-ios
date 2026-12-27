@@ -31,6 +31,9 @@ The scrollable menu provides:
 | Input | Editable text field, keyboard return, buttons and scrolling |
 | Tilt | Live accelerometer values and callback detection |
 | Persistence/lifecycle | Launch counter in defaults; active/inactive/termination events; saved storage marker |
+| Movies: encode (22) | iOS 4.1+: 60 generated 640x480 pictures through AVAssetWriter to `Documents/encode.mov` |
+| Movies: export (23) | iOS 4.0+: the bundled `h264.mp4` through AVAssetExportSession to `Documents/export.mov` |
+| Movies: camera (24) | iOS 4.0+, camera on: five seconds of silent AVCaptureMovieFileOutput to `Documents/capture.mov` |
 | Clipboard | String round trip in Run automatic checks |
 
 Stop / Back stops playback, cancels networking, removes animations and returns
@@ -44,6 +47,11 @@ in a directory containing only test data, enable guest networking, and use
 `http://10.0.2.2:8000/` (the default). Change the URL for other endpoints.
 HTTPS uses the guest's old TLS/trust store; failures are recorded without
 bypassing certificate validation. No external service is contacted automatically.
+
+A test's number in `Documents/autorun` runs that test when the app becomes
+active, so a script needs no taps. PASS from a movie test only means the guest
+finished the file: fetch it and compare its pictures with
+`check-encode.sh encode.mov` or `check-encode.sh export.mov h264.mp4`.
 
 Results append to the app's `Documents/results.log` and are shown on screen.
 The full path is logged at launch. Retrieve via guest SSH or the app container
@@ -67,7 +75,7 @@ composited screenshot passed; native guest shutdown completed. Evidence:
 FFprobe; audio/video playback, networking, tilt and keyboard are implemented
 but have not been interactively validated in this run.
 
-GLES 2/Metal, camera, GPS, Bluetooth peers and microphone are outside this
+GLES 2/Metal, camera stills, GPS, Bluetooth peers and microphone are outside this
 device harness's current coverage. Frame rate is observed presentation-call
 throughput, not a host display synchronization guarantee.
 The demo initializes client vertices in resident stack memory. The current

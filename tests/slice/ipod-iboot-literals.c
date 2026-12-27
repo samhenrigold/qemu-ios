@@ -130,18 +130,28 @@ static const struct { const char *build, *sha1, *version; unsigned epoch; } N45_
  {"4A102",  "c148d1eb1c979bb6434175411d4a372103a4fdd2", "iBoot-204", 3},
  {"4B1",    "1b818911316e4248ee01d3ec67f9d39afc3db240", "iBoot-204.3.16", 3},
 };
+/* the iPod touch 1G's 2.x (img3, entered at 0x18000000): build, IPSW sha1, iBoot IV, key, version, epoch (the floor
+ * over CHIPID 0x3e500008's revision), the "%s " format's literal slot (after iBoot-320's movs r1, #0x80),
+ * gBootArgs.commandLine */
+static const struct { const char *build, *sha1, *iv, *key, *version; unsigned epoch; uint32_t format, cmdline; } N45_IMG3_BUILDS[] = {
+ {"5A347", "ae82798e85f9953b0f4798bad36187cb020c9d22", "cdb10c7743b9480ce64cf902b6ce0f05", "e2f7a77e406653e3ad0306b6fd3afe63", "iBoot-320.20", 4, 0x1800ef48, 0x18023d84},
+};
 #define N(a) (sizeof(a) / sizeof((a)[0]))
 
-/* imgtools' decrypted cache, else the img3 from the app's IPSW cache (3.x+ form: the last partial block encrypted) */
-static uint8_t *n72_iboot(const char *sha1, const char *iv, const char *key, size_t *len) {
- uint8_t *image = read_file(home_path("Developer/qemu-ios-files/ipod-ipsw/cache/%s/iBoot.bin", sha1), len);
- if (image) return image;
- size_t n; uint8_t *c = ipsw_member(sha1, "*iBoot.n72ap.RELEASE.img3", &n);
+/* the IPSW's `pattern` img3, decrypted as a whole number of blocks (2.x leaves a partial last block in the clear;
+ * no finder reads that far) */
+static uint8_t *img3_iboot(const char *sha1, const char *pattern, const char *iv, const char *key, size_t *len) {
+ size_t n; uint8_t *c = ipsw_member(sha1, pattern, &n);
  if (!c) return NULL;
  size_t off, dlen; assert(img3_data(c, n, &off, &dlen));
  size_t padded = (dlen + 15) & ~(size_t)15; assert(off + padded <= n);
- image = malloc(padded); aes_cbc(c + off, padded, image, iv, key); free(c);
+ uint8_t *image = malloc(padded); aes_cbc(c + off, padded, image, iv, key); free(c);
  *len = dlen; return image;
+}
+/* imgtools' decrypted cache, else the img3 from the app's IPSW cache */
+static uint8_t *n72_iboot(const char *sha1, const char *iv, const char *key, size_t *len) {
+ uint8_t *image = read_file(home_path("Developer/qemu-ios-files/ipod-ipsw/cache/%s/iBoot.bin", sha1), len);
+ return image ? image : img3_iboot(sha1, "*iBoot.n72ap.RELEASE.img3", iv, key, len);
 }
 
 /* all_flash iBoot: 8900 format 3 (AES-128-CBC, key 0x837, zero IV; a partial last block in the clear), then IMG2 */
@@ -192,7 +202,20 @@ int main(void) {
   printf("%-6s %-16s epoch %u\n", N45_BUILDS[i].build, N45_BUILDS[i].version, epoch);
   seen1++;
  }
+ for (size_t i = 0; i < N(N45_IMG3_BUILDS); i++) {
+  size_t len, n; uint8_t *image = img3_iboot(N45_IMG3_BUILDS[i].sha1, "*iBoot.n45ap.RELEASE.img3", N45_IMG3_BUILDS[i].iv, N45_IMG3_BUILDS[i].key, &len);
+  if (!image) { printf("SKIP %s: no %s.ipsw\n", N45_IMG3_BUILDS[i].build, N45_IMG3_BUILDS[i].sha1); continue; }
+  assert(contains(image, len, N45_IMG3_BUILDS[i].version));
+  stage(image, len, &n); free(image);
+  uint32_t cmdline = 0, format = it_iboot_find_boot_args_format(img, 0x40000, 0x18000000, &cmdline);
+  unsigned epoch = it_iboot_find_epoch(img, n);
+  if (epoch != N45_IMG3_BUILDS[i].epoch || format != N45_IMG3_BUILDS[i].format || cmdline != N45_IMG3_BUILDS[i].cmdline) {
+   fprintf(stderr, "%s: got epoch %u format slot 0x%08x command-line 0x%08x\n", N45_IMG3_BUILDS[i].build, epoch, format, cmdline); return 1;
+  }
+  printf("%-6s %-16s epoch %u format slot 0x%08x command-line 0x%08x\n", N45_IMG3_BUILDS[i].build, N45_IMG3_BUILDS[i].version, epoch, format, cmdline);
+  seen1++;
+ }
  assert(seen && "no iBoot image found for any build");
  printf("PASS: it_iboot finders on %u/%zu iPod touch 2G and %u/%zu 1G iBoots, plus the synthetic refusals\n",
-        seen, N(BUILDS), seen1, N(N45_BUILDS));
+        seen, N(BUILDS), seen1, N(N45_BUILDS) + N(N45_IMG3_BUILDS));
 }

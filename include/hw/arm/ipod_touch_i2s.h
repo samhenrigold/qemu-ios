@@ -6,11 +6,13 @@
 #include "hw/core/hw-error.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/irq.h"
+#include "hw/arm/i2s_mic.h"
 #include "qemu/audio.h"
 #include "qemu/timer.h"
 #include "hw/arm/ipod_touch_sysic.h"
 #include "hw/dma/pl080.h"
 #include "hw/core/qdev-clock.h"
+#include "hw/arm/ipod_touch_cs42l58.h"
 #include "hw/arm/ipod_touch_lm48821.h"
 
 /*
@@ -172,6 +174,7 @@ typedef struct IPodTouchI2SState {
     struct audsettings as;
     Clock *lrclk;
     LM48821State *amplifier;
+    CS42L58State *codec;      /* whose headphone volume the host hears; NULL: none has one */
     double output_gain;
 
     uint8_t ring[IT_I2S_RING_SIZE];
@@ -202,6 +205,18 @@ typedef struct IPodTouchI2SState {
     uint32_t pace_debt;       /* bytes the drain still owes after a host stall */
     bool pushed_since_tick;   /* any PL080 delivery since the last pace tick */
     int64_t last_push_ns;     /* ipod_touch_i2s_stall_log: when the FIFO last saw data */
+
+    /* The RX FIFO, where the guest records from ("host-input"): the TX side's clock, filling. */
+    bool host_input;          /* "host-input" property */
+    uint32_t input_rate;      /* "input-rate" property: the RX side's own frame rate; 0: the TX side's */
+    I2SMic mic;
+    int dma_rx_req_id;        /* its peripheral request line on dmac */
+    bool rx_running, rx_req;
+    uint32_t rx_bytes;        /* what the FIFO holds */
+    uint8_t rx_frame[4];
+    unsigned rx_pos;          /* bytes of rx_frame already read */
+    int64_t rx_last_ns;
+    uint64_t rx_fraction;     /* fractional frames, denominator 1e9 */
 
     FILE *dump;           /* IT_I2S_DUMP: raw s16le stereo tap of the FIFO */
     uint64_t total_bytes; /* lifetime PCM bytes seen at the FIFO (debug) */

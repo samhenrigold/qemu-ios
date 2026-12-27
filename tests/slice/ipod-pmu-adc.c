@@ -3,7 +3,7 @@
  * SLICE include/hw/arm/ipod_touch_pcf50633_pmu.h define PMU_
  * SLICE hw/arm/ipod_touch_pcf50633_pmu.c range static const uint16_t battery_curve | unsigned pcf50633_adc_for_level(
  * SLICE include/hw/arm/ipod_touch_pcf50633_pmu.h typedef Pcf50633State
- * SLICE hw/arm/ipod_touch_pcf50633_pmu.c fn pmu_update_backlight pmu_event_base pmu_event_count pmu_mask_base pmu_set_ap_power pmu_update_irq pmu_latch_event pmu_adc_complete pcf50633_adc_for_level pcf50633_level_for_adc pmu_charge_active pmu_apply_battery_adc pcf50633_update_battery pcf50633_set_battery_adc pcf50633_set_battery_level pcf50633_set_battery_drain pcf50633_set_charging_mode pcf50633_set_usb_cable pcf50633_set_exton1 pmu_adc_command pmu_bcd pmu_rtc_base pmu_rtc_now pmu_bcd_rtc_read pcf50633_recv pcf50633_guest_shutdown_confirmed pcf50633_guest_shutdown pcf50633_send pmu_backlight_level pcf50633_reset pcf50633_post_load pcf50633_init
+ * SLICE hw/arm/ipod_touch_pcf50633_pmu.c fn pmu_update_backlight pmu_event_base pmu_event_count pmu_mask_base pmu_set_ap_power pmu_update_irq pmu_latch_event pmu_adc_complete pcf50633_adc_for_level pcf50633_level_for_adc pmu_charge_active pmu_apply_battery_adc pcf50633_update_battery pcf50633_set_battery_adc pcf50633_set_battery_level pcf50633_set_battery_drain pcf50633_set_charging_mode pcf50633_set_usb_cable pcf50633_set_exton1 pmu_adc_command pcf_adc_command pmu_bcd pmu_rtc_base pmu_rtc_now pmu_bcd_rtc_read pmu_gpio_active pmu_gpio_status pmu_set_gpio pcf50633_recv pcf50633_guest_shutdown_confirmed pcf50633_guest_shutdown pcf50633_send pmu_backlight_level pcf50633_reset pcf50633_post_load pcf50633_init
  */
 #include <assert.h>
 #define trace_event_get_state_backends(id) 0
@@ -25,6 +25,7 @@ typedef void Object;
 static int init_irq;
 static QEMUTimer init_timer;
 static void qdev_init_gpio_out(void *object, qemu_irq *irq, int count) { *irq=&init_irq; }
+static void qdev_init_gpio_in_named(void *object, void (*set)(void *, int, int), const char *name, int count) {}
 static void qdev_init_gpio_out_named(void *object, qemu_irq *irq, const char *name, int count) { *irq=NULL; }
 static QEMUTimer *timer_new_ns(int clock, void (*callback)(void *), void *opaque) { return &init_timer; }
 #define MAX(a,b) ((a)>(b)?(a):(b))
@@ -111,6 +112,17 @@ int main(void) {
     assert(s.regs[PMU_STANDBY_CMD]==0);
     assert(!irq && !timer.pending && s.regs[0x64]==0x31);
     assert(s.regs[7]==0xff && s.regs[8]==0xff && s.regs[9]==0xff);
+    /* rtc-bcd (the S5L8900's PCF5063x): ADCC1 0x54 converts at once, BATVOLT at 5 mV a count (3.5-4.2 V over the
+     * battery level), into ADCS1/ADCS3 with ADCS3's ready bit, and latches INT3 ADCRDY; another channel reads 0 */
+    int pirq=0;QEMUTimer ptimer={0};Pcf50633State pcf={PROPS,.irq=&pirq,.adc_timer=&ptimer,.rtc_bcd=true,.shutdown_reg=0x0c};
+    pcf50633_reset(&pcf);pcf50633_set_battery_adc(&pcf,850);
+    unsigned mv=3500+7*pcf50633_level_for_adc(pcf.adc_values[4]),sample=mv/5;
+    wr(&pcf,0x54,0x0c);assert(!(rd(&pcf,0x57)&0x80) && !(pcf.regs[PMU_PCF_INT3]&PMU_PCF_INT3_ADCRDY)); /* no start bit */
+    wr(&pcf,0x54,0x0d);assert(!ptimer.pending);
+    assert(rd(&pcf,0x55)==sample>>2 && rd(&pcf,0x57)==(0x80|(sample&3)) && !(rd(&pcf,0x54)&1));
+    assert(pcf.regs[PMU_PCF_INT3]&PMU_PCF_INT3_ADCRDY);
+    assert(((rd(&pcf,0x55)<<2|(rd(&pcf,0x57)&3))*30000/6000)/10==mv/10); /* iBoot-320's mV: counts * 30000 / 6000 */
+    wr(&pcf,0x54,0x1d);assert(rd(&pcf,0x55)==0 && rd(&pcf,0x57)==0x80);
     unsigned last=0;
     for(unsigned i=0;i<=100;i++) {
         unsigned count=pcf50633_adc_for_level(i);

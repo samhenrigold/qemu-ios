@@ -41,12 +41,21 @@ static void qemu_set_irq(ARMCPU *cpu, int level)
                                    : cpu->interrupt_request & ~CPU_INTERRUPT_HARD;
 }
 #include "defs.h"
+/* the board table's fields this check's functions read */
+typedef struct {
+    bool a5;
+    uint64_t ram_size;
+    unsigned wlan_port, wlan_ready, modem_ready;
+    const uint8_t *product_id;
+} S5L8950Board;
+static const S5L8950Board n42 = {.ram_size = 0x40000000ULL, .wlan_port = 4, .wlan_ready = 57, .modem_ready = 211};
 typedef struct S5L8950State {
     ARMCPU *iop_cpu, *cpu[2];
     uint32_t iop_timer_status, iop_other_mask;
     uint32_t level[6], software[6], mask[6], destination[A6_IRQS];
     uint32_t routed[3][6];
     uint32_t ipi[2], ipi_mask[2];
+    const S5L8950Board *board;
 } S5L8950State;
 #include "slice.h"
 
@@ -72,7 +81,7 @@ int main(void)
 {
     ARMCPU iop = {0}, ap0 = {0}, ap1 = {0};
     ARMCPU *targets[3] = {&ap0, &ap1, &iop};
-    S5L8950State s = {.iop_cpu = &iop, .cpu = {&ap0, &ap1}};
+    S5L8950State s = {.board = &n42, .iop_cpu = &iop, .cpu = {&ap0, &ap1}};
     srand(1);
     for (int i = 0; i < A6_IRQS; i++) {
         a6_set_destination(&s, i, 1);

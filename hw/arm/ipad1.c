@@ -1805,6 +1805,15 @@ static void ipad1_init(MachineState *machine)
     dev = sysbus_create_simple("s5l8920.jpeg", 0x88200000, ipad1_irq(s, 0x73));
     s5l8920_jpeg_set_iommu(dev, ipad1_dart1_xlate, s->dart1);
 
+    /* The H.264 encoder (DT venc: reg 0x88000000, interrupt 0x2e), through dart1 (mapper-venc, streams 2 and 3,
+     * which the driver maps alike). */
+    dev = qdev_new("s5l8920.venc");
+    qdev_prop_set_uint32(dev, "dart-sid", 2);
+    s5l8920_venc_set_iommu(dev, ipad1_dart1_xlate, s->dart1);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x88000000);
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, ipad1_irq(s, 0x2e));
+
     /* The camera ISP (DT isp: reg 0x88300000 and the ISP CPU's 0x88100000, interrupts 8 and 9). */
     if (s->camera) {
         dev = qdev_new(TYPE_S5L8930_ISP);
@@ -1828,7 +1837,7 @@ static void ipad1_init(MachineState *machine)
 
     /*
      * I2S0-2. i2s0 carries the CS42L61 codec's PCM from CDMA channel 0x1a to
-     * the host audio backend; i2s1 (voice) and i2s2 (baseband) are register
+     * the host audio backend, and the microphone's to channel 0x1b; i2s1 (voice) and i2s2 (baseband) are register
      * files whose FIFO data is dropped. The CDMA model paces all three.
      * The codec's LRCLK goes to i2s0, which follows it while its own TX
      * config makes it the slave (the iPod touch 4's CS42L59 masters the
@@ -1837,6 +1846,7 @@ static void ipad1_init(MachineState *machine)
     for (i = 0; i < 3; i++) {
         dev = qdev_new(TYPE_S5L8930_I2S);
         qdev_prop_set_bit(dev, "audio-out", i == 0);
+        qdev_prop_set_bit(dev, "audio-in", i == 0);
         qdev_prop_set_uint8(dev, "port", i);
         if (i == 0 && s->codec) {
             qdev_connect_clock_in(dev, "lrclk", qdev_get_clock_out(s->codec, "lrclk"));

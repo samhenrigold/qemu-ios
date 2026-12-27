@@ -31,6 +31,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(IPodTouchAESState, IPOD_TOUCH_AES)
 #define AES_SIZE3 0x34
 #define AES_KEY_REG 0x4C
 #define AES_TYPE 0x6C
+#define AES_START 0x70   /* S5L8900: 2 starts the request too (3.0's iBoot-596, where every other iBoot writes AES_GO) */
 #define AES_IV_REG 0x74
 #define AES_KEYSIZE 0x20
 #define AES_IVSIZE 0x10
@@ -75,6 +76,7 @@ typedef struct IPodTouchAESState
 	uint32_t keytype;
 	uint32_t addr_offset;          /* "addr-offset" property */
 	bool s5l8900_compat;           /* "s5l8900-compat" property, see aes_s5l8900_compat_go */
+	bool s5l8900_img3;             /* the staged iBoot is an img3 one (2.x): real AES, see aes_s5l8900_compat_go */
 	uint32_t compat_keylen_writes;
 	uint32_t compat_op;
 	uint32_t status;

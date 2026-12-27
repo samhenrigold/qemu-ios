@@ -1,7 +1,7 @@
 /* TriStar's N42 interrupt is active-high (GPIO cfg204), not the active-low
  * idle expected by the shared GPIO reset defaults. With no accessory status,
  * reset must drive it low while the ID mailbox and register traffic work.
- * SLICE hw/arm/s5l8950.c fn a6_tristar_event a6_tristar_send a6_tristar_recv a6_tristar_reset
+ * SLICE hw/arm/s5l8950_i2c.c fn a6_tristar_event a6_tristar_send a6_tristar_recv a6_tristar_reset
  */
 #include <assert.h>
 #include <stdbool.h>

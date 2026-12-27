@@ -410,6 +410,7 @@ static void iosbb_set_mcc_mnc_reg(Object *obj, const char *value, Error **errp)
 STR_PROP(smsc, sca)
 STR_PROP(voicemail, voicemail)
 STR_PROP(imei, imei)
+STR_PROP(firmware, firmware)
 STR_PROP(imsi, imsi)
 STR_PROP(iccid, iccid)
 STR_PROP(sim_file, sim_file)
@@ -1116,6 +1117,7 @@ static void iosbb_instance_init(Object *obj)
     object_property_add_str(obj, "voicemail", iosbb_get_voicemail,
                             iosbb_set_voicemail);
     object_property_add_str(obj, "imei", iosbb_get_imei, iosbb_set_imei);
+    object_property_add_str(obj, "firmware", iosbb_get_firmware, iosbb_set_firmware);
     object_property_add_str(obj, "imsi", iosbb_get_imsi, iosbb_set_imsi);
     object_property_add_str(obj, "iccid", iosbb_get_iccid, iosbb_set_iccid);
     iosbb_add_signal_dbm(obj);

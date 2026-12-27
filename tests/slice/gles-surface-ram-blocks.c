@@ -1,5 +1,5 @@
-/* A surface's pages are re-armed for write tracking one physically contiguous run at a time, and a run stops at the
- * end of its RAM block: RAM blocks can lie back to back in the RAM offsets, and physmem's clear asserts its range
+/* A surface's pages are re-armed for write tracking all at once however scattered, since each time walks every TLB
+ * entry (the iPad 3's 3,072-page screen took most of a core), but one RAM block at a time: RAM blocks can lie back to back in the RAM offsets, and physmem's clear asserts its range
  * inside one block. A guest that maps DRAM's last page and the next block's first at consecutive addresses and binds
  * a surface over them aborted the host at the next draw that sampled it.
  *
@@ -27,15 +27,21 @@ static size_t gles_page_gen_len;
 
 /* Two blocks back to back: [0, 32 pages) and [32 pages, 64 pages). Every page dirty. */
 #define BLOCK ((ram_addr_t)32 * TARGET_PAGE_SIZE)
-static ram_addr_t gles_ram_block_end(ram_addr_t ram) { return ram < BLOCK ? BLOCK : 2 * BLOCK; }
+static ram_addr_t gles_ram_block(ram_addr_t ram, ram_addr_t *start)
+{
+    *start = ram < BLOCK ? 0 : BLOCK;
+    return *start + BLOCK;
+}
 static bool physical_memory_get_dirty_flag(ram_addr_t addr, unsigned client) { return true; }
 static unsigned clears;
-static uint64_t physical_memory_test_and_clear_dirty(ram_addr_t start, ram_addr_t length, unsigned client,
-                                                     unsigned long *bmap)
+static void physical_memory_clear_dirty_pages(const ram_addr_t *pages, unsigned n, unsigned client)
 {
-    assert(gles_ram_block_end(start) == gles_ram_block_end(start + length - 1));   /* as physmem asserts */
+    ram_addr_t a, b;
+
+    for (unsigned i = 1; i < n; i++) {
+        assert(gles_ram_block(pages[0], &a) == gles_ram_block(pages[i], &b));   /* as physmem asserts */
+    }
     clears++;
-    return 0;
 }
 #include "slice.h"
 
@@ -48,6 +54,10 @@ int main(void)
     /* Inside one block it is still one. */
     clears = 0;
     for (unsigned i = 0; i < 4; i++) s.pages[i] = TARGET_PAGE_SIZE * (4 + i);
+    assert(gles_surface_changed(&s) && clears == 1);
+    /* Nor does it matter where in the block they are. */
+    clears = 0;
+    for (unsigned i = 0; i < 4; i++) s.pages[i] = TARGET_PAGE_SIZE * (30 - 7 * i);
     assert(gles_surface_changed(&s) && clears == 1);
     g_free(gles_page_gen);
     return 0;

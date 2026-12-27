@@ -13,7 +13,7 @@
  * which makes the A4's Samsung I2S the slave, is not this block's.
  *
  * SLICE hw/arm/s5l8930_i2s.c define I2S_(TXCON|TXCON_EXT_CLK|MCLK_DIV|FRAME_BITS|FRAME_MASTER)[[:space:]]
- * SLICE hw/arm/s5l8930_i2s.c range static S5L8930I2SState *i2s_ports | static void i2s_in_cb
+ * SLICE hw/arm/s5l8930_i2s.c range static S5L8930I2SState *i2s_ports | static void i2s_next_frame
  * CFLAGS -Wall -Werror
  */
 #include <assert.h>
@@ -32,6 +32,7 @@ typedef struct S5L8930I2SState {
     uint32_t frame_rate;
     Clock *lrclk;
     uint64_t nco_base;
+    uint32_t bclk_nco;     /* 0: the port's own */
     uint32_t nco_ref_hz;
 } S5L8930I2SState;
 

@@ -32,7 +32,6 @@ preparation and runtime checks.
 
 Use the repository's [build instructions](../../README.md#build). The host
 codec dependencies used by the shared video models also apply to this target.
-H.264 camera encoding requires FFmpeg with a libx264 encoder.
 
 For an already prepared device:
 
@@ -196,7 +195,8 @@ The camera model generates deterministic front/rear patterns and metadata.
 Rear stills are 3264×2448; front stills are 1280×960. The ISP implements channel
 configuration, autofocus/exposure acknowledgement, image/statistics completion
 and rear preflash/main-flash sequencing. Preview uses the video overlay and
-scalers; stills use the shared JPEG engines; Topaz uses host H.264 compression.
+scalers; stills use the shared JPEG engines; Topaz codes with the in-tree H.264
+encoder (`hw/arm/h264_encoder.c`), so it needs no encoder in FFmpeg.
 Native Camera Roll displays the resulting photos and movies.
 
 The graphics bridge implements ES state, buffer mapping, vertex arrays,

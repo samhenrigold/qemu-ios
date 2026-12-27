@@ -40,6 +40,12 @@ OBJECT_DECLARE_SIMPLE_TYPE(Pcf50633State, PCF50633)
 #define PMU_ADC_RESULT_LO 0x41
 #define PMU_ADC_RESULT_HI 0x42
 #define PMU_ADC_DONE (1 << 5)
+/* The PCF5063x's own ADC (rtc-bcd): ADCC1 start/channel, ADCS1 bits 9:2, ADCS3 ready and bits 1:0, INT3 ADCRDY */
+#define PMU_PCF_ADCC1 0x54
+#define PMU_PCF_ADCS1 0x55
+#define PMU_PCF_ADCS3 0x57
+#define PMU_PCF_INT3 0x04
+#define PMU_PCF_INT3_ADCRDY (1 << 6)
 #define PMU_IRQ_MASK_A 0x07
 
 /*
@@ -84,6 +90,7 @@ typedef struct Pcf50633State {
 	uint8_t adc_reg;        /* "adc-reg": ADC control, result in the next two bytes */
 	uint8_t brick_mux;      /* "brick-mux": the dock data lines' ADC channel (0xff none) */
 	uint8_t rtc_reg;        /* "rtc-reg": the 32-bit LE seconds counter */
+    uint8_t gpio;          /* the "gpio" inputs' levels */
     bool exton1;           /* PCF50635 wake input level; both edges latch INT2 */
 	uint8_t backlight_enable_reg, backlight_enable_bit, backlight_level_reg, backlight_led_reg;   /* "backlight-*" */
     qemu_irq irq;

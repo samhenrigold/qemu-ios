@@ -323,8 +323,9 @@ static void s5l8930_gpio_reset(DeviceState *dev)
     memset(s->input, 0xff, sizeof(s->input));
     /* SecureROM samples these straps to construct POWER_ID. The board/revision
      * match the real K48's 0x01020001; all-high inputs selected an unsupported
-     * board and restarted the ROM before DFU could enumerate. */
-    for (unsigned i = 0; i < ARRAY_SIZE(low_inputs); i++) {
+     * board and restarted the ROM before DFU could enumerate. The A5 and A6
+     * boards have other things there: 0x502 is the iPad 3's codec interrupt. */
+    for (unsigned i = 0; s->ports * 8 <= K48_PINS && i < ARRAY_SIZE(low_inputs); i++) {
         unsigned pin = S5L8930_GPIO_PIN(low_inputs[i]);
         s->input[pin / 32] &= ~(1u << (pin % 32));
     }

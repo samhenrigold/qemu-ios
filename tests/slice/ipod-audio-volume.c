@@ -36,8 +36,12 @@ typedef struct {
     unsigned ring_tail, ring_level;
     void *voice;
     LM48821State *amplifier;
+    struct { bool headphones; } *codec;
     double output_gain;
+    bool rx_running, rx_req;
 } IPodTouchI2SState;
+static double cs42l58_output_gain(void *codec) { return 1.0; }
+static void it_i2s_rx_update(IPodTouchI2SState *s) {}
 #define QEMU_CLOCK_VIRTUAL 0
 #define trace_event_get_state_backends(id) 0
 static unsigned scheduled;

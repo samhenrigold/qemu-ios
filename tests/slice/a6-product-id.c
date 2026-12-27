@@ -25,6 +25,11 @@ static void stl_le_p(void *p, uint32_t n)
 #include "id.h"
 }
 ;
+typedef struct {
+    struct {
+        const uint8_t *product_id;
+    } *board;
+} S5L8950State;
 #include "slice.h"
 static uint8_t *read_file(const char *path, size_t *size)
 {
@@ -43,6 +48,7 @@ static uint8_t *read_file(const char *path, size_t *size)
 }
 int main(void)
 {
+    S5L8950State s = {.board = &(typeof(*s.board)){a6_n42_product_id}};
     /* A root with one product node, including an unrelated USB product-id. */
     uint8_t image[512] = {0};
     uint8_t *dt = image + 0x100;
@@ -64,16 +70,20 @@ int main(void)
     stl_le_p(image + 8, 0x80000000);
     stl_le_p(image + 0x30, 0x80000100);
     stl_le_p(image + 0x34, 196);
-    a6_dt_identity(image, sizeof(image), 0x80000000, 0x80000000);
+    a6_dt_identity(&s, image, sizeof(image), 0x80000000, 0x80000000);
     assert(!memcmp(node + 88, a6_n42_product_id, 20));
     assert(ldl_le_p(node + 144) == 0x12a8);
     uint8_t before[512];
     memcpy(before, image, sizeof(image));
-    a6_dt_identity(image, sizeof(image), 0x80000000, 0x80000000);
+    a6_dt_identity(&s, image, sizeof(image), 0x80000000, 0x80000000);
     assert(!memcmp(before, image, sizeof(image)));
     memset(node + 88, 0, 20);
+    /* a board with none of its own leaves the slot alone */
+    a6_dt_identity(&(S5L8950State){.board = &(typeof(*s.board)){NULL}}, image, sizeof(image), 0x80000000, 0x80000000);
+    for (unsigned i = 0; i < 20; i++)
+        assert(!node[88 + i]);
     stl_le_p(image + 0x34, 32);
-    a6_dt_identity(image, sizeof(image), 0x80000000, 0x80000000);
+    a6_dt_identity(&s, image, sizeof(image), 0x80000000, 0x80000000);
     for (unsigned i = 0; i < 20; i++)
         assert(!node[88 + i]);
     const char *path = getenv("IOS_N42_IBOOT_11A465");

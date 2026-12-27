@@ -1097,6 +1097,9 @@ struct ArchCPU {
      * register.
      */
     int32_t core_count;
+    /* How long a WFE waits for another core's SEV under MTTCG, in host milliseconds; 0: both are NOPs */
+    uint32_t wfe_ms;
+    uint32_t wfe_seen;  /* the SEVs up to this core's last WFE */
 
     /* The instance init functions for implementation-specific subclasses
      * set these fields to specify the implementation-dependent values of
@@ -1240,7 +1243,8 @@ void arm_gt_hvtimer_cb(void *opaque);
 void arm_gt_sel2timer_cb(void *opaque);
 void arm_gt_sel2vtimer_cb(void *opaque);
 
-unsigned int gt_cntfrq_period_ns(ARMCPU *cpu);
+uint64_t gt_ns_to_ticks(ARMCPU *cpu, uint64_t ns);
+uint64_t gt_ticks_to_ns(ARMCPU *cpu, uint64_t ticks);
 void gt_rme_post_el_change(ARMCPU *cpu, void *opaque);
 
 #define ARM_AFF0_SHIFT 0

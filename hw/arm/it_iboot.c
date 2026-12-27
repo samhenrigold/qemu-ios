@@ -74,10 +74,13 @@ uint32_t it_iboot_find_epoch(const uint8_t *image, size_t size)
      * epoch M (1 for 385.22, 2 for 385.49, 3 for 596, 4 for 636+). The
      * field accessor is byte-identical in every image:
      * ldr r0, [pc, #8]; ldr r0, [r0]; lsls r0, #21; lsrs r0, #25; bx lr;
-     * literal 0x3d100008 (CHIPID_INFO).
+     * literal 0x3d100008 (CHIPID_INFO). The S5L8900's iBoot-320 (2.x, floor 4) reads its chip ID's revision:
+     * ldr r0, [pc, #8]; movs r3, #0x7f; ldr r0, [r0]; ands r0, r3; bx lr; literal 0x3e500008.
      */
-    static const uint8_t accessor[] = { 0x02, 0x48, 0x00, 0x68, 0x40, 0x05,
-                                        0x40, 0x0e, 0x70, 0x47 };
+    static const struct { uint8_t code[10]; uint32_t literal; } accessors[] = {
+        { { 0x02, 0x48, 0x00, 0x68, 0x40, 0x05, 0x40, 0x0e, 0x70, 0x47 }, 0x3d100008 },
+        { { 0x02, 0x48, 0x7f, 0x23, 0x00, 0x68, 0x18, 0x40, 0x70, 0x47 }, 0x3e500008 },
+    };
     size_t acc = 0;
     uint32_t found = 0;
 
@@ -88,12 +91,14 @@ uint32_t it_iboot_find_epoch(const uint8_t *image, size_t size)
         return found;
     }
     for (size_t i = 0; i + 16 <= size; i += 2) {
-        if (!memcmp(image + i, accessor, sizeof(accessor)) &&
-            iboot_u32(image + i + 12) == 0x3d100008) {
-            if (acc) {
-                return 0;
+        for (size_t k = 0; k < sizeof(accessors) / sizeof(accessors[0]); k++) {
+            if (!memcmp(image + i, accessors[k].code, sizeof(accessors[k].code)) &&
+                iboot_u32(image + i + 12) == accessors[k].literal) {
+                if (acc) {
+                    return 0;
+                }
+                acc = i;
             }
-            acc = i;
         }
     }
     if (!acc) {
@@ -208,8 +213,10 @@ uint32_t it_iboot_find_boot_args_format(const uint8_t *image, size_t size,
     }
     for (size_t i = 0; i + 16 <= size; i += 2) {
         uint16_t buffer_load = iboot_u16(image + i);
-        uint16_t format_load = iboot_u16(image + i + 2);
-        size_t j = i + 4, end = i + 16 < size - 6 ? i + 16 : size - 6;
+        /* iBoot-320 (the 1G's 2.x) sets the size first: ldr rN, =commandLine; movs r1, #0x80; ldr r2, ="%s " */
+        size_t fa = i + (iboot_u16(image + i + 2) == 0x2180 ? 4 : 2);
+        uint16_t format_load = iboot_u16(image + fa);
+        size_t j = fa == i + 4 ? i + 2 : i + 4, end = i + 16 < size - 6 ? i + 16 : size - 6;
 
         /* ldr rN, =commandLine; ldr r2, ="%s " */
         if ((buffer_load & 0xf800) != 0x4800 || (format_load & 0xff00) != 0x4a00) {
@@ -234,7 +241,7 @@ uint32_t it_iboot_find_boot_args_format(const uint8_t *image, size_t size,
             (iboot_u16(image + bl + 2) & 0xf800) != 0xf800) {
             continue;
         }
-        size_t bp = iboot_ldr_slot(i, buffer_load), fp = iboot_ldr_slot(i + 2, format_load);
+        size_t bp = iboot_ldr_slot(i, buffer_load), fp = iboot_ldr_slot(fa, format_load);
         if (bp > size - 4 || fp > size - 4) {
             continue;
         }

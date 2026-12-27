@@ -3,7 +3,9 @@
  * completion. The register port preserves values across read/write requests.
  * SLICE hw/arm/img_topaz.c define TOPAZ_
  * SLICE hw/arm/img_topaz.c range struct IMGTopazState { | static bool topaz_dma
- * SLICE hw/arm/img_topaz.c fn topaz_dma topaz_mtx_dma topaz_irq topaz_response_space topaz_response topaz_tile_picture topaz_encode topaz_commands topaz_read topaz_write
+ * SLICE hw/arm/img_topaz.c fn topaz_dma topaz_mtx_dma topaz_irq topaz_response_space topaz_response topaz_tile_picture topaz_writeback
+ * SLICE hw/arm/img_topaz.c range typedef struct TopazContext { | static bool topaz_encode(
+ * SLICE hw/arm/img_topaz.c fn topaz_encode topaz_commands topaz_read topaz_write
  * CFLAGS -I$ROOT/hw/arm
  * PKG glib-2.0
  */
@@ -13,32 +15,37 @@
 #include <string.h>
 #include <stdio.h>
 #include <assert.h>
-#include "img_topaz_h264.h"
+#include "h264_encoder.h"
 #define trace_a6_vxe_command(...) ((void)0)
 #define trace_a6_vxe_control(...) ((void)0)
 #define trace_a6_vxe_buffer(...) ((void)0)
 #define trace_a6_vxe_source(...) ((void)0)
-TopazH264 *topaz_h264_new(unsigned w, unsigned h)
-{
-    return NULL;
-}
-void topaz_h264_free(TopazH264 *s)
+void h264_encoder_sps(GByteArray *out, unsigned profile, unsigned level, unsigned w, unsigned h, unsigned refs,
+                      bool reorder)
 {
 }
-bool topaz_h264_encode(TopazH264 *s, const uint8_t *y, const uint8_t *uv,
-                       unsigned stride, unsigned qp, bool idr, uint8_t **out,
-                       size_t *n)
+void h264_encoder_pps(GByteArray *out, unsigned id)
+{
+}
+void h264_encoder_pad(uint8_t *dst, const uint8_t *src, unsigned w, unsigned h)
+{
+    assert(w == 16 && h == 16);
+    memcpy(dst, src, 384);
+}
+static H264EncoderPicture last;
+void h264_encoder_picture(H264EncoderPicture *p, GByteArray *out)
 {
     static const uint8_t data[] = {0, 0, 0, 1, 0x65, 0x88, 0x84, 0};
-    *out = g_memdup2(data, sizeof(data));
-    *n = sizeof(data);
-    return true;
+    assert(p->idr == !p->reference && p->width == 16 && p->height == 16);
+    last = *p;
+    g_byte_array_append(out, data, sizeof(data));
+    assert(p->source[0] == 'y' && p->source[255] == 'y' && p->source[256] == 'c' && p->source[383] == 'c');
+    memset(p->recon, 37, 16 * 16);
+    memset(p->recon + 16 * 16, 125, 16 * 8);
 }
-bool topaz_h264_picture(TopazH264 *s, uint8_t *y, uint8_t *uv, unsigned stride)
+void h264_encoder_rate(H264EncoderRate *r, uint32_t share, unsigned rate, uint32_t bits, bool intra, unsigned least,
+                       unsigned most)
 {
-    memset(y, 37, 16 * 16);
-    memset(uv, 125, 16 * 8);
-    return true;
 }
 #define ROUND_UP(n, d) (((n) + (d) - 1) & ~((d) - 1))
 typedef int SysBusDevice, MemoryRegion, qemu_irq, MemTxResult;
@@ -99,6 +106,21 @@ static void word(unsigned a, uint32_t v)
 {
     v = GUINT32_TO_LE(v);
     memcpy(ram + a, &v, 4);
+}
+/* Codes the next picture as the type its PICMGMT command gave it; none is a B picture. */
+static void code(int type)
+{
+    s.regs[0x104 / 4] = s.regs[0x108 / 4] = 0;
+    s.sources[0][0] = 0x1800;
+    s.sources[0][1] = 0x1c00;
+    s.source_count = 1;
+    s.coded[3][2] = 4096;
+    if (type >= 0)
+        s.picture_type = type;
+    s.command_count = 4;
+    s.commands[0] = 3;
+    topaz_write(&s, 0x880, 1, 4);
+    assert(!s.command_count && !s.source_count);
 }
 int main(void)
 {
@@ -234,6 +256,13 @@ int main(void)
     /* A completed picture must identify its source and be marked coded;
   * otherwise the guest releases buffers but emits no video samples. */
     s.width = s.height = 16;
+    word(0x5484, 64 << 16 | 48); /* The source's strides: 48 and 64 bytes. */
+    memset(ram + 0x3800, 0, 64 * 40);
+    for (unsigned y = 0; y < 16; y++) {
+        memset(ram + 0x3800 + y * 48, 'y', 16);
+        memset(ram + 0x3c00 + y / 2 * 64, 'c', 16);
+    }
+    s.sources[0][1] = 0x1c00;
     s.reconstruction = 0x3800;
     word(0x200c, 0x6001);
     word(0x52c8, 0x2600);
@@ -252,6 +281,23 @@ int main(void)
     assert((ldl_le_p(ram + 0x6004) & 0xc3c) == 0xc08);
     assert(ldl_le_p(ram + 0x5500) == 1 && ldl_le_p(ram + 0x5508) == 3);
     assert(ldl_le_p(ram + 0x5600) == 0 && ldl_le_p(ram + 0x5608) == 0x5a700);
+    /* iOS 7 codes a reference, then the two B pictures shown before it: they are ordered between the references,
+  * and no picture refers to them. */
+    assert(last.idr && !last.poc);
+    code(TOPAZ_P);
+    unsigned first = last.poc;
+    assert(first && last.frame_num == 1 && !last.disposable);
+    code(TOPAZ_P);
+    unsigned second = last.poc;
+    const uint8_t *reference = s.reference;
+    assert(second > first && last.frame_num == 2);
+    code(-1);
+    unsigned between = last.poc;
+    assert(last.disposable && between > first && last.frame_num == 3 && last.reference == reference);
+    code(-1);
+    assert(last.disposable && last.poc > between && last.poc < second && last.frame_num == 3);
+    code(TOPAZ_P);
+    assert(!last.disposable && last.poc > second && last.frame_num == 3 && last.reference == reference);
     /* Context save must complete without losing the host encoder state or
   * rewriting the caller's video context. This is used between iOS 7 frames. */
     word(0x52cc, 0x2700);
@@ -286,5 +332,58 @@ int main(void)
     s.context_saved = false;
     topaz_write(&s, 0, 1, 4);
     assert(!s.frame_count);
+    /* iOS 5's firmware: a NULL command first, every command's word and ticket written back, the coded buffers in the
+     * context (their list one word on from 5.0's), and a full one told by its bit in register 0x104 against 0x108. */
+    s.width = s.height = s.command_count = 0;
+    s.commands[0] = 0;
+    s.commands[1] = 0;
+    s.commands[2] = 0x2300;
+    s.commands[3] = 0x5a500;
+    s.command_count = 4;
+    s.firmware_loaded = true;
+    topaz_write(&s, 0x880, 1, 4);
+    s.command_count = 4;
+    topaz_write(&s, 0x880, 1, 4);
+    assert(s.ios5 && !s.command_count && ldl_le_p(ram + 0x5304) == 0x5a500 && (topaz_read(&s, 4, 4) & 2));
+    word(0x5208, 16 << 16 | 16);
+    word(0x5368, 0x400);
+    word(0x536c, 64 << 16 | 48);
+    word(0x5370, 0x2800);
+    word(0x5374, 0x2900);
+    s.commands[0] = 0x00a60004;
+    s.commands[1] = 0x2200;
+    s.commands[3] = 0x5a600;
+    s.command_count = 4;
+    topaz_write(&s, 0x880, 1, 4);
+    assert(!s.command_count && s.width == 16 && ldl_le_p(ram + 0x5304) == 0x5a600);
+    /* 5.0 gives the bit rate as control 4, a quantizer to every later driver, and the quantizer as 2, in a byte. */
+    word(0x5704, 5000000);
+    for (unsigned kind = 4; kind; kind -= 2) {
+        word(0x5700, kind);
+        s.commands[0] = 0x01a60086;
+        s.commands[1] = 0x2700;
+        s.command_count = 4;
+        topaz_write(&s, 0x880, 1, 4);
+        assert(!s.command_count && s.qp == (kind == 4 ? 24 : 31));
+        word(0x5704, 0xabcdef00 | 31);
+    }
+    memset(ram + 0x5700, 0, 36);
+    word(0x5708, 0x1800);
+    word(0x570c, 0x1c00);
+    ram[0x5721] = 5;
+    s.commands[0] = 0x01a60087;
+    s.commands[1] = 0x2700;
+    s.command_count = 4;
+    topaz_write(&s, 0x880, 1, 4);
+    assert(s.source_count == 1);
+    s.regs[0x104 / 4] = s.regs[0x108 / 4] = 1u << 24;
+    s.commands[0] = 0x00a70003;
+    s.commands[1] = 0;
+    s.commands[3] = 0x5a700;
+    s.command_count = 4;
+    topaz_write(&s, 0x880, 1, 4);
+    assert(!s.command_count && !s.source_count && topaz_read(&s, 0x104, 4) == 0);
+    assert(ldl_le_p(ram + 0x5800) == 8 && ldl_le_p(ram + 0x5804) == (3 | 5 << 2) && ram[0x5844] == 0x65);
+    assert(ldl_le_p(ram + 0x5304) == 0x5a700 && ldl_le_p(ram + 0x5300) == 0x00a70003);
     puts("ok");
 }

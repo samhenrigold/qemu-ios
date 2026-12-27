@@ -25,6 +25,8 @@
 #include "hw/arm/s5l8900_fmc.h"
 #include "hw/arm/s5l8900_adm.h"
 #include "hw/arm/guest-package.h"
+#include "hw/arm/guest-pasteboard.h"
+#include "hw/arm/ipod-agent.h"
 #include "cpu.h"
 
 #define TYPE_IPOD_TOUCH_1G "iPod-Touch-1G"
@@ -50,6 +52,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(IPodTouch1GMachineState, IPOD_TOUCH_1G_MACHINE)
 #define N45_TVOUT_SDO_IRQ   0x1E
 #define N45_ADM_IRQ         0x25
 #define N45_TVOUT_MIXER_IRQ 0x26
+#define N45_AES_IRQ         0x27
+#define N45_SHA1_IRQ        0x28
 #define N45_SDIO_IRQ        0x2A    /* the DT sdio node */
 #define N45_NAND_ECC_IRQ    0x2B
 /* GPIO interrupt groups 0..6 */
@@ -88,6 +92,7 @@ typedef struct S5L8900I2SPort {
     hwaddr base;
     unsigned dmac, dma_req, ready_irq;
     bool host_output;                /* the Mac plays its samples */
+    unsigned input_rate;             /* the guest records from it at this rate, by request line dma_req + 1 (0: no) */
 } S5L8900I2SPort;
 
 typedef struct S5L8900Board {
@@ -155,9 +160,11 @@ typedef struct S5L8900Board {
 #define N45_UART2_BASE        0x3CC08000
 #define N45_UART3_BASE        0x3CC0C000
 #define N45_UART4_BASE        0x3CC10000
+#define M68_UART3_RX_DMA_REQ_ID 0xD        /* dmac0 */
 #define N45_IIS1_BASE         0x3CD00000
 #define N45_I2S1_DMA_REQ_ID   2            /* dmac1 */
 #define N45_SPI1_BASE         0x3CE00000
+#define N45_PKE_BASE          0x3D000000
 #define N45_SPI2_BASE         0x3D200000
 #define N45_IIS0_BASE         0x3D400000
 #define N45_TIMER1_BASE       0x3E200000
@@ -196,7 +203,6 @@ typedef struct IPodTouch1GMachineState {
     char *nand_overlay;
     uint32_t tvout_workaround;
     bool usb_wrangler_quirk;
-    bool usb_wrangler_quirk_done;
 
     bool kbd_cmd, kbd_shift;
 
@@ -206,11 +212,18 @@ typedef struct IPodTouch1GMachineState {
     QEMUTimer *pwroff_timer;         /* system_powerdown: the hold-and-slide gesture */
     int pwroff_phase, pwroff_step;
 
-    /* guest services: the GL bridge (QC_GLES*) and guest-package delivery, on the QEMU_CALL cp15 register */
+    /* guest services on the QEMU_CALL cp15 register: the GL bridge (QC_GLES*), guest packages, and from 2.x the
+     * pasteboard and the agent */
     GuestPackage pkg;
+    GuestPasteboard pb;
+    IPodAgent *agent;                /* it_agent (2.x and later) */
     bool gles_debug;
     bool wifi;                       /* the Marvell 88W8686 on the SDIO bus (default on) */
     char *wifi_mac;                  /* the card's EEPROM MAC ("wifi-mac", the unit identity's) */
+    char *boot_args;                 /* "boot-args": the kernel command line 2.x's iBoot formats (it reads no nvram boot-args) */
+    struct IPodTouchChipIDState *chipid;
+    struct IPodTouchAESState *aes;   /* its s5l8900_img3 follows the staged iBoot (n45_stage_boot_chain) */
+    char *gid_blobs;                 /* "gid-blobs": the KBAG || IV-key records 2.x's iBoot decrypts its img3s with */
     LIS302DLState *accel;            /* the LIS302DL on I2C0; it keeps the attitude (accel-pitch/-roll/-pose) */
     bool ring_silent;                /* M68: the ring/silent switch toward silent ("ring-switch") */
     /* momentary buttons: when each went down, and releases held back to a minimum press */
@@ -221,6 +234,7 @@ typedef struct IPodTouch1GMachineState {
     bool baseband;                   /* M68: the fake modem on UART1 ("baseband", default on) */
     DeviceState *modem;
     QEMUTimer *modem_battery_timer;
+    char *modem_firmware;            /* M68: the version its modem reports ("modem-firmware") */
     char *imei;                      /* M68: the unit's IMEI ("imei"); the baseband reports it, not modeled here */
     uint32_t panel_w, panel_h;       /* "panel=WxH" (issue #21); 0 = the shipped 320x480 */
 } IPodTouch1GMachineState;

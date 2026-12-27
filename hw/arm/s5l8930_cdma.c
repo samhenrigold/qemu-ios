@@ -65,7 +65,7 @@
 
 OBJECT_DECLARE_SIMPLE_TYPE(S5L8930CDMAState, S5L8930_CDMA)
 
-#define CDMA_CHANNELS       0x2c /* capacity: A6 DT max-channel 0x2b, inclusive */
+#define CDMA_CHANNELS       0x2d /* capacity: A5 DT max-channel 0x2c, inclusive */
 #define CDMA_LEGACY_CHANNELS S5L8930_CDMA_CHANNELS
 #define CDMA_CHAN_SHIFT     12
 #define AES_CONTEXTS        9
@@ -88,7 +88,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(S5L8930CDMAState, S5L8930_CDMA)
 #define CTRL_AES_CTX(ctrl)  (((ctrl) >> 8) & 0xFF)
 #define ST_RUNNING          (1u << 16)
 #define ST_HELD             (1u << 17)      /* a running channel parked by CTRL_HOLD */
-#define ST_STOPPED          (2u << 16)      /* the A6's state after an abort (CDMAChannel.stopped) */
+#define ST_STOPPED          (2u << 16)      /* after an abort (CDMAChannel.stopped) */
 #define ST_ERROR            (1u << 18)
 #define ST_DONE             (1u << 19)
 #define ST_FLAG             (1u << 20)
@@ -129,7 +129,7 @@ typedef struct CDMAChannel {
     /* stalled inside the segment at desc; addr/remain live (migrated through
      * S5L8930CDMAState.in_seg_mig: the IOP firmware's NAND chains stall any time) */
     bool in_seg;
-    /* The A6's: aborted since the last go, through the reset that follows (not migrated: the A6 blocks it) */
+    /* Aborted since the last go, through the reset that follows (migrated in the "stopped" subsection) */
     bool stopped;
 } CDMAChannel;
 
@@ -152,6 +152,8 @@ typedef struct CDMASource {
     void *opaque;
 } CDMASource;
 
+#define CAPTURED_PAGES 32       /* two 64 KiB rings */
+
 struct S5L8930CDMAState {
     SysBusDevice parent_obj;
     uint64_t dram_base;
@@ -170,9 +172,11 @@ struct S5L8930CDMAState {
     uint32_t paced_base, paced_ports;
     CDMAChannel ch[CDMA_CHANNELS];
     AESContext aes[AES_CONTEXTS];
-    /* Experimental A6 SKG: register layout established from 10A405 CDMA.
-     * The AES feedback candidate is not qualified against physical A6 vectors.
-     * Opt-in only; never replace an unsupported operation with a success. */
+    /* A6 SKG: register layout from 10A405's CDMA driver. Status 0x430: 1 done,
+     * 2 failed (write to clear); 10A405, 10B350, 13G36 and 14G61 poll it so,
+     * without a timeout. The AES feedback candidate is not qualified against
+     * physical A6 vectors; never replace an unsupported operation with a
+     * success. */
     bool skg_probe;
     bool nand_file_aes;
     uint32_t secret_ctrl, secret_seed[8], skg_slot, skg_count, skg_control;
@@ -204,6 +208,11 @@ struct S5L8930CDMAState {
     uint64_t paced_sent[CDMA_CHANNELS];     /* bytes already in the FIFO */
     uint32_t paced_bps[CDMA_CHANNELS];      /* bytes/s: 4 * port frame rate */
     QEMUTimer *pace_timer;
+    struct {
+        uint32_t page;
+        uint8_t data[4096];
+    } captured[CAPTURED_PAGES];             /* what capture wrote last (cdma_captured) */
+    unsigned captured_next;
 };
 
 /* i2s0-2 TX/RX FIFOs; stereo S16 at the port's rate (see s5l8930_i2s.c). */
@@ -822,6 +831,35 @@ static bool cdma_is_paced(S5L8930CDMAState *s, int ch)
 }
 
 /*
+ * The audio drivers give playback and capture one ring. A guest that records
+ * without playing leaves it as capture wrote it, and playback comes round to
+ * the same samples a ring later; the hardware's codec is muted then, but here
+ * the iPad 3 said back what its microphone heard (Siri, 10B329). What capture
+ * wrote and the guest hasn't written since plays as silence.
+ */
+static void cdma_captured(S5L8930CDMAState *s, uint32_t addr, uint8_t *buf, uint32_t len, bool capture)
+{
+    for (uint32_t n; len; addr += n, buf += n, len -= n) {
+        uint32_t at = addr & 0xfff;
+        int i = 0;
+
+        n = MIN(len, 0x1000 - at);
+        while (i < CAPTURED_PAGES && s->captured[i].page != addr - at) {
+            i++;
+        }
+        if (capture) {
+            if (i == CAPTURED_PAGES) {
+                i = s->captured_next++ % CAPTURED_PAGES;
+                s->captured[i].page = addr - at;
+            }
+            memcpy(s->captured[i].data + at, buf, n);
+        } else if (i < CAPTURED_PAGES && !memcmp(s->captured[i].data + at, buf, n)) {
+            memset(buf, 0, n);
+        }
+    }
+}
+
+/*
  * Walk the chain from its head. Move bytes [sent, upto) to the FIFO, point
  * +0x14/+0x10/+0x0C at the segment containing `upto` (AppleCDMA's stop path,
  * c044d517, panics unless +0x10 lies inside the segment +0x14 names), and
@@ -852,6 +890,7 @@ static bool cdma_paced_advance(S5L8930CDMAState *s, int ch, uint64_t upto)
 
             dma_memory_read(&address_space_memory, addr + from, buf, to - from,
                             MEMTXATTRS_UNSPECIFIED);
+            cdma_captured(s, addr + from, buf, to - from, false);
             cdma_fifo_xfer(c->fifo, width, buf, to - from, true);
         } else if (!to_device && s->paced_sent[ch] < base + len && upto > base) {
             /* Capture (i2s RX FIFO -> memory), same pacing. */
@@ -860,6 +899,7 @@ static bool cdma_paced_advance(S5L8930CDMAState *s, int ch, uint64_t upto)
             g_autofree uint8_t *buf = g_malloc(to - from);
 
             cdma_fifo_xfer(c->fifo, width, buf, to - from, false);
+            cdma_captured(s, addr + from, buf, to - from, true);
             dma_memory_write(&address_space_memory, addr + from, buf, to - from,
                              MEMTXATTRS_UNSPECIFIED);
         }
@@ -1112,10 +1152,12 @@ static void cdma_write(void *opaque, hwaddr offset, uint64_t value,
              * included. 14G61's AppleCDMA interrupt action (0x80da1d30) runs on a work loop after its filter;
              * finding the channel's clock off, as a stop that came between the two leaves it, it takes the
              * interrupt as that stop's and panics ("CDMA %d should be stopped: %08x") unless the state is 2.
+             * The iPhone 4's 11D257 has the same action (0x80a29c04, qemu-ios issue 16). Earlier
+             * drivers read the state only before a start, to skip the reset the abort has made (7B367 0xc044c5b4).
              * The channel start accepts 2 as well (0x80da1eca). The position query's HOLD | ABORT (0x80da2282) on a
              * channel that has finished leaves the state as it was.
              */
-            c->stopped = s->a6 && !(v & CTRL_HOLD);
+            c->stopped = !(v & CTRL_HOLD);
             cdma_paced_stop(s, ch);
         }
         if ((v & CTRL_GO) && !(v & CTRL_HOLD)) {
@@ -1329,9 +1371,9 @@ static void aes_write(void *opaque, hwaddr offset, uint64_t value,
             s->skg_control = v;
             if (v == 1) {
                 s->secret_valid &= ~(1u << 7);
-                s->skg_status |= aes_skg_candidate(s) ? 2 : 1;
+                s->skg_status |= aes_skg_candidate(s) ? 1 : 2;
             } else if (v) {
-                s->skg_status |= 1;
+                s->skg_status |= 2;
             }
             return;
         case 0x430: s->skg_status &= ~(v & 3); return;
@@ -1466,6 +1508,9 @@ static int cdma_pre_load(void *opaque)
     memset(s->in_run, 0, sizeof(s->in_run));
     memset(s->sink_early, 0, sizeof(s->sink_early));
     memset(s->in_seg_mig, 0, sizeof(s->in_seg_mig));     /* older streams: nothing stalled */
+    for (int i = 0; i < CDMA_CHANNELS; i++) {
+        s->ch[i].stopped = false;                       /* nor stopped */
+    }
     memset(s->sink_pending, 0, sizeof(s->sink_pending));
     return 0;
 }
@@ -1491,6 +1536,40 @@ static int cdma_post_load(void *opaque, int version_id)
     }
     return 0;
 }
+
+static bool cdma_stopped_needed(void *opaque)
+{
+    S5L8930CDMAState *s = opaque;
+
+    for (int i = 0; i < CDMA_LEGACY_CHANNELS; i++) {
+        if (s->ch[i].stopped) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static const VMStateDescription vmstate_cdma_channel_stopped = {
+    .name = "s5l8930.cdma/stopped/channel",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(stopped, CDMAChannel),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static const VMStateDescription vmstate_cdma_stopped = {
+    .name = "s5l8930.cdma/stopped",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = cdma_stopped_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_STRUCT_SUB_ARRAY(ch, S5L8930CDMAState, 0, CDMA_LEGACY_CHANNELS, 1,
+                                 vmstate_cdma_channel_stopped, CDMAChannel),
+        VMSTATE_END_OF_LIST()
+    }
+};
 
 static const VMStateDescription vmstate_s5l8930_cdma = {
     .name = "s5l8930.cdma",
@@ -1519,6 +1598,10 @@ static const VMStateDescription vmstate_s5l8930_cdma = {
         VMSTATE_SUB_ARRAY(sink_pending, S5L8930CDMAState, 0, CDMA_LEGACY_CHANNELS, 4, vmstate_info_bool, bool),
         VMSTATE_SUB_ARRAY(in_seg_mig, S5L8930CDMAState, 0, CDMA_LEGACY_CHANNELS, 4, vmstate_info_bool, bool),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_cdma_stopped,
+        NULL
     }
 };
 

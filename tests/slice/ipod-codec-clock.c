@@ -78,6 +78,7 @@ static void audio_be_set_volume_out_lr(void *be, void *voice, int mute, int l, i
     assert(voice && !mute && l == 255 && r == 255);
 }
 static void audio_be_set_active_out(void *be, void *voice, int active) { voice_active = active; }
+static void it_i2s_rx_update(IPodTouchI2SState *s) {}
 #include "slice.h"
 /* The production drain, under the name the stub above forwards to. */
 #define it_i2s_pace_drain pace_drain_actual

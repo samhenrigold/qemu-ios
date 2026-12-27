@@ -14,7 +14,6 @@
 #include <stdint.h>
 #include <stdio.h>
 #define A6_RAM_BASE 0x80000000ULL
-#define A6_RAM_SIZE 0x40000000ULL
 #define LOG_UNIMP 0
 #define PSCI_OFF 0
 #define PSCI_ON 1
@@ -37,12 +36,21 @@ typedef struct {
         unsigned halt_reason;
     } env;
 } CPUState;
+/* the board table's fields this check's functions read */
+typedef struct {
+    bool a5;
+    uint64_t ram_size;
+    unsigned wlan_port, wlan_ready, modem_ready;
+    const uint8_t *product_id;
+} S5L8950Board;
+static const S5L8950Board n42 = {.ram_size = 0x40000000ULL, .wlan_port = 4, .wlan_ready = 57, .modem_ready = 211};
 typedef struct {
     uint32_t ae2_regs[2048];
     CPUState *ae2_cpu;
     MemoryRegion ae2_mem, ae2_low_ram, ram;
     bool ae2_fw_mapped, ae2_wfi_seen;
     uint32_t ae2_pending, ae2_irq_enable, ae2_fiq_enable, ae2_host_pending;
+    const S5L8950Board *board;
 } S5L8950State;
 typedef union {
     uint64_t host_int;
@@ -106,7 +114,7 @@ static void a6_irq(S5L8950State *s, int n, int level)
 int main(void)
 {
     CPUState ae2 = {.power_state = PSCI_ON, .pc = 0x1234};
-    S5L8950State s = {.ae2_cpu = &ae2};
+    S5L8950State s = {.board = &n42, .ae2_cpu = &ae2};
     /* Start: remap now, reset on the core's thread, PC passed in */
     s.ae2_regs[2] = 0x80b88000;
     a6_ae2_control_write(&s, 4, 3, 4);

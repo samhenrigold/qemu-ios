@@ -71,6 +71,9 @@ static unsigned cs42l58_sample_rate(uint8_t control)
  *
  * CS42L61 (n88, 9B206; speaker): 0x21, 8-bit two's complement in 0.5 dB steps, levels 1-16 0xc4 (-30 dB) to 0x18
  * (+12 dB). Level 0 keeps 0xc4 and mutes: 0x07 bit 0 set and 0x67 0x3f, cleared again for any other level.
+ *
+ * CS42L58 (n72, 7E18), with headphones in the jack: 0x1a, the CS42L59's 0.5 dB steps, 0x02 at the top level and 0x80
+ * at level 0. Without them the speaker has an amplifier with a volume of its own (the iPod touch 2G's LM48821).
  */
 double cs42l58_output_gain(CS42L58State *s)
 {
@@ -101,7 +104,12 @@ double cs42l58_output_gain(CS42L58State *s)
         }
         break;
     default:
-        return 1.0;
+        if (!s->headphones) {
+            return 1.0;
+        }
+        if (!(s->regs[0x1a] & 0x80)) {
+            db = (double)((int8_t)(s->regs[0x1a] << 1) / 2 - 2) / 2;
+        }
     }
     return db == -INFINITY ? 0.0 : pow(10.0, db / 20.0);
 }
@@ -125,6 +133,11 @@ static uint8_t cs42l58_recv(I2CSlave *i2c)
     if (s->pdn_status && reg == CS42L59_REG_STATUS &&
         (s->regs[CS42L59_REG_PWRCTL] & 3) == 3) {
         res |= CS42L59_PDN_DONE;
+    }
+    /* AppleCS42L63Audio powers the part down (0x06 bit 0) as the system shuts
+     * down and waits for this without a limit (10B329, 0x80acbebc; iPhonEmu). */
+    if (s->pdn_status63 && reg == 0x62 && (s->regs[CS42L59_REG_PWRCTL] & 1)) {
+        res |= 0x80;
     }
 
     if (codec_trace()) {
@@ -232,6 +245,17 @@ static const TypeInfo cs42l59_info = {
     .instance_init = cs42l59_init,
 };
 
+static void cs42l63_init(Object *obj)
+{
+    CS42L58(obj)->pdn_status63 = true;
+}
+
+static const TypeInfo cs42l63_info = {
+    .name          = TYPE_CS42L63,
+    .parent        = TYPE_CS42L58,
+    .instance_init = cs42l63_init,
+};
+
 static void cs42l61_init(Object *obj)
 {
     CS42L58(obj)->volume = CS42L58_VOLUME_CS42L61;
@@ -248,6 +272,7 @@ static void cs42l58_register_types(void)
     type_register_static(&cs42l58_info);
     type_register_static(&cs42l59_info);
     type_register_static(&cs42l61_info);
+    type_register_static(&cs42l63_info);
 }
 
 type_init(cs42l58_register_types)

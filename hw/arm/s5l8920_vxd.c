@@ -117,6 +117,7 @@ struct S5L8920VXDState {
     int64_t due[VXD_PENDING];
     int64_t busy_until;               /* when the last of them ends */
     FILE *trace;
+    bool h2;                          /* "h2": the S5L8920's and S5L8922's block: its shorter row strides */
     bool a6;                          /* "a6": AppleVXD390's messages, streams and strides (s5l8950.c) */
 };
 
@@ -430,7 +431,12 @@ static bool vxd_more_slices(const uint8_t next[6], bool annexb)
 static int vxd_decode(S5L8920VXDState *s, uint32_t ptd, const VXDRender *r)
 {
     enum { BACK = 64 };
-    static const unsigned strides[8] = { 384, 768, 1280, 1920, 512, 1024, 2048, 4096 };
+    /* OPERATING_MODE bits 26..24. The A4's first two are the S5L8920's 352 and 720 rounded up to 64 bytes: a 3GS
+     * gives a 320x240 picture 0x15000 bytes of luma and has the scaler read it at 352 (issue 156, an export). */
+    static const unsigned all_strides[2][8] = {
+        { 384, 768, 1280, 1920, 512, 1024, 2048, 4096 }, { 352, 720, 1280, 1920, 512, 1024, 2048, 4096 },
+    };
+    const unsigned *strides = all_strides[s->h2];
     if (!r->segs || !r->bs_len || r->bs_len > 16 * 1024 * 1024) return -1;
     uint32_t end = r->segs ? r->seg_va[r->segs - 1] + r->seg_len[r->segs - 1] : 0;   /* no segs: refused below */
     g_autofree uint8_t *buf = g_malloc(BACK + r->bs_len);
@@ -844,6 +850,7 @@ static const VMStateDescription vxd_vmstate = {
 
 static const Property vxd_properties[] = {
     DEFINE_PROP_BOOL("a6", S5L8920VXDState, a6, false),
+    DEFINE_PROP_BOOL("h2", S5L8920VXDState, h2, false),
 };
 
 static void vxd_class_init(ObjectClass *klass, const void *data)

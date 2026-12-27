@@ -1132,6 +1132,30 @@ uint64_t physical_memory_test_and_clear_dirty(ram_addr_t start,
     return num_dirty;
 }
 
+void physical_memory_clear_dirty_pages(const ram_addr_t *pages, unsigned n,
+                                       unsigned client)
+{
+    ram_addr_t first = RAM_ADDR_MAX, last = 0;
+
+    WITH_RCU_READ_LOCK_GUARD() {
+        DirtyMemoryBlocks *blocks = qatomic_rcu_read(&ram_list.dirty_memory[client]);
+
+        for (unsigned i = 0; i < n; i++) {
+            unsigned long page = pages[i] >> TARGET_PAGE_BITS;
+
+            if (bitmap_test_and_clear_atomic(blocks->blocks[page / DIRTY_MEMORY_BLOCK_SIZE],
+                                             page % DIRTY_MEMORY_BLOCK_SIZE, 1)) {
+                first = MIN(first, pages[i]);
+                last = MAX(last, pages[i]);
+            }
+        }
+    }
+    if (first <= last) {
+        /* A page of the span that isn't ours only takes the slow path on its next write. */
+        physical_memory_dirty_bits_cleared(first, last - first + TARGET_PAGE_SIZE);
+    }
+}
+
 static void physical_memory_clear_dirty_range(ram_addr_t addr, ram_addr_t length)
 {
     physical_memory_test_and_clear_dirty(addr, length, DIRTY_MEMORY_MIGRATION, NULL);

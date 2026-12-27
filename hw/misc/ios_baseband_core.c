@@ -2687,13 +2687,15 @@ static void at_command_line(IosBbCore *bb, int ch, const char *line)
     }
     if (strncmp(cmd, "xgendata", 8) == 0) {
         /*
-         * 1.0 (H5): version = first digit after the first quote to the next quote.
+         * 1.0 (H5): version = first digit after the first quote to the next quote; 1.1.2's CommCenter
+         * looks for the quote after the first comma ("Unknown" without one), so an empty field comes first.
          * 4.x (SPI): wants a comma, then "ICE2"/"ICE3" and the digits after it, and a
          * "BOOTLOADER_VERSION:" field (CommCenter 4.2.1 0x36978), which is what About shows
          * as Modem Firmware.
          */
         if (bb->h5) {
-            chan_printf(bb, ch, "\r\n+XGENDATA: \"DEV_ICE_MODEM_03.12.08_G\"\r\n");
+            chan_printf(bb, ch, "\r\n+XGENDATA: \"\",\"DEV_ICE_MODEM_%s\"\r\n",
+                        bb->firmware[0] ? bb->firmware : "03.12.08_G");
         } else {
             chan_printf(bb, ch, "\r\n+XGENDATA: \"DEV_ICE2_MODEM_02.10.04\","
                         "\"BOOTLOADER_VERSION: 02.10.04\"\r\n");
@@ -3600,7 +3602,7 @@ int64_t ios_bb_next_due(const IosBbCore *bb)
 void ios_bb_reset(IosBbCore *bb)
 {
     char operator_long[33], operator_short[17], plmn[7], sca[24], voicemail[24];
-    char imei[16], imsi[16], iccid[21];
+    char imei[16], imsi[16], iccid[21], firmware[sizeof(bb->firmware)];
     int signal_dbm = bb->signal_dbm, battery = bb->battery, answer_delay_ms = bb->answer_delay_ms;
     unsigned lac = bb->lac, ci = bb->ci;
     bool registered = bb->registered, sim_present = bb->sim_present, nitz = bb->nitz;
@@ -3633,6 +3635,7 @@ void ios_bb_reset(IosBbCore *bb)
     memcpy(imei, bb->imei, sizeof(imei));
     memcpy(imsi, bb->imsi, sizeof(imsi));
     memcpy(iccid, bb->iccid, sizeof(iccid));
+    memcpy(firmware, bb->firmware, sizeof(firmware));
     memcpy(pin, bb->pin, sizeof(pin));
     memcpy(puk, bb->puk, sizeof(puk));
     memcpy(sim_file, bb->sim_file, sizeof(sim_file));
@@ -3656,6 +3659,7 @@ void ios_bb_reset(IosBbCore *bb)
     memcpy(bb->imei, imei, sizeof(imei));
     memcpy(bb->imsi, imsi, sizeof(imsi));
     memcpy(bb->iccid, iccid, sizeof(iccid));
+    memcpy(bb->firmware, firmware, sizeof(firmware));
     bb->signal_dbm = signal_dbm;
     bb->battery = battery;
     bb->answer_delay_ms = answer_delay_ms;

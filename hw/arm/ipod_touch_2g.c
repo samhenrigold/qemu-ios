@@ -3190,8 +3190,7 @@ static void ipod_touch_machine_init(MachineState *machine)
     // init the accelerometer. Keep the handle so the machine's QMP properties
     // (accel-orientation / accel-x/y/z / accel-shake, added in instance_init)
     // can drive it, e.g.  qom-set path=/machine property=accel-orientation value=3
-    // ponytail: the DT accelerometer orientation of 3.0 on (4); 2.x's DT says 5, which ios_dt_mount reads as 1.x
-    // does: read the booted DT's if a 2.x row ever fails the rotation check.
+    // The DT accelerometer orientation of 3.0 on; 2.x's says 5, the same mount (ios_dt_mount).
     I2CSlave *accelerometer = i2c_slave_new("lis302dl", 0x1D);
     qdev_prop_set_string(DEVICE(accelerometer), "dt-orientation", "04000000");
     i2c_slave_realize_and_unref(accelerometer, i2c_state->bus, &error_fatal);
@@ -3211,8 +3210,9 @@ static void ipod_touch_machine_init(MachineState *machine)
 
     // init the audio codec (CS42L58, device tree /arm-io/i2c0/audio0) and the
     // LM48821 speaker amp (/arm-io/i2c0/spkr-amp)
+    I2CSlave *codec = NULL;
     if (ipod_touch_audio_hw_enabled(nms)) {
-        I2CSlave *codec = i2c_slave_create_simple(i2c_state->bus, "cs42l58", 0x4A);
+        codec = i2c_slave_create_simple(i2c_state->bus, "cs42l58", 0x4A);
         I2CSlave *amp = i2c_slave_create_simple(i2c_state->bus, "lm48821", 0x76);
 
         /*
@@ -3234,6 +3234,7 @@ static void ipod_touch_machine_init(MachineState *machine)
          */
         dev = qdev_new(TYPE_IPOD_TOUCH_I2S);
         IPOD_TOUCH_I2S(dev)->amplifier = LM48821(amp);
+        IPOD_TOUCH_I2S(dev)->codec = CS42L58(codec);
         qdev_connect_clock_in(dev, "lrclk",
                               qdev_get_clock_out(DEVICE(codec), "lrclk"));
         busdev = SYS_BUS_DEVICE(dev);
@@ -3250,6 +3251,8 @@ static void ipod_touch_machine_init(MachineState *machine)
         IPOD_TOUCH_I2S(dev)->dmac = pl080_1;
         IPOD_TOUCH_I2S(dev)->dma_req_id = I2S0_DMA_REQ_ID;
         pl080_attach_paced_peripheral(pl080_1, I2S0_DMA_REQ_ID);
+        IPOD_TOUCH_I2S(dev)->dma_rx_req_id = I2S0_DMA_RX_REQ_ID;
+        qdev_prop_set_bit(dev, "host-input", true);
         sysbus_realize(busdev, &error_fatal);
         memory_region_add_subregion(sysmem, I2S0_MEM_BASE,
                                     &IPOD_TOUCH_I2S(dev)->iomem);
@@ -3273,7 +3276,11 @@ static void ipod_touch_machine_init(MachineState *machine)
                           qdev_get_gpio_in(DEVICE(nms->sysic), GPIO_LIGHTSENSOR_IRQ));
 
     // init the Mikey
-    I2CSlave *cd327mikey = i2c_slave_create_simple(i2c_state->bus, "cd3272mikey", 0x39);
+    dev = DEVICE(i2c_slave_create_simple(i2c_state->bus, TYPE_CD3272MIKEY, 0x39));
+    if (codec) {
+        /* The PMU's inputs 7 (DT mikey function-interrupt_status) and 2 (audio0 function-hp_detect). */
+        cd3272_mikey_connect(dev, DEVICE(nms->pmu_state), 7, 2, DEVICE(codec));
+    }
 
     /* AMC (audio media codec) -- see ipod_touch_audio_hw_enabled(). */
     if (ipod_touch_audio_hw_enabled(nms)) {

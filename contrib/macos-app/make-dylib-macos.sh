@@ -17,6 +17,8 @@ cd "$BUILD"
 # Compile the app-facing pieces with the same include set the emulator uses.
 # glib/pixman come from Homebrew, exactly as the meson build found them.
 DEP_CFLAGS="$(pkg-config --cflags glib-2.0 pixman-1)"
+# libavcodec's headers are the ones meson found, for the library the link line below names.
+AV_CFLAGS="$(jq -r '.[] | select(.name == "libavcodec") | .compile_args | join(" ")' meson-info/intro-dependencies.json)"
 # Use the build's own compiler and host CPU, so a cross-compiled x86_64 build
 # (the Intel slice of a universal app) compiles these for the same target.
 HOST_CPU="$(jq -r .host.cpu_family meson-info/intro-machines.json)"
@@ -33,7 +35,7 @@ o="$(basename "${f%.c}").o"
 "${CC_ARGV[@]}" -c "$f" -o "$o" \
     -I. -I.. -Iqapi -Itrace -Iui \
     -I"$SRC/contrib/ios-app" -I"$SRC/contrib/macos-app" \
-    $DEP_CFLAGS \
+    $DEP_CFLAGS ${AV_CFLAGS:+-DIT_HAVE_AVCODEC $AV_CFLAGS} \
     -iquote . -iquote "$SRC" -iquote "$SRC/include" \
     -iquote "$SRC/host/include/$HOST_CPU" -iquote "$SRC/host/include/generic" \
     -iquote "$SRC/tcg/$TCG_HOST" \
@@ -89,6 +91,8 @@ _qemu_ios_ui_orientation
 _qemu_ios_audio_capture_start
 _qemu_ios_audio_capture_read
 _qemu_ios_audio_capture_stop
+_qemu_ios_ui_microphone
+_qemu_ios_speex_decode
 _qemu_ios_ui_paste
 _qemu_ios_ui_guest_pasteboard
 _qemu_ios_agent_request

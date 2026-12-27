@@ -1284,7 +1284,8 @@ void ipod_touch_multitouch_set_finger(IPodTouchMultitouchState *s, int slot,
     }
 }
 
-/* Unrotated panel input for boards without an LCD input adapter (A6).
+/* Panel input for boards without an LCD input adapter (A5, A6), to the digitizer's portrait frame, y from the
+ * bottom; from a turned panel as ipad1.c's ipad1_map_touch.
  * The Cocoa frontend sends both DATA axes before BEGIN, unlike the generic
  * console touch helper, whose initial commit precedes its coordinates. */
 static void mt_host_event(DeviceState *dev, QemuConsole *src, InputEvent *event)
@@ -1303,9 +1304,10 @@ static void mt_host_event(DeviceState *dev, QemuConsole *src, InputEvent *event)
     if (s->host_mtt_axes[slot] != 3) return;
     bool down = m->type == INPUT_MULTI_TOUCH_TYPE_BEGIN || m->type == INPUT_MULTI_TOUCH_TYPE_UPDATE;
     if (!down && m->type != INPUT_MULTI_TOUCH_TYPE_END && m->type != INPUT_MULTI_TOUCH_TYPE_CANCEL) return;
-    ipod_touch_multitouch_set_finger(s, slot,
-        s->host_mtt[slot][0] / (float)INPUT_EVENT_ABS_MAX,
-        1.0f - s->host_mtt[slot][1] / (float)INPUT_EVENT_ABS_MAX, down);
+    float x = s->host_mtt[slot][0] / (float)INPUT_EVENT_ABS_MAX;
+    float y = 1.0f - s->host_mtt[slot][1] / (float)INPUT_EVENT_ABS_MAX;
+    ipod_touch_multitouch_set_finger(s, slot, s->host_turned ? y : x,
+                                     s->host_turned ? 1.0f - x : y, down);
     if (!down) s->host_mtt_axes[slot] = 0;
 }
 

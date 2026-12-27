@@ -477,15 +477,11 @@ void HELPER(wfit)(CPUARMState *env, uint64_t timeout)
     if (uadd64_overflow(timeout, offset, &nexttick)) {
         nexttick = UINT64_MAX;
     }
-    if (nexttick > INT64_MAX / gt_cntfrq_period_ns(cpu)) {
-        /*
-         * If the timeout is too long for the signed 64-bit range
-         * of a QEMUTimer, let it expire early.
-         */
-        timer_mod_ns(cpu->wfxt_timer, INT64_MAX);
-    } else {
-        timer_mod(cpu->wfxt_timer, nexttick);
-    }
+    /*
+     * If the timeout is too long for the signed 64-bit range
+     * of a QEMUTimer, let it expire early.
+     */
+    timer_mod_ns(cpu->wfxt_timer, gt_ticks_to_ns(cpu, nexttick));
     env->halt_reason = HALT_WFI;
     cs->exception_index = EXCP_HLT;
     cs->halted = 1;
@@ -546,6 +542,57 @@ void HELPER(wfe)(CPUARMState *env)
         HELPER(yield)(env);
     }
 #endif
+}
+
+/*
+ * WFE and SEV between A-profile cores that run on threads of their own: a WFE returns at once if there was a SEV since
+ * the core's last WFE (its event register), and waits for the next one otherwise, wfe-ms at most.
+ */
+static struct {
+    QemuMutex lock;
+    QemuCond cond;
+    uint32_t sevs;
+    uint32_t waiting;
+} wfe_event;
+
+static void __attribute__((constructor)) wfe_event_init(void)
+{
+    qemu_mutex_init(&wfe_event.lock);
+    qemu_cond_init(&wfe_event.cond);
+}
+
+void HELPER(wfe_wait)(CPUARMState *env)
+{
+    ARMCPU *cpu = env_archcpu(env);
+
+    if (!cpu->wfe_ms) {
+        return;
+    }
+    if (qatomic_read(&wfe_event.sevs) == cpu->wfe_seen) {
+        qemu_mutex_lock(&wfe_event.lock);
+        qatomic_inc(&wfe_event.waiting);    /* before the look at sevs, as SEV counts before its look at waiting */
+        smp_mb__after_rmw();
+        if (qatomic_read(&wfe_event.sevs) == cpu->wfe_seen) {
+            qemu_cond_timedwait(&wfe_event.cond, &wfe_event.lock, cpu->wfe_ms);
+        }
+        qatomic_dec(&wfe_event.waiting);
+        qemu_mutex_unlock(&wfe_event.lock);
+    }
+    cpu->wfe_seen = qatomic_read(&wfe_event.sevs);
+}
+
+void HELPER(sev_wake)(CPUARMState *env)
+{
+    if (!env_archcpu(env)->wfe_ms) {
+        return;
+    }
+    qatomic_inc(&wfe_event.sevs);
+    smp_mb__after_rmw();
+    if (qatomic_read(&wfe_event.waiting)) {
+        qemu_mutex_lock(&wfe_event.lock);
+        qemu_cond_broadcast(&wfe_event.cond);
+        qemu_mutex_unlock(&wfe_event.lock);
+    }
 }
 
 void HELPER(yield)(CPUARMState *env)

@@ -455,7 +455,7 @@ static uint64_t ipod_touch_aes_read(void *opaque, hwaddr offset, unsigned size)
         case AES_AUXSIZE:
             return aesop->auxsize;
         case AES_KEYLEN:
-            return it_aes_mode_readback ? aesop->keylen : 0;
+            return it_aes_mode_readback || aesop->s5l8900_img3 ? aesop->keylen : 0;
       default:
             //fprintf(stderr, "%s: UNMAPPED AES_ADDR @ offset 0x%08x\n", __FUNCTION__, offset);
             break;
@@ -503,7 +503,7 @@ static void aes_custom_go(IPodTouchAESState *s, uint32_t go)
      * shape at 0x0ff290ac must decrypt, so shape alone is insufficient.
      * ponytail: address-specific boot compatibility remains unresolved;
      * replace it only after identifying the payloads, not other DMA. */
-    bool preserve = s->insize == 128 && s->inaddr == s->outaddr &&
+    bool preserve = !s->s5l8900_img3 && s->insize == 128 && s->inaddr == s->outaddr &&
         (s->outaddr == 0x220100ac || s->outaddr == 0x0bf08468 ||
          s->outaddr == 0x0fb9bcdc);
     bool enc = s->operation & 1;
@@ -617,6 +617,55 @@ static void aes_legacy_dma(IPodTouchAESState *s, int direction)
 }
 
 /*
+ * A GID request on the S5L8900: iBoot-204 (1.x) makes none that matter (its 8900 images go through the ROM
+ * stubs), so it stays a no-op there; iBoot-320 (2.x) decrypts each img3 KBAG with it, answered from the
+ * blob table (the gid-blobs file) as on the S5L8720. An unknown KBAG still does nothing.
+ */
+static bool aes_s5l8900_gid(IPodTouchAESState *aesop)
+{
+    uint8_t kbag[IT_AES_GID_BLOB_SIZE];
+    const ITGidBlob *blob;
+
+    if (aesop->insize < IT_AES_GID_BLOB_SIZE) {
+        return false;
+    }
+    cpu_physical_memory_read(aesop->inaddr, kbag, sizeof(kbag));
+    blob = it_gid_lookup(kbag);
+    if (it_aes_debug()) {
+        TRACE_PRINTF(trace_ipod_touch_aes_log, "ipodtouch.aes: s5l8900 GID %u bytes at 0x%08x -> 0x%08x: %s\n",
+                     aesop->insize, aesop->inaddr, aesop->outaddr, blob ? blob->name : "unknown KBAG");
+    }
+    if (!blob) {
+        return false;
+    }
+    cpu_physical_memory_write(aesop->outaddr, blob->plain, sizeof(blob->plain));
+    return true;
+}
+
+/*
+ * iBoot-320 (2.0) and later and their kernels use this engine as the S5L8720's: AppleS5L8900XAES is the same driver, its
+ * segments, polled path and completion interrupt included (aes_custom_go), but for the DT's aes-version, 0 here, for
+ * which it and iBoot byte-swap each key and IV word. The UID is key_uid, which the NOR's SHSHs are wrapped under
+ * (FirmwareKit's N72NOR.wrappingKey, as on the S5L8720); a GID request too short for a KBAG runs under the stand-in.
+ */
+static void aes_s5l8900_img3_go(IPodTouchAESState *s, uint32_t go)
+{
+    if (go == 1 || !s->streaming) {
+        for (unsigned i = 0; i < ARRAY_SIZE(s->custkey); i++) {
+            s->custkey[i] = bswap32(s->custkey[i]);
+        }
+        for (unsigned i = 0; i < ARRAY_SIZE(s->ivec); i++) {
+            s->ivec[i] = bswap32(s->ivec[i]);
+        }
+        if (s->keytype != AESCustom) {
+            memcpy((uint8_t *)s->custkey + 16, s->keytype == AESUID ? key_uid : key_gid_standin, 16);
+            s->operation &= ~0x30;
+        }
+    }
+    aes_custom_go(s, go);
+}
+
+/*
  * s5l8900-compat: the operation exactly as devos50's iPod touch 1G model ran
  * it (ipod_touch_aes.c on his ipod_touch_1g branch), because his public NOR
  * carries IMG2 signatures computed for that model, not for the hardware:
@@ -626,11 +675,28 @@ static void aes_legacy_dma(IPodTouchAESState *s, int direction)
  * writes 6, 7, 7, 0xF, so it always "encrypts"). Debt: the M1 NOR generator
  * signs with the real convention and this mode goes away.
  */
-static void aes_s5l8900_compat_go(IPodTouchAESState *aesop)
+static void aes_s5l8900_compat_go(IPodTouchAESState *aesop, uint32_t go)
 {
     aesop->compat_keylen_writes = 0;
+    if (aesop->s5l8900_img3 && !(aesop->keytype == AESGID && aesop->insize >= IT_AES_GID_BLOB_SIZE)) {
+        aes_s5l8900_img3_go(aesop, go);
+        return;
+    }
+    if (aesop->keytype == AESGID && aes_s5l8900_gid(aesop)) {
+        memset(aesop->custkey, 0, sizeof(aesop->custkey));
+        memset(aesop->ivec, 0, sizeof(aesop->ivec));
+        aesop->outsize = aesop->insize;
+        aesop->status = 0xf;
+        aes_update_irq(aesop);
+        return;
+    }
     if (aesop->keytype == AESGID || !aesop->insize) {
         return;
+    }
+    if (it_aes_debug()) {
+        TRACE_PRINTF(trace_ipod_touch_aes_log, "ipodtouch.aes: s5l8900 %s %s %u bytes 0x%08x -> 0x%08x\n",
+                     aesop->keytype == AESUID ? "UID" : "custom", aesop->compat_op ? "encrypt" : "decrypt",
+                     aesop->insize, aesop->inaddr, aesop->outaddr);
     }
     if (aesop->keytype == AESUID) {
         AES_set_decrypt_key(key_uid, 128, &aesop->decryptKey);
@@ -661,6 +727,15 @@ static void aes_write_word(uint32_t *words, hwaddr off, uint64_t value, unsigned
     words[off / 4] |= ((uint32_t)value << shift) & mask;
 }
 
+/*
+ * A DMA address as the engine sees it. addr-offset is the bus alias the S5L8900's iBoot-204 (1.x) hands the engine
+ * (0x8xxxxxxx for RAM at 0x0xxxxxxx); iBoot-320 (2.x) hands it plain physical addresses, which lie below the alias.
+ */
+static uint32_t aes_bus_address(IPodTouchAESState *aesop, uint64_t value)
+{
+    return value >= aesop->addr_offset ? value - aesop->addr_offset : value;
+}
+
 static void ipod_touch_aes_write(void *opaque, hwaddr offset, uint64_t value, unsigned size)
 {
     struct IPodTouchAESState *aesop = (struct IPodTouchAESState *)opaque;
@@ -673,7 +748,7 @@ static void ipod_touch_aes_write(void *opaque, hwaddr offset, uint64_t value, un
     switch(offset) {
         case AES_GO:
             if (aesop->s5l8900_compat) {
-                aes_s5l8900_compat_go(aesop);
+                aes_s5l8900_compat_go(aesop, value);
                 break;
             }
             /*
@@ -803,6 +878,11 @@ static void ipod_touch_aes_write(void *opaque, hwaddr offset, uint64_t value, un
             aesop->outsize = aesop->insize;
             aesop->status = 0xf;
             break;
+        case AES_START:
+            if (aesop->s5l8900_compat && (value & 2)) {
+                aes_s5l8900_compat_go(aesop, 1);
+            }
+            break;
         case AES_KEYLEN:
             aesop->operation = value;
             aesop->keylen = value;
@@ -811,7 +891,7 @@ static void ipod_touch_aes_write(void *opaque, hwaddr offset, uint64_t value, un
             }
             break;
         case AES_INADDR:
-            aesop->inaddr = value - aesop->addr_offset;
+            aesop->inaddr = aes_bus_address(aesop, value);
             break;
         case AES_INSIZE:
             aesop->insize = value;
@@ -820,7 +900,7 @@ static void ipod_touch_aes_write(void *opaque, hwaddr offset, uint64_t value, un
             aesop->outsize = value;
             break;
         case AES_OUTADDR:
-            aesop->outaddr = value - aesop->addr_offset;
+            aesop->outaddr = aes_bus_address(aesop, value);
             break;
         case AES_AUXSIZE:
             aesop->auxsize = value;

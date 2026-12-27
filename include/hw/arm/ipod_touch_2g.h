@@ -38,6 +38,7 @@
 #include "hw/arm/ipod_touch_tvout.h"
 #include "hw/arm/ipod_touch_lis302dl.h"
 #include "hw/arm/ipod_touch_pcf50633_pmu.h"
+#include "hw/arm/ipod_touch_cd3272_mikey.h"
 #include "hw/arm/ipod_touch_tethered.h"
 #include "hw/arm/guest-services/general.h"
 
@@ -146,6 +147,7 @@ extern const int S5L8900_GPIO_IRQS[5];
 /* I2S0 TX's peripheral request line on dmac0, read out of the Config word the
  * driver programs (0x00008a81: flow 1, destination peripheral id 10). */
 #define I2S0_DMA_REQ_ID       10
+#define I2S0_DMA_RX_REQ_ID    11   /* DT i2s0 dma-channels, RX word 0x1056 */
 /*
  * The UART receive request lines on dmac0, read the same way out of the Config
  * words the kernel's serial driver programs: 0x0000900f (flow 2,

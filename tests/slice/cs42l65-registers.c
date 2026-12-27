@@ -1,5 +1,5 @@
 /* The production SPI decoder against native driver packets and boundaries.
- * SLICE hw/arm/cs42l65.c define CS42L65_REGS
+ * SLICE hw/arm/cs42l65.c define CS42L65_(REGS|RATE)[[:space:]]
  * SLICE hw/arm/cs42l65.c range struct CS42L65State { | static uint32_t cs42l65_transfer
  * SLICE hw/arm/cs42l65.c fn cs42l65_transfer cs42l65_reset
  * CFLAGS -Wall -Wextra -Werror
@@ -17,6 +17,11 @@ typedef struct CS42L65State CS42L65State;
 #define CS42L65(p) ((CS42L65State *)(p))
 #define qemu_log_mask(...) ((void)0)
 #define g_assert_not_reached() assert(0)
+typedef unsigned Clock;
+static void clock_update_hz(Clock *clk, unsigned hz)
+{
+    *clk = hz;
+}
 #include "slice.h"
 
 static uint8_t byte(CS42L65State *s, unsigned v)
@@ -34,7 +39,11 @@ static void header(CS42L65State *s, unsigned op, unsigned reg, bool increment,
 }
 int main(void)
 {
-    CS42L65State s;
+    CS42L65State s = {.part = 0xa81};
+    /* The iPad 4's part, as AppleCS42L81Audio (10A407: 805dd894) wants it. */
+    cs42l65_reset((DeviceState *)&s);
+    assert(s.regs[1] == 0x42 && s.regs[2] == 0xa8 && s.regs[3] == 0x10);
+    s.part = 0xa65;
     cs42l65_reset((DeviceState *)&s);
     /* Exact first transaction observed from the original N42 driver. */
     header(&s, 0x6d, 1, true, 3);
@@ -85,5 +94,14 @@ int main(void)
     assert(byte(&s, 0) == 0x50);
     cs42l65_reset((DeviceState *)&s);
     assert(s.regs[0x20] == 0);
+    /* The rate the driver sets is the codec's clock; a code it doesn't write leaves it. */
+    Clock lrclk = 0;
+    CS42L65State rate = {.lrclk = &lrclk};
+    static const unsigned codes[][2] = {{0x8a, 44100}, {0x85, 16000}, {0x83, 16000}, {0x86, 22050}};
+    for (unsigned i = 0; i < 4; i++) {
+        header(&rate, 0x6c, 0x0f, false, 1);
+        byte(&rate, codes[i][0]);
+        assert(lrclk == codes[i][1]);
+    }
     puts("CS42L65 native packet/ID/register/boundary checks PASS");
 }

@@ -12,7 +12,7 @@
  *
  * SLICE hw/arm/ipod_touch_cs42l58.c fn cs42l58_sample_rate cs42l58_send
  * SLICE hw/arm/s5l8930_i2s.c define I2S_(CTRL|TXCON|TXCON_EXT_CLK|TXCOM|CMD_RUN|MCLK_DIV|FRAME_BITS|FRAME_MASTER)[[:space:]]
- * SLICE hw/arm/s5l8930_i2s.c range static S5L8930I2SState *i2s_ports | static void i2s_in_cb
+ * SLICE hw/arm/s5l8930_i2s.c range static S5L8930I2SState *i2s_ports | static void i2s_next_frame
  * SLICE hw/arm/s5l8930_i2s.c fn i2s_tx_running i2s_set_rate i2s_lrclk_update s5l8930_i2s_sync_rate
  * CFLAGS -Wall -Werror
  */
@@ -40,6 +40,7 @@ typedef struct S5L8930I2SState {
     uint8_t port;
     Clock *lrclk;
     uint64_t nco_base;
+    uint32_t bclk_nco;     /* 0: the port's own */
     uint32_t nco_ref_hz;   /* 0: the A4's PMGR NCO */
     unsigned rate;
     void *voice, *audio_be;
@@ -93,6 +94,7 @@ static void *audio_be_open_out(void *be, void *old, const char *name, void *opaq
 }
 static void audio_be_set_volume_out_lr(void *be, void *voice, int mute, int l, int r) {}
 static void __attribute__((unused)) audio_be_set_active_out(void *be, void *voice, int on) { active = on; }
+static void i2s_rx_update(S5L8930I2SState *s) {}
 #include "slice.h"
 
 static void codec_write(CS42L58State *codec, uint8_t reg, uint8_t value)

@@ -32,6 +32,7 @@ static void timer_del(QEMUTimer *t) {}
 static bool pmu_trace(void) { return false; }
 static void pmu_trace_access(const char *what, uint8_t reg, uint8_t val) {}
 static void pmu_adc_command(Pcf50633State *s, uint8_t value) {}
+static void pcf_adc_command(Pcf50633State *s, uint8_t command) {}
 static void pmu_apply_battery_adc(Pcf50633State *s, unsigned counts) {}
 static unsigned pcf50633_adc_for_level(unsigned percent) { return 0; }
 static void lcd_changebrightness(uint8_t val) {}
