@@ -171,6 +171,11 @@ static uint64_t isp_cpu_read(void *opaque, hwaddr addr, unsigned size)
     return s->cpu[addr / 4];
 }
 
+static void isp_update_irq(S5L8930ISPState *s)
+{
+    qemu_set_irq(s->irq[0], (s->isp[ISP_INT_STATUS / 4] & 0x3000) != 0);
+}
+
 static void isp_cpu_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 {
     S5L8930ISPState *s = opaque;
@@ -183,6 +188,13 @@ static void isp_cpu_write(void *opaque, hwaddr addr, uint64_t val, unsigned size
         /* The firmware is up: its first mailbox completion is what ISP_InitDual waits for. */
         s->cpu[CPU_MBX_STATUS / 4] |= MBX_DONE;
     }
+    if (addr == CPU_CONTROL && (val & 0x10)) {
+        /* The camera's stop: the driver leaves the output on, and acknowledges no frame until its next power-up. */
+        timer_del(s->frame_timer);
+        s->isp[ISP_OUT_ENABLE / 4] = 0;
+        s->isp[ISP_INT_STATUS / 4] = 0;
+        isp_update_irq(s);
+    }
     if (addr == CPU_KICK && val == 2) {
         isp_mailbox(s);
     }
@@ -194,11 +206,6 @@ static const MemoryRegionOps isp_cpu_ops = {
     .endianness = DEVICE_LITTLE_ENDIAN,
     .valid = { .min_access_size = 4, .max_access_size = 4 },
 };
-
-static void isp_update_irq(S5L8930ISPState *s)
-{
-    qemu_set_irq(s->irq[0], (s->isp[ISP_INT_STATUS / 4] & 0x3000) != 0);
-}
 
 /* Write `len` bytes at ISP bus address `va` through dart1, a page at a time. */
 static void isp_dma_write(S5L8930ISPState *s, uint32_t va, const uint8_t *buf, size_t len)
@@ -261,8 +268,9 @@ static void isp_pattern(S5L8930ISPState *s, unsigned w, unsigned h, bool nv12)
 /*
  * The frame's statistics record (0x1a0 bytes; the kext copies it into H3ISPFrameMetaData), as H3ISP.mediacapture
  * reads it: AE converged at unity gains, AWB and AF settled, and the shutter flag that marks a still.
- * ponytail: the AE/AWB/AF numbers are constants and vSyncTime (0xcc) is 0; derive them from the pattern and
- * the timebase if a client starts using them.
+ * ponytail: the AE/AWB/AF numbers are constants; derive them from the pattern if a client starts using them.
+ * vSyncTime (0xcc, its high word first) is the SoC's 24 MHz timebase. H3ISP.mediacapture (9B206 30ea9ea4) adds
+ * machdep.wake_abstime to it and stamps the picture with that: pictures of one time are never recorded.
  */
 static void isp_metadata(S5L8930ISPState *s, uint32_t va)
 {
@@ -276,6 +284,10 @@ static void isp_metadata(S5L8930ISPState *s, uint32_t va)
     md[0x86] = 1;                   /* awbStable */
     md[0xc0] = 0;                   /* afStatus */
     md[0xc2] = 1;                   /* afStable */
+    stl_le_p(&md[0xcc], address_space_ldl_le(&address_space_memory, S5L8930_PMGR_BASE + 0x2004,
+                                             MEMTXATTRS_UNSPECIFIED, NULL));
+    stl_le_p(&md[0xd0], address_space_ldl_le(&address_space_memory, S5L8930_PMGR_BASE + 0x2000,
+                                             MEMTXATTRS_UNSPECIFIED, NULL));
     if (s->shutter) {
         md[0xc5] = 1;               /* shutter: this frame is the still */
         stw_le_p(&md[0x126], s->strobe);

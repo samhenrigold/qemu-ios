@@ -1,10 +1,11 @@
 /* The camera ISP's firmware as the kext and H3ISP.mediacapture talk to it (s5l8930_isp.c): mailbox transactions
  * on the category register file, the command registers the host polls (sensor mode, sensor recognition, autofocus)
- * and the shutter's flags in the frames' statistics records (shutter+strobe: a preflash frame, then the still).
+ * the frames' times, the interrupt's end at the CPU's reset, and the shutter's flags in the frames' statistics records (shutter+strobe: a preflash frame, then the still).
  *
- * SLICE hw/arm/s5l8930_isp.c define ISP_|CPU_|MBX_
+ * SLICE hw/arm/s5l8930_isp.c define ISP_|CPU_|MBX_|INT_
  * SLICE hw/arm/s5l8930_isp.c range struct S5L8930ISPState { | void s5l8930_isp_set_dart
  * SLICE hw/arm/s5l8930_isp.c range static const struct { uint8_t cat, reg; } isp_commands | static uint64_t isp_cpu_read
+ * SLICE hw/arm/s5l8930_isp.c range static void isp_update_irq | static const MemoryRegionOps isp_cpu_ops
  * SLICE hw/arm/s5l8930_isp.c fn isp_metadata
  * PKG glib-2.0
  */
@@ -16,8 +17,22 @@
 #include <assert.h>
 typedef int SysBusDevice, MemoryRegion, DeviceState, QEMUTimer;
 typedef int *qemu_irq;
+typedef uint64_t hwaddr;
+static bool frames_due = true;
+static void timer_del(QEMUTimer *t) { (void)t; frames_due = false; }
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 static void stw_le_p(void *p, unsigned v) { uint8_t *b = p; b[0] = v; b[1] = v >> 8; }
+static void stl_le_p(void *p, uint32_t v) { stw_le_p(p, v); stw_le_p((uint8_t *)p + 2, v >> 16); }
+static int line;
+static void qemu_set_irq(qemu_irq irq, int level) { (void)irq; line = level; }
+#define S5L8930_PMGR_BASE 0xbf100000
+#define MEMTXATTRS_UNSPECIFIED 0
+static int address_space_memory;
+static uint32_t address_space_ldl_le(int *as, hwaddr a, int attrs, void *result)
+{
+    (void)as; (void)attrs; (void)result;
+    return a == 0xbf102000 ? 0x89abcdef : a == 0xbf102004 ? 0x12 : 0;      /* the timebase's halves */
+}
 typedef struct S5L8930ISPState S5L8930ISPState;
 static void isp_log(S5L8930ISPState *s, const char *fmt, ...) { (void)s; (void)fmt; }
 static uint8_t record[0x1a0];      /* the last statistics record written */
@@ -81,6 +96,8 @@ int main(void)
     /* No shutter: a settled record. */
     isp_metadata(&s, 0x01041000);
     assert(record[0x7c] == 1 && record[0x86] == 1 && record[0xc2] == 1 && record[0xc5] == 0);
+    /* The frame's time, high word first: H3ISP.mediacapture stamps the picture with it. */
+    assert(!memcmp(&record[0xcc], "\x12\0\0\0\xef\xcd\xab\x89", 8));
     /* Shutter+strobe (00:34): the preflash frame (count 1), the flash frame (count 2), then none. */
     wr(&s, 0x00, 0x34, 1);
     assert(rd(&s, 0x00, 0x34) == 0);
@@ -96,6 +113,15 @@ int main(void)
     assert(record[0xc5] == 1 && record[0x126] == 0);
     isp_metadata(&s, 0x01041000);
     assert(record[0xc5] == 0);
+
+    /* ISP_ARMReset stops the camera: no frame after it, and none left to interrupt. */
+    s.isp = g_new0(uint32_t, ISP_OUT_ENABLE / 4 + 1);
+    s.isp[ISP_INT_STATUS / 4] = INT_FRAME;
+    isp_update_irq(&s);
+    assert(line == 1);
+    isp_cpu_write(&s, CPU_CONTROL, 0x10, 4);
+    assert(line == 0 && s.isp[ISP_INT_STATUS / 4] == 0 && !frames_due);
+    g_free(s.isp);
     printf("ok\n");
     return 0;
 }
