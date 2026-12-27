@@ -32,7 +32,7 @@ typedef struct {
     VXDStream streams[VXD_STREAMS];
     uint64_t stream_clock;
     FILE *trace;
-    bool a6;
+    bool h2, a6;
 } S5L8920VXDState;
 static uint8_t ram[65536], y[8], u[2] = {80, 80}, v[2] = {90, 90};
 static bool vxd_rw(uint32_t ptd, uint32_t va, void *p, size_t n, bool write)
@@ -108,5 +108,16 @@ int main(void)
     assert(ram[0x3000] == 11 && ram[0x3180] == 11 && ram[0x7000] == 22);
     assert(ram[0x4000] == 80 && ram[0x4001] == 90 && ram[0x1004] == 0xa5);
     vxd_streams_clear(&s);
-    puts("ok: per-stream reordered DMA targets and extended strides");
+
+    /* The 3GS's narrowest rows are 352 bytes, not 384: its scaler reads them there. */
+    s.h2 = true;
+    memset(ram, 0xa5, sizeof(ram));
+    b.luma = 0x3000;
+    b.chroma = 0x4000;
+    assert(vxd_decode(&s, 0x123001, &b) == 0);
+    b.luma = 0x7000;
+    assert(vxd_decode(&s, 0x123001, &b) == 1);
+    assert(ram[0x3000] == 11 && ram[0x3160] == 11 && ram[0x3180] == 0xa5);
+    vxd_streams_clear(&s);
+    puts("ok: per-stream reordered DMA targets, extended strides and the 3GS's");
 }

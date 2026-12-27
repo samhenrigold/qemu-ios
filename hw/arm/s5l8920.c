@@ -1088,7 +1088,11 @@ static void s5l8920_init(MachineState *machine)
     sysbus_create_simple("ipodtouch.swi", S5L8920_SWI_BASE, NULL);
 
     /* VXD, the H.264 decoder (DT vxd: reg 0x85000000, interrupt 0x2a). */
-    sysbus_create_simple("s5l8920.vxd", 0x85000000, s5l8920_irq(s, 0x2a));
+    dev = qdev_new("s5l8920.vxd");
+    qdev_prop_set_bit(dev, "h2", true);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x85000000);
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, s5l8920_irq(s, 0x2a));
 
     /*
      * TV-out: the S5L8720's SDO and mixers (DT tv-out reg 0x5600000,
