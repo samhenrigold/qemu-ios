@@ -40,6 +40,8 @@ static void header(uint8_t *h, uint32_t cmd, uint32_t len)
     put_be32(h + 12, mrvl_crc32(h, 12));
 }
 
+static uint32_t listens;            /* how long the last command keeps the card */
+
 /* A host command on the I/O port; returns the response the card queues (after UP_LD). */
 static const uint8_t *command(uint16_t code, const uint8_t *body, uint16_t blen)
 {
@@ -48,6 +50,7 @@ static const uint8_t *command(uint16_t code, const uint8_t *body, uint16_t blen)
     stw_le_p(p, 12 + blen); stw_le_p(p + 2, MRVL_TYPE_CMD);
     stw_le_p(p + 4, code); stw_le_p(p + 6, 8 + blen);
     memcpy(p + 12, body, blen);
+    listens = mrvl_scan_ms(c, p, sizeof(p));
     mrvl_card_write(c, p, sizeof(p));
     uint8_t st = mrvl_card_readb(c, MRVL_REG_HINT_STATUS);
     assert(st & MRVL_HINT_UP_LD);
@@ -123,11 +126,11 @@ int main(void)
     mrvl_card_writeb(c, MRVL_REG_HINT_MASK, 3);
     /* GET_HW_SPEC reports the same permanent address. */
     const uint8_t *hw = command(MRVL_CMD_GET_HW_SPEC, NULL, 0);
-    assert(!memcmp(hw + 8 + 8, UNIT, 6));
+    assert(!memcmp(hw + 8 + 8, UNIT, 6) && !listens);
 
-    /* Channel 1 hears nothing; channel 6 hears the access point. */
+    /* Channel 1 hears nothing; channel 6 hears the access point; each after the 110 ms asked for. */
     const uint8_t *r = scan(1);
-    assert(lduw_le_p(r) == (MRVL_CMD_802_11_SCAN | MRVL_CMD_RESP) && !r[8 + 2]);
+    assert(lduw_le_p(r) == (MRVL_CMD_802_11_SCAN | MRVL_CMD_RESP) && !r[8 + 2] && listens == 110);
     r = scan(MRVL_AP_CHANNEL);
     assert(r[8 + 2] == 1 && !memcmp(r + 8 + 3 + 2, AP, 6));
     assert(r[8 + 3 + 21] == 0 && r[8 + 3 + 22] == strlen(MRVL_AP_SSID) &&

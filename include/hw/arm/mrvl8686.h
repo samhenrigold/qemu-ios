@@ -161,6 +161,9 @@ struct Mrvl8686State {
     qemu_irq irq;       /* the card interrupt (DAT1), level */
     NICState *nic;
     NICConf conf;
+    QEMUTimer *scan_timer;          /* a scan request the card is listening for, and the request */
+    uint32_t scan_len;
+    uint8_t scan[MRVL_UPQ_BYTES];
 };
 
 /* What the SDIO host calls: function 1 CMD52 and CMD53. */

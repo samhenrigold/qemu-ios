@@ -70,7 +70,9 @@ clean power-off. What they take that 1.x did not:
   until them, and every page-in is hashed. With them unwired, userland stopped seconds after launchd started.
 - The PCF5063x's battery ADC (iBoot refuses to boot without a voltage; the kernel driver waits for INT3 ADCRDY).
 - The 88W8686's packet length at +0x80FD, one byte in units of 1 << (+0x80FC): AppleMRVL868x reads it there from 2.0
-  on (1.x: +0x34/+0x35); without it the first command (SLEEP_PARAMS) timed out.
+  on (1.x: +0x34/+0x35); without it the first command (SLEEP_PARAMS) timed out. A scan is answered after the time it
+  asks for on each channel (50 or 110 ms): answered at once, it was over before 3.0 beta 1's Apple80211ScanAsync had
+  noted that it was asked for, and M68 never joined.
 - M68: the Zephyr1's frame length at +4 of 0x64's and 0x65's answer (2.0's AppleMultitouchSPI asks with the two in
   turn; 1.0's 0x46 answers at +1), and the Bluetooth UART's receive DMA (request 0xD on dmac0) waits for bytes: 3.0
   beta 1 posts a read there, and completed at once it filled the kernel's mbufs with nothing received.
