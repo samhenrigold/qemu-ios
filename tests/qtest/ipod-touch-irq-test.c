@@ -198,6 +198,26 @@ static void input_sequence(void)
     qtest_quit(q);
 }
 
+/* 2.x's AppleS5L8900XSHA1 and AES drivers sleep until the engine's completion interrupt (the DT's 0x28 and 0x27). */
+static void crypto_completion_irqs(void)
+{
+    const uint64_t sha1 = 0x38000000, aes = 0x38c00000, vic1 = VIC + 0x1000;
+    QTestState *q = start_board();
+
+    qtest_writel(q, sha1 + 0xc, 1);          /* interrupt enable */
+    qtest_writel(q, sha1, 0x6);              /* start, and interrupt when done */
+    g_assert_cmphex(qtest_readl(q, vic1 + 8) & 1u << 8, ==, 1u << 8);
+    qtest_writel(q, sha1 + 8, 1);            /* acknowledge */
+    g_assert_cmphex(qtest_readl(q, vic1 + 8) & 1u << 8, ==, 0);
+    qtest_writel(q, aes + 0x10, 1);          /* interrupt enable */
+    qtest_writel(q, aes + 0x18, 16);         /* one block of DRAM, in place, under the (zero) custom key */
+    qtest_writel(q, aes + 0x20, 0x08000000);
+    qtest_writel(q, aes + 0x28, 0x08000000);
+    qtest_writel(q, aes + 0x4, 1);
+    g_assert_cmphex(qtest_readl(q, vic1 + 8) & 1u << 7, ==, 1u << 7);
+    qtest_quit(q);
+}
+
 int main(int argc, char **argv)
 {
     g_autofree char *zero = g_malloc0(1048576);
@@ -213,6 +233,7 @@ int main(int argc, char **argv)
     qtest_add_func("/ipod/touch/masked-atn", touch_mask);
     qtest_add_func("/ipod/pmu/exton1-wake-irq", pmu_wake_irq);
     qtest_add_func("/ipod/input/virtual-sequence", input_sequence);
+    qtest_add_func("/ipod/crypto/completion-irqs", crypto_completion_irqs);
     result = g_test_run();
     unlink(rom); unlink(nor); rmdir(nand);
     g_free(rom); g_free(nor); g_free(nand);

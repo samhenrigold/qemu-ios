@@ -50,6 +50,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(IPodTouch1GMachineState, IPOD_TOUCH_1G_MACHINE)
 #define N45_TVOUT_SDO_IRQ   0x1E
 #define N45_ADM_IRQ         0x25
 #define N45_TVOUT_MIXER_IRQ 0x26
+#define N45_AES_IRQ         0x27
+#define N45_SHA1_IRQ        0x28
 #define N45_SDIO_IRQ        0x2A    /* the DT sdio node */
 #define N45_NAND_ECC_IRQ    0x2B
 /* GPIO interrupt groups 0..6 */
@@ -214,6 +216,7 @@ typedef struct IPodTouch1GMachineState {
     bool wifi;                       /* the Marvell 88W8686 on the SDIO bus (default on) */
     char *wifi_mac;                  /* the card's EEPROM MAC ("wifi-mac", the unit identity's) */
     char *boot_args;                 /* "boot-args": the kernel command line 2.x's iBoot formats (it reads no nvram boot-args) */
+    struct IPodTouchChipIDState *chipid;
     struct IPodTouchAESState *aes;   /* its s5l8900_img3 follows the staged iBoot (n45_stage_boot_chain) */
     char *gid_blobs;                 /* "gid-blobs": the KBAG || IV-key records 2.x's iBoot decrypts its img3s with */
     LIS302DLState *accel;            /* the LIS302DL on I2C0; it keeps the attitude (accel-pitch/-roll/-pose) */

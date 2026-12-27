@@ -446,7 +446,18 @@ static void n45_stage_boot_chain(IPodTouch1GMachineState *s)
      * staged image, as the 2G's direct-iboot does (it_iboot.c).
      */
     s->sysic->epoch = it_iboot_epoch(s->nsas, N45_IBOOT_BASE, iboot);
-    s->aes->s5l8900_img3 = n45_iboot_has(s, iboot, "Apple Secure Boot Certification Authority");   /* img3 certs: 2.x */
+    bool img3 = n45_iboot_has(s, iboot, "Apple Secure Boot Certification Authority");   /* img3 certs: 2.x on */
+    s->aes->s5l8900_img3 = img3;
+    /*
+     * An img3 iBoot reads +4 bit 0 as secure, +4 bit 5 as production and +8 bits 9:8 as the security domain. Each
+     * img3's certificate must name the domain, 1 ("Kernelcache image not valid" with 0). Production stays clear, as on
+     * the 2G (CPFM 00): only then does iBoot set the device tree's debug-enabled, without which AMFI ignores its
+     * boot-args and Seatbelt kills every binary outside a container that isn't in the kernel's trust cache (the
+     * activated lockdownd, the guest package). An IMG2 iBoot (1.x) reads only the revision, and its machine's saved
+     * states hold the words as they were.
+     */
+    s->chipid->word1 = 0x2 << 24 | (img3 ? 1 : 0);
+    s->chipid->word2 = img3 ? 1 << 8 : 0;
     if (!s->sysic->epoch && n45_iboot_checks_epoch(s, iboot)) {
         warn_report_once("%s: no security epoch found in iBoot '%s'; "
                          "iBoot will panic \"Epoch Mismatch\"",
@@ -1069,10 +1080,13 @@ static void n45_machine_init(MachineState *machine)
     qdev_prop_set_bit(dev, "s5l8900-compat", true);
     memory_region_add_subregion(sysmem, N45_AES_BASE, &IPOD_TOUCH_AES(dev)->iomem);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, n45_irq(s, N45_AES_IRQ));
     dev = qdev_new("ipodtouch.sha1");
     memory_region_add_subregion(sysmem, N45_SHA1_BASE, &IPOD_TOUCH_SHA1(dev)->iomem);
     IPodTouchSHA1State *sha1 = IPOD_TOUCH_SHA1(dev);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    /* 2.x's AppleS5L8900XSHA1 sleeps until a job's completion interrupt; 1.x polls. */
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, n45_irq(s, N45_SHA1_IRQ));
     /*
      * The PKE (the DT's pke at 0x3D000000, as on the S5L8720): iBoot-320 (2.x) checks every img3's RSA signature on
      * it, over the digest the SHA1 block just made ("Kernelcache image not valid" without it). iBoot-204 never
@@ -1246,15 +1260,11 @@ static void n45_machine_init(MachineState *machine)
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, n45_irq(s, N45_MBX_IRQ));
     memory_region_add_subregion(sysmem, N45_MBX_BASE, &IPOD_TOUCH_MBX(dev)->iomem1);
 
-    /*
-     * chip id: revision 2, fused as a retail unit. iBoot-320 (2.x) reads +4 bit 5 as production and bit 0 as secure
-     * (CPFM 03) and +8 bits 9:8 as the security domain (SDOM 1, manufacturer), and requires each img3's certificate
-     * tags to match them ("Kernelcache image not valid" with the development fuses 0). iBoot-204 (1.x) reads only
-     * the revision.
-     */
+    /* chip id: revision 2; its security fuses follow the staged iBoot (n45_stage_boot_chain) */
     dev = qdev_new("ipodtouch.chipid");
-    qdev_prop_set_uint32(dev, "word1", 0x2 << 24 | 1 << 5 | 1);
-    qdev_prop_set_uint32(dev, "word2", 1 << 8);
+    s->chipid = IPOD_TOUCH_CHIPID(dev);
+    qdev_prop_set_uint32(dev, "word1", 0x2 << 24);
+    qdev_prop_set_uint32(dev, "word2", 0);
     memory_region_add_subregion(sysmem, N45_CHIPID_BASE, &IPOD_TOUCH_CHIPID(dev)->iomem);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
 
