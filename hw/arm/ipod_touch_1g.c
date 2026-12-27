@@ -449,6 +449,11 @@ static void n45_stage_boot_chain(IPodTouch1GMachineState *s)
     s->sysic->epoch = it_iboot_epoch(s->nsas, N45_IBOOT_BASE, iboot);
     bool img3 = n45_iboot_has(s, iboot, "Apple Secure Boot Certification Authority");   /* img3 certs: 2.x on */
     s->aes->s5l8900_img3 = img3;
+    if (s->modem) {
+        /* 1.x takes its time zone only from the network. From 2.0 on lockdownd has a TimeZone, which is set as on every
+         * later phone; the network's, an offset without daylight saving time, would win over it. */
+        IOS_BASEBAND(s->modem)->bb.nitz = !img3;
+    }
     /*
      * An img3 iBoot reads +4 bit 0 as secure, +4 bit 5 as production and +8 bits 9:8 as the security domain. Each
      * img3's certificate must name the domain, 1 ("Kernelcache image not valid" with 0). Production stays clear, as on
@@ -1043,8 +1048,6 @@ static void n45_machine_init(MachineState *machine)
         if (s->modem_firmware) {
             object_property_set_str(OBJECT(dev), "firmware", s->modem_firmware, &error_fatal);
         }
-        /* 1.x takes its time zone only from the network: lockdownd has no TimeZone to set. */
-        qdev_prop_set_bit(dev, "nitz", true);
         qdev_prop_set_uint64(dev, "rtc-epoch", s->rtc_epoch);   /* NITZ tells a pinned date, not the host's */
         qdev_realize_and_unref(dev, NULL, &error_fatal);
         for (int i = 0; i < ARRAY_SIZE(controls); i++) {
