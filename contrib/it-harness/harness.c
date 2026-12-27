@@ -242,6 +242,131 @@ static void play_audio(const char *name)
 
 #endif
 
+/* The encoder: 60 generated pictures through AVAssetWriter (iOS 4.1), 640x480 H.264 to Documents/encode.mov, and
+ * the bundled movie, picture and sound, decoded and encoded again through AVAssetExportSession (4.0) to export.mov.
+ * check-encode.sh decodes both on the host and compares every picture, so the formula here is that script's too. */
+typedef struct { long long value; int timescale; unsigned flags; long long epoch; } Time_;
+enum { ENC_W = 640, ENC_H = 480, ENC_FRAMES = 60 };
+static id_ writer, writer_input, adaptor, export;
+static unsigned written;
+static void *corevideo;
+#define CV(ret, name, args) ((ret (*) args)dlsym(corevideo, name))
+static id_ number(int v) { return CALL(id_, (id_, SEL_, int))(C("NSNumber"), S("numberWithInt:"), v); }
+static id_ dictionary(id_ *objects, id_ *keys, unsigned n)
+{ return CALL(id_, (id_, SEL_, id_ *, id_ *, unsigned))(C("NSDictionary"), S("dictionaryWithObjects:forKeys:count:"), objects, keys, n); }
+static id_ fresh_file(const char *name)
+{
+    char path[1200];
+    snprintf(path, sizeof(path), "%s/%s", documents, name); unlink(path);
+    return m1(C("NSURL"), S("fileURLWithPath:"), nsstr(path));
+}
+static void encode_picture(void *buffer, unsigned t)
+{
+    unsigned char *(*base)(void *, size_t) = dlsym(corevideo, "CVPixelBufferGetBaseAddressOfPlane");
+    size_t (*row)(void *, size_t) = dlsym(corevideo, "CVPixelBufferGetBytesPerRowOfPlane");
+    CV(int, "CVPixelBufferLockBaseAddress", (void *, unsigned))(buffer, 0);
+    unsigned bx = 6 * t % (ENC_W - 64), by = (ENC_H - 64) / 2;
+    for (unsigned y = 0; y < ENC_H; ++y) {
+        unsigned char *p = base(buffer, 0) + y * row(buffer, 0);
+        for (unsigned x = 0; x < ENC_W; ++x) {
+            unsigned v = (x + y + 2 * t) & 255;
+            p[x] = 48 + (v < 128 ? v : 255 - v);
+            if (x - bx < 64 && y - by < 64) p[x] = ((x - bx) ^ (y - by)) & 8 ? 220 : 30;
+        }
+    }
+    for (unsigned y = 0; y < ENC_H / 2; ++y) {
+        unsigned char *p = base(buffer, 1) + y * row(buffer, 1);
+        for (unsigned x = 0; x < ENC_W / 2; ++x) { p[2 * x] = 96 + x * 128 / ENC_W; p[2 * x + 1] = 96 + y * 128 / ENC_H; }
+    }
+    CV(int, "CVPixelBufferUnlockBaseAddress", (void *, unsigned))(buffer, 0);
+}
+static void encode_end(id_ object, const char *what)
+{
+    int status = CALL(int, (id_, SEL_))(object, S("status"));       /* 2 writer completed, 3 export completed */
+    id_ error = m0(object, S("error"));
+    report("%s %s: status %d%s%s", status == (object == writer ? 2 : 3) ? "PASS" : "FAIL", what, status, error ? " " : "",
+           error ? utf8(m0(error, S("description"))) : "; check the file with check-encode.sh");
+}
+static void encode_start(void)
+{
+    corevideo = dlopen("/System/Library/Frameworks/CoreVideo.framework/CoreVideo", RTLD_NOW);
+    if (!C("AVAssetWriter") || !corevideo) { report("UNSUPPORTED AVAssetWriter requires iOS 4.1"); return; }
+    id_ error = 0;
+    writer = CALL(id_, (id_, SEL_, id_, id_, id_ *))(m0(C("AVAssetWriter"), S("alloc")), S("initWithURL:fileType:error:"),
+        fresh_file("encode.mov"), nsstr("com.apple.quicktime-movie"), &error);
+    id_ settings = dictionary((id_[]){nsstr("avc1"), number(ENC_W), number(ENC_H)},
+        (id_[]){nsstr("AVVideoCodecKey"), nsstr("AVVideoWidthKey"), nsstr("AVVideoHeightKey")}, 3);
+    writer_input = CALL(id_, (id_, SEL_, id_, id_))(m0(C("AVAssetWriterInput"), S("alloc")), S("initWithMediaType:outputSettings:"), nsstr("vide"), settings);
+    id_ format = dictionary((id_[]){number('420v'), number(ENC_W), number(ENC_H)},
+        (id_[]){nsstr("PixelFormatType"), nsstr("Width"), nsstr("Height")}, 3);
+    adaptor = CALL(id_, (id_, SEL_, id_, id_))(m0(C("AVAssetWriterInputPixelBufferAdaptor"), S("alloc")),
+        S("initWithAssetWriterInput:sourcePixelBufferAttributes:"), writer_input, format);
+    m1(writer, S("addInput:"), writer_input);
+    if (!writer || !CALL(signed char, (id_, SEL_))(writer, S("startWriting"))) { encode_end(writer, "H.264 encode start"); mode = 0; return; }
+    CALL(void, (id_, SEL_, Time_))(writer, S("startSessionAtSourceTime:"), (Time_){0, 30, 1, 0});
+    written = 0; mode = 4; started = now();
+    report("RUNNING H.264 encode of %d %dx%d pictures", ENC_FRAMES, ENC_W, ENC_H);
+}
+static void encode_step(void)
+{
+    if (export) {
+        int status = CALL(int, (id_, SEL_))(export, S("status"));
+        if (status < 3 && now() - started < 120) return;            /* unknown, waiting, exporting */
+        encode_end(export, "export"); m0(export, S("release")); export = 0; mode = 0; return;
+    }
+    while (written < ENC_FRAMES && CALL(signed char, (id_, SEL_))(writer_input, S("isReadyForMoreMediaData"))) {
+        void *buffer = 0;
+        CV(int, "CVPixelBufferPoolCreatePixelBuffer", (void *, void *, void **))(0, m0(adaptor, S("pixelBufferPool")), &buffer);
+        if (!buffer) { report("FAIL encode: no pixel buffer"); break; }
+        encode_picture(buffer, written);
+        signed char ok = CALL(signed char, (id_, SEL_, void *, Time_))(adaptor, S("appendPixelBuffer:withPresentationTime:"), buffer, (Time_){written, 30, 1, 0});
+        CV(void, "CVPixelBufferRelease", (void *))(buffer);
+        if (!ok) break;
+        ++written;
+    }
+    if (written < ENC_FRAMES && CALL(int, (id_, SEL_))(writer, S("status")) == 1 && now() - started < 120) return;
+    if (written == ENC_FRAMES) { m0(writer_input, S("markAsFinished")); m0(writer, S("finishWriting")); }
+    report("INFO encode: %u pictures in %.1fs", written, now() - started);
+    encode_end(writer, "H.264 encode");
+    m0(adaptor, S("release")); m0(writer_input, S("release")); m0(writer, S("release")); writer = 0; mode = 0;
+}
+static void export_done(void *block) { }
+static void export_start(void)
+{
+    static struct { unsigned reserved, size; } layout = {0, 20};
+    static struct { void *isa; int flags, reserved; void *invoke; void *descriptor; } block;    /* a global block */
+    block.isa = dlsym((void *)-2 /* RTLD_DEFAULT */, "_NSConcreteGlobalBlock"); block.flags = 1 << 28;
+    block.invoke = (void *)export_done; block.descriptor = &layout;
+    if (!C("AVAssetExportSession")) { report("UNSUPPORTED AVAssetExportSession requires iOS 4.0"); return; }
+    id_ asset = CALL(id_, (id_, SEL_, id_, id_))(C("AVURLAsset"), S("URLAssetWithURL:options:"), resource("h264.mp4"), 0);
+    export = CALL(id_, (id_, SEL_, id_, id_))(m0(C("AVAssetExportSession"), S("alloc")), S("initWithAsset:presetName:"), asset, nsstr("AVAssetExportPresetLowQuality"));
+    if (!export) { report("FAIL export session"); return; }
+    m1(export, S("setOutputURL:"), fresh_file("export.mov"));
+    m1(export, S("setOutputFileType:"), nsstr("com.apple.quicktime-movie"));
+    CALL(void, (id_, SEL_, void *))(export, S("exportAsynchronouslyWithCompletionHandler:"), &block);
+    mode = 4; started = now(); report("RUNNING export of h264.mp4");
+}
+
+/* The camera for 5 s through AVCaptureMovieFileOutput (iOS 4.0), without sound, to Documents/capture.mov. */
+static id_ capture, capture_output;
+static void capture_start(void)
+{
+    id_ error = 0, device = m1(C("AVCaptureDevice"), S("defaultDeviceWithMediaType:"), nsstr("vide"));
+    id_ input = device ? CALL(id_, (id_, SEL_, id_, id_ *))(C("AVCaptureDeviceInput"), S("deviceInputWithDevice:error:"), device, &error) : 0;
+    if (!input) { report("UNSUPPORTED no camera"); return; }
+    capture = m0(m0(C("AVCaptureSession"), S("alloc")), S("init"));
+    capture_output = m0(m0(C("AVCaptureMovieFileOutput"), S("alloc")), S("init"));
+    m1(capture, S("addInput:"), input); m1(capture, S("addOutput:"), capture_output);
+    m0(capture, S("startRunning"));
+    CALL(void, (id_, SEL_, id_, id_))(capture_output, S("startRecordingToOutputFileURL:recordingDelegate:"), fresh_file("capture.mov"), owner);
+    mode = 5; started = now(); report("RUNNING camera capture");
+}
+static void capture_done(id_ self, SEL_ cmd, id_ output, id_ url, id_ connections, id_ error)
+{
+    report("%s camera capture %s", error ? "FAIL" : "PASS", error ? utf8(m0(error, S("description"))) : "encoded; check the file");
+    m0(capture, S("stopRunning")); m0(capture_output, S("release")); m0(capture, S("release")); capture = 0; mode = 0;
+}
+
 static void audio_finished(id_ self, SEL_ cmd, id_ player, signed char ok)
 { report("%s audio completion: %s (audibility requires listening)", ok ? "PASS" : "FAIL", audio_name); }
 static void audio_error(id_ self, SEL_ cmd, id_ player, id_ error)
@@ -296,6 +421,8 @@ static void tick(id_ self, SEL_ cmd, id_ timer)
     if (suspended) return;
     ++ticks;
     if (mode == 1) gl_frame();
+    if (mode == 4) encode_step();
+    if (mode == 5 && now() - started > 5) { mode = 6; m0(capture_output, S("stopRecording")); }
     if (mode == 3 && !sensor_samples && now()-started > 5) { report("NOT OBSERVED: no accelerometer samples after 5s"); mode = 0; }
     if (connection && now()-started > 20) { m0(connection,S("cancel")); report("FAIL network: 20s overall deadline"); network_done(); }
 }
@@ -370,6 +497,9 @@ static void select_test(id_ self, SEL_ cmd, id_ sender)
         report("MEDIA songs=%u first=%s",count,title ? title : "");
         break;
     }
+    case 22: encode_start(); break;
+    case 23: export_start(); break;
+    case 24: capture_start(); break;
     case 18:
         storage(1); memory_test();
         #ifdef HARNESS_IOS2_PCM
@@ -388,7 +518,19 @@ static void select_test(id_ self, SEL_ cmd, id_ sender)
 static void inactive(id_ self, SEL_ cmd, id_ app)
 { suspended = 1; report("INFO lifecycle: resign active"); }
 static void active(id_ self, SEL_ cmd, id_ app)
-{ suspended = 0; report("INFO lifecycle: become active"); }
+{
+    suspended = 0; report("INFO lifecycle: become active");
+    /* Documents/autorun holds a test's number: a run without taps. */
+    char path[1200]; int tag = 0;
+    snprintf(path, sizeof(path), "%s/autorun", documents);
+    FILE *f = fopen(path, "r");
+    if (f && fscanf(f, "%d", &tag) == 1) {
+        id_ sender = m0(m0(C("UIControl"), S("alloc")), S("init"));
+        m1u(sender, S("setTag:"), tag);
+        CALL(void, (id_, SEL_, SEL_, id_, double))(self, S("performSelector:withObject:afterDelay:"), S("select:"), sender, 1.0);
+    }
+    if (f) { fclose(f); unlink(path); }
+}
 static void terminating(id_ self, SEL_ cmd, id_ app)
 { report("INFO lifecycle: terminate"); stop_tests(); }
 static signed char field_return(id_ self, SEL_ cmd, id_ textfield)
@@ -409,7 +551,7 @@ static void launch(id_ self, SEL_ cmd, id_ app)
     m1u(field,S("setAutocapitalizationType:"),0); m1u(field,S("setReturnKeyType:"),9);
     m1(field,S("setDelegate:"),self);
     menu = view("UIScrollView",g_window,rect(0,60,320,255));
-    const char *titles[] = {"GL: rotating triangle", "Core Animation", "Write + verify 1 MiB", "Verify saved marker", "CPU + memory", "HTTP GET (top URL)", "Audio: stereo PCM", "Audio: AAC", "Audio: MP3", "Audio: ALAC", "Video: H.264", "Video: MPEG-4", "Tilt / accelerometer", "Touch + keyboard", "Audio pause/resume", "Volume 10%", "Volume 80%", "Run automatic checks", "Record manual PASS", "Record manual FAIL", "Media library: count songs"};
+    const char *titles[] = {"GL: rotating triangle", "Core Animation", "Write + verify 1 MiB", "Verify saved marker", "CPU + memory", "HTTP GET (top URL)", "Audio: stereo PCM", "Audio: AAC", "Audio: MP3", "Audio: ALAC", "Video: H.264", "Video: MPEG-4", "Tilt / accelerometer", "Touch + keyboard", "Audio pause/resume", "Volume 10%", "Volume 80%", "Run automatic checks", "Record manual PASS", "Record manual FAIL", "Media library: count songs", "Encode: H.264", "Export: H.264 and AAC", "Camera: record 5 seconds"};
     for (unsigned i=0;i<sizeof(titles)/sizeof(*titles);++i) button(menu,titles[i],i+1,rect(10, i*42,300,38));
     CALL(void,(id_,SEL_,Size_))(menu,S("setContentSize:"),(Size_){320,42 * sizeof(titles) / sizeof(*titles)});
     output = view("UITextView",g_window,rect(5,320,310,155));
@@ -457,6 +599,7 @@ int main(void)
     METHOD("connectionDidFinishLoading:",net_finish,"v@:@");
     METHOD("connection:didFailWithError:",net_error,"v@:@@");
     METHOD("accelerometer:didAccelerate:",acceleration,"v@:@@");
+    METHOD("captureOutput:didFinishRecordingToOutputFileAtURL:fromConnections:error:",capture_done,"v@:@@@@");
     p_objc_registerClassPair(cls);
     cls = p_objc_allocateClassPair(C("UIView"),"GLTestView",0);
     p_class_addMethod(p_object_getClass(cls),S("layerClass"),(void *)view_layer_class,"#@:");
