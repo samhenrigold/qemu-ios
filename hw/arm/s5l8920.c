@@ -325,6 +325,11 @@ struct S5L8920MachineState {
 /* hw/arm/s5l8920_dart.c: IOVA -> PA through a DART (its device as opaque). */
 hwaddr s5l8920_dart_xlate(void *opaque, uint32_t va, unsigned sid);
 
+static hwaddr s5l8920_venc_xlate(void *opaque, unsigned sid, uint32_t va)
+{
+    return s5l8920_dart_xlate(opaque, va, sid);
+}
+
 #define KBOOT_MAGIC "K48KBOOT"
 #define KBOOT_TRAILER_LEN 24
 #define KBOOT_SEGMENT_LEN 20
@@ -1059,7 +1064,8 @@ static void s5l8920_init(MachineState *machine)
      */
     DeviceState *dart0 = sysbus_create_simple("s5l8920.dart", S5L8920_DART_BASE(0),
                                               s5l8920_irq(s, S5L8920_IRQ_DART(0)));
-    sysbus_create_simple("s5l8920.dart", S5L8920_DART_BASE(1), s5l8920_irq(s, S5L8920_IRQ_DART(1)));
+    DeviceState *dart1 = sysbus_create_simple("s5l8920.dart", S5L8920_DART_BASE(1),
+                                              s5l8920_irq(s, S5L8920_IRQ_DART(1)));
 
     /* Display: the S5L8720's M2 CLCD and the same Samsung MIPI-DSIM, a 320x480 panel. */
     dev = qdev_new(TYPE_IPOD_TOUCH_MIPI_DSI);
@@ -1093,6 +1099,14 @@ static void s5l8920_init(MachineState *machine)
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x85000000);
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, s5l8920_irq(s, 0x2a));
+
+    /* The H.264 encoder (DT venc: reg 0x88000000, interrupt 0x26), through dart1. */
+    dev = qdev_new("s5l8920.venc");
+    qdev_prop_set_bit(dev, "h2", true);
+    s5l8920_venc_set_iommu(dev, s5l8920_venc_xlate, dart1);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x88000000);
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, s5l8920_irq(s, 0x26));
 
     /*
      * TV-out: the S5L8720's SDO and mixers (DT tv-out reg 0x5600000,

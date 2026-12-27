@@ -1805,6 +1805,15 @@ static void ipad1_init(MachineState *machine)
     dev = sysbus_create_simple("s5l8920.jpeg", 0x88200000, ipad1_irq(s, 0x73));
     s5l8920_jpeg_set_iommu(dev, ipad1_dart1_xlate, s->dart1);
 
+    /* The H.264 encoder (DT venc: reg 0x88000000, interrupt 0x2e), through dart1 (mapper-venc, streams 2 and 3,
+     * which the driver maps alike). */
+    dev = qdev_new("s5l8920.venc");
+    qdev_prop_set_uint32(dev, "dart-sid", 2);
+    s5l8920_venc_set_iommu(dev, ipad1_dart1_xlate, s->dart1);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x88000000);
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, ipad1_irq(s, 0x2e));
+
     /* The camera ISP (DT isp: reg 0x88300000 and the ISP CPU's 0x88100000, interrupts 8 and 9). */
     if (s->camera) {
         dev = qdev_new(TYPE_S5L8930_ISP);
