@@ -31,6 +31,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(IPodTouchAESState, IPOD_TOUCH_AES)
 #define AES_SIZE3 0x34
 #define AES_KEY_REG 0x4C
 #define AES_TYPE 0x6C
+#define AES_START 0x70   /* S5L8900: 2 starts the request too (3.0's iBoot-596, where every other iBoot writes AES_GO) */
 #define AES_IV_REG 0x74
 #define AES_KEYSIZE 0x20
 #define AES_IVSIZE 0x10

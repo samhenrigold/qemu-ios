@@ -37,6 +37,7 @@ static uint8_t *flat;        /* segmented checks: guest memory, addressed direct
 static unsigned writes;
 static void cpu_physical_memory_read(hwaddr a,void *p,size_t n) {if(flat){memcpy(p,flat+a,n);return;}assert(n<=sizeof(input));memcpy(p,input,n);}
 static void cpu_physical_memory_write(hwaddr a,const void *p,size_t n) {if(flat){memcpy(flat+a,p,n);return;}assert(n<=sizeof(output));writes++;memcpy(output,p,n);}
+#define bswap32 __builtin_bswap32
 #include "slice.h"
 
 static void check(unsigned address,unsigned type,unsigned length,bool inplace,bool preserve) {
@@ -180,21 +181,38 @@ static void registers(void) {
  ipod_touch_aes_write(&t,AES_IV_REG+5,0xab,1);ipod_touch_aes_write(&t,AES_IV_REG+6,0x1234,2);
  assert(t.ivec[1]==0x1234ab00);
 }
-/* An img3 iBoot on the S5L8900 (2.x): plain physical addresses below the 1.x bus alias, AES-128 with the custom key
- * in the last four key words and key and IV words in register byte order, the UID encrypting under key_uid. */
+/* An img3 iBoot on the S5L8900 (2.x on), and its kernel: plain physical addresses below the 1.x bus alias, KEYLEN read
+ * back and changed a field at a time (iBoot-636's setters: 6, the direction, the key size, the chaining bit), the
+ * custom key at the end of the key bank with key and IV words in register byte order, the UID encrypting under key_uid. */
+static uint8_t s5l8900_mem[0x1000];
+static void s5l8900_request(IPodTouchAESState *p, unsigned start, unsigned startv, const uint8_t *key, unsigned bytes,
+                            const uint8_t *iv, bool enc, unsigned len) {
+ IPodTouchAESState s=*p;
+ W(AES_UNKREG0,1);W(AES_UNKREG0,0);W(AES_TYPE,AESCustom);
+ W(AES_KEYLEN,6);W(AES_KEYLEN,(ipod_touch_aes_read(&s,AES_KEYLEN,4)&~1)|enc);
+ W(AES_KEYLEN,(ipod_touch_aes_read(&s,AES_KEYLEN,4)&~0x30)|(bytes-16)/8<<4);
+ W(AES_KEYLEN,(ipod_touch_aes_read(&s,AES_KEYLEN,4)&~8)|8);
+ for(unsigned i=0;i<bytes;i+=4)W(AES_KEY_REG+AES_KEYSIZE-bytes+i,(uint32_t)key[i]<<24|key[i+1]<<16|key[i+2]<<8|key[i+3]);
+ for(unsigned i=0;i<16;i+=4)W(AES_IV_REG+i,(uint32_t)iv[i]<<24|iv[i+1]<<16|iv[i+2]<<8|iv[i+3]);
+ W(AES_OUTADDR,0x100);W(AES_INADDR,0x200);W(AES_INSIZE,len);W(start,startv);      /* read at 0x28, written at 0x20 */
+ assert(ipod_touch_aes_read(&s,AES_STATUS,4)==0xf && !ipod_touch_aes_read(&s,AES_INSIZE,4));
+ *p=s;
+}
 static void s5l8900_img3(void) {
- static uint8_t mem[0x1000];flat=mem;
- const uint8_t key[16]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}, iv[16]={16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1};
- uint8_t plain[32], cipher[32], ivc[16]; AES_KEY k;
- for(int i=0;i<32;i++)plain[i]=0x40+i;
- memcpy(ivc,iv,16);AES_set_encrypt_key(key,128,&k);AES_cbc_encrypt(plain,cipher,32,&k,ivc,AES_ENCRYPT);
- IPodTouchAESState s={.s5l8900_compat=true,.s5l8900_img3=true,.addr_offset=0x80000000,.keytype=AESCustom};
- for(int i=0;i<16;i++){((uint8_t*)s.custkey)[16+i]=key[(i&~3)|(3-(i&3))];((uint8_t*)s.ivec)[i]=iv[(i&~3)|(3-(i&3))];}
- memcpy(mem+0x100,cipher,32);W(AES_INADDR,0x100);W(AES_OUTADDR,0x100);W(AES_INSIZE,32);
- s.compat_op=0;W(AES_GO,1);
- assert(s.inaddr==0x100 && !memcmp(mem+0x100,plain,32));
+ uint8_t *mem=flat=s5l8900_mem;
+ uint8_t key[32], plain[32], cipher[32], ivc[16]; AES_KEY k;
+ const uint8_t iv[16]={16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1};
+ for(int i=0;i<32;i++){plain[i]=0x40+i;key[i]=i+1;}
+ IPodTouchAESState s={.s5l8900_compat=true,.s5l8900_img3=true,.addr_offset=0x80000000};
+ for(unsigned bytes=16;bytes<=32;bytes+=8) {
+  memcpy(ivc,iv,16);AES_set_encrypt_key(key,bytes*8,&k);AES_cbc_encrypt(plain,cipher,32,&k,ivc,AES_ENCRYPT);
+  memcpy(mem+0x100,plain,32);s5l8900_request(&s,AES_GO,1,key,bytes,iv,true,32);
+  assert(!memcmp(mem+0x200,cipher,32) && !memcmp(mem+0x100,plain,32));memcpy(mem+0x100,cipher,32);
+  /* 3.0's iBoot-596 starts the same request at 0x70, then waits for a status and for INSIZE to read 0. */
+  s5l8900_request(&s,0x70,2,key,bytes,iv,false,32);assert(!memcmp(mem+0x200,plain,32));
+ }
  W(AES_INADDR,0x80000200);assert(s.inaddr==0x200);            /* 1.x's alias still maps down */
- IPodTouchAESState u={.s5l8900_compat=true,.s5l8900_img3=true,.keytype=AESUID,.insize=16,.inaddr=0x300,.outaddr=0x300,.compat_op=1};
+ IPodTouchAESState u={.s5l8900_compat=true,.s5l8900_img3=true,.keytype=AESUID,.insize=16,.inaddr=0x300,.outaddr=0x300,.operation=0xf};
  uint8_t kdf[16]={0xdb,0x1f,0x5b,0x33,0x60,0x6c,0x5f,0x1c,0x19,0x34,0xaa,0x66,0x58,0x9c,0x06,0x61}, want[16], z[16]={0};
  memcpy(mem+0x300,kdf,16);AES_set_encrypt_key(key_uid,128,&k);AES_cbc_encrypt(kdf,want,16,&k,z,AES_ENCRYPT);
  ipod_touch_aes_write(&u,AES_GO,1,4);assert(!memcmp(mem+0x300,want,16));

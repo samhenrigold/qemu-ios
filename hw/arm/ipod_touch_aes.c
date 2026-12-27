@@ -455,7 +455,7 @@ static uint64_t ipod_touch_aes_read(void *opaque, hwaddr offset, unsigned size)
         case AES_AUXSIZE:
             return aesop->auxsize;
         case AES_KEYLEN:
-            return it_aes_mode_readback ? aesop->keylen : 0;
+            return it_aes_mode_readback || aesop->s5l8900_img3 ? aesop->keylen : 0;
       default:
             //fprintf(stderr, "%s: UNMAPPED AES_ADDR @ offset 0x%08x\n", __FUNCTION__, offset);
             break;
@@ -503,7 +503,7 @@ static void aes_custom_go(IPodTouchAESState *s, uint32_t go)
      * shape at 0x0ff290ac must decrypt, so shape alone is insufficient.
      * ponytail: address-specific boot compatibility remains unresolved;
      * replace it only after identifying the payloads, not other DMA. */
-    bool preserve = s->insize == 128 && s->inaddr == s->outaddr &&
+    bool preserve = !s->s5l8900_img3 && s->insize == 128 && s->inaddr == s->outaddr &&
         (s->outaddr == 0x220100ac || s->outaddr == 0x0bf08468 ||
          s->outaddr == 0x0fb9bcdc);
     bool enc = s->operation & 1;
@@ -643,6 +643,29 @@ static bool aes_s5l8900_gid(IPodTouchAESState *aesop)
 }
 
 /*
+ * iBoot-320 (2.0) and later and their kernels use this engine as the S5L8720's: AppleS5L8900XAES is the same driver, its
+ * segments, polled path and completion interrupt included (aes_custom_go), but for the DT's aes-version, 0 here, for
+ * which it and iBoot byte-swap each key and IV word. The UID is key_uid, which the NOR's SHSHs are wrapped under
+ * (FirmwareKit's N72NOR.wrappingKey, as on the S5L8720); a GID request too short for a KBAG runs under the stand-in.
+ */
+static void aes_s5l8900_img3_go(IPodTouchAESState *s, uint32_t go)
+{
+    if (go == 1 || !s->streaming) {
+        for (unsigned i = 0; i < ARRAY_SIZE(s->custkey); i++) {
+            s->custkey[i] = bswap32(s->custkey[i]);
+        }
+        for (unsigned i = 0; i < ARRAY_SIZE(s->ivec); i++) {
+            s->ivec[i] = bswap32(s->ivec[i]);
+        }
+        if (s->keytype != AESCustom) {
+            memcpy((uint8_t *)s->custkey + 16, s->keytype == AESUID ? key_uid : key_gid_standin, 16);
+            s->operation &= ~0x30;
+        }
+    }
+    aes_custom_go(s, go);
+}
+
+/*
  * s5l8900-compat: the operation exactly as devos50's iPod touch 1G model ran
  * it (ipod_touch_aes.c on his ipod_touch_1g branch), because his public NOR
  * carries IMG2 signatures computed for that model, not for the hardware:
@@ -652,9 +675,13 @@ static bool aes_s5l8900_gid(IPodTouchAESState *aesop)
  * writes 6, 7, 7, 0xF, so it always "encrypts"). Debt: the M1 NOR generator
  * signs with the real convention and this mode goes away.
  */
-static void aes_s5l8900_compat_go(IPodTouchAESState *aesop)
+static void aes_s5l8900_compat_go(IPodTouchAESState *aesop, uint32_t go)
 {
     aesop->compat_keylen_writes = 0;
+    if (aesop->s5l8900_img3 && !(aesop->keytype == AESGID && aesop->insize >= IT_AES_GID_BLOB_SIZE)) {
+        aes_s5l8900_img3_go(aesop, go);
+        return;
+    }
     if (aesop->keytype == AESGID && aes_s5l8900_gid(aesop)) {
         memset(aesop->custkey, 0, sizeof(aesop->custkey));
         memset(aesop->ivec, 0, sizeof(aesop->ivec));
@@ -671,40 +698,12 @@ static void aes_s5l8900_compat_go(IPodTouchAESState *aesop)
                      aesop->keytype == AESUID ? "UID" : "custom", aesop->compat_op ? "encrypt" : "decrypt",
                      aesop->insize, aesop->inaddr, aesop->outaddr);
     }
-    if (aesop->s5l8900_img3) {
-        /*
-         * iBoot-320 (2.x) uses the engine as hardware does: AES-128 (KEYLEN bits 5:4 zero), a custom key and IV in
-         * the last four key words and the IV words, each word's bytes in register order (byte-swapped from memory),
-         * and the direction devos50's convention reads (the second KEYLEN write). The UID is key_uid. Its NOR SHSHs
-         * are wrapped for exactly this (FirmwareKit's N72NOR.wrappingKey, as on the S5L8720).
-         */
-        uint8_t key[16];
-        bool enc = aesop->compat_op;
-        const uint8_t *k = (const uint8_t *)aesop->custkey + 16;
-        for (int i = 0; i < 16; i++) {
-            key[i] = aesop->keytype == AESUID ? key_uid[i] : k[(i & ~3) | (3 - (i & 3))];
-        }
-        if (aesop->keytype != AESUID) {
-            uint8_t *iv = (uint8_t *)aesop->ivec, t[16];
-            memcpy(t, iv, 16);
-            for (int i = 0; i < 16; i++) {
-                iv[i] = t[(i & ~3) | (3 - (i & 3))];
-            }
-        }
-        if (enc) {
-            AES_set_encrypt_key(key, 128, &aesop->decryptKey);
-        } else {
-            AES_set_decrypt_key(key, 128, &aesop->decryptKey);
-        }
-        aes_legacy_dma(aesop, enc ? AES_ENCRYPT : AES_DECRYPT);
+    if (aesop->keytype == AESUID) {
+        AES_set_decrypt_key(key_uid, 128, &aesop->decryptKey);
     } else {
-        if (aesop->keytype == AESUID) {
-            AES_set_decrypt_key(key_uid, 128, &aesop->decryptKey);
-        } else {
-            AES_set_decrypt_key((uint8_t *)aesop->custkey, 256, &aesop->decryptKey);
-        }
-        aes_legacy_dma(aesop, aesop->compat_op ? AES_ENCRYPT : AES_DECRYPT);
+        AES_set_decrypt_key((uint8_t *)aesop->custkey, 256, &aesop->decryptKey);
     }
+    aes_legacy_dma(aesop, aesop->compat_op ? AES_ENCRYPT : AES_DECRYPT);
     memset(aesop->custkey, 0, sizeof(aesop->custkey));
     memset(aesop->ivec, 0, sizeof(aesop->ivec));
     aesop->outsize = aesop->insize;
@@ -749,7 +748,7 @@ static void ipod_touch_aes_write(void *opaque, hwaddr offset, uint64_t value, un
     switch(offset) {
         case AES_GO:
             if (aesop->s5l8900_compat) {
-                aes_s5l8900_compat_go(aesop);
+                aes_s5l8900_compat_go(aesop, value);
                 break;
             }
             /*
@@ -878,6 +877,11 @@ static void ipod_touch_aes_write(void *opaque, hwaddr offset, uint64_t value, un
             g_free(buf);
             aesop->outsize = aesop->insize;
             aesop->status = 0xf;
+            break;
+        case AES_START:
+            if (aesop->s5l8900_compat && (value & 2)) {
+                aes_s5l8900_compat_go(aesop, 1);
+            }
             break;
         case AES_KEYLEN:
             aesop->operation = value;
