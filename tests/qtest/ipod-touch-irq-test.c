@@ -218,6 +218,25 @@ static void crypto_completion_irqs(void)
     qtest_quit(q);
 }
 
+/* The M68's Bluetooth port idle: its receive DMA waits for a byte instead of reading an empty FIFO to the end. */
+static void bluetooth_rx_dma_waits(void)
+{
+    const uint64_t dmac = 0x38200000, uart = 0x3cc0c000;
+    QTestState *q = qtest_initf("-machine iPhone-2G,bootrom=%s,iboot=%s,nand=%s,wifi=off "
+                                "-drive if=pflash,format=raw,file=%s -display none -audio driver=none",
+                                rom, rom, nand, nor);
+
+    qtest_writel(q, uart + 0x4, 2 << 0);                       /* UCON: receive by DMA */
+    qtest_writel(q, dmac + 0x30, 1);
+    qtest_writel(q, dmac + 0x100, uart + 0x24);                /* URXH */
+    qtest_writel(q, dmac + 0x104, 0x08000000);
+    qtest_writel(q, dmac + 0x10c, 1u << 27 | 16);              /* 16 bytes, the destination counting up */
+    qtest_writel(q, dmac + 0x110, 2 << 11 | 0xd << 1 | 1);     /* peripheral to memory, request 13, enabled */
+    g_assert_cmphex(qtest_readl(q, dmac + 0x10c) & 0xfff, ==, 16);
+    g_assert_cmphex(qtest_readl(q, dmac + 0x104), ==, 0x08000000);
+    qtest_quit(q);
+}
+
 int main(int argc, char **argv)
 {
     g_autofree char *zero = g_malloc0(1048576);
@@ -234,6 +253,7 @@ int main(int argc, char **argv)
     qtest_add_func("/ipod/pmu/exton1-wake-irq", pmu_wake_irq);
     qtest_add_func("/ipod/input/virtual-sequence", input_sequence);
     qtest_add_func("/ipod/crypto/completion-irqs", crypto_completion_irqs);
+    qtest_add_func("/ipod/bluetooth/rx-dma-waits", bluetooth_rx_dma_waits);
     result = g_test_run();
     unlink(rom); unlink(nor); rmdir(nand);
     g_free(rom); g_free(nor); g_free(nand);

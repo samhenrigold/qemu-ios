@@ -703,13 +703,15 @@ static void n45_pwroff_tick(void *opaque)
         s->pwroff_phase = PWROFF_HOLD;
         /* Held until the sheet is up: 1.1 shows it 3-4 s into a hold, later on a boot's first
          * hold (the sheet is built on first use); a 3.5 s hold released before it and locked
-         * the device instead (the matrix's second boot, smoke #21). Holding longer is harmless. */
-        n45_pwroff_arm(s, s->board->pwroff_hold_ms);
+         * the device instead (the matrix's second boot, smoke #21). Holding longer is harmless. The M68's
+         * longer hold is 1.0's; from 2.0 on (an img3 iBoot) it is as quick as the N45. */
+        n45_pwroff_arm(s, s->aes->s5l8900_img3 ? n45_board.pwroff_hold_ms : s->board->pwroff_hold_ms);
         break;
     case PWROFF_HOLD:
         n45_button(s, s->board->power_gpio, s->board->power_irq, false);
         s->pwroff_phase = PWROFF_SETTLE;
-        n45_pwroff_arm(s, s->board->pwroff_settle_ms);   /* the sheet slides in */
+        /* the sheet slides in */
+        n45_pwroff_arm(s, s->aes->s5l8900_img3 ? n45_board.pwroff_settle_ms : s->board->pwroff_settle_ms);
         break;
     case PWROFF_SETTLE:
         n45_pwroff_touch(s, PWROFF_KNOB_X, true);
@@ -831,6 +833,12 @@ static void n45_i2s_port(IPodTouch1GMachineState *s, MemoryRegion *sysmem, PL080
     pl080_attach_paced_peripheral(dmac[port->dmac], port->dma_req);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     memory_region_add_subregion(sysmem, port->base, &IPOD_TOUCH_I2S(dev)->iomem);
+}
+
+/* A UART's receive DMA request, high while the port has receive DMA selected and bytes waiting (the 2G's UART1). */
+static void n45_uart_rx_dma_req(void *opaque, int n, int level)
+{
+    pl080_set_dma_request(opaque, n, level);
 }
 
 static void n45_machine_init(MachineState *machine)
@@ -1045,6 +1053,7 @@ static void n45_machine_init(MachineState *machine)
     }
 
     /* UARTs (Samsung, S5L interrupt semantics) */
+    DeviceState *bt_uart = NULL;
     for (int i = 0; i < 5; i++) {
         static const hwaddr bases[5] = { N45_UART0_BASE, N45_UART1_BASE, N45_UART2_BASE,
                                          N45_UART3_BASE, N45_UART4_BASE };
@@ -1067,6 +1076,9 @@ static void n45_machine_init(MachineState *machine)
          * instant, since the guest's polled kprintf would otherwise take the
          * whole boot to ~10x real time on this tree. */
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        if (i == 3) {
+            bt_uart = dev;
+        }
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, bases[i]);
         sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, n45_irq(s, N45_UART0_IRQ + i));
     }
@@ -1181,6 +1193,16 @@ static void n45_machine_init(MachineState *machine)
         memory_region_add_subregion(sysmem, dmac_bases[i], &PL080(dev)->iomem1);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, n45_irq(s, dmac_irqs[i]));
+    }
+
+    if (s->board == &m68_board) {
+        /*
+         * The Bluetooth port's receive DMA (the DT's uart3 dma-channels: dmac0, config 0x101a). Unpaced, the channel
+         * read the idle port as fast as it could, and 3.0 beta 1 filled every mbuf with bytes nobody had sent.
+         */
+        pl080_attach_paced_peripheral(dmac[0], M68_UART3_RX_DMA_REQ_ID);
+        sysbus_connect_irq(SYS_BUS_DEVICE(bt_uart), 2,
+                           qemu_allocate_irq(n45_uart_rx_dma_req, dmac[0], M68_UART3_RX_DMA_REQ_ID));
     }
 
     /* I2C0: accelerometer (and on the M68 the PMU and codec); I2C1: the N45's PMU and codec */
