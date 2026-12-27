@@ -29,7 +29,7 @@
  * SLICE include/hw/arm/ipod_touch_guard.h range static inline uint64_t it_guard_idx | #endif /* HW_ARM_IPOD_TOUCH_GUARD_H
  * SLICE hw/arm/s5l8930_cdma.c range #define CDMA_CHANNELS  | /* Per-IPSW GID stand-in
  * SLICE hw/arm/s5l8930_cdma.c define GID_|CDMA_PACED_[A-Z_]+_NS
- * SLICE hw/arm/s5l8930_cdma.c fn aes_trace_tag gid_lookup aes_apply fifo_push aes_feed aes_for_channel cdma_is_memory cdma_src cdma_fifo_fed cdma_update_irq fifo_pop cdma_waits_for_uart cdma_fifo_xfer cdma_run cdma_is_paced cdma_paced_advance cdma_paced_pos cdma_pace_arm cdma_pace_tick cdma_paced_stop cdma_start_paced cdma_read cdma_write s5l8930_cdma_sink_done s5l8930_cdma_set_source s5l8930_cdma_kick cdma_kick_deferred cdma_post_load
+ * SLICE hw/arm/s5l8930_cdma.c fn aes_trace_tag gid_lookup aes_apply fifo_push aes_feed aes_for_channel cdma_is_memory cdma_src cdma_fifo_fed cdma_update_irq fifo_pop cdma_waits_for_uart cdma_fifo_xfer cdma_run cdma_is_paced cdma_captured cdma_paced_advance cdma_paced_pos cdma_pace_arm cdma_pace_tick cdma_paced_stop cdma_start_paced cdma_read cdma_write s5l8930_cdma_sink_done s5l8930_cdma_set_source s5l8930_cdma_kick cdma_kick_deferred cdma_post_load
  */
 #include <errno.h>
 #include <assert.h>
@@ -517,6 +517,15 @@ int main(void) {
     assert(fifo_sink_len == 88 && s6->ch[35].remain == 4008);
     assert(memcmp(fifo_sink, DRAM + (SRC - S5L8930_DRAM_BASE), 88) == 0);
     cdma_paced_stop(s6, 35);
+    /* One ring for both directions: what capture wrote there isn't played, what the guest wrote over it is. */
+    uint8_t heard[8] = {1, 2, 3, 4, 5, 6, 7, 8}, played[8];
+    cdma_captured(s6, SRC + 0xffc, heard, 8, true);     /* across two pages */
+    memcpy(played, heard, 8);
+    cdma_captured(s6, SRC + 0xffc, played, 8, false);
+    assert(!memcmp(played, (uint8_t[8]){0}, 8));
+    memcpy(played, "sound!!", 8);
+    cdma_captured(s6, SRC + 0xffc, played, 8, false);
+    assert(!memcmp(played, "sound!!", 8));
     /* Native UART receive starts BC at40000000 over a circular ring.
      * Empty FIFO, a partial descriptor, and crossing to the next one must
      * consume exactly the bytes read, rather than replace BC with800. */

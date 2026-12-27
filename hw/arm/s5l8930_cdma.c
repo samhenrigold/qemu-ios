@@ -152,6 +152,8 @@ typedef struct CDMASource {
     void *opaque;
 } CDMASource;
 
+#define CAPTURED_PAGES 32       /* two 64 KiB rings */
+
 struct S5L8930CDMAState {
     SysBusDevice parent_obj;
     uint64_t dram_base;
@@ -206,6 +208,11 @@ struct S5L8930CDMAState {
     uint64_t paced_sent[CDMA_CHANNELS];     /* bytes already in the FIFO */
     uint32_t paced_bps[CDMA_CHANNELS];      /* bytes/s: 4 * port frame rate */
     QEMUTimer *pace_timer;
+    struct {
+        uint32_t page;
+        uint8_t data[4096];
+    } captured[CAPTURED_PAGES];             /* what capture wrote last (cdma_captured) */
+    unsigned captured_next;
 };
 
 /* i2s0-2 TX/RX FIFOs; stereo S16 at the port's rate (see s5l8930_i2s.c). */
@@ -824,6 +831,35 @@ static bool cdma_is_paced(S5L8930CDMAState *s, int ch)
 }
 
 /*
+ * The audio drivers give playback and capture one ring. A guest that records
+ * without playing leaves it as capture wrote it, and playback comes round to
+ * the same samples a ring later; the hardware's codec is muted then, but here
+ * the iPad 3 said back what its microphone heard (Siri, 10B329). What capture
+ * wrote and the guest hasn't written since plays as silence.
+ */
+static void cdma_captured(S5L8930CDMAState *s, uint32_t addr, uint8_t *buf, uint32_t len, bool capture)
+{
+    for (uint32_t n; len; addr += n, buf += n, len -= n) {
+        uint32_t at = addr & 0xfff;
+        int i = 0;
+
+        n = MIN(len, 0x1000 - at);
+        while (i < CAPTURED_PAGES && s->captured[i].page != addr - at) {
+            i++;
+        }
+        if (capture) {
+            if (i == CAPTURED_PAGES) {
+                i = s->captured_next++ % CAPTURED_PAGES;
+                s->captured[i].page = addr - at;
+            }
+            memcpy(s->captured[i].data + at, buf, n);
+        } else if (i < CAPTURED_PAGES && !memcmp(s->captured[i].data + at, buf, n)) {
+            memset(buf, 0, n);
+        }
+    }
+}
+
+/*
  * Walk the chain from its head. Move bytes [sent, upto) to the FIFO, point
  * +0x14/+0x10/+0x0C at the segment containing `upto` (AppleCDMA's stop path,
  * c044d517, panics unless +0x10 lies inside the segment +0x14 names), and
@@ -854,6 +890,7 @@ static bool cdma_paced_advance(S5L8930CDMAState *s, int ch, uint64_t upto)
 
             dma_memory_read(&address_space_memory, addr + from, buf, to - from,
                             MEMTXATTRS_UNSPECIFIED);
+            cdma_captured(s, addr + from, buf, to - from, false);
             cdma_fifo_xfer(c->fifo, width, buf, to - from, true);
         } else if (!to_device && s->paced_sent[ch] < base + len && upto > base) {
             /* Capture (i2s RX FIFO -> memory), same pacing. */
@@ -862,6 +899,7 @@ static bool cdma_paced_advance(S5L8930CDMAState *s, int ch, uint64_t upto)
             g_autofree uint8_t *buf = g_malloc(to - from);
 
             cdma_fifo_xfer(c->fifo, width, buf, to - from, false);
+            cdma_captured(s, addr + from, buf, to - from, true);
             dma_memory_write(&address_space_memory, addr + from, buf, to - from,
                              MEMTXATTRS_UNSPECIFIED);
         }
