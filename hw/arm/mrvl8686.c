@@ -20,12 +20,15 @@
  *     {length, type} header, the card's packets fetched on UP_LD with their
  *     length at 0x34/0x35, DN_LD when the card takes the next one, both in
  *     the host interrupt status (0x05, write 0 to clear) under its mask (0x04).
+ *     2.0's driver (AppleMRVL868x::receiveResponse) takes the length from one
+ *     byte at 0x80fd instead, in units of 1 << (the byte at 0x80fc).
  */
 
 #include "qemu/osdep.h"
 #include "qapi/error.h"
 #include "qemu/log.h"
 #include "qemu/bswap.h"
+#include "qemu/timer.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "migration/vmstate.h"
@@ -398,6 +401,11 @@ static uint8_t mrvl_card_readb(Mrvl8686Card *c, uint32_t addr)
         return c->scratch >> 8;
     case MRVL_REG_SCRATCH_ERR:
         return c->scratch_err;
+    case MRVL_REG_RX_UNIT:
+        return MRVL_RX_UNIT_SHIFT;
+    case MRVL_REG_RX_LEN:
+        return c->stage == MRVL_STAGE_FIRMWARE && c->upq_count ?
+               (c->upq_len[c->upq_head] + (1 << MRVL_RX_UNIT_SHIFT) - 1) >> MRVL_RX_UNIT_SHIFT : 0;
     default:
         return 0;
     }
@@ -524,6 +532,27 @@ static void mrvl_card_read(Mrvl8686Card *c, uint8_t *buf, uint32_t len)
     }
 }
 
+/* How long the card listens before it can answer: the longest stay on each channel a scan request names, in ms; 0 for
+ * any other packet. */
+static uint32_t mrvl_scan_ms(Mrvl8686Card *c, const uint8_t *buf, uint32_t len)
+{
+    const uint8_t *cmd = buf + MRVL_SDIO_HDR;
+    uint32_t ms = 0;
+    if (c->stage != MRVL_STAGE_FIRMWARE || len < MRVL_SDIO_HDR + MRVL_CMD_HDR + 7 ||
+        lduw_le_p(buf + 2) != MRVL_TYPE_CMD || lduw_le_p(cmd) != MRVL_CMD_802_11_SCAN) {
+        return 0;
+    }
+    uint32_t n = MIN(lduw_le_p(cmd + 2), len - MRVL_SDIO_HDR);
+    for (uint32_t off = MRVL_CMD_HDR + 7; off + 4 <= n; off += 4 + lduw_le_p(cmd + off + 2)) {
+        uint32_t end = MIN(off + 4 + lduw_le_p(cmd + off + 2), n);
+        for (uint32_t i = off + 4; lduw_le_p(cmd + off) == MRVL_TLV_CHANLIST && i + MRVL_CHANLIST_ENTRY <= end;
+             i += MRVL_CHANLIST_ENTRY) {
+            ms += lduw_le_p(cmd + i + 5);
+        }
+    }
+    return MIN(ms, 2000);
+}
+
 /* mrvl8686 core: end */
 
 static void mrvl_card_send(Mrvl8686Card *c, const uint8_t *frame, uint32_t len)
@@ -577,13 +606,30 @@ void mrvl8686_read(Mrvl8686State *s, uint32_t addr, uint8_t *buf, uint32_t len)
 void mrvl8686_write(Mrvl8686State *s, uint32_t addr, const uint8_t *buf, uint32_t len)
 {
     if (addr == MRVL_IOPORT) {
+        /* The card takes a scan request when it has listened. Answered at once, 3.0 beta 1's Apple80211ScanAsync, which
+         * notes the scan it asked for only when its ioctl returns, missed the end of it and never joined. */
+        uint32_t ms = mrvl_scan_ms(&s->card, buf, len);
+        if (ms && len <= sizeof(s->scan) && !timer_pending(s->scan_timer)) {
+            memcpy(s->scan, buf, len);
+            s->scan_len = len;
+            timer_mod(s->scan_timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + ms);
+            return;
+        }
         mrvl_card_write(&s->card, buf, len);
         mrvl8686_update_irq(s);
     }
 }
 
+static void mrvl8686_scanned(void *opaque)
+{
+    Mrvl8686State *s = opaque;
+    mrvl_card_write(&s->card, s->scan, s->scan_len);
+    mrvl8686_update_irq(s);
+}
+
 void mrvl8686_card_reset(Mrvl8686State *s)
 {
+    timer_del(s->scan_timer);
     mrvl_card_reset(&s->card);
     mrvl8686_update_irq(s);
 }
@@ -632,6 +678,12 @@ static void mrvl8686_init(Object *obj)
     memcpy(s->card.bssid, bssid, 6);
     mrvl_card_reset(&s->card);
     qdev_init_gpio_out(DEVICE(obj), &s->irq, 1);
+    s->scan_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, mrvl8686_scanned, s);
+}
+
+static void mrvl8686_finalize(Object *obj)
+{
+    timer_free(MRVL8686(obj)->scan_timer);
 }
 
 static void mrvl8686_realize(DeviceState *dev, Error **errp)
@@ -664,6 +716,31 @@ static int mrvl8686_post_load(void *opaque, int version_id)
     return 0;
 }
 
+static bool mrvl8686_scanning(void *opaque)
+{
+    return timer_pending(((Mrvl8686State *)opaque)->scan_timer);
+}
+
+static int mrvl8686_scan_post_load(void *opaque, int version_id)
+{
+    return ((Mrvl8686State *)opaque)->scan_len > sizeof_field(Mrvl8686State, scan) ? -EINVAL : 0;
+}
+
+/* Only a state saved during a scan has it. */
+static const VMStateDescription vmstate_mrvl8686_scan = {
+    .name = TYPE_MRVL8686 "/scan",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = mrvl8686_scanning,
+    .post_load = mrvl8686_scan_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_TIMER_PTR(scan_timer, Mrvl8686State),
+        VMSTATE_UINT32(scan_len, Mrvl8686State),
+        VMSTATE_UINT8_ARRAY(scan, Mrvl8686State, MRVL_UPQ_BYTES),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
 static const VMStateDescription vmstate_mrvl8686 = {
     .name = TYPE_MRVL8686,
     .version_id = 1,
@@ -694,6 +771,10 @@ static const VMStateDescription vmstate_mrvl8686 = {
         VMSTATE_UINT32(card.upq_count, Mrvl8686State),
         VMSTATE_END_OF_LIST()
     },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_mrvl8686_scan,
+        NULL
+    },
 };
 
 static void mrvl8686_class_init(ObjectClass *klass, const void *data)
@@ -710,6 +791,7 @@ static const TypeInfo mrvl8686_type_info = {
     .parent = TYPE_DEVICE,
     .instance_size = sizeof(Mrvl8686State),
     .instance_init = mrvl8686_init,
+    .instance_finalize = mrvl8686_finalize,
     .class_init = mrvl8686_class_init,
 };
 

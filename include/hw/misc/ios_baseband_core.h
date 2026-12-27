@@ -132,6 +132,7 @@ typedef struct IosBbCore {
     bool pin_ok;               /* the PIN has been entered since the modem last reset */
     unsigned lac, ci;
     char imei[16], imsi[16], iccid[21];
+    char firmware[16];          /* the version an H5 modem reports; "" is 1.0's 03.12.08_G */
     int answer_delay_ms;       /* MO calls: remote picks up after this (<0: never) */
 
     /* Link: raw bytes until the host starts H5. */

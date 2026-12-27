@@ -82,7 +82,9 @@ PDP data DLCIs are allocated from 6 up at runtime. URCs arrive on the channel wh
 3. ping again, then `e0`, `+ipr=750000` (sendBulk 500 ms) -> local baud change.
 4. `+xtransportmode` (H5 switch above) -> `e0`, `+cmee=1`, `+cscs="HEX"`.
 5. `+xgendata` -> on OK `+xdrv=10,2`; version = from the first digit after the first `"` to the next `"`
-   (`"DEV_ICE_MODEM_03.12.08_G"` -> `03.12.08_G`). `+xl1set="psvon"/"psvoff"`, `+cmee=1`,
+   (`"","DEV_ICE_MODEM_03.12.08_G"` -> `03.12.08_G`; 1.1.2 starts at the first comma, hence the empty field).
+   1.1.1's and 1.1.2's lockdownd lock a modem that is not on 04.01.13_G and 04.02.13_G (the machine's `modem-firmware`).
+   `+xl1set="psvon"/"psvoff"`, `+cmee=1`,
    `+cscs="HEX"`, `+cgsn` (field 0 raw = IMEI), `+xdrv=9,3` (optional: `+XDRV: 9,3,0,"<17 chars>"`).
 6. `+cmux=0,0,0,1500` -> on OK "Multiplexer started", SABM DLCI 0..5. Already queued on every DLCI:
    `e0`, `+cmee=1`, `+cscs="HEX"`. Then `+xpow=5,250,0` on DLCI 1, then `+cfun=4` (airplane) or the

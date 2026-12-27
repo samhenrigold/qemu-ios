@@ -28,6 +28,7 @@
 #include "qemu/error-report.h"
 #include "qemu/log.h"
 #include "qemu/units.h"
+#include "qemu/guest-random.h"
 #include "hw/arm/boot.h"
 #include "system/address-spaces.h"
 #include "hw/core/irq.h"
@@ -53,6 +54,7 @@
 #include "hw/arm/guest-services/gles.h"
 #include "hw/arm/ipod_touch_aes.h"
 #include "hw/arm/ipod_touch_sha1.h"
+#include "hw/arm/ipod_touch_pke.h"
 #include "hw/arm/ipod_touch_buttons.h"
 #include "hw/arm/ipod_touch_pcf50633_pmu.h"
 #include "hw/arm/it_iboot.h"
@@ -415,6 +417,15 @@ static size_t n45_stage(IPodTouch1GMachineState *s, const char *what, const char
     return size;
 }
 
+/* Whether the staged iBoot carries `text`. */
+static bool n45_iboot_has(IPodTouch1GMachineState *s, size_t size, const char *text)
+{
+    g_autofree uint8_t *image = g_malloc(size);
+
+    return address_space_read(s->nsas, N45_IBOOT_BASE, MEMTXATTRS_UNSPECIFIED, image, size) == MEMTX_OK &&
+           memmem(image, size, text, strlen(text)) != NULL;
+}
+
 /*
  * Whether this iBoot has the check at all: iBoot-159 (1.0) predates the
  * epoch, so finding none in it is no warning. Its panic string is the test.
@@ -436,6 +447,46 @@ static bool n45_iboot_checks_epoch(IPodTouch1GMachineState *s, size_t size)
     return false;
 }
 
+/*
+ * boot-args. iBoot-320 (2.x) reads no boot-args variable: it formats gBootArgs.commandLine with
+ * snprintf(commandLine, 0x100, "%s ", ""), as the 2G's iBoots do (ipod_touch_2g.c). Its literal slot for "%s " is
+ * pointed at a copy of the arguments ('%' doubled) in the LLB window, which iBoot never clears, so it formats them
+ * into the command line. iBoot-204 (1.x) takes boot-args from the nvram and has no such slot: left alone.
+ */
+#define N45_BOOT_ARGS_FORMAT  (N45_LLB_BASE + 0x400)
+
+static void n45_stage_boot_args(IPodTouch1GMachineState *s, size_t iboot)
+{
+    char format[256];
+    size_t n = 0;
+    uint32_t slot;
+    g_autofree uint8_t *image = NULL;
+
+    if (!s->boot_args || !s->boot_args[0]) {
+        return;
+    }
+    for (const char *c = s->boot_args; *c; c++) {
+        if (n + 2 >= sizeof(format)) {
+            error_report("iPod-Touch-1G: boot-args exceeds the kernel's 255-byte command line");
+            exit(1);
+        }
+        if (*c == '%') {
+            format[n++] = '%';
+        }
+        format[n++] = *c;
+    }
+    format[n++] = '\0';
+    image = g_malloc(iboot);
+    address_space_read(s->nsas, N45_IBOOT_BASE, MEMTXATTRS_UNSPECIFIED, image, iboot);
+    slot = it_iboot_find_boot_args_format(image, iboot, N45_IBOOT_BASE, NULL);
+    if (!slot) {
+        warn_report_once("iPod-Touch-1G: this iBoot formats no command line; boot-args ignored");
+        return;
+    }
+    address_space_write(s->nsas, N45_BOOT_ARGS_FORMAT, MEMTXATTRS_UNSPECIFIED, format, n);
+    n45_write32(s, slot, N45_BOOT_ARGS_FORMAT);
+}
+
 /* Re-staged on every reset, so a warm reboot enters the same iBoot. */
 static void n45_stage_boot_chain(IPodTouch1GMachineState *s)
 {
@@ -448,11 +499,30 @@ static void n45_stage_boot_chain(IPodTouch1GMachineState *s)
      * staged image, as the 2G's direct-iboot does (it_iboot.c).
      */
     s->sysic->epoch = it_iboot_epoch(s->nsas, N45_IBOOT_BASE, iboot);
+    bool img3 = n45_iboot_has(s, iboot, "Apple Secure Boot Certification Authority");   /* img3 certs: 2.x on */
+    s->aes->s5l8900_img3 = img3;
+    if (s->modem) {
+        /* 1.x takes its time zone only from the network. From 2.0 on lockdownd has a TimeZone, which is set as on every
+         * later phone; the network's, an offset without daylight saving time, would win over it. */
+        IOS_BASEBAND(s->modem)->bb.nitz = !img3;
+    }
+    /*
+     * An img3 iBoot reads +4 bit 0 as secure, +4 bit 5 as production and +8 bits 9:8 as the security domain. Each
+     * img3's certificate must name the domain, 1 ("Kernelcache image not valid" with 0). Production stays clear, as on
+     * the 2G (CPFM 00): only then does iBoot set the device tree's debug-enabled, without which AMFI ignores its
+     * boot-args and Seatbelt kills every binary outside a container that isn't in the kernel's trust cache (the
+     * activated lockdownd, the guest package). An IMG2 iBoot (1.x) reads only the revision, and its machine's saved
+     * states hold the words as they were.
+     */
+    s->chipid->word1 = 0x2 << 24 | (img3 ? 1 : 0);
+    s->chipid->word2 = img3 ? 1 << 8 : 0;
     if (!s->sysic->epoch && n45_iboot_checks_epoch(s, iboot)) {
         warn_report_once("%s: no security epoch found in iBoot '%s'; "
                          "iBoot will panic \"Epoch Mismatch\"",
                          object_get_typename(qdev_get_machine()), s->iboot_path);
     }
+
+    n45_stage_boot_args(s, iboot);
 
     /* Point the ROM's two 8900 jump-table slots at the LLB-window stubs. */
     n45_write32(s, N45_VROM_JT_8900_VERIFY, N45_LLB_BASE + 0x80);
@@ -472,8 +542,8 @@ static void n45_stage_boot_chain(IPodTouch1GMachineState *s)
 
 /*
  * Guest services on the QEMU_CALL register (mcr p15, 3, rX, c15, c15, 0), as the 2G and iPad 1 have
- * it: the GL bridge the 1.x OpenGLES front end (contrib/it-gles/gles2x.c, OpenGLES-1x) calls, and
- * guest-package delivery. 1.x has no agent, keyboard or pasteboard service yet.
+ * it: the GL bridge the OpenGLES front ends (contrib/it-gles/gles2x.c, OpenGLES-1x; contrib/gles-public from 2.x)
+ * call, guest-package delivery, and from 2.x the pasteboard and the guest agent (it_agent); 1.x runs neither.
  */
 static void n45_qemu_call(CPUARMState *env, const ARMCPRegInfo *ri, uint64_t value)
 {
@@ -485,6 +555,10 @@ static void n45_qemu_call(CPUARMState *env, const ARMCPRegInfo *ri, uint64_t val
     if (qemu_call_rw(cs, value, &q, false)) {
         return;
     }
+    if (qemu_call_refused(s->agent, env, &q)) {
+        qemu_call_rw(cs, value, &q, true);
+        return;
+    }
     switch (q.call_number) {
     case QC_GLES:
         q.retval = qc_handle_gles(cs, &q.args.gles);
@@ -492,8 +566,29 @@ static void n45_qemu_call(CPUARMState *env, const ARMCPRegInfo *ri, uint64_t val
     case QC_GLES_PING:
         q.retval = QC_GLES_PING_MAGIC;
         break;
+    case QC_AG_HELLO:
+    case QC_AG_POLL:
+    case QC_AG_READ:
+    case QC_AG_WRITE:
+    case QC_AG_DONE:
+    case QC_AG_HOSTTIME:
+    case QC_UI_POLL:
+    case QC_UI_READ:
+    case QC_UI_WRITE:
+    case QC_UI_DONE:
+    case QC_AG_UI_ROUTE: {
+        uint64_t candidate = 0;
+        if (q.call_number == QC_AG_HELLO || q.call_number == QC_AG_UI_ROUTE) {
+            qemu_guest_getrandom_nofail(&candidate, sizeof(candidate));
+        }
+        q.retval = ipod_agent_call(s->agent, q.call_number, q.args.ag.token, q.args.ag.buffer_guest_ptr,
+                                   q.args.ag.offset, q.args.ag.length, qemu_clock_get_ms(QEMU_CLOCK_REALTIME),
+                                   candidate, qemu_call_space(env), guest_copy, cs);
+        err = q.retval < 0 ? EINVAL : 0;
+        break;
+    }
     default:
-        if (!guest_pkg_call(&s->pkg, cs, &q, &err)) {
+        if (!guest_pb_call(&s->pb, cs, &q, &err) && !guest_pkg_call(&s->pkg, cs, &q, &err)) {
             q.retval = -1;
             err = QC_ERR_ENOSYS;
         }
@@ -516,6 +611,7 @@ static void n45_cpu_reset(void *opaque)
 
     gles_host_set_debug(s->gles_debug);
     gles_host_reset();
+    ipod_agent_reset(s->agent);
     cpu_reset(CPU(s->cpu));
     /* (The volume pads rest high by the GPIO block's own reset, rest-high-*: this
      * handler runs before the device resets, so pad levels set here were lost and
@@ -664,13 +760,15 @@ static void n45_pwroff_tick(void *opaque)
         s->pwroff_phase = PWROFF_HOLD;
         /* Held until the sheet is up: 1.1 shows it 3-4 s into a hold, later on a boot's first
          * hold (the sheet is built on first use); a 3.5 s hold released before it and locked
-         * the device instead (the matrix's second boot, smoke #21). Holding longer is harmless. */
-        n45_pwroff_arm(s, s->board->pwroff_hold_ms);
+         * the device instead (the matrix's second boot, smoke #21). Holding longer is harmless. The M68's
+         * longer hold is 1.0's; from 2.0 on (an img3 iBoot) it is as quick as the N45. */
+        n45_pwroff_arm(s, s->aes->s5l8900_img3 ? n45_board.pwroff_hold_ms : s->board->pwroff_hold_ms);
         break;
     case PWROFF_HOLD:
         n45_button(s, s->board->power_gpio, s->board->power_irq, false);
         s->pwroff_phase = PWROFF_SETTLE;
-        n45_pwroff_arm(s, s->board->pwroff_settle_ms);   /* the sheet slides in */
+        /* the sheet slides in */
+        n45_pwroff_arm(s, s->aes->s5l8900_img3 ? n45_board.pwroff_settle_ms : s->board->pwroff_settle_ms);
         break;
     case PWROFF_SETTLE:
         n45_pwroff_touch(s, PWROFF_KNOB_X, true);
@@ -792,6 +890,12 @@ static void n45_i2s_port(IPodTouch1GMachineState *s, MemoryRegion *sysmem, PL080
     pl080_attach_paced_peripheral(dmac[port->dmac], port->dma_req);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     memory_region_add_subregion(sysmem, port->base, &IPOD_TOUCH_I2S(dev)->iomem);
+}
+
+/* A UART's receive DMA request, high while the port has receive DMA selected and bytes waiting (the 2G's UART1). */
+static void n45_uart_rx_dma_req(void *opaque, int n, int level)
+{
+    pl080_set_dma_request(opaque, n, level);
 }
 
 static void n45_machine_init(MachineState *machine)
@@ -993,8 +1097,9 @@ static void n45_machine_init(MachineState *machine)
         if (s->imei && s->imei[0]) {
             object_property_set_str(OBJECT(dev), "imei", s->imei, &error_fatal);
         }
-        /* 1.x takes its time zone only from the network: lockdownd has no TimeZone to set. */
-        qdev_prop_set_bit(dev, "nitz", true);
+        if (s->modem_firmware) {
+            object_property_set_str(OBJECT(dev), "firmware", s->modem_firmware, &error_fatal);
+        }
         qdev_prop_set_uint64(dev, "rtc-epoch", s->rtc_epoch);   /* NITZ tells a pinned date, not the host's */
         qdev_realize_and_unref(dev, NULL, &error_fatal);
         for (int i = 0; i < ARRAY_SIZE(controls); i++) {
@@ -1006,6 +1111,7 @@ static void n45_machine_init(MachineState *machine)
     }
 
     /* UARTs (Samsung, S5L interrupt semantics) */
+    DeviceState *bt_uart = NULL;
     for (int i = 0; i < 5; i++) {
         static const hwaddr bases[5] = { N45_UART0_BASE, N45_UART1_BASE, N45_UART2_BASE,
                                          N45_UART3_BASE, N45_UART4_BASE };
@@ -1028,6 +1134,9 @@ static void n45_machine_init(MachineState *machine)
          * instant, since the guest's polled kprintf would otherwise take the
          * whole boot to ~10x real time on this tree. */
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        if (i == 3) {
+            bt_uart = dev;
+        }
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, bases[i]);
         sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, n45_irq(s, N45_UART0_IRQ + i));
     }
@@ -1063,12 +1172,26 @@ static void n45_machine_init(MachineState *machine)
 
     /* AES, SHA1 */
     dev = qdev_new("ipodtouch.aes");
+    s->aes = IPOD_TOUCH_AES(dev);
     qdev_prop_set_uint32(dev, "addr-offset", 0x80000000);
     qdev_prop_set_bit(dev, "s5l8900-compat", true);
     memory_region_add_subregion(sysmem, N45_AES_BASE, &IPOD_TOUCH_AES(dev)->iomem);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, n45_irq(s, N45_AES_IRQ));
     dev = qdev_new("ipodtouch.sha1");
     memory_region_add_subregion(sysmem, N45_SHA1_BASE, &IPOD_TOUCH_SHA1(dev)->iomem);
+    IPodTouchSHA1State *sha1 = IPOD_TOUCH_SHA1(dev);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    /* 2.x's AppleS5L8900XSHA1 sleeps until a job's completion interrupt; 1.x polls. */
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, n45_irq(s, N45_SHA1_IRQ));
+    /*
+     * The PKE (the DT's pke at 0x3D000000, as on the S5L8720): iBoot-320 (2.x) checks every img3's RSA signature on
+     * it, over the digest the SHA1 block just made ("Kernelcache image not valid" without it). iBoot-204 never
+     * touches it.
+     */
+    dev = qdev_new("ipodtouch.pke");
+    IPOD_TOUCH_PKE(dev)->sha1 = sha1;
+    memory_region_add_subregion(sysmem, N45_PKE_BASE, &IPOD_TOUCH_PKE(dev)->iomem);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
 
     /* 8900 engine hook */
@@ -1130,6 +1253,16 @@ static void n45_machine_init(MachineState *machine)
         sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, n45_irq(s, dmac_irqs[i]));
     }
 
+    if (s->board == &m68_board) {
+        /*
+         * The Bluetooth port's receive DMA (the DT's uart3 dma-channels: dmac0, config 0x101a). Unpaced, the channel
+         * read the idle port as fast as it could, and 3.0 beta 1 filled every mbuf with bytes nobody had sent.
+         */
+        pl080_attach_paced_peripheral(dmac[0], M68_UART3_RX_DMA_REQ_ID);
+        sysbus_connect_irq(SYS_BUS_DEVICE(bt_uart), 2,
+                           qemu_allocate_irq(n45_uart_rx_dma_req, dmac[0], M68_UART3_RX_DMA_REQ_ID));
+    }
+
     /* I2C0: accelerometer (and on the M68 the PMU and codec); I2C1: the N45's PMU and codec */
     I2CBus *i2c[2];
     for (int i = 0; i < 2; i++) {
@@ -1161,6 +1294,8 @@ static void n45_machine_init(MachineState *machine)
         I2CSlave *pmu = i2c_slave_new("pcf50633", 0x73);
         s->pmu = PCF50633(pmu);
         pcf50633_set_rtc_epoch(s->pmu, s->rtc_epoch);
+        /* the PMU's clock and the agent's time sync agree on a pinned date */
+        ipod_agent_set_clock_offset(s->agent, s->pmu->rtc_offset);
         qdev_prop_set_uint8(DEVICE(pmu), "shutdown-reg", 0x0c);
         /* MBCS1 USBPRES|USBOK: a host on the cable. Without it the power source reads "ext 0",
          * the USB stack stops ("cable removed") and the device deep-sleeps after the boot. */
@@ -1234,8 +1369,9 @@ static void n45_machine_init(MachineState *machine)
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, n45_irq(s, N45_MBX_IRQ));
     memory_region_add_subregion(sysmem, N45_MBX_BASE, &IPOD_TOUCH_MBX(dev)->iomem1);
 
-    /* chip id: revision 2 */
+    /* chip id: revision 2; its security fuses follow the staged iBoot (n45_stage_boot_chain) */
     dev = qdev_new("ipodtouch.chipid");
+    s->chipid = IPOD_TOUCH_CHIPID(dev);
     qdev_prop_set_uint32(dev, "word1", 0x2 << 24);
     qdev_prop_set_uint32(dev, "word2", 0);
     memory_region_add_subregion(sysmem, N45_CHIPID_BASE, &IPOD_TOUCH_CHIPID(dev)->iomem);
@@ -1287,6 +1423,32 @@ N45_STR_PROP(nand_path)
 N45_STR_PROP(nand_overlay)
 N45_STR_PROP(usb_tcp_addr)
 N45_STR_PROP(wifi_mac)
+N45_STR_PROP(boot_args)
+
+static char *n45_get_gid_blobs(Object *obj, Error **errp)
+{
+    return g_strdup(IPOD_TOUCH_1G_MACHINE(obj)->gid_blobs);
+}
+
+/* As the 2G's gid-blobs: read once, into the AES engine's GID table (shared by every machine in the process). */
+static void n45_set_gid_blobs(Object *obj, const char *value, Error **errp)
+{
+    IPodTouch1GMachineState *s = IPOD_TOUCH_1G_MACHINE(obj);
+    g_autofree char *data = NULL;
+    g_autoptr(GError) error = NULL;
+    gsize size;
+
+    if (!g_file_get_contents(value, &data, &size, &error)) {
+        error_setg(errp, "gid-blobs: cannot read '%s': %s", value, error->message);
+        return;
+    }
+    if (!ipod_touch_aes_set_gid_blobs((const uint8_t *)data, size)) {
+        error_setg(errp, "gid-blobs: '%s' is not a list of 64-byte KBAG || IV-key records", value);
+        return;
+    }
+    g_free(s->gid_blobs);
+    s->gid_blobs = g_strdup(value);
+}
 
 static void n45_get_usb_wrangler_quirk(Object *obj, Visitor *v, const char *name,
                                        void *opaque, Error **errp)
@@ -1477,6 +1639,13 @@ static void n45_machine_class_init(ObjectClass *klass, const void *data)
     object_class_property_set_description(klass, "wifi-mac",
         "the 88W8686's EEPROM MAC, aa:bb:cc:dd:ee:ff (the unit's; iBoot's DT copy comes from nvram wifiaddr)");
 
+    object_class_property_add_str(klass, "boot-args", n45_get_boot_args, n45_set_boot_args);
+    object_class_property_set_description(klass, "boot-args",
+        "the kernel command line iBoot-320 (2.x) hands over; 1.x takes its boot-args from the NOR nvram");
+    object_class_property_add_str(klass, "gid-blobs", n45_get_gid_blobs, n45_set_gid_blobs);
+    object_class_property_set_description(klass, "gid-blobs",
+        "File of 64-byte KBAG || IV-key records: the GID decrypts of 2.x's img3 KBAGs (FirmwareKit gid-blobs.bin)");
+
     object_class_property_add(klass, "accel-pitch", "number", n45_get_accel_angle, n45_set_accel_angle, NULL, NULL);
     object_class_property_add(klass, "accel-roll", "number", n45_get_accel_angle, n45_set_accel_angle, NULL, NULL);
     object_class_property_add_str(klass, "accel-pose", n45_get_accel_pose, n45_set_accel_pose);
@@ -1502,8 +1671,46 @@ static bool n45_get_display_sleeping(Object *obj, Error **errp)
     return lcd_backlight_is_off();
 }
 
+/* The agent's properties (tests and the app drive it over QMP), as the iPad's and the A4 boards'. */
+static void n45_set_agent_request(Object *obj, const char *value, Error **errp)
+{
+    int error = ipod_agent_submit(IPOD_TOUCH_1G_MACHINE(obj)->agent, value);
+
+    if (error) {
+        error_setg(errp, "%s", ipod_agent_submit_error(error));
+    }
+}
+
+static void n45_cancel_agent_request(Object *obj, const char *value, Error **errp)
+{
+    ipod_agent_cancel(IPOD_TOUCH_1G_MACHINE(obj)->agent, value);
+}
+
+static char *n45_get_agent_result(Object *obj, Error **errp)
+{
+    return ipod_agent_take_result(IPOD_TOUCH_1G_MACHINE(obj)->agent);
+}
+
+static char *n45_get_agent_status(Object *obj, Error **errp)
+{
+    return g_strdup(ipod_agent_status(IPOD_TOUCH_1G_MACHINE(obj)->agent, qemu_clock_get_ms(QEMU_CLOCK_REALTIME)));
+}
+
+static void n45_instance_finalize(Object *obj)
+{
+    ipod_agent_publish(NULL);
+    ipod_agent_free(IPOD_TOUCH_1G_MACHINE(obj)->agent);
+}
+
 static void n45_instance_init(Object *obj)
 {
+    guest_pb_init(&IPOD_TOUCH_1G_MACHINE(obj)->pb, obj, "ipod-touch-1g");
+    IPOD_TOUCH_1G_MACHINE(obj)->agent = ipod_agent_new();
+    ipod_agent_publish(IPOD_TOUCH_1G_MACHINE(obj)->agent);
+    object_property_add_str(obj, "agent-request", NULL, n45_set_agent_request);
+    object_property_add_str(obj, "agent-cancel", NULL, n45_cancel_agent_request);
+    object_property_add_str(obj, "agent-result", n45_get_agent_result, NULL);
+    object_property_add_str(obj, "agent-status", n45_get_agent_status, NULL);
     /* -M ...,rtc-epoch=N: the PMU clock reads N (Unix seconds) at power-on and runs on; 0 is the host's */
     object_property_add_uint64_ptr(obj, "rtc-epoch", &IPOD_TOUCH_1G_MACHINE(obj)->rtc_epoch, OBJ_PROP_FLAG_READWRITE);
     object_property_add_bool(obj, "display-sleeping", n45_get_display_sleeping, NULL);
@@ -1542,6 +1749,7 @@ static void m68_set_ring_switch(Object *obj, bool value, Error **errp)
 }
 
 N45_STR_PROP(imei)
+N45_STR_PROP(modem_firmware)
 
 static bool m68_get_baseband(Object *obj, Error **errp)
 {
@@ -1570,6 +1778,10 @@ static void m68_machine_class_init(ObjectClass *klass, const void *data)
     object_class_property_add_str(klass, "imei", n45_get_imei, n45_set_imei);
     object_class_property_set_description(klass, "imei",
         "the unit's IMEI (FirmwareKit's device.lock.json machine.imei), for the modem on UART1 to report");
+    object_class_property_add_str(klass, "modem-firmware", n45_get_modem_firmware, n45_set_modem_firmware);
+    object_class_property_set_description(klass, "modem-firmware",
+        "the version the modem reports (default 03.12.08_G, 1.0's); 1.1.1's and 1.1.2's lockdownd lock the modem unless "
+        "it is the one they name");
     object_class_property_add_bool(klass, "ring-switch", m68_get_ring_switch, m68_set_ring_switch);
     object_class_property_set_description(klass, "ring-switch",
         "the ring/silent switch: on = silent (pad 0x1603 high), off = ring (default)");
@@ -1588,6 +1800,7 @@ static const TypeInfo n45_machine_info = {
     .interfaces    = arm_machine_interfaces,
     .instance_size = sizeof(IPodTouch1GMachineState),
     .instance_init = n45_instance_init,
+    .instance_finalize = n45_instance_finalize,
     .class_init    = n45_machine_class_init,
 };
 

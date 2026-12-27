@@ -25,6 +25,7 @@ static bool pmu_trace(void) { return false; }
 static void pmu_update_irq(Pcf50633State *s) {}
 static void qemu_set_irq(qemu_irq irq, int level) {}
 static void pmu_adc_command(Pcf50633State *s, uint8_t value) {}
+static void pcf_adc_command(Pcf50633State *s, uint8_t command) {}
 static void pmu_trace_access(const char *what, uint8_t reg, uint8_t val) {}
 static void lcd_changebrightness(uint8_t val) {}
 static void qemu_system_shutdown_request(int cause) {

@@ -81,6 +81,10 @@ typedef struct {
     {"build/appsync/libappsync.dylib", "/usr/lib/libappsync.dylib", 0}, {0}})
 #define N72_HOOKS ((const Hook[]){{"contrib/gles-public/OpenGLES", OPENGLES, 1}, \
     {"contrib/it-agent/it_typein.dylib", TYPEIN, 1}, {0}})
+/* every ARMv6 board: 2.x and 3.x are the same userland on the iPod touch 1G, the original iPhone and the iPod 2G. The
+ * family names stay n72-*, as prepared devices record them in their locks. */
+#define IOS30_BUILDS L("7A259g", "7A280f", "7A300g", "7A312g", "7A341", "7A400")
+#define ARMV6_BOARDS L("n72ap", "n45ap", "m68ap")
 #define ARMV7_BOARDS L("k48ap", "n81ap", "n90ap", "n18ap", "n88ap")
 #define K48_IOS3_BUILDS L("7B367", "7B405", "7B500", "7C144", "7C145", "7C146", "7D11", "7E18")
 
@@ -94,12 +98,13 @@ static const Family FAMILIES[] = {
      * 1.x's crt1 and stat ABI) */
     {"n45-ios1", "armv6", L("n45ap", "m68ap"), L("1*", "3*", "4*"), NULL, NULL,
      (const Hook[]){{"contrib/it-gles/OpenGLES-1x", OPENGLES, 1}, {0}}},
-    {"n72-ios2", "armv6", L("n72ap"), L("5*"), IPOD_LEGACY_BIN, IPOD_JOBS, N72_HOOKS},
-    /* 3.0 (7A341, the iPod 2G's only 3.0 build) has 3.1's engine ABI but 2.x's dyld (no LC_DYLD_INFO_ONLY):
-     * the legacy-linked loader, engine and core helpers. Family by dyld capability, so 3.1+ are listed
-     * by build (the iPod's 3.x series is closed). */
-    {"n72-ios30", "armv6", L("n72ap"), L("7A341"), IPOD_LEGACY_BIN, IPOD_JOBS, N72_HOOKS},
-    {"n72-ios3", "armv6", L("n72ap"), L("7C144", "7C145", "7D11", "7E18"), IPOD_BIN, IPOD_JOBS,
+    {"n72-ios2", "armv6", ARMV6_BOARDS, L("5*"), IPOD_LEGACY_BIN, IPOD_JOBS, N72_HOOKS},
+    /* 3.0 (its betas, 7A341 and the iPhone's 7A400) has 3.1's engine ABI but 2.x's dyld (no LC_DYLD_INFO_ONLY):
+     * the legacy-linked loader, engine and core helpers. Family by dyld capability, so 3.0 and 3.1+ are listed
+     * by build (the 3.x series is closed). */
+    {"n72-ios30", "armv6", ARMV6_BOARDS, IOS30_BUILDS, IPOD_LEGACY_BIN, IPOD_JOBS, N72_HOOKS},
+    {"n72-ios3", "armv6", ARMV6_BOARDS, L("7C97d", "7C106c", "7C116a", "7C144", "7C145", "7D11", "7E18"), IPOD_BIN,
+     IPOD_JOBS,
      (const Hook[]){{"contrib/gles-public/OpenGLES", OPENGLES, 1}, {"contrib/it-agent/it_typein.dylib", TYPEIN, 1},
                     {"build/appsync/libappsync.dylib", "/usr/lib/libappsync.dylib", 0}, {0}}},
     /* 4.x: it_prefs alone so far; the agent and the rest are still baked there. */
@@ -127,7 +132,7 @@ static const Family FAMILIES[] = {
 };
 #define NFAM (sizeof(FAMILIES) / sizeof(FAMILIES[0]))
 /* 1.x/2.x dyld refuses LC_DYLD_INFO_ONLY; everything the loader runs on it must be legacy-linked */
-static const char *LEGACY_BUILDS[] = {"1*", "3*", "4*", "5*", "7A341", "7A400", NULL};
+static const char *LEGACY_BUILDS[] = {"1*", "3*", "4*", "5*", "7A259g", "7A280f", "7A300g", "7A312g", "7A341", "7A400", NULL};
 
 #define MH_MAGIC_32 0xFEEDFACEu
 #define FAT_MAGIC_32 0xCAFEBABEu
@@ -877,6 +882,12 @@ static void selfcheck(const char *root)
                             {"7E18", "n72-ios3"}, {"8C148", "n72-ios4"}};
     for (int i = 0; i < 5; i++)
         CHECK(!strcmp(one_family("n72ap", n72[i][0]), n72[i][1]));
+    /* the iPod touch 1G and the original iPhone: 1.x's package, then the iPod 2G's, betas included */
+    const char *first[][2] = {{"1A543a", "n45-ios1"}, {"4A102", "n45-ios1"}, {"5A347", "n72-ios2"}, {"5H11", "n72-ios2"},
+                              {"7A259g", "n72-ios30"}, {"7A400", "n72-ios30"}, {"7C97d", "n72-ios3"},
+                              {"7E18", "n72-ios3"}};
+    for (int i = 0; i < 8; i++)
+        CHECK(!strcmp(one_family("n45ap", first[i][0]), first[i][1]) && !strcmp(one_family("m68ap", first[i][0]), first[i][1]));
     CHECK(build_matches(LEGACY_BUILDS, "7A341") && !build_matches(LEGACY_BUILDS, "7E18"));
     const char *old[] = {"n72-ios2", "n72-ios30"};
     for (int i = 0; i < 2; i++) {
