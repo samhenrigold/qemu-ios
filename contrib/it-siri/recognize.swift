@@ -1,5 +1,5 @@
 // recognize FILE: prints what an audio file says, by macOS 26's on-device recognizer (US English's model must be
-// installed; nothing leaves the Mac and no microphone is used). ffmpeg first makes a WAV of the Ogg Speex the guest sends.
+// installed; nothing leaves the Mac and no microphone is used). ffmpeg first makes a WAV of the Ogg Speex or Opus the guest sends.
 //   swiftc -parse-as-library -O -o recognize recognize.swift
 import AVFAudio
 import Speech
