@@ -1040,6 +1040,9 @@ static void n45_machine_init(MachineState *machine)
         if (s->imei && s->imei[0]) {
             object_property_set_str(OBJECT(dev), "imei", s->imei, &error_fatal);
         }
+        if (s->modem_firmware) {
+            object_property_set_str(OBJECT(dev), "firmware", s->modem_firmware, &error_fatal);
+        }
         /* 1.x takes its time zone only from the network: lockdownd has no TimeZone to set. */
         qdev_prop_set_bit(dev, "nitz", true);
         qdev_prop_set_uint64(dev, "rtc-epoch", s->rtc_epoch);   /* NITZ tells a pinned date, not the host's */
@@ -1691,6 +1694,7 @@ static void m68_set_ring_switch(Object *obj, bool value, Error **errp)
 }
 
 N45_STR_PROP(imei)
+N45_STR_PROP(modem_firmware)
 
 static bool m68_get_baseband(Object *obj, Error **errp)
 {
@@ -1719,6 +1723,10 @@ static void m68_machine_class_init(ObjectClass *klass, const void *data)
     object_class_property_add_str(klass, "imei", n45_get_imei, n45_set_imei);
     object_class_property_set_description(klass, "imei",
         "the unit's IMEI (FirmwareKit's device.lock.json machine.imei), for the modem on UART1 to report");
+    object_class_property_add_str(klass, "modem-firmware", n45_get_modem_firmware, n45_set_modem_firmware);
+    object_class_property_set_description(klass, "modem-firmware",
+        "the version the modem reports (default 03.12.08_G, 1.0's); 1.1.1's and 1.1.2's lockdownd lock the modem unless "
+        "it is the one they name");
     object_class_property_add_bool(klass, "ring-switch", m68_get_ring_switch, m68_set_ring_switch);
     object_class_property_set_description(klass, "ring-switch",
         "the ring/silent switch: on = silent (pad 0x1603 high), off = ring (default)");

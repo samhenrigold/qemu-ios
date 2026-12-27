@@ -491,6 +491,7 @@ static void test_boot(void)
     snprintf(bb.imei, sizeof(bb.imei), "000000001234569");
     snprintf(bb.imsi, sizeof(bb.imsi), "001010000000001");
     snprintf(bb.iccid, sizeof(bb.iccid), "89001010000000000001");
+    snprintf(bb.firmware, sizeof(bb.firmware), "04.02.13_G");
     bb.signal_dbm = -59;
     bb.battery = 100;
     bb.registered = true;
@@ -538,6 +539,17 @@ static void test_boot(void)
     /* Reliable data now flows; the kernel re-delivers what was queued. */
     c_data_str("ate0\r");
     pump();
+    expect_raw("\r\nOK\r\n");
+
+    /* The modem's version: 1.1.2's lockdownd locks a modem that is not on 04.02.13_G. */
+    c_data_str("at+xgendata\r");
+    pump();
+    expect_raw("\r\n+XGENDATA: \"\",\"DEV_ICE_MODEM_04.02.13_G\"\r\n");
+    expect_raw("\r\nOK\r\n");
+    bb.firmware[0] = '\0';
+    c_data_str("at+xgendata\r");
+    pump();
+    expect_raw("\r\n+XGENDATA: \"\",\"DEV_ICE_MODEM_03.12.08_G\"\r\n");
     expect_raw("\r\nOK\r\n");
 
     /* -- retransmit: the core resends what we did not acknowledge */

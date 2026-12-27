@@ -235,6 +235,7 @@ typedef struct IPodTouch1GMachineState {
     bool baseband;                   /* M68: the fake modem on UART1 ("baseband", default on) */
     DeviceState *modem;
     QEMUTimer *modem_battery_timer;
+    char *modem_firmware;            /* M68: the version its modem reports ("modem-firmware") */
     char *imei;                      /* M68: the unit's IMEI ("imei"); the baseband reports it, not modeled here */
     uint32_t panel_w, panel_h;       /* "panel=WxH" (issue #21); 0 = the shipped 320x480 */
 } IPodTouch1GMachineState;
