@@ -94,6 +94,11 @@ void qemu_ios_audio_capture_stop(uint64_t generation);
  * plugs in a headset that has one (the machine's "headset"), or pulls it out. Any thread. API 2.7. */
 void qemu_ios_ui_microphone(bool allowed);
 
+/* Decode the Speex that Siri on iOS 5 to 7 sends (macOS has no decoder for it): packets, each its size in two
+ * big-endian bytes and then the bytes, at rate (8000 or 16000 Hz, mono), into at most capacity samples. Returns how
+ * many; a packet that doesn't decode is left out. -1 where libavcodec has no Speex decoder. Any thread. API 2.8. */
+int qemu_ios_speex_decode(int rate, const uint8_t *packets, int length, int16_t *samples, int capacity);
+
 /* Queue UTF-8 text for the guest pasteboard (machine property "pasteboard"). */
 void qemu_ios_ui_paste(const char *utf8);
 /* The text last copied inside the guest (UTF-8, at most 64 KiB - 1 bytes: the guest agent's cap), when the
@@ -143,7 +148,7 @@ const char *qemu_ios_build_id(void);
  * a major bump removes or changes one, and a host built for another major refuses
  * the dylib. */
 /* 2.6: qemu_ios_ui_frame's pixels are opaque (alpha 255), so a host need not force it. */
-#define QEMU_IOS_API_VERSION ((2u << 16) | 7u)
+#define QEMU_IOS_API_VERSION ((2u << 16) | 8u)
 uint32_t qemu_ios_api_version(void);
 
 /* Machine controls. */

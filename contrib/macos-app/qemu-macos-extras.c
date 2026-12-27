@@ -39,6 +39,10 @@
 #include "qemu-macos-extras.h"
 #include "hw/misc/ios_vibrator.h"
 
+#ifdef IT_HAVE_AVCODEC
+#include <libavcodec/avcodec.h>
+#endif
+
 /*
  * system/main.c (replaced by qemu-ios-entry.c) defined this; ui/cocoa.m still
  * references it. It stays NULL under -display none, and qemu-ios-entry.c owns
@@ -1016,4 +1020,48 @@ void qemu_ios_audio_capture_stop(uint64_t generation)
     uint64_t *request = g_new(uint64_t, 1);
     *request = generation;
     aio_bh_schedule_oneshot(qemu_get_aio_context(), recording_audio_stop_bh, request);
+}
+
+int qemu_ios_speex_decode(int rate, const uint8_t *packets, int length, int16_t *samples, int capacity)
+{
+    int count = -1;
+#ifdef IT_HAVE_AVCODEC
+    const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_SPEEX);
+    AVCodecContext *context = codec ? avcodec_alloc_context3(codec) : NULL;
+    AVPacket *packet = av_packet_alloc();
+    AVFrame *frame = av_frame_alloc();
+    if (context && packet && frame) {
+        context->log_level_offset = AV_LOG_DEBUG;   /* quiet: the guest makes the packets */
+        context->sample_rate = rate;
+        context->ch_layout = (AVChannelLayout)AV_CHANNEL_LAYOUT_MONO;
+        count = avcodec_open2(context, codec, NULL) == 0 ? 0 : -1;
+    }
+    while (count >= 0 && count < capacity && length >= 2) {
+        int size = lduw_be_p(packets);
+        packets += 2;
+        length -= 2;
+        if (size > length) {
+            break;
+        }
+        /* a packet of our own: the decoder reads past the end, into av_new_packet's padding */
+        if (size && av_new_packet(packet, size) == 0) {
+            memcpy(packet->data, packets, size);
+            if (avcodec_send_packet(context, packet) == 0) {
+                while (avcodec_receive_frame(context, frame) == 0) {
+                    const float *sound = (const float *)frame->data[0];
+                    for (int i = 0; i < frame->nb_samples && count < capacity; i++) {
+                        samples[count++] = lrintf(fmaxf(-1, fminf(1, sound[i])) * INT16_MAX);
+                    }
+                }
+            }
+            av_packet_unref(packet);
+        }
+        packets += size;
+        length -= size;
+    }
+    av_frame_free(&frame);
+    av_packet_free(&packet);
+    avcodec_free_context(&context);
+#endif
+    return count;
 }
