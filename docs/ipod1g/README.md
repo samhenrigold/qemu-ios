@@ -1,4 +1,4 @@
-# iPod touch 1G (n45ap, S5L8900): `-M iPod-Touch-1G`
+# iPod touch 1G (n45ap, S5L8900): `-M iPod-Touch-1G`, and the original iPhone (m68ap): `-M iPhone-2G`
 
 Milestone 0: devos50's `ipod_touch_1g` machine brought onto this QEMU 10 tree, sharing the iPod 2G's
 models wherever the two SoCs agree and carrying the S5L8900-only blocks under `hw/arm/s5l8900_*.c`.
@@ -46,25 +46,38 @@ with working touch; lockdownd reports the device activated.
 Verified 2026-09-29 (commits on `ipod-1g`): home screen, Settings after a tap, no `unexpected CLCD
 interrupt`, no panic, on devos50's public `n45ap_v1` assets.
 
-## iPhone OS 2.0 (5A347, work in progress)
+## iPhone OS 2.x and 3.x
 
-FirmwareKit's n45 recipe prepares 2.0 (iBoot-320.20, kernel xnu-1228.6.76, `n45ap-5A347`), and the machine boots it
-to the Apple logo with every kext started, the root mounted from NAND and launchd running its jobs; SpringBoard never
-draws. What 2.0 takes that 1.x did not:
+FirmwareKit's n45 and m68 recipes prepare 2.0 to 3.1.3 (iBoot-320 to -636, kernels xnu-1228 to -1357) with the iPod
+touch 2G's bake, and both boards reach the Home screen with touch, Wi-Fi, GL, the guest agent, AppSync, lockdown and a
+clean power-off. What they take that 1.x did not:
 
-- The decrypted iBoot-320 at 0x18000000 as before; its NOR in the S5L8720's img3 layout (2GMI superblock, img3s from
+- The decrypted img3 iBoot at 0x18000000 as before; its NOR in the S5L8720's img3 layout (2GMI superblock, img3s from
   0x8000, each SHSH wrapped under the UID-derived key), `gid-blobs=` for every img3 KBAG (the S5L8900 engine answers
-  GID requests from the table), and `boot-args=` (iBoot-320 reads no nvram boot-args: its `"%s "` command-line slot is
-  pointed at the arguments, in the LLB window).
-- The epoch floor 4 (the chip-ID revision accessor at 0x3E500008), the NAND signature C004 and the BBT good-block
-  bitmap (iBoot-320 scans for the VFL context like iBoot-159).
-- The AES engine with plain physical addresses (1.x passes the 0x8xxxxxxx alias) and, for an img3 iBoot, AES-128 with
-  register-order key/IV words (`s5l8900_img3`, set from the staged iBoot); the PKE at 0x3D000000 for the img3 RSA
-  checks; retail fuses (production, secure, SDOM 1), which the certificate tags are checked against; the PCF5063x's
-  battery ADC (iBoot refuses to boot without a voltage; the kernel driver waits for INT3 ADCRDY).
-- Open: userland goes idle seconds after launchd starts (CPU in the idle WFI, no further ADM commands after a 0x500
-  program, nothing on the console from syslogd, SpringBoard's dyld trace stopping partway); the Marvell driver's
-  `HostCmd_CMD_802_11_SLEEP_PARAMS` times out and the firmware reload after its reset fails.
+  GID requests from the table), and `boot-args=` (iBoot-320 and later read no nvram boot-args: the `"%s "` command-line
+  slot is pointed at the arguments, in the LLB window).
+- The epoch floor (4 on 2.x, 5 on 3.x: the chip-ID revision accessor at 0x3E500008), the NAND signature that carries it
+  (C004, C005) and the BBT good-block bitmap (iBoot scans for the VFL context as iBoot-159 does).
+- The AES engine with plain physical addresses (1.x passes the 0x8xxxxxxx alias), driven as the S5L8720's is
+  (`s5l8900_img3`, set from the staged iBoot): AppleS5L8900XAES is the same driver, with segments, key sizes and the
+  completion interrupt, but byte-swaps each key and IV word (the DT has no aes-version). 3.0's iBoot-596 starts a request by writing
+  2 at +0x70 where every other iBoot writes +4, then waits for a status and for INSIZE to read 0.
+- The PKE at 0x3D000000 for the img3 RSA checks, and fuses (an img3 iBoot's only: 1.x's words are as they were, which
+  its saved states hold): secure, SDOM 1, production clear. The certificates need the domain; production clear, as on
+  the 2G, is what makes iBoot set `debug-enabled`, without which AMFI ignores its boot-args and Seatbelt kills every
+  binary outside a container that is not in the kernel's trust cache (the activated lockdownd, the guest package).
+- The SHA1 engine's completion interrupt (the DT's 0x28) and AES's (0x27): AppleS5L8900XSHA1 and the AES driver sleep
+  until them, and every page-in is hashed. With them unwired, userland stopped seconds after launchd started.
+- The PCF5063x's battery ADC (iBoot refuses to boot without a voltage; the kernel driver waits for INT3 ADCRDY).
+- The 88W8686's packet length at +0x80FD, one byte in units of 1 << (+0x80FC): AppleMRVL868x reads it there from 2.0
+  on (1.x: +0x34/+0x35); without it the first command (SLEEP_PARAMS) timed out.
+- M68: the Zephyr1's frame length at +4 of 0x64's and 0x65's answer (2.0's AppleMultitouchSPI asks with the two in
+  turn; 1.0's 0x46 answers at +1), and the Bluetooth UART's receive DMA (request 0xD on dmac0) waits for bytes: 3.0
+  beta 1 posts a read there, and completed at once it filled the kernel's mbufs with nothing received.
+- 3.0 took the accelerometer's x the other way round and turned bit 0 of its DT orientation with it (N45 3 -> 2, M68
+  none -> 1), so one mount serves every version (`ios_dt_mount`).
+
+The fields are found in the firmware (the iBoot's literals and strings), not by build number.
 
 ## How to boot
 
