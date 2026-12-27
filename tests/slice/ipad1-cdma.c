@@ -619,6 +619,19 @@ int main(void) {
     CW8(CHREG(35, CH_CTRL), (CR8(CHREG(35, CH_CTRL)) & ~0x180000u) | 0x24);
     assert((CR8(CHREG(35, CH_CTRL)) & 0x30000) == 0);
     free(s8);
+    /* The iPhone 4's 7.1.2 checks the same (qemu-ios issue 16: "CDMA 26 should be stopped: 00000018"). */
+    S5L8930CDMAState *a4 = calloc(1, sizeof *a4);
+    a4->num_channels = CDMA_LEGACY_CHANNELS;
+    for (int i = 0; i < CDMA_CHANNELS; i++) a4->irq[i] = i;
+    cdma_write(a4, CHREG(26, CH_CTRL), 0x18 | CTRL_ABORT, 4);
+    cdma_write(a4, CHREG(26, CH_CTRL), 0x18 | CTRL_RESET, 4);
+    cdma_write(a4, CHREG(26, CH_CTRL), 0x18, 4);
+    if ((cdma_read(a4, CHREG(26, CH_CTRL), 4) & 0x30000) != 0x20000) {
+        fprintf(stderr, "FAIL: CDMA 26 should be stopped: %08x\n",
+                (unsigned)cdma_read(a4, CHREG(26, CH_CTRL), 4));
+        return 1;
+    }
+    free(a4);
     free(s); free(s2); free(s3); free(s4); free(s5); free(s6);
     /* A snapshot restore re-runs stalled channels from a bottom half on the A6 only; the other boards restore as
      * they were qualified, with nothing scheduled. */

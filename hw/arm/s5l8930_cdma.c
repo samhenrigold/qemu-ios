@@ -88,7 +88,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(S5L8930CDMAState, S5L8930_CDMA)
 #define CTRL_AES_CTX(ctrl)  (((ctrl) >> 8) & 0xFF)
 #define ST_RUNNING          (1u << 16)
 #define ST_HELD             (1u << 17)      /* a running channel parked by CTRL_HOLD */
-#define ST_STOPPED          (2u << 16)      /* the A6's state after an abort (CDMAChannel.stopped) */
+#define ST_STOPPED          (2u << 16)      /* after an abort (CDMAChannel.stopped) */
 #define ST_ERROR            (1u << 18)
 #define ST_DONE             (1u << 19)
 #define ST_FLAG             (1u << 20)
@@ -129,7 +129,7 @@ typedef struct CDMAChannel {
     /* stalled inside the segment at desc; addr/remain live (migrated through
      * S5L8930CDMAState.in_seg_mig: the IOP firmware's NAND chains stall any time) */
     bool in_seg;
-    /* The A6's: aborted since the last go, through the reset that follows (not migrated: the A6 blocks it) */
+    /* Aborted since the last go, through the reset that follows (migrated in the "stopped" subsection) */
     bool stopped;
 } CDMAChannel;
 
@@ -1152,10 +1152,12 @@ static void cdma_write(void *opaque, hwaddr offset, uint64_t value,
              * included. 14G61's AppleCDMA interrupt action (0x80da1d30) runs on a work loop after its filter;
              * finding the channel's clock off, as a stop that came between the two leaves it, it takes the
              * interrupt as that stop's and panics ("CDMA %d should be stopped: %08x") unless the state is 2.
+             * The iPhone 4's 11D257 has the same action (0x80a29c04, qemu-ios issue 16). Earlier
+             * drivers read the state only before a start, to skip the reset the abort has made (7B367 0xc044c5b4).
              * The channel start accepts 2 as well (0x80da1eca). The position query's HOLD | ABORT (0x80da2282) on a
              * channel that has finished leaves the state as it was.
              */
-            c->stopped = s->a6 && !(v & CTRL_HOLD);
+            c->stopped = !(v & CTRL_HOLD);
             cdma_paced_stop(s, ch);
         }
         if ((v & CTRL_GO) && !(v & CTRL_HOLD)) {
@@ -1506,6 +1508,9 @@ static int cdma_pre_load(void *opaque)
     memset(s->in_run, 0, sizeof(s->in_run));
     memset(s->sink_early, 0, sizeof(s->sink_early));
     memset(s->in_seg_mig, 0, sizeof(s->in_seg_mig));     /* older streams: nothing stalled */
+    for (int i = 0; i < CDMA_CHANNELS; i++) {
+        s->ch[i].stopped = false;                       /* nor stopped */
+    }
     memset(s->sink_pending, 0, sizeof(s->sink_pending));
     return 0;
 }
@@ -1531,6 +1536,40 @@ static int cdma_post_load(void *opaque, int version_id)
     }
     return 0;
 }
+
+static bool cdma_stopped_needed(void *opaque)
+{
+    S5L8930CDMAState *s = opaque;
+
+    for (int i = 0; i < CDMA_LEGACY_CHANNELS; i++) {
+        if (s->ch[i].stopped) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static const VMStateDescription vmstate_cdma_channel_stopped = {
+    .name = "s5l8930.cdma/stopped/channel",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(stopped, CDMAChannel),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static const VMStateDescription vmstate_cdma_stopped = {
+    .name = "s5l8930.cdma/stopped",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = cdma_stopped_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_STRUCT_SUB_ARRAY(ch, S5L8930CDMAState, 0, CDMA_LEGACY_CHANNELS, 1,
+                                 vmstate_cdma_channel_stopped, CDMAChannel),
+        VMSTATE_END_OF_LIST()
+    }
+};
 
 static const VMStateDescription vmstate_s5l8930_cdma = {
     .name = "s5l8930.cdma",
@@ -1559,6 +1598,10 @@ static const VMStateDescription vmstate_s5l8930_cdma = {
         VMSTATE_SUB_ARRAY(sink_pending, S5L8930CDMAState, 0, CDMA_LEGACY_CHANNELS, 4, vmstate_info_bool, bool),
         VMSTATE_SUB_ARRAY(in_seg_mig, S5L8930CDMAState, 0, CDMA_LEGACY_CHANNELS, 4, vmstate_info_bool, bool),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_cdma_stopped,
+        NULL
     }
 };
 

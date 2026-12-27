@@ -64,7 +64,7 @@ static void test_m2m(void)
     g_assert_cmphex(qtest_readl(qts, CH_BASE + 0x00) & 0x200000, ==, 0x200000);
     qtest_writel(qts, CH_BASE + 0x00, 2);
     qtest_writel(qts, CH_BASE + 0x00, qtest_readl(qts, CH_BASE + 0x00) | 0x18);
-    g_assert_cmphex(qtest_readl(qts, CH_BASE + 0x00) & 0x3F0000, ==, 0);
+    g_assert_cmphex(qtest_readl(qts, CH_BASE + 0x00) & 0x3F0000, ==, 0x20000);   /* stopped, until the next go */
     g_assert_cmphex(qtest_readl(qts, CH_BASE + 0x14), ==, RING + 64);
 }
 
