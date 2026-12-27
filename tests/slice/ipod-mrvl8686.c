@@ -54,6 +54,9 @@ static const uint8_t *command(uint16_t code, const uint8_t *body, uint16_t blen)
     mrvl_card_writeb(c, MRVL_REG_HINT_STATUS, st & ~(MRVL_HINT_UP_LD | MRVL_HINT_DN_LD));
     assert(!(mrvl_card_readb(c, MRVL_REG_HINT_STATUS) & 3));          /* write 0 clears */
     uint16_t n = reg16(MRVL_REG_SCRATCH);
+    /* 2.0's driver reads the length here: one byte, in units, rounded up */
+    unsigned unit = 1u << mrvl_card_readb(c, 0x80fc), len = mrvl_card_readb(c, 0x80fd) * unit;
+    assert(len >= n && len < n + unit);
     mrvl_card_read(c, r, sizeof(r));
     assert(lduw_le_p(r) == n && lduw_le_p(r + 2) == MRVL_TYPE_CMD);
     return r + 4;

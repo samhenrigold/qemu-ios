@@ -31,6 +31,8 @@
 #define MRVL_REG_SCRATCH        0x34    /* two bytes: FIRMWARE_OK, else upload length */
 #define MRVL_REG_SCRATCH_ERR    0x36    /* the helper's EEPROM read status (0xe0: error) */
 
+#define MRVL_REG_RX_UNIT        0x80fc  /* 2.x's driver: log2 of the unit MRVL_REG_RX_LEN counts in */
+#define MRVL_REG_RX_LEN         0x80fd  /* 2.x's driver: the waiting packet's length, in units, rounded up */
 #define MRVL_IOPORT             0x10000
 
 #define MRVL_HINT_UP_LD         0x01    /* the card has a packet for the host */
@@ -111,6 +113,7 @@ static inline const char *mrvl_ap_ssid(size_t *out_len)
 
 #define MRVL_UPQ_SLOTS          16
 #define MRVL_UPQ_BYTES          2048
+#define MRVL_RX_UNIT_SHIFT      4       /* 255 units hold MRVL_UPQ_BYTES */
 
 typedef enum {
     MRVL_STAGE_BOOTROM,     /* waiting for the helper */

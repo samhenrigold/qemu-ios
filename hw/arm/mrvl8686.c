@@ -20,6 +20,8 @@
  *     {length, type} header, the card's packets fetched on UP_LD with their
  *     length at 0x34/0x35, DN_LD when the card takes the next one, both in
  *     the host interrupt status (0x05, write 0 to clear) under its mask (0x04).
+ *     2.0's driver (AppleMRVL868x::receiveResponse) takes the length from one
+ *     byte at 0x80fd instead, in units of 1 << (the byte at 0x80fc).
  */
 
 #include "qemu/osdep.h"
@@ -398,6 +400,11 @@ static uint8_t mrvl_card_readb(Mrvl8686Card *c, uint32_t addr)
         return c->scratch >> 8;
     case MRVL_REG_SCRATCH_ERR:
         return c->scratch_err;
+    case MRVL_REG_RX_UNIT:
+        return MRVL_RX_UNIT_SHIFT;
+    case MRVL_REG_RX_LEN:
+        return c->stage == MRVL_STAGE_FIRMWARE && c->upq_count ?
+               (c->upq_len[c->upq_head] + (1 << MRVL_RX_UNIT_SHIFT) - 1) >> MRVL_RX_UNIT_SHIFT : 0;
     default:
         return 0;
     }

@@ -25,6 +25,8 @@
 #include "hw/arm/s5l8900_fmc.h"
 #include "hw/arm/s5l8900_adm.h"
 #include "hw/arm/guest-package.h"
+#include "hw/arm/guest-pasteboard.h"
+#include "hw/arm/ipod-agent.h"
 #include "cpu.h"
 
 #define TYPE_IPOD_TOUCH_1G "iPod-Touch-1G"
@@ -210,8 +212,11 @@ typedef struct IPodTouch1GMachineState {
     QEMUTimer *pwroff_timer;         /* system_powerdown: the hold-and-slide gesture */
     int pwroff_phase, pwroff_step;
 
-    /* guest services: the GL bridge (QC_GLES*) and guest-package delivery, on the QEMU_CALL cp15 register */
+    /* guest services on the QEMU_CALL cp15 register: the GL bridge (QC_GLES*), guest packages, and from 2.x the
+     * pasteboard and the agent */
     GuestPackage pkg;
+    GuestPasteboard pb;
+    IPodAgent *agent;                /* it_agent (2.x and later) */
     bool gles_debug;
     bool wifi;                       /* the Marvell 88W8686 on the SDIO bus (default on) */
     char *wifi_mac;                  /* the card's EEPROM MAC ("wifi-mac", the unit identity's) */
