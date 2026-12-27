@@ -2298,13 +2298,13 @@ static void a6_init(MachineState *machine)
     if (s->ae2_probe) {
         a6_ae2_init(s, memory);
     }
+    /* The video encoder and decoder, at the same place on every board from the A5 to the A6X (DT vxe, vxd). An
+     * absent one answers its driver nothing, and mediaserverd waits in the kernel for it. */
+    sysbus_create_simple("img.topaz-hp", 0x38000000,
+                         qemu_allocate_irq(a6_irq, s, 48));
+    sysbus_create_simple("s5l8920.vxd", 0x38100000,
+                         qemu_allocate_irq(a6_irq, s, 50));
     if (s->camera && !b->a5) {
-        sysbus_create_simple("img.topaz-hp", 0x38000000,
-                             qemu_allocate_irq(a6_irq, s, 48));
-        /* N42's original DT names the same MSVDX/MTX decoder family.
-         * Camera Roll also needs it to decode recorded-movie thumbnails. */
-        sysbus_create_simple("s5l8920.vxd", 0x38100000,
-                             qemu_allocate_irq(a6_irq, s, 50));
         DeviceState *isp_dart =
             sysbus_create_simple(TYPE_S5L8930_DART, 0x3a400000, NULL);
         DeviceState *isp = qdev_new("apple-h4-isp");

@@ -14,8 +14,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <glib.h>
-#include "img_topaz_h264.h"
-void topaz_h264_free(TopazH264 *s) { (void)s; }
+#include "h264_encoder.h"
 typedef int SysBusDevice, MemoryRegion, qemu_irq;
 typedef struct IMGTopazState IMGTopazState;
 static void qemu_set_irq(int line, int level) { (void)line; (void)level; }
