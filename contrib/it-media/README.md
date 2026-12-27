@@ -234,7 +234,8 @@ Before confirming an import, the helper synchronously calls 7E18 ITSync's
 This finishes native sorting/index work before the user opens Music.
 
 Without this step, Music's `SyncHelper` starts post-processing during launch
-and can exit as its sync phase ends. An isolated interposition trace identifies
+and can exit as its sync phase ends. (On an iPod touch 2G with no library at all, `it_prefs`
+asks for it at boot: `music_library()` there has the order of events.) An isolated interposition trace identifies
 `-[SyncHelper _delayedTerminate]` at `0x57bc4`, calling UIKit's
 `terminateWithSuccess` with status 0. It is not a volume-button crash. The native
 Light Touch media test now requires Music to stay foreground through its first
