@@ -133,6 +133,14 @@ the block does, P a documented quirk/patch, S stub.
    phyRegistered (`cmp r0,#0; ldrne r3,[r0]; blne <ldr pc,[r3,#0x54]>`), found by its instruction
    words once the kernelcache is in RAM, so the wrangler takes its PHY as the asynchronous path would.
    P-class guest patch; the real fix is whatever makes real IOKit order these, which is not hardware.
+   **Audio driver messages (P)**. AppleWolfsonAudio's interest handler on the root domain (1.1 to 1.1.5) clears
+   the word after any message's argument, and the argument of the one kIOPMMessageFeatureChange a boot sends
+   late ("DisplayDims") is the root domain: its retain count goes to 0 and its next release panics, with an empty
+   message. The driver registers after that message when the CPU runs at 125 MIPS or more, before it at 31 or less
+   (`-icount shift`), and a slow host is that slow while it translates cold code: the x86_64 slice under Rosetta
+   panicked in every boot (LightTouchMac issue 149). The store is made conditional on the message it is for.
+   Neither has a hardware latency behind it; to see the panic on an Apple silicon build, take the patch out and
+   run with `-accel tcg,one-insn-per-tb=on`.
 2. **NAND store (R) and the stores it runs on**. The FMC/ADM now implement the FTL's whole command set:
    the multi-bank program 0x400 (the FTL's context flush; each page streams 2048 bytes then a 16-byte
    pad descriptor, per the driver's DMA list), block erase 0x600 (overlay pages dropped, a

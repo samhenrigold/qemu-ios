@@ -292,17 +292,11 @@ static const MemoryRegionOps zero_word_ops = {
  * build that has this exact sequence. Guest patch (fidelity class P);
  * usb-wrangler-quirk=off runs the stock code.
  */
-static void n45_usb_wrangler_quirk(void *opaque)
+static void n45_usb_wrangler_quirk(IPodTouch1GMachineState *s, const uint32_t *ram)
 {
-    IPodTouch1GMachineState *s = opaque;
     static const uint32_t sig[5] = { 0xe595006c, 0xe5903000, 0xe1a0e00f, 0xe593f000, 0xe5854068 };
-    g_autofree uint32_t *ram = g_malloc(N45_RAM_SIZE);
 
-    if (!s->usb_wrangler_quirk || s->usb_wrangler_quirk_done) {
-        return;
-    }
-    if (address_space_read(s->nsas, N45_RAM_BASE, MEMTXATTRS_UNSPECIFIED, ram,
-                           N45_RAM_SIZE) != MEMTX_OK) {
+    if (!s->usb_wrangler_quirk) {
         return;
     }
     for (size_t i = 0; i + 5 <= N45_RAM_SIZE / 4; i++) {
@@ -321,10 +315,74 @@ static void n45_usb_wrangler_quirk(void *opaque)
         int32_t off = ((int32_t)(4 * t) - (int32_t)(4 * (i + 3) + 8)) >> 2;
         uint32_t patch[3] = { 0xe3500000, 0x15903000, 0x1b000000 | (off & 0xffffff) };
         address_space_write(s->nsas, at + 4, MEMTXATTRS_UNSPECIFIED, patch, sizeof(patch));
-        s->usb_wrangler_quirk_done = true;   /* until then iBoot is still loading the kernel */
         qemu_log_mask(LOG_UNIMP, "[n45] USB wrangler phyRegistered guarded at 0x%08" HWADDR_PRIx
                       " (usb-wrangler-quirk)\n", at);
         return;
+    }
+}
+
+static void n45_write32(IPodTouch1GMachineState *s, hwaddr addr, uint32_t v)
+{
+    uint32_t le = cpu_to_le32(v);
+    address_space_write(s->nsas, addr, MEMTXATTRS_UNSPECIFIED, &le, 4);
+}
+
+/* ---- Audio driver message quirk ---------------------------------------- */
+
+/*
+ * AppleWolfsonAudio's interest handler on the root domain (iPhone OS 1.1 to 1.1.5) clears the returnValue of the
+ * IOPowerStateChangeNotification it takes its messageArgument for before it looks at the message:
+ *
+ *   mov r1,#0 / ldr r5,[sp,#20] / ldr r3,=kIOMessageCanSystemSleep / add r7,sp,#12
+ *   cmp r2,r3 / mov r4,r0 / str r1,[r5,#4] / beq ...
+ *
+ * kIOPMMessageFeatureChange's argument is the root domain itself, so that store zeroes IOPMrootDomain's retain
+ * count, and its next release frees it: "IOPMrootDomain: attached at free()", which this kernel prints as an empty
+ * panic (caller 0xC012D963 in 4A102, issue 149).
+ *
+ * The message is sent once, for "DisplayDims" as the display wrangler is published, and the driver misses it only
+ * by registering later. What decides that is the CPU's speed against the codec start's waits: at -icount shift 1, 2
+ * and 3 (125 MIPS and up; the 412 MHz ARM1176 is well above) it registers after, at 5 and 6 (31 MIPS and down)
+ * before. This guest runs on host time, and TCG translating cold code on a slow host (the x86_64 slice under
+ * Rosetta, or -accel tcg,one-insn-per-tb=on on an M4) is that slow, so there is no latency to model. The store
+ * becomes streq: the one message of this argument's type it then still clears is CanSystemSleep, and IOKit sends
+ * them all with returnValue 0 already. Guest patch (fidelity class P), found by its instruction words.
+ */
+static size_t n45_find_audio_message_store(const uint32_t *ram, size_t words)
+{
+    static const uint32_t sig[] = { 0xe59d5014, 0, 0xe28d700c, 0xe1520003, 0xe1a04000, 0xe5851004 };
+
+    for (size_t i = 0; i + ARRAY_SIZE(sig) <= words; i++) {
+        size_t k = 0;
+        while (k < ARRAY_SIZE(sig) && (ram[i + k] == sig[k] || (k == 1 && ram[i + k] >> 12 == 0xe59f3))) {
+            k++;
+        }
+        if (k == ARRAY_SIZE(sig)) {
+            return i + k - 1;
+        }
+    }
+    return words;
+}
+
+/*
+ * The guest patches, looked for in RAM at every timer-4 configuration: the kernel writes it once at start, after
+ * iBoot has loaded the kernelcache (again after a restart), and a patched kernel no longer matches.
+ */
+static void n45_guest_patches(void *opaque)
+{
+    IPodTouch1GMachineState *s = opaque;
+    g_autofree uint32_t *ram = g_malloc(N45_RAM_SIZE);
+    const size_t words = N45_RAM_SIZE / 4;
+
+    if (address_space_read(s->nsas, N45_RAM_BASE, MEMTXATTRS_UNSPECIFIED, ram, N45_RAM_SIZE) != MEMTX_OK) {
+        return;
+    }
+    n45_usb_wrangler_quirk(s, ram);
+    size_t store = n45_find_audio_message_store(ram, words);
+    if (store < words) {
+        n45_write32(s, N45_RAM_BASE + 4 * store, 0x05851004);   /* streq r1,[r5,#4] */
+        qemu_log_mask(LOG_UNIMP, "[n45] AppleWolfsonAudio message handler guarded at 0x%08" HWADDR_PRIx "\n",
+                      (hwaddr)(N45_RAM_BASE + 4 * store));
     }
 }
 
@@ -355,12 +413,6 @@ static size_t n45_stage(IPodTouch1GMachineState *s, const char *what, const char
         exit(1);
     }
     return size;
-}
-
-static void n45_write32(IPodTouch1GMachineState *s, hwaddr addr, uint32_t v)
-{
-    uint32_t le = cpu_to_le32(v);
-    address_space_write(s->nsas, addr, MEMTXATTRS_UNSPECIFIED, &le, 4);
 }
 
 /*
@@ -841,7 +893,7 @@ static void n45_machine_init(MachineState *machine)
     qdev_prop_set_uint32(dev, "irqlatch", 0xF8);
     qdev_prop_set_uint32(dev, "freq-hz", 12000000);
     IPOD_TOUCH_TIMER(dev)->sysclk = s->sysclk;
-    IPOD_TOUCH_TIMER(dev)->first_config_hook = n45_usb_wrangler_quirk;
+    IPOD_TOUCH_TIMER(dev)->first_config_hook = n45_guest_patches;
     IPOD_TOUCH_TIMER(dev)->first_config_opaque = s;
     /* nclk: 3A101a programs Celestial's 1880 Hz key click as 6382 at /2. */
     qdev_prop_set_uint32(dev, "input-hz", 24000000);
