@@ -544,12 +544,54 @@ void HELPER(wfe)(CPUARMState *env)
 #endif
 }
 
-void HELPER(wfe_pause)(CPUARMState *env)
-{
-    uint32_t us = env_archcpu(env)->wfe_us;
+/*
+ * WFE and SEV between A-profile cores that run on threads of their own: a WFE returns at once if there was a SEV since
+ * the core's last WFE (its event register), and waits for the next one otherwise, wfe-ms at most.
+ */
+static struct {
+    QemuMutex lock;
+    QemuCond cond;
+    uint32_t sevs;
+    uint32_t waiting;
+} wfe_event;
 
-    if (us) {
-        g_usleep(us);
+static void __attribute__((constructor)) wfe_event_init(void)
+{
+    qemu_mutex_init(&wfe_event.lock);
+    qemu_cond_init(&wfe_event.cond);
+}
+
+void HELPER(wfe_wait)(CPUARMState *env)
+{
+    ARMCPU *cpu = env_archcpu(env);
+
+    if (!cpu->wfe_ms) {
+        return;
+    }
+    if (qatomic_read(&wfe_event.sevs) == cpu->wfe_seen) {
+        qemu_mutex_lock(&wfe_event.lock);
+        qatomic_inc(&wfe_event.waiting);    /* before the look at sevs, as SEV counts before its look at waiting */
+        smp_mb__after_rmw();
+        if (qatomic_read(&wfe_event.sevs) == cpu->wfe_seen) {
+            qemu_cond_timedwait(&wfe_event.cond, &wfe_event.lock, cpu->wfe_ms);
+        }
+        qatomic_dec(&wfe_event.waiting);
+        qemu_mutex_unlock(&wfe_event.lock);
+    }
+    cpu->wfe_seen = qatomic_read(&wfe_event.sevs);
+}
+
+void HELPER(sev_wake)(CPUARMState *env)
+{
+    if (!env_archcpu(env)->wfe_ms) {
+        return;
+    }
+    qatomic_inc(&wfe_event.sevs);
+    smp_mb__after_rmw();
+    if (qatomic_read(&wfe_event.waiting)) {
+        qemu_mutex_lock(&wfe_event.lock);
+        qemu_cond_broadcast(&wfe_event.cond);
+        qemu_mutex_unlock(&wfe_event.lock);
     }
 }
 

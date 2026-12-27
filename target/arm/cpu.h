@@ -1097,8 +1097,9 @@ struct ArchCPU {
      * register.
      */
     int32_t core_count;
-    /* How long a WFE takes under MTTCG, in host microseconds; 0: it's a NOP */
-    uint32_t wfe_us;
+    /* How long a WFE waits for another core's SEV under MTTCG, in host milliseconds; 0: both are NOPs */
+    uint32_t wfe_ms;
+    uint32_t wfe_seen;  /* the SEVs up to this core's last WFE */
 
     /* The instance init functions for implementation-specific subclasses
      * set these fields to specify the implementation-dependent values of

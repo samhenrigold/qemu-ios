@@ -2750,7 +2750,7 @@ static void a6_instance_finalize(Object *obj)
 static GlobalProperty a5_device_defaults[] = {
     /* iOS 5's spin lock gives up by the sum of the times since it began, one a round of 1,024 WFEs, not by the
      * last: with a WFE of no length that is some 2 ms, less than the host may hold the other vCPU up. */
-    { TYPE_ARM_CPU, "wfe-us", "20" },
+    { TYPE_ARM_CPU, "wfe-ms", "1" },
     { "usb-bcm-hsic", "chip", "0x4330" },
     { "usb-bcm-hsic", "module", "M=UNO3 P=N94 V=m" },
 };

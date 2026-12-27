@@ -3343,12 +3343,15 @@ static bool trans_YIELD(DisasContext *s, arg_YIELD *a)
 static bool trans_SEV(DisasContext *s, arg_SEV *a)
 {
     /*
-     * Currently SEV is a NOP for non-M-profile and in user-mode emulation.
-     * For system-mode M-profile, it sets the event register.
+     * SEV is a NOP in user-mode emulation. For system-mode M-profile, it
+     * sets the event register; for the others under MTTCG it wakes WFEs
+     * that wait ("wfe-ms").
      */
 #ifndef CONFIG_USER_ONLY
     if (arm_dc_feature(s, ARM_FEATURE_M)) {
         gen_helper_sev(tcg_env);
+    } else if (tb_cflags(s->base.tb) & CF_PARALLEL) {
+        gen_helper_sev_wake(tcg_env);
     }
 #endif
     return true;
@@ -3364,13 +3367,13 @@ static bool trans_WFE(DisasContext *s, arg_WFE *a)
      * until an event occurs or the Event Register is set).
      * For other profiles, we currently treat this as a NOP or yield,
      * to preserve existing performance characteristics, unless the CPU
-     * says how long a WFE takes ("wfe-us").
+     * says how long a WFE waits for a SEV ("wfe-ms").
      */
     if (!(tb_cflags(s->base.tb) & CF_PARALLEL)) {
         gen_update_pc(s, curr_insn_len(s));
         s->base.is_jmp = DISAS_WFE;
     } else {
-        gen_helper_wfe_pause(tcg_env);
+        gen_helper_wfe_wait(tcg_env);
     }
     return true;
 }
