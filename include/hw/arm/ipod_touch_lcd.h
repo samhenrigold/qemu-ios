@@ -8,7 +8,6 @@
 #include "hw/core/sysbus.h"
 #include "hw/core/irq.h"
 #include "hw/arm/ipod_touch_multitouch.h"
-#include "hw/arm/frame-timeline.h"
 
 #define TYPE_IPOD_TOUCH_LCD                "ipodtouch.lcd"
 OBJECT_DECLARE_SIMPLE_TYPE(IPodTouchLCDState, IPOD_TOUCH_LCD)
@@ -129,12 +128,6 @@ typedef struct IPodTouchLCDState
      * frame rate. See refresh_timer_tick().
      */
     int64_t next_vsync;
-
-    /* Per-vsync latched-frame ring in guest-virtual time; read over the
-     * "frame-timeline" QOM property by the jank harness. ftl_last_base is the
-     * scanout base shown last vsync, to flag a new frame from a held one. */
-    FrameTimeline ftl;
-    uint32_t ftl_last_base;
 
     /*
      * The M2 CLCD's lookup tables, behind the indirect port at +0x408 (bit16 write, bits 12-14 table, bits 0-7

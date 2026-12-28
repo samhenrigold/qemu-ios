@@ -42,39 +42,12 @@ static bool lcd_panel_is_native(const IPodTouchLCDState *s)
 }
 
 /*
- * -trace ipod_touch_lcd_frame_log: one line per frame-pipeline event, with both clocks.
- *
- * Frame timing on this machine has three stages and they are paced by three
- * different things, so a trace that only records one of them cannot tell a
- * dropped guest frame from a host sampling artifact:
- *
- *   vsync  the model's 60 Hz frame interrupt to the guest
- *   flip   the guest writing a new scanout base to reg 0x24 (a present)
- *   scan   this model reading the framebuffer out to the host window
- *
- * Timestamps are taken here rather than on the host's stderr reader because
- * pipe buffering adds tens of milliseconds of jitter to a 16 ms signal.
+ * -trace ipod_touch_lcd_frame_log: one line per frame-pipeline event, with both clocks: "vsync" (the frame interrupt),
+ * "flip" (the guest's new scanout base) and "scan" (this model reading the framebuffer for the host window).
  */
 static int lcd_frametrace(void)
 {
     return trace_event_get_state_backends(TRACE_IPOD_TOUCH_LCD_FRAME_LOG);
-}
-
-/*
- * The same caching for the two flags consulted from the MMIO handlers. Both
- * sit on paths the guest hits constantly -- IT_LCD_READY guards registers this
- * file's own comment describes as "polled thousands of times", and LCD_TRACE was
- * read on every single register write -- and getenv() is a linear scan of
- * environ each time, run synchronously on the vCPU thread. None of these are
- * meant to be togglable mid-run.
- */
-static int lcd_ready_hack(void)
-{
-    static int on = -1;
-    if (on < 0) {
-        on = getenv("IT_LCD_READY") ? 1 : 0;
-    }
-    return on;
 }
 
 static int lcd_trace(void)
@@ -82,41 +55,8 @@ static int lcd_trace(void)
     return trace_event_get_state_backends(TRACE_IPOD_TOUCH_LCD_LOG);
 }
 
-
-/*
- * IT_VSYNC_DIVISOR: deliver the panel's frame interrupt every Nth period.
- *
- * The panel signals 60 Hz because that is what the hardware did, but under an
- * interpreter the guest may only manage one or two frames a second. It still
- * takes all sixty interrupts and runs the whole compositing path for each,
- * discovering only at the end that it is out of time -- so the great majority
- * of that work is thrown away, and the frames it does finish are late. Asking
- * for fewer frames it can actually complete may produce more of them.
- */
-static int lcd_vsync_divisor(void)
-{
-    static int n = -1;
-    if (n < 0) {
-        const char *v = getenv("IT_VSYNC_DIVISOR");
-        n = v ? atoi(v) : 1;
-        if (n < 1) {
-            n = 1;
-        }
-    }
-    return n;
-}
-
 /* True while refresh_timer_tick is driving a frame out; see lcd_refresh(). */
 static bool lcd_in_vsync_present;
-
-static int lcd_vsync_legacy(void)
-{
-    static int on = -1;
-    if (on < 0) {
-        on = getenv("IT_LCD_VSYNC_LEGACY") ? 1 : 0;
-    }
-    return on;
-}
 
 static int lcd_vsync_trace(void)
 {
@@ -326,8 +266,6 @@ static void lcd_restore_irq(IPodTouchLCDState *s, int version)
 
 static uint64_t ipod_touch_lcd_read(void *opaque, hwaddr addr, unsigned size)
 {
-    // printf("%s: read from location 0x%08x\n", __func__, addr);
-
     IPodTouchLCDState *s = (IPodTouchLCDState *)opaque;
     /* The S5L8720 driver reads RGB1 control after programming geometry,
      * then ORs rotation into it. This existing latch is readable independently
@@ -428,24 +366,6 @@ static uint64_t ipod_touch_lcd_read(void *opaque, hwaddr addr, unsigned size)
 	case 0x1b14:
 	    return 0x3;
         default:
-            /*
-             * IT_LCD_READY: report "ready" for every register this model does
-             * not implement. 3.1.3's AppleM2TVOut close path sleeps waiting on
-             * three independent ready handshakes (SDO_CLKCON & 0x2,
-             * enable.reg.clkgating_rdy, mix_ctrl.reg.reg_mixer_ready_clk_down)
-             * and logs "TVOUT SHUT DOWN PROBLEM: ..." when they never assert.
-             * That wait happens on the SpringBoard thread, so the UI never
-             * comes up. Reads seen spinning here: 0x410 (status beside the
-             * 0x408/0x40c indirect address/data port, polled thousands of
-             * times) and the 0x1b80..0x1bb0 mixer/SDO status block.
-             *
-             * Returning all-ones satisfies any `status & mask` readiness test.
-             * It is a bring-up probe, not a model: once the specific bits are
-             * known they should be implemented properly per register.
-             */
-            if (lcd_ready_hack()) {
-                return 0xffffffff;
-            }
             qemu_log_mask(LOG_UNIMP, "%s: read invalid location 0x%08x.\n",
                           __func__, (unsigned)addr);
             break;
@@ -488,7 +408,6 @@ static void lcd_commit(IPodTouchLCDState *s)
 static void ipod_touch_lcd_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 {
     IPodTouchLCDState *s = (IPodTouchLCDState *)opaque;
-    // printf("%s: writing 0x%08x to 0x%08x\n", __func__, val, addr);
 
     if (lcd_trace()) {
         TRACE_PRINTF(trace_ipod_touch_lcd_log, "[LCD] wr [0x%04x] <- 0x%08x\n", (unsigned)addr, (unsigned)val);
@@ -555,31 +474,7 @@ void lcd_changebrightness(int brightness)
     }
 }
 
-/*
- * IT_LCD_BRIGHT overrides the panel backlight level the guest programmed.
- * draw_line32_32 scales every channel by lcd_brightness/255, so a guest that
- * leaves the backlight at 0 produces a solid-black screendump even when the
- * framebuffer is full of pixels. Useful both as a probe and for guests whose
- * backlight register we do not model.
- */
-static int lcd_bright_effective(void)
-{
-    static int ovr = -2;
-    if (ovr == -2) {
-        const char *v = getenv("IT_LCD_BRIGHT");
-        ovr = v ? atoi(v) : -1;
-    }
-    return ovr >= 0 ? ovr : lcd_brightness;
-}
-
-/*
- * Brightness as a lookup table.
- *
- * The panel's backlight scales every channel of every pixel, which used to
- * mean a getenv-backed accessor call and three float multiply-and-rounds per
- * pixel -- 153,600 pixels a frame, up to ninety frames a second, on the
- * iothread with the BQL held. The arithmetic only has 256 possible answers.
- */
+/* Brightness as a lookup table: every channel of every pixel is scaled by the backlight, 256 possible answers. */
 static uint8_t lcd_bright_lut[3][256];     /* R, G, B: the panel's gamma, then the backlight */
 
 static void lcd_bright_lut_sync(const IPodTouchLCDState *s, int bri)
@@ -813,7 +708,7 @@ static void lcd_refresh_composed(IPodTouchLCDState *lcd, DisplaySurface *surface
     const int sw = lcd->pw, sh = lcd->ph;
     uint8_t *dst = surface_data(surface);
     int dstride = surface_stride(surface);
-    int bri = lcd_bright_effective();
+    int bri = lcd_brightness;
 
     lcd_bright_lut_sync(lcd, bri);
     lcd->last_bright = bri;   /* keeps the duplicate-frame test in lcd_refresh honest */
@@ -851,8 +746,6 @@ static void lcd_refresh_composed(IPodTouchLCDState *lcd, DisplaySurface *surface
 
 static void lcd_refresh(void *opaque)
 {
-    // printf("%s: refreshing LCD screen\n", __func__);
-
     IPodTouchLCDState *lcd = (IPodTouchLCDState *) opaque;
     DisplaySurface *surface = qemu_console_surface(lcd->con);
     drawfn draw_line;
@@ -863,25 +756,15 @@ static void lcd_refresh(void *opaque)
     if (!lcd || !lcd->con || !surface_bits_per_pixel(surface))
         return;
 
-    /* "vscan" = pushed by the panel's frame interrupt, "scan" = QEMU's own
-     * free-running 30 ms display poll. The distinction is the whole point of
-     * the change; a trace that cannot tell them apart cannot show it worked. */
+    /* "vscan": pushed by the panel's frame interrupt. "scan": QEMU's own 30 ms display poll. */
     lcd_ft(lcd_in_vsync_present ? "vscan" : "scan", lcd->scanout_base);
 
     /*
-     * The frame interrupt already presents every frame at the panel's own
-     * 60 Hz. QEMU's display poll then asks for a second conversion of a frame
-     * the window has already been shown -- about 33 of them a second, none of
-     * which can contain anything the vsync push did not already draw.
-     *
-     * Gated on the push having actually run recently rather than on "a UI is
-     * attached": with -display none nothing else ever draws, and a screendump
-     * arriving through this same path must still be able to force a frame.
-     * The frame is only a duplicate if nothing outside guest memory has changed
-     * either.
+     * The frame interrupt presents every frame, so QEMU's display poll would convert each a second time. Dropped only
+     * while the push runs: with -display none nothing else draws, and a screendump comes through here too.
      */
     if (!lcd_in_vsync_present && !lcd->invalidate &&
-        lcd_bright_effective() == lcd->last_bright &&
+        lcd_brightness == lcd->last_bright &&
         lcd->last_present_ns &&
         qemu_clock_get_ns(QEMU_CLOCK_REALTIME) - lcd->last_present_ns <
             2 * LCD_VSYNC_PERIOD_NS(lcd)) {
@@ -891,7 +774,7 @@ static void lcd_refresh(void *opaque)
 
     bool composed = false;
     if (lcd->front_valid) {     /* the committed frame of a page drawn in place (lcd_commit) */
-        int bri = lcd_bright_effective();
+        int bri = lcd_brightness;
 
         if (lcd->front_shown_gen == lcd->front_gen && !lcd->invalidate && lcd->last_surface == surface &&
             lcd->last_bright == bri) {
@@ -904,8 +787,8 @@ static void lcd_refresh(void *opaque)
         composed = true;
     }
     /*
-     * Composition follows the programmed plane registers whether or not
-     * lcd-planes (which gates their readback) is on. CoreAnimation scans an
+     * Composition follows the programmed plane registers whether or not the
+     * board reads them back ("planes"). CoreAnimation scans an
      * opaque GL layer out directly -- a 240x360 surface at (40,60) on one
      * plane, its UI on the other -- and reading that as one full-panel
      * 320-wide framebuffer showed striped garbage over 270 or 480 rows,
@@ -942,7 +825,7 @@ static void lcd_refresh(void *opaque)
     }
 
     int64_t t_blit = lcd_frametrace() ? qemu_clock_get_ns(QEMU_CLOCK_REALTIME) : 0;
-    int bri = lcd_bright_effective();
+    int bri = lcd_brightness;
 
     dest_width = 4;
     draw_line = draw_line32_32;
@@ -1046,21 +929,13 @@ static void ipod_touch_lcd_map_touch(IPodTouchLCDState *lcd, int x, int y,
 
 static void ipod_touch_lcd_mouse_event(void *opaque, int x, int y, int z, int buttons_state)
 {
-    // printf("x %d y %d z %d state %d\n", x, y, z, buttons_state);
-
     IPodTouchLCDState *lcd = (IPodTouchLCDState *) opaque;
     float fx, fy;
 
     ipod_touch_lcd_map_touch(lcd, x, y, &fx, &fy);
 
-    /*
-     * Only the position moves here. prev_touch_* is the reference the reported
-     * velocity is measured from, and get_frame() advances it when a frame is
-     * actually emitted -- moving it on every host event instead silently
-     * dropped the distance covered by any motion the report-rate coalescer
-     * skipped, and left a finger held still reporting the speed of its last
-     * step forever.
-     */
+    /* Only the position moves here: get_frame() advances prev_touch_*, the reported velocity's reference, when it emits
+     * a frame. */
     lcd->mt->touch_x = fx;
     lcd->mt->touch_y = fy;
 
@@ -1077,23 +952,9 @@ static void ipod_touch_lcd_mouse_event(void *opaque, int x, int y, int z, int bu
 }
 
 /*
- * Multi-touch input.
- *
- * The legacy mouse handler above can only ever describe one contact, so pinch
- * and rotate were simply unreachable however good the digitizer model got.
- * QEMU's own multi-touch event kind (INPUT_EVENT_KIND_MTT, "mtt") carries a
- * slot and a tracking id per contact and is what a touchscreen frontend or QMP
- * `input-send-event` sends, so the panel accepts that directly and hands each
- * slot to the digitizer.
- *
- * The wire protocol is the usual two-phase one: DATA events carry the X and Y
- * for a slot, then BEGIN/UPDATE/END commits them. Positions are therefore
- * latched per slot until a commit arrives -- an END for a slot we never saw is
- * ignored rather than reported at (0,0), which would be a phantom tap in the
- * corner.
- *
- * Slots beyond MT_MAX_FINGERS are dropped by the digitizer, not here, so the
- * limit lives in one place.
+ * Multi-touch input: QEMU's "mtt" events, a slot per contact. DATA carries a slot's X or Y and BEGIN/UPDATE/END commit
+ * them, so positions are latched until then; an END for a slot never seen is ignored rather than a tap at (0,0).
+ * Slots past MT_MAX_FINGERS are dropped by the digitizer.
  */
 static void ipod_touch_lcd_mtt_event(DeviceState *dev, QemuConsole *src,
                                      InputEvent *evt)
@@ -1152,28 +1013,11 @@ static const QemuInputHandler ipod_touch_lcd_mtt_handler = {
 /*
  * The panel's frame interrupt, and with it the whole visible frame pipeline.
  *
- * Two things happen here that used not to.
+ * The next tick follows from the previous deadline, not from now: re-arming at `now + period` adds the callback's own
+ * latency to every period, and a 60 Hz panel ran at 55.5 Hz.
  *
- * 1. The next tick is scheduled from the PREVIOUS DEADLINE, not from "now".
- *    Re-arming at `now + period` folds the callback's own dispatch latency
- *    into the period, permanently: every tick starts its interval from
- *    wherever it happened to run. Measured on an idle 3.1.3 lock screen that
- *    latency is ~1.0-1.4 ms, so a nominally 60 Hz frame interrupt was
- *    delivered at 55.5 Hz -- the guest's animation clock ran 7.5% slow and
- *    random-walked in phase, because the error never got corrected. With an
- *    absolute deadline a tick that runs late is followed by one that runs on
- *    its own schedule, so lateness stays bounded instead of accumulating.
- *
- * 2. When something is actually looking at the console, the frame is pushed to
- *    the host here rather than waiting to be sampled. QEMU's own display
- *    refresh is a free-running 30 ms timer (GUI_REFRESH_INTERVAL_DEFAULT), so
- *    a guest presenting at ~57 fps was being resampled at 33.3 Hz: the host
- *    window advanced by one guest frame on some updates and two on others,
- *    which is judder of exactly the kind the device is reported to show, and
- *    it is entirely an artifact of the sampling rate. Driving the update from
- *    the frame interrupt puts the host window on the guest's own cadence and
- *    phase. Skipped when nothing is listening (-display none), where the blit
- *    would be pure cost.
+ * When something is looking at the console, the frame is pushed to the host here: QEMU's own display refresh is a
+ * free-running 30 ms timer, which would resample the guest's 57 fps at 33 and judder.
  */
 static void refresh_timer_tick(void *opaque)
 {
@@ -1206,29 +1050,13 @@ static void refresh_timer_tick(void *opaque)
     s->scanout_base = lcd_scanout_base(s);
     memcpy(s->plane_scanout, s->plane_regs, sizeof(s->plane_regs));
 
-    /* One ring entry per vsync: a changed scanout base is a new latched frame
-     * (a present the panel now shows); an unchanged one held the previous frame
-     * -- a dropped/duplicated frame for the jank metric. Stamped in
-     * QEMU_CLOCK_VIRTUAL, so the timeline is deterministic under any host load. */
-    frame_timeline_record(&s->ftl, s->scanout_base,
-                          s->scanout_base != s->ftl_last_base);
-    s->ftl_last_base = s->scanout_base;
-
-    if (s->con && qemu_console_is_visible(s->con) && !lcd_vsync_legacy()) {
+    if (s->con && qemu_console_is_visible(s->con)) {
         lcd_in_vsync_present = true;
         graphic_hw_update(s->con);
         lcd_in_vsync_present = false;
     }
 
-    /* IT_LCD_VSYNC_LEGACY restores the old re-arm-from-now behavior, so the
-     * two can be A/B'd from one binary. Bisecting only. */
-    if (lcd_vsync_legacy()) {
-        s->next_vsync = now + LCD_VSYNC_PERIOD_NS(s) * lcd_vsync_divisor();
-        timer_mod(s->refresh_timer, s->next_vsync);
-        return;
-    }
-
-    s->next_vsync += LCD_VSYNC_PERIOD_NS(s) * lcd_vsync_divisor();
+    s->next_vsync += LCD_VSYNC_PERIOD_NS(s);
     if (s->next_vsync <= now) {
         /*
          * More than a whole frame behind -- the host was descheduled, or the
@@ -1236,7 +1064,7 @@ static void refresh_timer_tick(void *opaque)
          * hand the guest a burst of frame interrupts it cannot use, so
          * resynchronize to the current time and carry on.
          */
-        s->next_vsync = now + LCD_VSYNC_PERIOD_NS(s) * lcd_vsync_divisor();
+        s->next_vsync = now + LCD_VSYNC_PERIOD_NS(s);
     }
     timer_mod(s->refresh_timer, s->next_vsync);
 }
@@ -1269,8 +1097,6 @@ static void ipod_touch_lcd_reset(DeviceState *dev)
     s->scanout_base = 0;
     s->front_valid = false;
     s->last_commit_base = 0;
-    frame_timeline_reset(&s->ftl);
-    s->ftl_last_base = 0;
     s->w1_hspan = 0;
     s->w1_display_depth_info = 0;
     s->invalidate = 1;
@@ -1290,11 +1116,7 @@ static void ipod_touch_lcd_reset(DeviceState *dev)
         s->w1_hspan = 320;
         s->w1_display_resolution_info = 0x014001e0;
     }
-    /* Release through the helper that took the reference: it also turns
-     * DIRTY_MEMORY_VGA logging back off. Zeroing the struct by hand dropped the
-     * only pointer that could do either, so every warm reset and every restore
-     * leaked a MemoryRegion reference and left dirty tracking on for all of
-     * guest RAM. */
+    /* Release through the helper that took the reference: it also turns DIRTY_MEMORY_VGA logging back off. */
     if (s->fbsection.mr) {
         /* Only when it was actually populated: the helper dereferences its root
          * MemoryRegion, and at the first reset this section is still zeroed. */
@@ -1335,11 +1157,6 @@ static void ipod_touch_lcd_realize(DeviceState *dev, Error **errp)
     timer_mod(s->refresh_timer, s->next_vsync);
 }
 
-static char *ipod_touch_lcd_get_frame_timeline(Object *obj, Error **errp)
-{
-    return frame_timeline_dump(&IPOD_TOUCH_LCD(obj)->ftl);
-}
-
 static void ipod_touch_lcd_init(Object *obj)
 {
     SysBusDevice *sbd = SYS_BUS_DEVICE(obj);
@@ -1349,11 +1166,6 @@ static void ipod_touch_lcd_init(Object *obj)
     memory_region_init_io(&s->iomem, obj, &lcd_ops, s, "lcd", 0x10000);
     sysbus_init_mmio(sbd, &s->iomem);
     sysbus_init_irq(sbd, &s->irq);
-    object_property_add_str(obj, "frame-timeline",
-                            ipod_touch_lcd_get_frame_timeline, NULL);
-    object_property_set_description(obj, "frame-timeline",
-        "Latched-frame ring, one 'seq virt_ns newframe key' line per vsync in "
-        "guest-virtual ns; the jank harness reads it (docs/perf-jank.md)");
 }
 
 /*
@@ -1382,12 +1194,7 @@ static int ipod_touch_lcd_post_load(void *opaque, int version_id)
         memset(s->plane_scanout, 0, sizeof(s->plane_scanout));
     }
 
-
-    /* Release through the helper that took the reference: it also turns
-     * DIRTY_MEMORY_VGA logging back off. Zeroing the struct by hand dropped the
-     * only pointer that could do either, so every warm reset and every restore
-     * leaked a MemoryRegion reference and left dirty tracking on for all of
-     * guest RAM. */
+    /* Release through the helper that took the reference: it also turns DIRTY_MEMORY_VGA logging back off. */
     if (s->fbsection.mr) {
         /* Only when it was actually populated: the helper dereferences its root
          * MemoryRegion, and at the first reset this section is still zeroed. */
