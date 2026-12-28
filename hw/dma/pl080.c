@@ -340,7 +340,6 @@ again:
             swidth = 1 << IT_SIZE("pl080", (ch->ctrl >> 18) & 7, 2);
             dwidth = 1 << IT_SIZE("pl080", (ch->ctrl >> 21) & 7, 2);
             assert(swidth <= sizeof(buff) && dwidth <= sizeof(buff));
-            s->paced_src = ch->src;   /* diagnostic; see PL080State.paced_src */
 
             for (n = 0; n < dwidth; n+= swidth) {
                 address_space_read(&s->downstream_as, ch->src,
@@ -565,7 +564,6 @@ static unsigned pl080_fifo_run(PL080State *s, pl080_channel *ch, int dest_id, in
         return 0;
     }
     address_space_read(&s->downstream_as, ch->src, MEMTXATTRS_UNSPECIFIED, buf, n * w);
-    s->paced_src = ch->src;
     f->push(f->opaque, buf, n * w);
     ch->src += n * w;
     ch->ctrl = (ch->ctrl & 0xfffff000) | (size - n);

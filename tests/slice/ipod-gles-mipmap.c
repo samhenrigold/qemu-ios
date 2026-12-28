@@ -8,12 +8,12 @@
  *
  * SLICE:gles-prelude hw/arm/gles-host.c range /* TargetConditionals.h is Apple-only | /* Old guest engines retain
  * SLICE:gles-refusals hw/arm/gles-host.c range /* ---------------------------------------------------------------- refusals | /* Only expose formats our decoder accepts
- * SLICE hw/arm/gles-host.c range /* ---------------------------------------------------------- GPU memory | /*\n * Profiling and strictness
+ * SLICE hw/arm/gles-host.c range /* ---------------------------------------------------------- GPU memory | /* ---------------------------------------------------------------- context
  * SLICE hw/arm/gles-host.c range /* The ES half-float type | /* ---------------------------------------------------------------- refusals
- * SLICE hw/arm/gles-host.c range static const uint8_t *gles_zeroed( | /*\n * Report a draw the host rejected
+ * SLICE hw/arm/gles-host.c range static const uint8_t *gles_zeroed( | /* Texturing is on but no unit has
  * SLICE hw/arm/gles-host.c range static GLESPVRTC *gles_pvrtc_texture( | static int64_t gles_pvrtc_upload(
  * SLICE hw/arm/gles-host.c fn gles_texture_object gles_texparam_nparams gles_tex_storage_2d
- * SLICE:cases hw/arm/gles-host.c range case GLES_SLOT_TEX_IMAGE_2D: { | case GLES_SLOT_TEX_SUB_IMAGE_2D: {
+ * SLICE:cases hw/arm/gles-host.c range case GLES_ID_glTexImage2D: { | case GLES_ID_glTexSubImage2D: {
  * CFLAGS -I$ROOT/include -Wno-pointer-to-int-cast -Wno-pointer-bool-conversion -framework OpenGL -framework VideoToolbox -framework CoreVideo -framework CoreMedia -framework CoreFoundation
  * PKG glib-2.0
  */
@@ -59,7 +59,7 @@ static GLuint texture(bool generate) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     if (generate) glTexParameteri(GL_TEXTURE_2D, GL_GENERATE_MIPMAP, GL_TRUE);
     uint32_t a[9] = {GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0x1000};
-    assert(dispatch(GLES_SLOT_TEX_IMAGE_2D, a) == 0);
+    assert(dispatch(GLES_ID_glTexImage2D, a) == 0);
     assert(glGetError() == GL_NO_ERROR && !gh.error);
     return t;
 }
@@ -112,7 +112,7 @@ int main(void) {
     /* and a second upload into that texture regenerates the chain */
     for (unsigned i = 0; i < 64; i++) guest[i * 4 + 1] = 255;   /* now yellow and cyan */
     uint32_t a[9] = {GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0x1000};
-    assert(dispatch(GLES_SLOT_TEX_IMAGE_2D, a) == 0);
+    assert(dispatch(GLES_ID_glTexImage2D, a) == 0);
     minified(p);
     printf("GL_GENERATE_MIPMAP, re-upload: %d,%d,%d\n", p[0], p[1], p[2]);
     assert(abs(p[0] - 128) <= 8 && p[1] == 255 && abs(p[2] - 128) <= 8);
@@ -134,7 +134,7 @@ int main(void) {
     assert(!gles_generate_mipmap(GL_TEXTURE_2D) && !gh.error);
     GLint cap; glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, &cap); assert(cap == 3);
     minified(p); assert(abs(p[0] - 128) <= 8 && p[1] == 255 && abs(p[2] - 128) <= 8);
-    assert(dispatch(GLES_SLOT_TEX_IMAGE_2D, a) != 0 && gh.error == GL_INVALID_OPERATION);
+    assert(dispatch(GLES_ID_glTexImage2D, a) != 0 && gh.error == GL_INVALID_OPERATION);
     gh.error = 0;
     assert(gles_tex_storage_2d(storage) != 0 && gh.error == GL_INVALID_OPERATION);
     gh.error = 0;

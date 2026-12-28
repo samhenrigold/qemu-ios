@@ -191,15 +191,7 @@ static void prepare_report_info_response(IPodTouchMultitouchState *s, uint8_t re
         report_length = MT_REPORT_UNKNOWN_AF_SIZE;
     }
     else {
-        /*
-         * Anything outside the six modeled report IDs used to hw_error(),
-         * which aborts the whole process -- a guest asking an innocuous
-         * question killed the emulator. A third-party app (Wordsmith) does
-         * exactly this with report ID 0xbf and took QEMU down with it.
-         *
-         * Report a zero-length report instead: the guest gets a well-formed,
-         * empty answer for a feature we do not model, and carries on.
-         */
+        /* A report we don't model gets a well-formed, empty answer; a third-party app asks for 0xbf. */
         qemu_log_mask(LOG_UNIMP,
                       "ipod_touch_multitouch: unimplemented report ID 0x%02x\n",
                       report_id);
@@ -247,15 +239,7 @@ static void prepare_short_control_response(IPodTouchMultitouchState *s, uint8_t 
         ob_int32[1] = s->profile->surface_height;
     }
     else {
-        /*
-         * The report ID comes straight from the guest. Aborting QEMU here made
-         * a driver probing for a report we do not implement kill the whole
-         * machine -- the documented "Unknown report ID 0xbf" death. The
-         * GET_REPORT_INFO path above was converted for exactly this reason and
-         * this one was missed. Answer with a zeroed report: the checksum below
-         * still runs, so the driver sees a well-formed reply it can reject on
-         * its own terms.
-         */
+        /* bounded: the guest picks the report ID. An unmodeled one gets a zeroed report with a good checksum. */
         qemu_log_mask(LOG_GUEST_ERROR,
                       "[MT] unimplemented short-control report ID 0x%02x; "
                       "returning an empty report\n", report_id);
@@ -420,22 +404,9 @@ static uint32_t ipod_touch_multitouch_transfer(SSIPeripheral *dev, uint32_t valu
             s->buf_size = 20; // should be enough initially, until we get the packet length
             memset(s->out_buffer + 1, 0, 20 - 1); // just return zeros
             /*
-             * The ATN ACK (0x1A) reports the status of the LAST operation, and
-             * the two statuses are not interchangeable: the firmware-download
-             * loop in AppleMultitouch*SPI compares the ack against 0x4BC1 and
-             * retries the same chunk five times before giving up, while the
-             * register-write path compares against 0x4AD1.
-             *
-             * hbpp_atn_ack_response used to be a one-way latch: the first 0x1E
-             * set it to 0x4AD1 and nothing ever put it back. That is invisible
-             * on the first boot (the whole download happens before any 0x1E),
-             * but every LATER download -- and the driver re-downloads the ~48 KB
-             * of panel firmware every time it powers the digitizer back up after
-             * sleep -- got 0x4AD1 for every chunk, burned its five retries and
-             * bailed, leaving touch dead until reboot.
-             *
-             * Starting a HBPP data packet means we are in the bootloader again,
-             * so put the ack back to the download status.
+             * The ATN ACK (0x1A) reports the last operation's status: AppleMultitouch*SPI's firmware download wants
+             * 0x4BC1 and retries a chunk five times, its register write 0x4AD1. A data packet means the bootloader
+             * again (after every sleep), so put the download status back.
              */
             s->hbpp_atn_ack_response[0] = 0x4B;
             s->hbpp_atn_ack_response[1] = 0xC1;
@@ -471,57 +442,11 @@ static uint32_t ipod_touch_multitouch_transfer(SSIPeripheral *dev, uint32_t valu
         }
         else if(value == MT_CMD_FRAME_READ || value == MT_CMD_FRAME_READ_V2) {
             /*
-             * out_buffer takes ownership of the pending frame, and next_frame
-             * must be cleared or the next read frees the same allocation again
-             * (the guest polls faster than touch_timer_tick produces frames, so
-             * during a drag the same pointer was handed over repeatedly and
-             * double-freed).
-             *
-             * When there is no pending frame we must STILL install a real frame
-             * buffer: buf_size is the frame's length and the read loop below
-             * walks that many bytes, so leaving the 0x100 scratch buffer in
-             * place overruns the heap. That corruption showed up far away, as a
-             * SIGSEGV inside QEMU's own TCG structures.
+             * out_buffer takes ownership of the pending frame, so next_frame is cleared: the guest reads faster than
+             * frames come. With no pending frame a real frame is still installed, as the read loop below walks
+             * buf_size bytes.
              */
             MTT("FRAME_READ pending=%s", s->next_frame ? "yes" : "NO");
-            /*
-             * IT_MT_EMPTY_TEST=N drops every Nth pending frame, forcing the
-             * no-pending-frame path below.
-             *
-             * This exists because that path is unreachable on demand. The
-             * driver only reads a frame after we raise the ATN interrupt, and
-             * we only raise it when a frame is queued, so a healthy 3.1.3
-             * session takes it approximately never: measured 0 out of 7505
-             * frame reads across a ten-minute soak of taps, keyboard input and
-             * button presses. A latent bug there is invisible to any amount of
-             * driving the UI -- the corrupt-empty-frame bug below survived
-             * exactly that way -- but shows up in under three minutes with
-             * IT_MT_EMPTY_TEST=7.
-             *
-             * Regression check for it: run with IT_MT_EMPTY_TEST=41 and count
-             * "Unknown command" lines in QEMU's output. Zero is the pass.
-             * Measured on this tree, same binary but for get_empty_frame's
-             * data_len: 8 forced empty frames produced 614 of them, and the
-             * fix produced 0 from 15.
-             *
-             * Do NOT assert on the UI under this flag. A no-fingers report is a
-             * finger LIFT, so dropping frames mid-gesture legitimately cancels
-             * drags -- slide-to-unlock fails in both arms of that A/B and tells
-             * you nothing. Assert on the byte stream, which is what broke.
-             */
-            {
-                static int every = -1;
-                if (every < 0) {
-                    const char *e = getenv("IT_MT_EMPTY_TEST");
-                    every = e ? atoi(e) : 0;
-                }
-                if (every > 0 && s->next_frame &&
-                    (s->frame_counter % every) == 0) {
-                    MTT("EMPTY_TEST: dropping pending frame %d", s->frame_counter);
-                    g_free(s->next_frame);
-                    s->next_frame = NULL;
-                }
-            }
             g_free(s->out_buffer);
             if (s->next_frame) {
                 s->out_buffer = (uint8_t *) s->next_frame;
@@ -531,14 +456,9 @@ static uint32_t ipod_touch_multitouch_transfer(SSIPeripheral *dev, uint32_t valu
                 ipod_touch_multitouch_frame_taken(s);
             } else {
                 /*
-                 * No new frame. Handing the guest a block of ZEROS here is not
-                 * "no data" - it is a malformed frame: zero cmd byte, zero
-                 * lengths, zero checksums. 3.1.3's driver polls about twice as
-                 * fast as the touch timer produces frames, so a large fraction
-                 * of its reads landed on one of these, and the finger's frame
-                 * sequence never survived contact. Give it a well-formed report
-                 * with no fingers instead, which is what the real controller
-                 * returns when it is polled and has nothing new.
+                 * No new frame: a well-formed report with no fingers, as the controller gives when polled with
+                 * nothing new. 3.1.3's driver polls about twice as fast as frames come, and loses the finger on a
+                 * block of zeros.
                  */
                 uint32_t len;
                 s->out_buffer = (uint8_t *) mt_build_frame(s, NULL, &len);
@@ -553,21 +473,9 @@ static uint32_t ipod_touch_multitouch_transfer(SSIPeripheral *dev, uint32_t valu
         }
         else {
             /*
-             * Treat this as the desync alarm, not as curiosity about an
-             * unmodeled command.
-             *
-             * This device frames commands by counting bytes and nothing else --
-             * there is no chip select to fall back on (see apple_spi_update_cs
-             * in ipod_touch_spi.c). So if a response length ever disagrees with
-             * what the guest clocks, the model starts reading payload bytes as
-             * command bytes and never recovers. What that looks like from here
-             * is a burst of "unknown commands" that the driver never actually
-             * sent: 0xec, 0xb6, 0x01 and friends, seventeen of each, while the
-             * guest logs "Could not detect HBPP" and kills the digitizer.
-             *
-             * A healthy session emits NONE of these -- measured 0 across 7505
-             * frame reads. Any occurrence means touch is already dead or about
-             * to be, so it is the assertion to check after touching this file.
+             * The desync alarm: this device frames commands by counting bytes (no chip select reaches it, see
+             * apple_spi_update_cs in ipod_touch_spi.c), so a response length the guest doesn't clock in full makes
+             * payload bytes read as commands, and touch is dead. A healthy session has none of these.
              */
             qemu_log_mask(LOG_GUEST_ERROR,
                           "[MT] unknown command 0x%02x - the SPI byte stream has "
@@ -577,15 +485,7 @@ static uint32_t ipod_touch_multitouch_transfer(SSIPeripheral *dev, uint32_t valu
         }
     }
 
-    /*
-     * This store used to happen before the HBPP header checksum test below,
-     * and that test `return`s on a mismatch without resetting cur_cmd,
-     * buf_size, buf_ind or in_buffer_ind. So one bad header turned the rest of
-     * the transfer -- the driver downloads ~48 KB of panel firmware in HBPP
-     * packets -- into a linear write off the end of a 256-byte heap buffer.
-     * Bound the store unconditionally against the buffer's real size, which is
-     * not MT_BUFFER_SIZE once the HBPP path has reallocated it.
-     */
+    /* bounded: by the buffer's real size, which the HBPP path reallocates; a bad header leaves the cursor running. */
     if (s->in_buffer) {
         s->in_buffer[IT_IDX("multitouch", s->in_buffer_ind,
                             s->in_buffer_size)] = value;
@@ -630,15 +530,8 @@ static uint32_t ipod_touch_multitouch_transfer(SSIPeripheral *dev, uint32_t valu
         uint32_t data_len = ((s->in_buffer[2] << 10) | (s->in_buffer[3] << 2)) + 5;
 
         /*
-         * Two guest bytes sizing two host allocations. The ceiling is the most
-         * those two bytes can express, which is what the panel's own length
-         * encoding permits -- deliberately NOT something smaller. The driver
-         * downloads ~48 KB of panel firmware through this path and the largest
-         * legitimate chunk it uses has never been measured, so any tighter
-         * bound would be a guess that silently truncates a firmware packet and
-         * kills touch (the FMSS reg_num_pages mistake, in this file's terms).
-         * As written the clamp cannot fire today; it exists so the allocation
-         * stays bounded if the expression above ever widens.
+         * bounded: two guest bytes size two allocations. The ceiling is all they can express: the driver downloads
+         * ~48 KB of panel firmware this way, and a tighter guess would truncate a packet and kill touch.
          */
         data_len = IT_SIZE("multitouch", data_len, MT_HBPP_MAX_DATA_LEN);
 
@@ -702,86 +595,15 @@ static uint32_t ipod_touch_multitouch_transfer(SSIPeripheral *dev, uint32_t valu
 }
 
 /*
- * How many FingerData slots the frame carries on the wire, given how many
- * fingers it actually reports.
- *
- * The floor of 1 is not cosmetic. A no-fingers report built with data_len =
- * sizeof(MTFrameHeader) + 2 is a 47-byte frame, and the guest is only known to
- * be happy clocking the 75-byte shape a one-finger frame has. Keeping one
- * zeroed slot in the no-fingers report leaves that path byte-for-byte the
- * length it has always been, so the only frames whose length changes are the
- * genuinely multi-finger ones.
- *
- * IT_MT_PAD_FINGERS raises the floor. Its only purpose is the one-variable
- * experiment that established the guest sizes its read from dataLength rather
- * than from a constant: with it set to 2 every frame is 103 bytes and reports
- * numFingers=1, so touch behavior is unchanged and the ONLY thing under test
- * is whether a longer frame desynchronizes the SPI state machine. (It does not;
- * "Unknown command" stayed at 0.) Left in because that is the assumption the
- * whole multi-finger path rests on and it should stay cheap to re-check.
- */
-static int mt_frame_slots(int n)
-{
-    static int pad = -1;
-
-    if (pad < 0) {
-        const char *e = getenv("IT_MT_PAD_FINGERS");
-        pad = e ? atoi(e) : 1;
-        if (pad < 1 || pad > MT_MAX_FINGERS) {
-            pad = 1;
-        }
-    }
-    return n > pad ? n : pad;
-}
-
-static bool mt_const_fingerid(void)
-{
-    static int on = -1;
-
-    if (on < 0) {
-        const char *e = getenv("IT_MT_FINGERID");
-        on = (e && !strcmp(e, "const"));
-    }
-    return on;
-}
-
-/*
  * Build a wire frame reporting every non-FREE finger in `fingers`, or a frame
  * reporting no fingers at all when `fingers` is NULL. Returns a heap buffer the
  * caller owns and its length on the wire in *out_len.
  *
- * WHY THE CHECKSUM OFFSET IS COMPUTED AND NOT A STRUCT FIELD
+ * AppleMultitouchZ2SPI takes dataLength from the 16-byte length packet and checks a checksum at header + dataLength - 2,
+ * so the offset is computed, not a struct field. Each mismatch is a corrupt frame, and after a few the driver kills the
+ * device; this one can't resynchronize the SPI byte stream then, so touch stays dead.
  *
- * AppleMultitouchZ2SPI reads the 16-byte length packet, takes dataLength from
- * it, and then verifies a checksum stored at header + dataLength - 2. The
- * header starts at offset 21, so a one-finger dataLength of 54 puts that
- * checksum at offset 73 -- exactly where the old MTFrame::checksum1 field sat,
- * which is why a fixed offset worked for as long as one finger was all we
- * could report.
- *
- * The no-fingers report used to declare dataLength 26, omitting the finger
- * slot, while still writing its checksum at offset 73. The driver looked at
- * offset 45 instead, read the two zero bytes at the head of the absent finger
- * data, and compared them against a non-zero computed value -- so EVERY
- * no-fingers report was a guaranteed checksum failure:
- * "ERROR: corrupt frame packet checksum == 0x0000. calculated == 0x....".
- * The driver tolerates a few, counts them, then gives up with "Too many errors
- * reading a frame of data" and "*** Killing device (#N) ***". The re-probe that
- * follows leaves the SPI byte stream misaligned -- the model starts parsing
- * payload bytes as commands (a burst of "Unknown command 0xec/0xb6/0x01") --
- * and touch is dead for the rest of the session. Forcing that path deliberately
- * (IT_MT_EMPTY_TEST, every 7th read) reproduced it in under three minutes,
- * including the guest's "Could not detect HBPP" line. This device cannot
- * resynchronize once the two sides disagree: there is no usable chip-select
- * signal (see the note on apple_spi_update_cs in ipod_touch_spi.c).
- *
- * The fix at the time was to give the no-fingers report the same dataLength as
- * a one-finger one. That is now the n == 0 case of the general rule: the
- * checksum offset is derived from dataLength here exactly as the driver derives
- * it, and buf_size is set from the frame's real length. The guest does size its
- * read from dataLength -- measured, see mt_frame_slots() -- so a longer frame is
- * safe; the no-fingers report nonetheless keeps its one zeroed slot so the most
- * common frame on the wire stays the length it has always been.
+ * A no-fingers report keeps one zeroed finger slot: the shortest frame the driver is known to take is one finger's.
  */
 static MTFrame *mt_build_frame(IPodTouchMultitouchState *s,
                                MTFingerState *fingers, uint32_t *out_len)
@@ -804,7 +626,7 @@ static MTFrame *mt_build_frame(IPodTouchMultitouchState *s,
             }
         }
     }
-    slots = mt_frame_slots(n);
+    slots = MAX(n, 1);
     data_len = sizeof(MTFrameHeader) + slots * stride + 2;
 
     /* the frame length packet */
@@ -864,42 +686,16 @@ static MTFrame *mt_build_frame(IPodTouchMultitouchState *s,
             break;
         }
         /*
-         * The two bytes after id and event. Apple's multitouch path records
-         * carry a finger index and a hand index alongside the path identity,
-         * and the single-finger code sent the constants 2 and 1 for the one
-         * contact it could describe. Slot 0 still gets exactly those, so
-         * one-finger behavior is unchanged; further contacts get a distinct
-         * finger index, on the assumption that two contacts claiming to be the
-         * same finger of the same hand is not something real hardware reports.
-         *
-         * IT_MT_FINGERID=const sends the old constant for every contact, to
-         * bisect this if it turns out not to matter.
+         * The two bytes after id and event: a finger index and a hand index in Apple's path records. The first contact
+         * is finger 2 of hand 1; the others get a finger of their own, as two contacts can't be the same one.
          */
-        fd->unk_2 = mt_const_fingerid() ? 2 : (2 + report[i]);
+        fd->unk_2 = 2 + report[i];
         fd->unk_3 = 1;
 
-        /*
-         * Velocity.
-         *
-         * velY used to be derived from x, so vertical flicks reported no
-         * vertical speed at all, and the scaling was integer-divided before the
-         * *1000, so any delta smaller than the elapsed time truncated to zero -
-         * which is every ordinary drag. Multiply first, then divide.
-         *
-         * The reference point is per finger and is where that finger was in the
-         * last frame we SENT, because dt is measured from the last frame's
-         * timestamp. Sharing one prev_x/prev_y across fingers would report each
-         * finger's speed as the distance to wherever a different finger was.
-         */
+        /* Velocity, from where this finger was in the last frame sent: dt is measured from that frame. */
         diff_x = (int)((f->x - f->prev_x) * s->profile->frame_width);
         diff_y = (int)((f->y - f->prev_y) * s->profile->frame_height);
-        /*
-         * velX/velY are int16_t and the quotient is unbounded: a full-width
-         * flick covered in a single frame computes into the hundreds of
-         * thousands, which truncates on assignment and wraps to a small value
-         * of arbitrary SIGN - a fast leftward drag reported as a slow rightward
-         * one. Clamp rather than truncate.
-         */
+        /* int16_t: a full-width flick in one frame would wrap to a small speed of either sign. */
         fd->velX = mt_clamp_vel(diff_x * 1000 / dt);
         fd->velY = mt_clamp_vel(diff_y * 1000 / dt);
 
@@ -921,12 +717,7 @@ static MTFrame *mt_build_frame(IPodTouchMultitouchState *s,
         f->prev_y = f->y;
     }
 
-    /*
-     * The trailing checksum. Its POSITION is derived from data_len, exactly as
-     * the driver derives where to look for it, so it follows the finger data
-     * wherever the finger count puts it. Writing it to a fixed struct offset is
-     * the bug this whole layout exists to prevent.
-     */
+    /* The trailing checksum, where the driver looks for it. */
     checksum = 0;
     for (i = 0; i < data_len - 2; i++) {
         checksum += hdr[i];
@@ -934,15 +725,8 @@ static MTFrame *mt_build_frame(IPodTouchMultitouchState *s,
     hdr[data_len - 2] = (checksum & 0xFF);
     hdr[data_len - 1] = (checksum >> 8) & 0xFF;
 
-    /*
-     * Only a frame that actually reported fingers moves the velocity time base.
-     * The no-fingers report is emitted on every poll the guest makes -- far more
-     * often than fingers move -- so advancing the timestamp here would leave
-     * every real frame computing its velocity over the microseconds since the
-     * last poll instead of the time since the last real frame, inflating
-     * reported finger speed by more than an order of magnitude and pinning
-     * velX/velY at the clamp.
-     */
+    /* Only a frame with fingers moves the velocity's time base: the guest polls no-fingers reports far more often, and a
+     * real frame's speed would come out as over the microseconds since the last poll. */
     if (n > 0) {
         s->last_frame_timestamp = elapsed_ns;
     }
@@ -986,41 +770,12 @@ static void ipod_touch_multitouch_inform_frame_ready(IPodTouchMultitouchState *s
 }
 
 /*
- * Touch report rate.
- *
- * A real Zephyr2 digitizer reports at roughly 60 Hz. This model reported at 10,
- * so during a drag the guest learned the finger position ten times a second
- * while the panel presents at 53-57 fps. A finger-tracked animation cannot be
- * smoother than its input, which is what made slide-to-unlock feel sluggish and
- * drop frames even though the compositor was measurably fine.
- *
- * The rate also sets the reported speed, because get_frame() derives velocity
- * as (distance since the last host sample) / (time since the last frame). At
- * 10 Hz that divided a single mouse step by 100 ms and under-reported finger
- * speed by about 6x, which is its own reason the slide-to-unlock recognizer
- * struggled. Raising the rate fixes the magnitude as well as the smoothness.
- *
- * The "report-hz" property raises it with the panel's refresh (Light Touch's
- * experimental 120 Hz); IT_MT_HZ overrides the default, for bisecting against
- * the old behavior (IT_MT_HZ=10).
+ * Touch report rate: 60 Hz, as a Zephyr2 digitizer reports; a finger-tracked animation is no smoother than its input.
+ * "report-hz" raises it with the panel's refresh (Light Touch's experimental 120 Hz).
  */
 static int64_t mt_frame_period_ns(IPodTouchMultitouchState *s)
 {
-    static int64_t ns = -1;
-
-    if (s->report_hz) {
-        return NANOSECONDS_PER_SECOND / s->report_hz;
-    }
-    if (ns < 0) {
-        const char *e = getenv("IT_MT_HZ");
-        int hz = e ? atoi(e) : 0;
-
-        if (hz <= 0 || hz > 250) {
-            hz = 60;
-        }
-        ns = NANOSECONDS_PER_SECOND / hz;
-    }
-    return ns;
+    return NANOSECONDS_PER_SECOND / (s->report_hz ? s->report_hz : 60);
 }
 
 /* Is any finger in contact right now? */
@@ -1199,14 +954,8 @@ void ipod_touch_multitouch_set_finger(IPodTouchMultitouchState *s, int slot,
     f = &s->fingers[slot];
 
     /*
-     * A contact that leaves the panel ends, it does not slide along the bezel.
-     * The pointer paths cannot produce this -- QEMU clamps absolute axes to the
-     * window -- but synthesized multi-touch can: a pinch driven from a single
-     * host pointer pushes its mirrored second finger off the edge long before
-     * the real one gets there. The original iPhone Simulator made this an
-     * explicit transition (_dragWentOffScreen) rather than leaving a stuck
-     * contact, and a stuck contact here is worse than a lost one: the guest
-     * would keep a finger down that nothing can ever lift.
+     * A contact that leaves the panel ends. A synthesized pinch pushes its mirrored second finger off the edge, and
+     * the guest would keep a finger down that nothing can lift.
      */
     if (down && (x < 0.0f || x > 1.0f || y < 0.0f || y > 1.0f)) {
         if (f->phase != MT_FINGER_DOWN) {
@@ -1411,22 +1160,9 @@ static void ipod_touch_multitouch_realize(SSIPeripheral *d, Error **errp)
 }
 
 /*
- * Put the digitizer back to power-on state on a warm reset.
- *
- * This device is a command/buffer state machine: cur_cmd plus the in/out buffer
- * cursors track where it is in an SPI exchange, and hbpp_atn_ack_response is a
- * two-byte latch handed back on the next transfer. A reset landing anywhere
- * mid-sequence leaves the next boot's very first exchange answering with the
- * previous boot's leftovers, and AppleMultitouchZ2SPI's bootloader never gets
- * off the ground -- on the second boot there is no "enabled power, scheduled
- * bootloading" and no firmware or calibration download at all.
- *
- * That is enough to stop SpringBoard: no digitizer means no HID event service,
- * and the graphics handoff never completes even though the display stack itself
- * came up.
- *
- * The frame state goes too, so the next boot does not inherit a half-reported
- * touch or a stale frame counter.
+ * Back to power-on state on a warm reset: the command and buffer cursors, the ACK latch and the frame. A leftover makes
+ * the next boot's first exchange answer wrongly, the driver never downloads its firmware, and without a digitizer
+ * SpringBoard doesn't come up.
  */
 static void ipod_touch_multitouch_reset(DeviceState *dev)
 {
@@ -1470,13 +1206,8 @@ static void ipod_touch_multitouch_reset(DeviceState *dev)
 }
 
 /*
- * KNOWN GAP, deliberate: out_buffer/in_buffer and next_frame are heap pointers
- * holding an SPI transaction and a touch report in flight. They are not
- * migrated, so a snapshot taken with a finger down restores as a finger that
- * was never pressed. post_load therefore forces the released state rather than
- * leaving touch_down set with no frame to deliver -- otherwise the guest would
- * wait for a TOUCH_ENDED that can no longer arrive. Snapshots are taken at
- * rest in practice; this only bounds the damage if one is not.
+ * Not saved: the SPI transaction and touch report in flight (heap buffers). post_load forces the released state, or the
+ * guest would wait for a TOUCH_ENDED that can't arrive.
  */
 static int ipod_touch_multitouch_post_load(void *opaque, int version_id)
 {

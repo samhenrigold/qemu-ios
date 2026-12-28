@@ -14,8 +14,7 @@
  * access point behind it and its data path on "-netdev ...,id=wifi0".
  * Layouts are the ones AppleMRVL868x parses (they match Linux libertas).
  *
- * Mrvl8686Card is the whole protocol state and is plain C, so the host tests
- * (tests/slice/ipod-mrvl8686.c) compile the core against it directly.
+ * Mrvl8686Card is the whole protocol state and is plain C.
  */
 
 #include <stdint.h>

@@ -25,12 +25,6 @@ void gles_host_leave(void)
 {
 }
 
-void gles_host_stats(uint64_t *draws, uint64_t *presents)
-{
-    *draws = 0;
-    *presents = 0;
-}
-
 /* Nothing to gate when there is no host GL in the first place. */
 void gles_host_set_allowed(bool allowed)
 {

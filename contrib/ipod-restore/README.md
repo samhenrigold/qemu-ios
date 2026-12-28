@@ -40,7 +40,7 @@ For 3.x and 4.x idevicerestore wants a TSS record, which Apple no longer signs f
 for `<cache>/shsh/<decimal ECID>-iPod2,1-<version>.shsh`. `run-restore.sh` writes an empty one there when `VERSION` is
 set (a gzipped binary plist holding an empty dictionary), and idevicerestore then sends every component
 unpersonalized ("Not personalizing component ..."). The emulated SecureROM, iBSS and restore kernel accept the
-stock IPSW signatures; forge-sigcheck stays off. 2.x has no TSS step.
+stock IPSW signatures. 2.x has no TSS step.
 
 ## Run
 

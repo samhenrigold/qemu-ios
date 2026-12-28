@@ -124,27 +124,11 @@ static void s5l8900_gpio_reset(DeviceState *dev)
     memset(s->gpio_state, 0, sizeof(s->gpio_state));
 
     /*
-     * The volume pads rest HIGH, because they are active low.
-     *
-     * The real device tree flags these two differently from the buttons that
-     * work: function-button_hold <gpio 0x0c02 0x100> and button_menu
-     * <gpio 0x0c01 0x100> carry 0x100, while button_volup <gpio 0x0902 0x000>
-     * and button_voldown <gpio 0x0c00 0x000> carry 0. If 0 means active-low,
-     * then a pad we leave at 0 reads to iOS as a button HELD DOWN - from boot,
-     * with no input - which would make it emit volume changes continuously and
-     * re-show the HUD forever. Both held at once would also make the level
-     * wander rather than sit still, which is what the user sees.
-     *
-     * Confirmed by the user: with these pads parked high the HUD no longer
-     * appears or flickers on its own. The matching half of the fix is in
-     * ipod_touch_2g.c, where a press now pulls the pad DOWN rather than up.
-     * IT_VOLBTN_LEGACY restores the old resting level if it is ever needed for
-     * a bisect.
+     * The volume pads rest high, as they are active low: the DT's function-button_volup and button_voldown carry 0,
+     * the active-high hold and menu 0x100. Low, iOS sees both held from boot.
      */
-    if (!getenv("IT_VOLBTN_LEGACY")) {
-        gpio_set_on(s->gpio_state, GPIO_BUTTON_VOLUP);
-        gpio_set_on(s->gpio_state, GPIO_BUTTON_VOLDOWN);
-    }
+    gpio_set_on(s->gpio_state, GPIO_BUTTON_VOLUP);
+    gpio_set_on(s->gpio_state, GPIO_BUTTON_VOLDOWN);
     /* NOR chip select rests deasserted; its driver asserts pad 0 pin 0. */
     s->gpio_state[0] |= 1;
     /* A board's own active-low inputs (the M68's volume buttons). */

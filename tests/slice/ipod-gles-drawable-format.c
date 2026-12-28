@@ -10,7 +10,7 @@
  *
  * SLICE:gles-prelude hw/arm/gles-host.c range /* TargetConditionals.h is Apple-only | /* Old guest engines retain
  * SLICE:gles-refusals hw/arm/gles-host.c range /* ---------------------------------------------------------------- refusals | /* Only expose formats our decoder accepts
- * SLICE hw/arm/gles-host.c range /* ---------------------------------------------------------- GPU memory | /*\n * Profiling and strictness
+ * SLICE hw/arm/gles-host.c range /* ---------------------------------------------------------- GPU memory | /* ---------------------------------------------------------------- context
  * SLICE hw/arm/gles-host.c range #define GLES_PRIVATE_NAME | static bool gles_is_drawable(
  * SLICE hw/arm/gles-host.c fn gles_reject gles_texture_object gles_is_drawable gles_host_fbo gles_attachment gles_drawable_depth_stencil gles_set_drawable gles_texture_begin gles_drawable_storage gles_record_drawable_attachment
  * CFLAGS -I$ROOT/include -Wno-pointer-to-int-cast -Wno-pointer-bool-conversion -framework OpenGL -framework VideoToolbox -framework CoreVideo -framework CoreMedia -framework CoreFoundation
@@ -48,7 +48,7 @@ static GLint bits(GLenum pname)
     return v;
 }
 
-/* glFramebufferRenderbuffer on the bound drawable framebuffer, as GLES_SLOT_FB_RENDERBUFFER takes it there. */
+/* glFramebufferRenderbuffer on the bound drawable framebuffer, as GLES_ID_glFramebufferRenderbuffer takes it there. */
 static void attach(GLenum point, GLuint rb)
 {
     uint32_t a[] = { GL_FRAMEBUFFER_EXT, point, GL_RENDERBUFFER_EXT, rb };

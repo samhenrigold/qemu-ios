@@ -51,9 +51,6 @@ struct H4ISPState {
     H4SensorState sensor[2];
     uint32_t exposure_tag[2];
     uint16_t exposure_bias[2];
-    bool trace, trace_mmio;
-    unsigned output_trace_frames;
-    unsigned buffer_trace_count;
     QEMUTimer *frame_timer;
     H4Buffer buffers[H4_BUFFERS];
     unsigned buffer_count, active_channel, completion_slot, frames;
@@ -79,9 +76,6 @@ static bool h4_dma(H4ISPState *s, uint32_t iova, void *buf, size_t len,
         size_t n = MIN(len, 0x1000 - (iova & 0xfff));
         hwaddr pa = s5l8930_dart_dev_xlate(s->dart, 0, iova);
         if (pa == (hwaddr)-1) {
-            if (s->trace)
-                fprintf(stderr, "H4 DMA unmapped %08x len=%zu write=%u\n", iova,
-                        len, write);
             return false;
         }
         MemTxResult result =
@@ -157,12 +151,6 @@ static bool h4_submit_buffers(H4ISPState *s, uint32_t addr, unsigned size)
         memset(buffer->descriptor, 0, sizeof(buffer->descriptor));
         memcpy(buffer->descriptor, packet + 8 + n * stride, stride);
         buffer->channel = s->active_channel;
-        if (s->trace && s->output_trace_frames < 20) {
-            fprintf(stderr, "H4 SUBMIT ch=%u", buffer->channel);
-            for (unsigned k = 0; k < 36; k += 4)
-                fprintf(stderr, " %08x", ldl_le_p(buffer->descriptor + k));
-            fprintf(stderr, "\n");
-        }
     }
     h4_schedule(s);
     return true;
@@ -418,13 +406,7 @@ static void h4_frame(void *opaque)
     stl_le_p(entry + 4, sizeof(packet));
     stl_le_p(entry + 8, 0x30000000);
     h4_dma(s, ring, entry, sizeof(entry), true);
-    if (s->trace && s->output_trace_frames < 20) {
-        fprintf(stderr, "H4 FRAME %u ch=%u tag=%08x success=%u pending=%u\n",
-                s->frames, buffer->channel, ldl_le_p(buffer->descriptor + 32),
-                success, s->buffer_count);
-    }
     s->frames++;
-    s->output_trace_frames++;
     if (success && image && s->sensor[buffer->channel].still_pending) {
         s->sensor[buffer->channel].still_pending--;
     }
@@ -469,9 +451,6 @@ static void h4_publish_channels(H4ISPState *s)
         h4_dma(s, s->queue_base + 0x1000 + i * 0x400, ring, sizeof(ring), true);
     }
     if (!h4_dma(s, s->queue_base, table, sizeof(table), true)) {
-        if (s->trace)
-            fprintf(stderr, "H4 IPC descriptor DMA failed base=%08x\n",
-                    s->queue_base);
         return;
     }
     s->regs[0xc3000 / 4] = relative;
@@ -599,10 +578,6 @@ static uint16_t h4_io_command(H4ISPState *s, uint16_t op, uint8_t *p,
         /* Earlier H4 clients send only channel and bias, without a token. */
         /* bounded: ch < 2 is checked before the channel-command switch. */
         s->exposure_tag[ch] = request >= 12 ? ldl_le_p(p + 8) : 0;
-        if (s->trace) {
-            fprintf(stderr, "H4 EXPOSURE ch=%u bias=%u tag=%u\n", ch,
-                    s->exposure_bias[ch], s->exposure_tag[ch]);
-        }
         return 0;
     case 0x203: /* Exposure bias query. Generated pixels remain deterministic. */
         if (response < 6)
@@ -613,13 +588,6 @@ static uint16_t h4_io_command(H4ISPState *s, uint16_t op, uint8_t *p,
     case 0x21c: /* AE strobe/capture request: preflash, then main exposure. */
         if (ch || request < 24)
             return 1;
-        if (s->trace) {
-            fprintf(stderr, "H4 CAPTURE ch=%u request=%u payload=", ch,
-                    request);
-            for (unsigned i = 0; i < MIN(request, 32u); i++)
-                fprintf(stderr, "%02x", p[i]);
-            fprintf(stderr, "\n");
-        }
         if (lduw_le_p(p + 20) == 0xffff)
             sensor->still_pending = 2;
         return 0;
@@ -646,15 +614,9 @@ static uint16_t h4_io_command(H4ISPState *s, uint16_t op, uint8_t *p,
             stride_y < w * (format ? 2 : 1) || stride_y > 16384 ||
             (!format && (stride_uv < w || stride_uv > 16384 || ((w | h) & 1))))
             return 1;
-        if (s->trace)
-            fprintf(
-                stderr,
-                "H4 OUTPUT ch=%u %ux%u format=%u video_range=%u stride=%u/%u\n",
-                ch, w, h, format, ldl_le_p(p + 12), stride_y, stride_uv);
         sensor->width = w;
         sensor->height = h;
         sensor->format = format;
-        s->output_trace_frames = s->buffer_trace_count = 0;
         sensor->stride_y = stride_y;
         sensor->stride_uv = stride_uv;
         sensor->video_range = ldl_le_p(p + 12) != 0;
@@ -724,9 +686,6 @@ static void h4_commands(H4ISPState *s, uint32_t doorbell)
             uint32_t addr = ldl_le_p(allocation);
             if ((addr & 1) && (addr & ~3u)) {
                 s->completion_base = s->firmware_base + (addr & ~3u);
-                if (s->trace)
-                    fprintf(stderr, "H4 COMPLETION heap=%08x\n",
-                            s->completion_base);
             }
         }
     }
@@ -749,20 +708,6 @@ static void h4_commands(H4ISPState *s, uint32_t doorbell)
                     s->regs[0x41000 / 4] |= 0x40;
                 }
                 continue;
-            }
-            if (i == 2 && !(addr & 1) && s->trace &&
-                s->buffer_trace_count++ < 16) {
-                uint8_t payload[128] = {0};
-                fprintf(stderr, "H4 BUFFER entry=");
-                for (unsigned k = 0; k < 64; k += 4)
-                    fprintf(stderr, "%08x,", ldl_le_p(data + k));
-                if (h4_dma(s, s->firmware_base + (addr & ~3u), payload,
-                           sizeof(payload), false)) {
-                    fprintf(stderr, " payload=");
-                    for (unsigned k = 0; k < sizeof(payload); k += 4)
-                        fprintf(stderr, "%08x,", ldl_le_p(payload + k));
-                }
-                fprintf(stderr, "\n");
             }
             if ((addr & 1) || request < 8 || response < 8 || request > 65536 ||
                 response > 65536)
@@ -787,9 +732,6 @@ static void h4_commands(H4ISPState *s, uint32_t doorbell)
             stl_le_p(data + 8, 0);
             h4_dma(s, entry, data, sizeof(data), true);
             s->regs[0x41000 / 4] |= 1u << (4 + h4_channels[i].source);
-            if (s->trace)
-                fprintf(stderr, "H4 IPC %s cmd=%04x status=%u req=%u resp=%u\n",
-                        h4_channels[i].name, opcode, status, request, response);
         }
     }
     h4_irq(s);
@@ -804,17 +746,12 @@ static uint64_t h4_read(void *opaque, hwaddr off, unsigned size)
          * Frame metadata uses this same clock domain, including wraparound. */
         value = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) * 24 / 1000;
     }
-    if (s->trace_mmio && (off >= 0xc3000 || off == 0x41000))
-        fprintf(stderr, "H4 R %05x %08x\n", (unsigned)off, value);
     return value;
 }
 
 static void h4_write(void *opaque, hwaddr off, uint64_t value, unsigned size)
 {
     H4ISPState *s = opaque;
-    if (s->trace_mmio && (off >= 0xc3000 || off == 0x41020 || off == 0x40004))
-        fprintf(stderr, "H4 W %05x %08x stage%u\n", (unsigned)off,
-                (unsigned)value, s->stage);
     if (off == 0x41024) {
         s->regs[0x41000 / 4] &= ~value;
         h4_irq(s);
@@ -874,7 +811,6 @@ static void h4_reset(DeviceState *dev)
     s->completion_slot = s->frames = 0;
     s->descriptor_size = 0;
     s->memory_requested = false;
-    s->output_trace_frames = s->buffer_trace_count = 0;
     h4_irq(s);
 }
 
@@ -980,8 +916,6 @@ static void h4_init(Object *obj)
     object_property_add_link(obj, "dart", TYPE_DEVICE, (Object **)&s->dart,
                              object_property_allow_set_link,
                              OBJ_PROP_LINK_STRONG);
-    s->trace = getenv("IT_H4_IPC_TRACE") != NULL;
-    s->trace_mmio = getenv("IT_H4_MMIO_TRACE") != NULL;
     s->frame_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, h4_frame, s);
 }
 static void h4_finalize(Object *obj)

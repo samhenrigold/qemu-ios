@@ -3,10 +3,10 @@
  *
  * SLICE hw/arm/gles-host.c define GLES_MAX_GPU_BYTES
  * SLICE hw/arm/gles-host.c range /* Bytes held by every buffer object | /*\n * Grow-and-keep
- * SLICE hw/arm/gles-host.c range /* ---------------------------------------------------------- GPU memory | /*\n * Profiling and strictness
+ * SLICE hw/arm/gles-host.c range /* ---------------------------------------------------------- GPU memory | /* ---------------------------------------------------------------- context
  * SLICE hw/arm/gles-host.c range #define GLES_PRIVATE_NAME | static bool gles_is_drawable(
  * SLICE hw/arm/gles-host.c fn gles_texture_begin gles_image_bytes gles_read_pixels gles_drawable_storage gles_present_to_surface
- * SLICE:query hw/arm/gles-host.c range case GLES_SLOT_GET_RB_PARAMETERIV: | case GLES_SLOT_GET_FB_ATTACH_PARAM:
+ * SLICE:query hw/arm/gles-host.c range case GLES_ID_glGetRenderbufferParameteriv: | case GLES_ID_glGetFramebufferAttachmentParameteriv:
  * PKG glib-2.0
  * CFLAGS -framework OpenGL
  */
@@ -26,7 +26,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#define GLES_SLOT_GET_RB_PARAMETERIV 670
+#define GLES_ID_glGetRenderbufferParameteriv 670
 #define GLES_SURFACE_BGRA32 0x42475241
 #define GLES_SURFACE_RGBA32 0x52474241
 #define GLES_SURFACE_RGB565 0x4c353635
@@ -65,18 +65,15 @@ static bool gles_refuse(const char *fmt, ...) {return true;}
 static const char *gles_fourcc(uint32_t f, char out[12]) {snprintf(out,12,"%08x",f);return out;}
 static GLuint gles_host_fbo(uint32_t name) {return name?name:gh.fbo;}
 static void gles_drawable_depth_stencil(void) {}   /* ipod-gles-drawable-format.c */
-static int gles_swizzle;
 static const uint8_t *gles_frame_lock(size_t *stride) {return NULL;}
 static void gles_platform_frame_unlock(void) {}
-static void gles_dump_frame(const uint8_t *p,size_t stride,unsigned w,unsigned h,bool bgra) {}
 static void gles_frame_end(void) {}
 static void gles_note_scene(void) {}
-static void gles_note_frame_gap(void) {}
 static void gles_report_progress(void) {}
 #include "slice.h"
 static int64_t query(uint32_t *a,CPUState *cpu)
 {
- switch(GLES_SLOT_GET_RB_PARAMETERIV) {
+ switch(GLES_ID_glGetRenderbufferParameteriv) {
 #include "query.h"
  }
  return -1;

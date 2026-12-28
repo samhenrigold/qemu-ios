@@ -1,130 +1,37 @@
 /*
  * AMC -- the S5L8720's audio media codec ("amc,s5l8720x").
  *
- * amc-mode=decode enables HLE of the 7E18 AAC/HE-AAC/MP3/ALAC programs, with linked DMA,
- * bounded decoding, real PCM output and completion ownership. See
- * docs/research/ipod-media.md for validation and the remaining limitations.
- * The register-only bring-up history below describes the original stubs.
- *
  * Device tree: /device-tree/arm-io/amc,
  *     reg = <0x00500000 0x00003000  0x1a000000 0x00030000>, interrupts = <0x12>.
  * arm-io's ranges translate those to 0x38500000 (registers, 12 KB) and
  * 0x22000000 (a 192 KB buffer window, which the machine already backs with
- * RAM). Driven by AppleAMC_r2, which owns the IOAudio2 output transformer
- * streams -- i.e. it is on the path of *every* sound the system plays.
+ * RAM). Driven by AppleAMC_r2 (ARM code, not Thumb), which starts it, self test
+ * first, at the first sound of any kind: with no register window the kernel
+ * panics on a data abort there.
  *
- * Why this exists: the register window was not mapped at all. The first access
- * from the driver therefore hit unassigned memory, which QEMU reports as
- * MEMTX_DECODE_ERROR and the ARM core turns into an external data abort -- a
- * kernel-mode abort, so XNU panics and the guest stops dead the moment any
- * sound is played. Even with the window merely present and reading zero the
- * driver still never returns: AppleAMC_r2 waits for its work to finish with an
- * unbounded
+ * mode=decode: HLE of the 7E18 AAC/HE-AAC/MP3/ALAC programs, with linked DMA,
+ * bounded decoding, real PCM output and completion ownership. See
+ * docs/research/ipod-media.md for validation and the remaining limitations.
+ *
+ * The other two modes produce no sound but let the driver go on. The driver waits
+ * for its work with no timeout,
  *
  *     do { IOSleep(0); status = read(AMC + 0xa98); }
  *     while ((status & this->pending_mask) == 0);
  *
- * (VA 0xc060c6dc in the 3.1.3 kernelcache; the same shape appears four more
- * times in the driver's self test). There is no timeout and no bail-out, and it
- * runs on the thread that started playback.
- *
- * Historical register-only path (still the default): it is a plain register file plus one
- * piece of behavior -- an interrupt source reports itself pending as soon as
- * the driver enables it. That is what lets the wait above complete and the
- * driver unwind normally. No audio is produced; the AMC is a hardware AAC/MP3
- * decode/encode engine with its own DE program, MMU and linked-list DMA, and
- * emulating that is a much larger job. Not hanging is the point here.
- *
- * IT_AMC_STATE=1 goes further and answers the handshake. The whole AMC stack
- * starts lazily on the first sound -- a boot with no sound played produces zero
- * AMC accesses -- and what it then runs is the driver's SELF TEST, not a stream.
- * (The kick at 0x984 has lr = 0xc060c6d4, inside the self-test routine, and the
- * 0x938-0x97c descriptor is byte-identical on every cycle and holds no buffer
- * addresses.) Measured against a real sound, Clock > Timer > When Timer Ends >
- * tap a sound, the driver:
- *
- *   - starts engines in banks 0x000 and 0x180 (command 4 -> state 7, 0x10, 0x60)
- *   - fills the descriptor, writes the command at 0x99c, kicks 0x984 then 0x988
- *   - takes the completion interrupt, reads 0xa98/0xb18, acknowledges bit 2 at
- *     0xc48, and tears the job down again
- *   - does that four times, then settles into an IOAudio2 workloop tick writing
- *     the 4-bit selector at 0x1000 (a symptom, not the blocker: ~14.5k writes on
- *     the real arm1176, versus ~870k under -cpu max, which NOPs WFI)
- *
- * and brings the I2S controller up (`enable <- 1`) for the first time, then
- * halts TX. Nothing plays, and the guest's own kernel log says why -- read it
- * with imgtools/klog.py, since -serial only ever carries iBoot:
- *
- *     Assertion failed in ".../AppleAMCDriver_r2.cpp" at line 934   (x4)
- *                                                        line 1095  (x4)
- *                                                        line 1751  (x4)
- *                                                        line 2678  (x4)
- *     AppleEmbeddedAudioDevice: could not start DMA: device is not ready
- *
- * Line 934 is `sp[0x54] == halfword[[this+0x48c]+4] << 1` (935 repeats it for
- * sp[0x58]), and its failure path returns 0xe00002bc (kIOReturnError). The
- * embedded-audio layer then refuses to start DMA, which is precisely why no
- * PL080 channel is ever pointed at the I2S TX FIFO at 0x3ca00010 and no PCM is
- * ever produced.
- *
- * DO NOT try to satisfy that by making a register report a count. That plan was
- * pursued and disproven three ways:
- *
- *   1. The virtual call at [vtable+0x41c] (0xc060c788) that fills the compared
- *      counts reads no AMC register at all -- a full trace of a cycle shows the
- *      last reads before the assert are one R 0a98 and one R 0b18. The position
- *      registers at 0xa44 + n*0x14 are not the input to this assertion.
- *   2. The expected count is ZERO. this = 0xc0ac6800 (cross-checked:
- *      [this+0x40c] = 4, the bit-2 mask the driver acks), [this+0x48c] =
- *      0xea744000, and all 16 bytes there read zero on every one of the four
- *      cycles. Advancing a position register moves AWAY from the expected value.
- *   3. Neither compared slot comes from hardware. 0xc060c788 resolves to
- *      0xc06089d8, which is small enough to read exhaustively, and in BOTH of
- *      its branches it stores the same thing into both slots:
- *      sp[0x54] = sp[0x58] = table[[this+0x7c]], a constant out of the driver's
- *      own __DATA (table at 0xc0626ebc, index 1 here, so 0x1000). The engine
- *      contributes nothing to the left-hand side of either assertion.
- *      (An earlier note here claimed these slots held stale kernel pointers the
- *      results call never wrote. That was wrong -- the values read off the stack
- *      were a later cycle's overwrite, not the value at the assert.)
- *
- * The real contract is MEMORY-SIDE. The engine is expected to write its results
- * into memory it already owns -- see AMC_RESULT_OFFSET in the header: the block
- * at [this+0x48c] is a mapping of physical 0x22028000, a fixed offset inside the
- * buffer aperture, which is why no register ever carries its address. This model
- * wrote nothing anywhere, and that block staying all-zero is the first failure.
- * Line 934 is only where the driver notices.
- *
- * Build from this: the guest does stage real data. The 0x22000000 aperture holds
- * 37672 non-zero bytes -- four 8 KB blocks at +0x10000/+0x14000/+0x18000/
- * +0x1c000 plus ~18 KB over +0x25400..+0x2d500 -- the engine's program and
- * working buffers. (Those +0x10000 offsets match the position accessor's other
- * two out-fields, which resolve to [table+4]+0x10000 and [table+8]+0x10000 on
- * AMC 2.0.) And the consumer at 0xc060e36c is a ring-buffer PCM copy: it takes
- * the 0xa44 position, computes a source address into the aperture, and copies
- * word pairs with an 8/0x10 stride (stereo deinterleave). So a model that
- * genuinely moves bytes and writes a real result block can be honest, where
- * satisfying a comparison would only buy silence.
- *
- * One more correction: the 106 reads of 0xa44 before the kick are NOT a spin.
- * They are a bounded loop (0xc0613344-0xc0613378) over 106 items, the count
- * coming from a call to 0xc0612df4, one read per item, building a scatter list.
- *
- * Two traps that cost real time here: AppleAMC_r2 is ARM (A32), not Thumb --
- * Thumb-decoding these VAs yields plausible nonsense. And the kernelcache in
- * ~/Developer/ipod2g-re is NOT the one that boots (4.5% byte match over this
- * address range; its AppleAMC_r2 is at 0xc02ac000, not 0xc060c000), so every
- * runtime VA must be read out of guest RAM via QMP pmemsave, VA - 0xB8000000.
+ * (VA 0xc060c6dc in the 3.1.3 kernelcache, and four more in its self test), so
+ * mode=registers is a register file whose enabled interrupt sources read as
+ * pending. mode=handshake also answers the engines' start commands and publishes
+ * the result block, so that the self test passes. What the self test checks is in
+ * memory, never in a register: see AMC_RESULT_OFFSET.
  */
 
 #include "hw/arm/ipod_touch_amc.h"
 #include "hw/arm/ipod_touch_guard.h"
 #include "hw/core/qdev-properties.h"
 #include "qapi/error.h"
-#include "hw/core/cpu.h"
 #include "system/address-spaces.h"
 #include "qemu/error-report.h"
-#include "cpu.h"
 #include "qemu/timer.h"
 #include "migration/vmstate.h"
 #include "migration/qemu-file.h"
@@ -793,8 +700,7 @@ static bool amc_replay_restore(AMCDecoder *d)
  *  - The driver sets a slot's status (header + 0xa + 4 * slot) to 1 as it fills it; the program clears
  *    it as it takes the frame, and any other value is a failed frame that ends the stream.
  *  - Each frame completes with the DE's interrupt (4), packet or not: the first frame only primes the
- *    encoder. Until this program existed the stream stalled on its first frame and the guest's
- *    AudioCodecs polled for packets at 100% CPU, so a recording could not be stopped.
+ *    encoder.
  */
 typedef struct AMCEncoder {
     AVCodecContext *codec;
@@ -989,7 +895,6 @@ static void amc_write_result_block(IPodTouchAMCState *s)
     uint16_t capacity = AMC_SELFTEST_SAMPLES;
     uint16_t buffers = 2;
     uint16_t back = 0;
-    const char *env = getenv("IT_AMC_FRAMES");
 
 #ifdef IT_HAVE_AVCODEC
     if (s->codec_decode) {
@@ -998,10 +903,6 @@ static void amc_write_result_block(IPodTouchAMCState *s)
         buffers = program == AMC_ALAC ? 1 : 2;
     }
 #endif
-
-    if (env) {
-        capacity = (uint16_t)strtoul(env, NULL, 0);
-    }
 
     address_space_write(&address_space_memory, base + AMC_RESULT_BUFFERS,
                         MEMTXATTRS_UNSPECIFIED, &buffers, sizeof(buffers));
@@ -1021,193 +922,13 @@ static void amc_write_result_block(IPodTouchAMCState *s)
 }
 
 /*
- * IT_AMC_PC=<hex offset> logs the guest PC and LR for accesses to that register,
- * which is how you find out *which* driver loop is hammering it. Capped so a
- * spin does not fill the disk.
- */
-static void amc_log_caller(hwaddr addr, uint32_t val)
-{
-    static int64_t want = -2;
-    static int budget = 64;
-    CPUARMState *env;
-
-    if (want == -2) {
-        const char *v = getenv("IT_AMC_PC");
-        want = v ? strtoll(v, NULL, 16) : -1;
-    }
-    if (want < 0 || (hwaddr)want != addr || budget <= 0 || !current_cpu) {
-        return;
-    }
-    budget--;
-    env = &ARM_CPU(current_cpu)->env;
-    /*
-     * Walk the r7 frame chain. This driver is ARM, not Thumb, and every
-     * non-leaf function opens with `push {r4-r7, lr}; add r7, sp, #0xc`, so a
-     * frame is { r4, r5, r6, saved r7, saved lr } with r7 pointing at the
-     * saved r7. That means the caller's callee-saved registers are readable
-     * too, which is the only way to get at the AppleAMC_r2 instance: the self
-     * test holds it in r5, and r5 is long gone by the time the register access
-     * happens several frames deeper. Each entry prints as lr/r5.
-     */
-    fprintf(stderr, "[AMC] %04x <- %08x  pc=%08x lr=%08x  stack:",
-            (unsigned)addr, val, env->regs[15], env->regs[14]);
-    uint32_t fp = env->regs[7];
-    for (int i = 0; i < 8 && fp; i++) {
-        uint32_t frame[5] = { 0 };      /* r4, r5, r6, r7, lr */
-        if (cpu_memory_rw_debug(current_cpu, fp - 12, (uint8_t *)frame,
-                                sizeof(frame), false) != 0) {
-            break;
-        }
-        fprintf(stderr, " %08x/r5=%08x", frame[4], frame[1]);
-        if (frame[3] <= fp) {
-            break;              /* not a plausible frame chain any more */
-        }
-        fp = frame[3];
-    }
-    fprintf(stderr, "\n");
-
-    /*
-     * IT_AMC_DEREF=<hex>[,<hex>...]: at the probed access, treat r5 as the
-     * AppleAMC_r2 instance and dump each [r5 + <hex>], following it one level
-     * if it looks like a pointer. The self test's final assertions
-     * (AppleAMCDriver_r2.cpp lines 934/935) compare the bytes the engine
-     * produced against halfword [[r5+0x48c]+4] << 1, so that is where the
-     * expected count lives -- but print the raw word too, because a deref that
-     * merely reads zeroes is indistinguishable from a wrong r5 otherwise.
-     */
-    /*
-     * IT_AMC_FRAME=<hex lr> walks out to the frame whose saved lr is that
-     * value and dumps the 32 words below its r7. The self test
-     * (0xc060c4d0: push {r4-r7,lr}; add r7,sp,#0xc; push {r8,sl,fp};
-     * sub sp,sp,#0x68) therefore has its locals at r7-0x80 + n, so its sp[0x54]
-     * and sp[0x58] -- the two counts assertion 934/935 tests -- land at r7-0x2c
-     * and r7-0x28. Nothing writes those until after the last AMC access of a
-     * cycle, so read them at the FIRST access of the next cycle: the self test
-     * is re-entered from the same call site, so the frame is at the same
-     * address and the slot still holds the previous cycle's value.
-     */
-    const char *want_frame = getenv("IT_AMC_FRAME");
-    if (want_frame) {
-        /* Walk to the frame whose saved lr is <hex> -- that frame is the
-         * caller we care about -- and dump the 32 words below its r7. */
-        uint32_t target = strtoul(want_frame, NULL, 16);
-        uint32_t fp = env->regs[7];
-        for (int i = 0; i < 8 && fp; i++) {
-            uint32_t frame[5] = { 0 };
-            if (cpu_memory_rw_debug(current_cpu, fp - 12, (uint8_t *)frame,
-                                    sizeof(frame), false) != 0) {
-                break;
-            }
-            if (frame[4] == target) {
-                uint32_t words[32];
-                if (cpu_memory_rw_debug(current_cpu, fp - sizeof(words),
-                                        (uint8_t *)words, sizeof(words),
-                                        false) == 0) {
-                    fprintf(stderr, "[AMC] frame r7=%08x:", fp);
-                    for (unsigned j = 0; j < ARRAY_SIZE(words); j++) {
-                        fprintf(stderr, " %d:%08x",
-                                (int)(j * 4) - (int)sizeof(words), words[j]);
-                    }
-                    fprintf(stderr, "\n");
-                }
-                break;
-            }
-            if (frame[3] <= fp) {
-                break;
-            }
-            fp = frame[3];
-        }
-    }
-
-    /*
-     * IT_AMC_V2P=<hex va>[,...]: print the physical page behind a guest kernel
-     * VA. The driver's result buffer lives in the kernel map (0xea74....), well
-     * outside the 1:1 window, so a pmemsave dump cannot reach it and neither
-     * can any offline analysis -- but the only question that matters about it
-     * is whether its physical address is one the engine was ever told.
-     */
-    /* IT_AMC_MEM=<hex va>[,...]: 64 bytes of guest memory at each VA. */
-    const char *mem = getenv("IT_AMC_MEM");
-    for (const char *p = mem; p && *p; ) {
-        uint64_t va = strtoull(p, NULL, 16);
-        uint8_t buf[64];
-        if (cpu_memory_rw_debug(current_cpu, va, buf, sizeof(buf), false) == 0) {
-            fprintf(stderr, "[AMC] mem %08x:", (uint32_t)va);
-            for (unsigned i = 0; i < sizeof(buf); i++) {
-                fprintf(stderr, "%02x", buf[i]);
-            }
-            fprintf(stderr, "\n");
-        } else {
-            fprintf(stderr, "[AMC] mem %08x: <unreadable>\n", (uint32_t)va);
-        }
-        p = strchr(p, ',');
-        if (p) {
-            p++;
-        }
-    }
-
-    const char *v2p = getenv("IT_AMC_V2P");
-    if (v2p) {
-        fprintf(stderr, "[AMC] v2p:");
-        for (const char *p = v2p; p && *p; ) {
-            uint64_t va = strtoull(p, NULL, 16);
-            hwaddr pa = cpu_get_phys_page_debug(current_cpu, va & ~0xfffULL);
-            fprintf(stderr, " %08x->%08x", (uint32_t)va,
-                    pa == -1 ? 0xffffffffu
-                             : (uint32_t)(pa | (va & 0xfff)));
-            p = strchr(p, ',');
-            if (p) {
-                p++;
-            }
-        }
-        fprintf(stderr, "\n");
-    }
-
-    const char *deref = getenv("IT_AMC_DEREF");
-    if (deref) {
-        fprintf(stderr, "[AMC] r4=%08x r5=%08x r6=%08x sl=%08x",
-                env->regs[4], env->regs[5], env->regs[6], env->regs[10]);
-        for (const char *p = deref; p && *p; ) {
-            uint32_t off = strtoul(p, NULL, 16), word = 0;
-            uint8_t buf[16];
-            if (cpu_memory_rw_debug(current_cpu, env->regs[5] + off,
-                                    (uint8_t *)&word, 4, false) != 0) {
-                fprintf(stderr, "  [r5+%x]=<unreadable>", off);
-            } else if (word >= 0xc0000000 &&
-                       cpu_memory_rw_debug(current_cpu, word, buf,
-                                           sizeof(buf), false) == 0) {
-                fprintf(stderr, "  [r5+%x]=%08x ->", off, word);
-                for (unsigned i = 0; i < sizeof(buf); i++) {
-                    fprintf(stderr, "%02x", buf[i]);
-                }
-            } else {
-                fprintf(stderr, "  [r5+%x]=%08x", off, word);
-            }
-            p = strchr(p, ',');
-            if (p) {
-                p++;
-            }
-        }
-        fprintf(stderr, "\n");
-    }
-}
-
-
-/*
  * Level-triggered, with a real acknowledge path so it cannot storm: the line
  * only goes high once the driver has both enabled a source and touched a
  * control register, and any write to the acknowledge register drops it again.
  */
 static void amc_update_irq(IPodTouchAMCState *s)
 {
-    /*
-     * IT_AMC_STATE: the driver never writes the enable register (0xa8c) -- it
-     * only ever *disables* everything at init -- so int_mask stays 0 and the
-     * line could never rise. That leaves the completion interrupt permanently
-     * unserviced, which is what strands the stream: the engine's workloop tick
-     * keeps running but nothing ever advances it. Under the handshake, an armed
-     * job raises the line regardless of the mask and the acknowledge drops it.
-     */
+    /* The handshake ignores the mask: the driver waits for this completion without ever enabling its source. */
     bool level = s->codec_decode ? (s->pending & s->int_mask[0]) != 0 :
                  s->irq_armed &&
                  (s->state_handshake ||
@@ -1359,9 +1080,8 @@ static void amc_decode_tick(void *opaque)
 #endif
     amc_update_irq(s);
     /*
-     * The tick runs while a stream does. With no decoder and no decode DMA queued it has nothing to move
-     * and no state to change, so it stops (it was 1,000 wake-ups a second on an idle device); the next
-     * register write, which is how a stream starts, brings it back (ipod_touch_amc_write).
+     * The tick runs while a stream does: with no decoder and no decode DMA queued it has nothing to move.
+     * The next register write, which is how a stream starts, brings it back (ipod_touch_amc_write).
      */
 #ifdef IT_HAVE_AVCODEC
     if (s->decoder || (AMC_REG(0x100) & 3)) {
@@ -1411,37 +1131,11 @@ static uint64_t ipod_touch_amc_read(void *opaque, hwaddr addr, unsigned size)
         res = s->int_mask[c];
     } else if ((c = amc_ctrl_of(addr, AMC_INT_STATUS)) >= 0 ||
                (c = amc_ctrl_of(addr, AMC_INT_RAWSTATUS)) >= 0) {
-        /*
-         * Every enabled source reads back as pending. The driver's wait loops
-         * are all of the form "spin until (status & my_mask) != 0", so this is
-         * the minimum that lets them finish; reporting only what we could
-         * genuinely justify (nothing) is what hangs them.
-         */
+        /* Without the decoder every enabled source reads as pending: it ends the driver's waits. */
         res = s->codec_decode ? (c ? 0 : s->pending) : s->int_mask[c];
-        /*
-         * IT_AMC_STATE: the driver's final wait before a stream can move is
-         *
-         *     do { IOSleep(0); } while ((read(0xa98) & pending_mask) == 0);
-         *
-         * and it reaches it having only ever written the *disable* register
-         * (0xa90 <- 0x07ffffff, 0xb10 <- 0xffffffff) -- it never enables a
-         * source, so int_mask is 0 and the mask-mirroring above answers 0 and
-         * the loop never ends. We do not know which bit it is waiting on, so
-         * report every source pending; whatever the mask is, it is satisfied.
-         *
-         * STILL REQUIRED, re-measured after the result block landed. Once the
-         * self test passes, the driver does finally write the real enable
-         * register 0xa8c -- which looked like it might retire this fake. It
-         * does not: that write happens *after* the wait above, so the wait is
-         * still unsatisfiable without us. Measured with IT_AMC_NOFAKE=1, one
-         * variable, same warm overlay: 696 AMC accesses with the fake, and
-         * 1,716,145 with it off, with the I2S controller never brought up at
-         * all. Do not delete this without re-running that A/B.
-         */
-        if (!s->codec_decode && s->state_handshake && res == 0 && c == 0 &&
-            !getenv("IT_AMC_NOFAKE")) {
-            /* Controller 0 only: reporting controller 1 pending as well made
-             * the driver service a source that does not exist. */
+        /* The self test's wait comes before the driver enables any source, so report them all. Controller 0
+         * only: the driver would service a source of controller 1 that does not exist. */
+        if (!s->codec_decode && s->state_handshake && res == 0 && c == 0) {
             res = s->irq_armed ? 0xffffffff : 0;
         }
     } else if (s->rev21 && addr == AMC_WINDOW_SIZE) {
@@ -1454,7 +1148,6 @@ static uint64_t ipod_touch_amc_read(void *opaque, hwaddr addr, unsigned size)
     }
 
     AMCT("R %04x -> %08x", (unsigned)addr, res);
-    amc_log_caller(addr, res);
     return res;
 }
 
@@ -1465,7 +1158,6 @@ static void ipod_touch_amc_write(void *opaque, hwaddr addr, uint64_t val,
     int c;
 
     AMCT("W %04x <- %08x", (unsigned)addr, (uint32_t)val);
-    amc_log_caller(addr, (uint32_t)val);
     AMC_REG(addr) = (uint32_t)val;
 
     if ((c = amc_ctrl_of(addr, AMC_INT_ENABLE)) >= 0) {
@@ -1476,43 +1168,18 @@ static void ipod_touch_amc_write(void *opaque, hwaddr addr, uint64_t val,
         s->irq_armed = false;      /* acknowledged -- drop the line */
         s->pending &= ~(uint32_t)val;
     } else if (s->state_handshake && amc_bank_cmd(addr) >= 0) {
-        /*
-         * IT_AMC_STATE=1, experimental -- NOT part of the proven freeze fix.
-         *
-         * At VA 0xc0612854 the driver writes command 4 to an engine's command
-         * register and then polls that engine's state register up to ten times
-         * for (state & 7) == 7 before giving up; at VA 0xc06129f0 it requires
-         * (state & 7) == 0 before issuing command 0x10. Neither can be met by a
-         * register that only reads back what was written, so answer them: a
-         * start command completes immediately and any later command clears it.
-         *
-         * Measured: with only engine 4 (bank 0x100) answered, the driver got
-         * its 7 first try and advanced to commands 0x10 and 0x60, then stalled
-         * polling engine 5 (bank 0x180, state at 0x194) 24 times. Hence the
-         * full bank table rather than a single hard-coded pair.
-         */
+        /* After command 4 the driver polls the engine's state for (state & 7) == 7 (0xc0612854), and before
+         * command 0x10 it requires 0 (0xc06129f0): a start completes at once, any other command clears it. */
         AMC_REG(amc_bank_cmd(addr) + AMC_BANK_STATE) =
             (val == AMC_CMD_START) ? AMC_STATE_DONE : 0;
     } else if (!s->state_handshake) {
         s->irq_armed = true;       /* some work was started */
     } else if (addr == AMC_JOB_GO || addr == AMC_JOB_GO2 || addr == AMC_JOB_CMD) {
-        /*
-         * Only a job start arms the line. Arming on *any* write (which is all
-         * the freeze fix needed) turns the completion interrupt into a storm
-         * once the line can actually rise: the handler's own register writes
-         * (0x804, 0x858) re-arm it the instant it acknowledges at 0xc48.
-         *
-         * The job is the 0x938-0x97c descriptor block followed by 0x99c and
-         * then 0x984/0x988; those three are the only writes that mean "go".
-         */
+        /* Only a job start arms the line. Were it any write, the handler's own (0x804, 0x858) would arm it
+         * again right after the acknowledge, an interrupt storm. */
         s->irq_armed = true;
         if (addr == AMC_JOB_GO) {
-            /*
-             * We report completion immediately, so the results the engine would
-             * have DMAed have to be in place by the time the driver looks --
-             * i.e. now, not at the acknowledge. Only on the first of the two
-             * kick registers, so a job writes its block once.
-             */
+            /* The job is complete at once, so its results must be there now. On the first of the two kicks only. */
             amc_write_result_block(s);
             if (s->codec_decode) {
                 s->pending |= 4;

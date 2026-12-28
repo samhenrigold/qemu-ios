@@ -3,9 +3,9 @@
  * SLICE:gles-prelude hw/arm/gles-host.c range /* TargetConditionals.h is Apple-only | /* Old guest engines retain
  * SLICE:gles-refusals hw/arm/gles-host.c range /* ---------------------------------------------------------------- refusals | /* Only expose formats our decoder accepts
  * SLICE hw/arm/gles-host.c fn gles_reject gles_f gles_fetch_params gles_light_nparams gles_material_nparams gles_texenv_nparams gles_texparam_nparams
- * SLICE:cases hw/arm/gles-host.c range case GLES_SLOT_GET_LIGHTFV: | case GLES_SLOT_TEX_PARAMETERI:
- * SLICE:cases hw/arm/gles-host.c range case GLES_SLOT_LIGHTFV: { | case GLES_SLOT_MATERIALF:
- * SLICE:cases hw/arm/gles-host.c range case GLES_SLOT_TEX_ENVFV: { | case GLES_SLOT_TEX_PARAMETERX:
+ * SLICE:cases hw/arm/gles-host.c range case GLES_ID_glGetLightfv: | case GLES_ID_glTexParameteri:
+ * SLICE:cases hw/arm/gles-host.c range case GLES_ID_glLightfv: { | case GLES_ID_glMaterialf:
+ * SLICE:cases hw/arm/gles-host.c range case GLES_ID_glTexEnvfv: { | case GLES_ID_glTexParameterx:
  * CFLAGS -I$ROOT/include -Wno-pointer-to-int-cast -Wno-pointer-bool-conversion -framework OpenGL -framework VideoToolbox -framework CoreVideo -framework CoreMedia -framework CoreFoundation
  * PKG glib-2.0
  */
@@ -36,49 +36,49 @@ int main(void) {
  CGLDestroyPixelFormat(pf);assert(CGLSetCurrentContext(ctx)==kCGLNoError);
  glMatrixMode(GL_MODELVIEW);glLoadIdentity();
  destination(3);guest.f[0]=1;guest.f[1]=2;guest.f[2]=3;
- assert(!dispatch(GLES_SLOT_LIGHTFV,GL_LIGHT0,GL_SPOT_DIRECTION,base) && last==12);
- query(GLES_SLOT_GET_LIGHTFV,GL_LIGHT0,GL_SPOT_DIRECTION,3);assert(guest.f[0]==1 && guest.f[1]==2 && guest.f[2]==3);
- destination(1);guest.f[0]=12;assert(!dispatch(GLES_SLOT_MATERIALFV,GL_FRONT_AND_BACK,GL_SHININESS,base));
- query(GLES_SLOT_GET_MATERIALFV,GL_BACK,GL_SHININESS,1);assert(guest.f[0]==12);
+ assert(!dispatch(GLES_ID_glLightfv,GL_LIGHT0,GL_SPOT_DIRECTION,base) && last==12);
+ query(GLES_ID_glGetLightfv,GL_LIGHT0,GL_SPOT_DIRECTION,3);assert(guest.f[0]==1 && guest.f[1]==2 && guest.f[2]==3);
+ destination(1);guest.f[0]=12;assert(!dispatch(GLES_ID_glMaterialfv,GL_FRONT_AND_BACK,GL_SHININESS,base));
+ query(GLES_ID_glGetMaterialfv,GL_BACK,GL_SHININESS,1);assert(guest.f[0]==12);
  destination(4);for(unsigned i=0;i<4;i++)guest.f[i]=(i+1)*.25f;
- assert(!dispatch(GLES_SLOT_MATERIALFV,GL_FRONT_AND_BACK,GL_DIFFUSE,base));
- query(GLES_SLOT_GET_MATERIALFV,GL_FRONT,GL_DIFFUSE,4);for(unsigned i=0;i<4;i++)assert(guest.f[i]==(i+1)*.25f);
+ assert(!dispatch(GLES_ID_glMaterialfv,GL_FRONT_AND_BACK,GL_DIFFUSE,base));
+ query(GLES_ID_glGetMaterialfv,GL_FRONT,GL_DIFFUSE,4);for(unsigned i=0;i<4;i++)assert(guest.f[i]==(i+1)*.25f);
  destination(4);for(unsigned i=0;i<4;i++)guest.f[i]=(i+1)*.25f;
- assert(!dispatch(GLES_SLOT_TEX_ENVFV,GL_TEXTURE_ENV,GL_TEXTURE_ENV_COLOR,base));
- query(GLES_SLOT_GET_TEX_ENVFV,GL_TEXTURE_ENV,GL_TEXTURE_ENV_COLOR,4);assert(guest.f[1]==.5f);
+ assert(!dispatch(GLES_ID_glTexEnvfv,GL_TEXTURE_ENV,GL_TEXTURE_ENV_COLOR,base));
+ query(GLES_ID_glGetTexEnvfv,GL_TEXTURE_ENV,GL_TEXTURE_ENV_COLOR,4);assert(guest.f[1]==.5f);
  destination(4);guest.i[0]=INT_MAX;guest.i[1]=0;guest.i[2]=-INT_MAX;guest.i[3]=INT_MAX;
- assert(!dispatch(GLES_SLOT_TEX_ENVIV,GL_TEXTURE_ENV,GL_TEXTURE_ENV_COLOR,base));
- query(GLES_SLOT_GET_TEX_ENVIV,GL_TEXTURE_ENV,GL_TEXTURE_ENV_COLOR,4);assert(guest.i[0]==INT_MAX && guest.i[1]==0 && guest.i[2]==0 && guest.i[3]==INT_MAX);
- destination(1);guest.i[0]=GL_REPLACE;assert(!dispatch(GLES_SLOT_TEX_ENVIV,GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,base));
- query(GLES_SLOT_GET_TEX_ENVIV,GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,1);assert(guest.i[0]==GL_REPLACE);
+ assert(!dispatch(GLES_ID_glTexEnviv,GL_TEXTURE_ENV,GL_TEXTURE_ENV_COLOR,base));
+ query(GLES_ID_glGetTexEnviv,GL_TEXTURE_ENV,GL_TEXTURE_ENV_COLOR,4);assert(guest.i[0]==INT_MAX && guest.i[1]==0 && guest.i[2]==0 && guest.i[3]==INT_MAX);
+ destination(1);guest.i[0]=GL_REPLACE;assert(!dispatch(GLES_ID_glTexEnviv,GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,base));
+ query(GLES_ID_glGetTexEnviv,GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,1);assert(guest.i[0]==GL_REPLACE);
  GLuint texture;glGenTextures(1,&texture);glBindTexture(GL_TEXTURE_2D,texture);
  union {float f;uint32_t u;} value={.f=GL_LINEAR};
- assert(!dispatch(GLES_SLOT_TEX_PARAMETERF,GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,value.u));
- query(GLES_SLOT_GET_TEX_PARAMETERIV,GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,1);assert(guest.i[0]==GL_LINEAR);
- destination(1);guest.f[0]=GL_NEAREST;assert(!dispatch(GLES_SLOT_TEX_PARAMETERFV,GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,base));
- query(GLES_SLOT_GET_TEX_PARAMETERFV,GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,1);assert(guest.f[0]==GL_NEAREST);
- destination(1);guest.i[0]=GL_CLAMP_TO_EDGE;assert(!dispatch(GLES_SLOT_TEX_PARAMETERIV,GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,base));
- query(GLES_SLOT_GET_TEX_PARAMETERIV,GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,1);assert(guest.i[0]==GL_CLAMP_TO_EDGE);
+ assert(!dispatch(GLES_ID_glTexParameterf,GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,value.u));
+ query(GLES_ID_glGetTexParameteriv,GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,1);assert(guest.i[0]==GL_LINEAR);
+ destination(1);guest.f[0]=GL_NEAREST;assert(!dispatch(GLES_ID_glTexParameterfv,GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,base));
+ query(GLES_ID_glGetTexParameterfv,GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,1);assert(guest.f[0]==GL_NEAREST);
+ destination(1);guest.i[0]=GL_CLAMP_TO_EDGE;assert(!dispatch(GLES_ID_glTexParameteriv,GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,base));
+ query(GLES_ID_glGetTexParameteriv,GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,1);assert(guest.i[0]==GL_CLAMP_TO_EDGE);
  /* Desktop GL has no crop rect: the host keeps it per bound texture for glDrawTex*OES. */
  destination(4);for(unsigned i=0;i<4;i++)guest.i[i]=i+1;
- assert(!dispatch(GLES_SLOT_TEX_PARAMETERIV,GL_TEXTURE_2D,GL_TEXTURE_CROP_RECT_OES,base) && reads==1 && last==16);
+ assert(!dispatch(GLES_ID_glTexParameteriv,GL_TEXTURE_2D,GL_TEXTURE_CROP_RECT_OES,base) && reads==1 && last==16);
  {GLint *rect=g_hash_table_lookup(gh.crop,GUINT_TO_POINTER(texture));assert(rect && rect[0]==1 && rect[3]==4);}
  assert(glGetError()==GL_NO_ERROR);
- const unsigned invalid[][3]={{GLES_SLOT_GET_LIGHTFV,GL_LIGHT7+1,GL_AMBIENT},{GLES_SLOT_GET_LIGHTFV,GL_LIGHT0,0xffff},
- {GLES_SLOT_GET_MATERIALFV,GL_FRONT_AND_BACK,GL_DIFFUSE},{GLES_SLOT_GET_MATERIALFV,GL_FRONT,GL_AMBIENT_AND_DIFFUSE},
- {GLES_SLOT_GET_TEX_ENVFV,GL_TEXTURE_2D,GL_TEXTURE_ENV_COLOR},{GLES_SLOT_GET_TEX_ENVIV,GL_TEXTURE_ENV,GL_TEXTURE_BORDER_COLOR},
- {GLES_SLOT_GET_TEX_PARAMETERFV,GL_TEXTURE_3D,GL_TEXTURE_MIN_FILTER},{GLES_SLOT_GET_TEX_PARAMETERIV,GL_TEXTURE_2D,GL_TEXTURE_BORDER_COLOR},
- {GLES_SLOT_TEX_PARAMETERIV,GL_TEXTURE_2D,GL_TEXTURE_BORDER_COLOR},{GLES_SLOT_TEX_ENVIV,GL_TEXTURE_ENV,0xffff},
- {GLES_SLOT_LIGHTFV,GL_LIGHT0,0xffff},{GLES_SLOT_MATERIALFV,GL_FRONT_AND_BACK,0xffff}};
+ const unsigned invalid[][3]={{GLES_ID_glGetLightfv,GL_LIGHT7+1,GL_AMBIENT},{GLES_ID_glGetLightfv,GL_LIGHT0,0xffff},
+ {GLES_ID_glGetMaterialfv,GL_FRONT_AND_BACK,GL_DIFFUSE},{GLES_ID_glGetMaterialfv,GL_FRONT,GL_AMBIENT_AND_DIFFUSE},
+ {GLES_ID_glGetTexEnvfv,GL_TEXTURE_2D,GL_TEXTURE_ENV_COLOR},{GLES_ID_glGetTexEnviv,GL_TEXTURE_ENV,GL_TEXTURE_BORDER_COLOR},
+ {GLES_ID_glGetTexParameterfv,GL_TEXTURE_3D,GL_TEXTURE_MIN_FILTER},{GLES_ID_glGetTexParameteriv,GL_TEXTURE_2D,GL_TEXTURE_BORDER_COLOR},
+ {GLES_ID_glTexParameteriv,GL_TEXTURE_2D,GL_TEXTURE_BORDER_COLOR},{GLES_ID_glTexEnviv,GL_TEXTURE_ENV,0xffff},
+ {GLES_ID_glLightfv,GL_LIGHT0,0xffff},{GLES_ID_glMaterialfv,GL_FRONT_AND_BACK,0xffff}};
  for(unsigned i=0;i<sizeof(invalid)/sizeof(invalid[0]);i++) {
   destination(4);assert(dispatch(invalid[i][0],invalid[i][1],invalid[i][2],base)==-1 && gh.error==GL_INVALID_ENUM && !reads && !writes);
   for(unsigned j=0;j<sizeof(guest);j++)assert(guest.bytes[j]==0xcc);
  }
- destination(1);assert(dispatch(GLES_SLOT_GET_LIGHTFV,GL_LIGHT0,GL_AMBIENT,base)==-1 && !writes);
- destination(3);assert(dispatch(GLES_SLOT_TEX_ENVIV,GL_TEXTURE_ENV,GL_TEXTURE_ENV_COLOR,base)==-1 && !reads);
- base=0xfffffffcu;query(GLES_SLOT_GET_MATERIALFV,GL_FRONT,GL_SHININESS,1);assert(guest.f[0]==12);
- destination(4);assert(dispatch(GLES_SLOT_GET_LIGHTFV,GL_LIGHT0,GL_AMBIENT,base)==-1 && !writes);
- assert(dispatch(GLES_SLOT_TEX_ENVIV,GL_TEXTURE_ENV,GL_TEXTURE_ENV_COLOR,base)==-1 && !reads);
+ destination(1);assert(dispatch(GLES_ID_glGetLightfv,GL_LIGHT0,GL_AMBIENT,base)==-1 && !writes);
+ destination(3);assert(dispatch(GLES_ID_glTexEnviv,GL_TEXTURE_ENV,GL_TEXTURE_ENV_COLOR,base)==-1 && !reads);
+ base=0xfffffffcu;query(GLES_ID_glGetMaterialfv,GL_FRONT,GL_SHININESS,1);assert(guest.f[0]==12);
+ destination(4);assert(dispatch(GLES_ID_glGetLightfv,GL_LIGHT0,GL_AMBIENT,base)==-1 && !writes);
+ assert(dispatch(GLES_ID_glTexEnviv,GL_TEXTURE_ENV,GL_TEXTURE_ENV_COLOR,base)==-1 && !reads);
  assert(glGetError()==GL_NO_ERROR);glDeleteTextures(1,&texture);g_hash_table_destroy(gh.crop);CGLSetCurrentContext(NULL);CGLDestroyContext(ctx);
  puts("PASS: light/material/texture parameter APIs, exact 1/3/4-word bounds, enum rejection and integer colors");
 }

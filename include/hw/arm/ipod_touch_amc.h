@@ -43,17 +43,6 @@ OBJECT_DECLARE_SIMPLE_TYPE(IPodTouchAMCState, IPOD_TOUCH_AMC)
 #define AMC_JOB_GO2         0x988
 
 /*
- * Per-channel stream position, read through the accessor at VA 0xc0611864 as
- * 0xa44 + n * 0x14. Reads back 0. Making it advance was tried twice and is a
- * dead end: it is not an input to the self test's byte-count assertion at all
- * (see the result block below). What it does feed is the ring-buffer copy at
- * VA 0xc060e36c, which turns it into a source address inside the buffer
- * aperture -- so it matters for moving PCM, not for passing the self test.
- */
-#define AMC_POS_BASE        0xa44
-#define AMC_POS_STRIDE      0x14
-
-/*
  * The buffer aperture. Device tree reg range 2 of /arm-io/amc translates to
  * physical 0x22000000 size 0x30000; the machine already backs it, as part of
  * the 1 MB "llb" RAM allocated at the same address. The engine's own memory.
@@ -62,10 +51,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(IPodTouchAMCState, IPOD_TOUCH_AMC)
 #define AMC_BUF_SIZE        0x30000
 
 /*
- * The result block, at a FIXED OFFSET in that aperture -- no register carries
- * its address, because the engine already owns the memory. Measured on the
- * running guest: AppleAMC_r2's [this+0x48c] is 0xea744000, and
- * cpu_get_phys_page_debug resolves that to physical 0x22028000.
+ * The result block, at a fixed offset in that aperture (AppleAMC_r2's
+ * [this+0x48c] maps physical 0x22028000); no register carries its address,
+ * because the engine owns the memory.
  *
  * Layout, from the driver's use of it. [this+0x490] is exactly base + 0x100
  * and is the payload cursor, so the header is 0x100 bytes and the payload
@@ -75,12 +63,10 @@ OBJECT_DECLARE_SIMPLE_TYPE(IPodTouchAMCState, IPOD_TOUCH_AMC)
  *                                       (VA 0xc060c748)
  *     +0x04  halfword  buffer capacity in S16 samples
  *
- * Assertions 934 and 935 (AppleAMCDriver_r2.cpp) are
- * `table[[this+0x7c]] == sample_capacity << 1`. The left-hand side is a CONSTANT
- * out of the driver's own __DATA -- table at VA 0xc0626ebc holds
- * { 0x1200, 0x1000, 0x2000, 0x4000, 0x140, 0x140 } and [this+0x7c] is 1 here,
- * so it is 0x1000 -- which means the sample capacity in this header is the only
- * value hardware contributes to either assertion.
+ * The driver's assertions 934 and 935 (AppleAMCDriver_r2.cpp) compare that
+ * capacity << 1 with a constant from its table at VA 0xc0626ebc:
+ * { 0x1200, 0x1000, 0x2000, 0x4000, 0x140, 0x140 } by program, 0x1000 for the
+ * self test.
  */
 #define AMC_RESULT_OFFSET   0x28000
 /*
@@ -107,7 +93,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(IPodTouchAMCState, IPOD_TOUCH_AMC)
 #define AMC_XFER_FIFO        0x303060    /* AMC 2.1 transfer unit, engine 0's view */
 #define AMC_XFER_QUEUE       8
 /* Engine 0's list length bound, against a looping list only: iOS 7's AppleAMC (n90ap 11D257, a ringtone) chains
- * several frames' commands, six links a frame, into one list, and the old bound of 16 rejected it part-way. */
+ * several frames' commands, six links a frame, into one list. */
 #define AMC_E0_LINKS 1024
 /*
  * AMC 2.1's output port: transfer jobs to engine-local 0x38000 go to a FIFO
@@ -125,10 +111,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(IPodTouchAMCState, IPOD_TOUCH_AMC)
 #define AMC_RESULT_BUFFERS 0x02        /* halfword, must be <= 2 */
 #define AMC_RESULT_CAPACITY   0x04        /* halfword */
 
-#define AMC_INT_ACK_MASK    0x7fff
-
 #define AMC_INT_ACK         0xc48   /* W: acknowledge (value & 0x7fff) */
-#define AMC_INT_ACK_READ    0xc4c   /* R: reads the acknowledge latch  */
 
 enum { AMC_MODE_REGISTERS, AMC_MODE_HANDSHAKE, AMC_MODE_DECODE };
 

@@ -100,14 +100,13 @@ copy it. SpringBoard configures at about 60 s of guest time; `screendump` then. 
 Cmd+L power (headless: QMP `input-send-event` for taps).
 
 Machine properties: `bootrom`, `iboot`, `nand`, `nand-overlay`, `usb-tcp-addr` (host:port of
-usbmuxd-qemu's QEMU backend, else `IT_USB_TCP`; empty = no cable), `usb-attached` (bool, default on while there
+usbmuxd-qemu's QEMU backend; empty = no cable), `usb-attached` (bool, default on while there
 is a host bridge; settable at run time: the PMU's cable level and USBINS/USBREM event, the OTG core's session-valid
-bits, and the bridge link dropped on a pull and redialled on a plug), `usb-wrangler-quirk` (bool, default
-on: the phyRegistered guard, see debts), `tvout-workaround=<paddr>` (default off), `guest-package`,
+bits, and the bridge link dropped on a pull and redialled on a plug), `guest-package`,
 `gles-debug`, `wifi` (bool, default on: the 88W8686; off = an empty SDIO slot), `wifi-mac` (the card's EEPROM
 MAC, the unit identity's; FirmwareKit's device.lock.json `machine` carries it; unset = 00:1b:63:45:1e:01 on every
 unit), and the read-only
-`gles-rejects`, `gles-contexts`.
+`gles-rejects`.
 
 A GL device: `firmwarekit create --catalog CATALOG --id n45ap-3A101a --ipsw
 ~/Developer/qemu-ios-files/ipod1g/iPod1,1_1.1_3A101a_Restore.ipsw --out OUT` (CATALOG: LightTouchMac's `LightTouchMac/Resources/firmware-catalog.json`;
@@ -154,7 +153,7 @@ the block does, P a documented quirk/patch, S stub.
 
 ## Debts (each also a row in LightTouchMac `docs/smoke.md`)
 
-1. **USB wrangler ordering (P, `usb-wrangler-quirk`)**. AppleS5L8900XUSBWrangler::start calls
+1. **USB wrangler ordering (P)**. AppleS5L8900XUSBWrangler::start calls
    `addNotification` for the PHY and stores the notifier at `this+0x6c` afterwards; `addNotification`
    calls phyRegistered synchronously for a PHY already published, and phyRegistered calls `remove()`
    through the NULL field. Nothing in hardware decides the order: between the two starts neither driver
@@ -196,8 +195,6 @@ the block does, P a documented quirk/patch, S stub.
    alpha are ignored. Window 2 shows only until window 1 has a base.
 5. **RAM-backed windows (S)**: watchdog, I2S0-2, MPVD, H264 accept and return whatever is written;
    audio/video paths are not modeled.
-6. **TVOut workaround property**: devos50's per-build zero-word overlay is `tvout-workaround=<paddr>`,
-   off by default; 3A101a on these assets does not need it.
 7. **Timers 0-3 (S)**: touched by the kernel, logged, never fire.
 9. **Deep sleep and resume (S)**. `pmu go hib` ends in `ml_arm_sleep` (a `b .` with IRQ/FIQ masked,
    0xc005a6d0 in 3A101a): on silicon the PMU removes AP power and a button brings it back through the

@@ -292,8 +292,7 @@ static void h2fmi_ppn_status(H2FMIBus *b, uint8_t cmd)
  * FMI1 CE8, CS 2 = FMI0 CE1, ...); the page store is laid out bus-major, CS n at bus<n / ce_per_bus>-ce<n %
  * ce_per_bus>, as the IOP model serves it to the kernel. Map through the CS so both see the same flash.
  */
-static H2FMIOp *h2fmi_op_new(H2FMIBus *b, int ce, uint8_t cmd, S5L8930NANDOp kind, uint32_t row, uint32_t len,
-                             bool identity)
+static H2FMIOp *h2fmi_op_new(H2FMIBus *b, int ce, uint8_t cmd, S5L8930NANDOp kind, uint32_t row, uint32_t len)
 {
     H2FMIOp *op = g_malloc0(sizeof(*op) + len);
     uint32_t id, pb;
@@ -307,8 +306,8 @@ static H2FMIOp *h2fmi_op_new(H2FMIBus *b, int ce, uint8_t cmd, S5L8930NANDOp kin
     op->cmd = cmd;
     op->seq = ++b->cmd_seq;
     op->req.op = kind;
-    op->req.bus = identity ? b->n : cs / per_bus;
-    op->req.ce = identity ? (uint32_t)(ce & 7) : (uint32_t)(cs % per_bus);
+    op->req.bus = cs / per_bus;
+    op->req.ce = cs % per_bus;
     op->req.page = row;
     op->req.len = len;
     op->req.buf = kind == S5L8930_NAND_READ ? b->page[ce & 7] : op->data;
@@ -445,7 +444,7 @@ static void h2fmi_command(H2FMIBus *b, uint8_t cmd)
                 /* The page register holds the oldest queued read's page unless a later read replaced it. */
                 if (h2fmi_busy(b, ce) || b->page_row[ce & 7] != row) {
                     b->page_row[ce & 7] = row;
-                    op = h2fmi_op_new(b, ce, cmd, S5L8930_NAND_READ, row, 0, false);
+                    op = h2fmi_op_new(b, ce, cmd, S5L8930_NAND_READ, row, 0);
                 }
                 unsigned n = --b->ppn_read_count[ce & 7];
                 memmove(b->ppn_read_row + slot, b->ppn_read_row + slot + 1, n * 4);
@@ -537,7 +536,7 @@ static void h2fmi_command(H2FMIBus *b, uint8_t cmd)
            ce >= 0 ? ldl_le_p(b->wpage[ce & 7]) : 0);
         if (ce >= 0 && s->iop && b->wpage_len[ce & 7]) {
             /* The page register is free again at once (a cache program's next page fills it meanwhile). */
-            op = h2fmi_op_new(b, ce, cmd, S5L8930_NAND_PROGRAM, b->row, b->wpage_len[ce & 7], false);
+            op = h2fmi_op_new(b, ce, cmd, S5L8930_NAND_PROGRAM, b->row, b->wpage_len[ce & 7]);
             memcpy(op->data, b->wpage[ce & 7], b->wpage_len[ce & 7]);
             memcpy(op->meta, b->wpmeta[ce & 7], META_BYTES);
             op->req.meta = s->ppn ? NULL : op->meta;
@@ -563,7 +562,7 @@ static void h2fmi_command(H2FMIBus *b, uint8_t cmd)
         /* fall through */
     case 0xd0: {
         int ce = h2fmi_ce(b);
-        H2FMIOp *op = ce >= 0 && s->iop ? h2fmi_op_new(b, ce, cmd, S5L8930_NAND_ERASE, b->row, 0, false) : NULL;
+        H2FMIOp *op = ce >= 0 && s->iop ? h2fmi_op_new(b, ce, cmd, S5L8930_NAND_ERASE, b->row, 0) : NULL;
 
         b->fmc[FMC_NAND_STATUS / 4] = op ? (s->ppn ? 0 : NAND_BUSY) : s->ppn ? PPN_READY : NAND_READY;
         if (s->ppn) b->ppn_status = b->fmc[FMC_NAND_STATUS / 4];
@@ -578,15 +577,9 @@ static void h2fmi_command(H2FMIBus *b, uint8_t cmd)
         /* fall through */
     case 0x30: {
         int ce = h2fmi_ce(b);
-        /*
-         * A new page: whatever the last read left in the FIFOs was never
-         * going to be taken (a pipelined read has drained the previous page
-         * by now), and must not shift this page's data.
-         */
-        /* The IOP firmware pipelines: it issues the next page's command
-         * while the CDMA still drains this one, so the FIFOs keep what a
-         * transfer put there; only reset (0xff) or a transfer with an idle
-         * pipeline starts them afresh. */
+        /* The IOP firmware pipelines: it issues the next page's command while the CDMA still drains this one, so the
+         * FIFOs keep what a transfer put there; only reset (0xff) or a transfer with an idle pipeline starts them
+         * afresh. */
         H2FMIOp *op = NULL;
         b->mode = MODE_PAGE;
         b->read_pending = true;
@@ -596,7 +589,7 @@ static void h2fmi_command(H2FMIBus *b, uint8_t cmd)
         if (ce >= 0 && s->iop) {
             b->page_ok[ce & 7] = false;
             b->page_row[ce & 7] = b->row;
-            op = h2fmi_op_new(b, ce, cmd, S5L8930_NAND_READ, b->row, 0, getenv("H2FMI_IDENTITY"));
+            op = h2fmi_op_new(b, ce, cmd, S5L8930_NAND_READ, b->row, 0);
         }
         if (s->ppn) {
             b->ppn_status = op ? 0 : 0x49;

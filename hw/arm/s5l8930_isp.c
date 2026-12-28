@@ -17,7 +17,6 @@
  * statistics record into the metadata buffer the kext named (00:cb or 00:cf, alternating), names that buffer in
  * a2:78..7b, latches the next buffer and raises the interrupt. The still is the frame flagged with the shutter.
  * Checked on the iPhone 4's 4.2.1 (AppleH3CamIn 9.9.0) and the iPod touch 4G's 6.1.6 (9.44), back camera.
- * IT_ISP_TRACE=FILE logs the conversation.
  */
 #include "qemu/osdep.h"
 #include "qemu/log.h"
@@ -72,28 +71,11 @@ struct S5L8930ISPState {
     uint8_t strobe;                 /* the flagged frame's strobe capture count */
     uint8_t *pic;                   /* one frame, host side */
     size_t pic_size;
-
-    FILE *trace;
 };
 
 void s5l8930_isp_set_dart(DeviceState *isp, DeviceState *dart)
 {
     S5L8930_ISP(isp)->dart = dart;
-}
-
-static void isp_log(S5L8930ISPState *s, const char *fmt, ...) G_GNUC_PRINTF(2, 3);
-static void isp_log(S5L8930ISPState *s, const char *fmt, ...)
-{
-    va_list ap;
-
-    if (!s->trace) {
-        return;
-    }
-    va_start(ap, fmt);
-    fprintf(s->trace, "%" PRId64 " ", qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL));
-    vfprintf(s->trace, fmt, ap);
-    fputc('\n', s->trace);
-    va_end(ap);
 }
 
 /*
@@ -154,11 +136,9 @@ static void isp_mailbox(S5L8930ISPState *s)
 
         if (write) {
             s->file[cat][reg] = val;
-            isp_log(s, "mbx W %02x:%02x = %02x", cat, reg, val);
             isp_command(s, cat, reg);
         } else {
             s->cpu[CPU_MBX0 / 4 + i] = (w & 0xffff00) | s->file[cat][reg];
-            isp_log(s, "mbx R %02x:%02x = %02x", cat, reg, s->file[cat][reg]);
         }
     }
     s->cpu[CPU_MBX_STATUS / 4] = (st & ~MBX_WRITE) | MBX_DONE;
@@ -180,9 +160,6 @@ static void isp_cpu_write(void *opaque, hwaddr addr, uint64_t val, unsigned size
 {
     S5L8930ISPState *s = opaque;
 
-    if (addr != CPU_MBX_STATUS && (addr < CPU_MBX0 || addr >= CPU_MBX_STATUS)) {
-        isp_log(s, "cpu W %03x = %08x", (unsigned)addr, (uint32_t)val);
-    }
     s->cpu[addr / 4] = val;
     if (addr == CPU_CONTROL && (val & 1)) {
         /* The firmware is up: its first mailbox completion is what ISP_InitDual waits for. */
@@ -339,7 +316,6 @@ static void isp_frame(void *opaque)
     r[ISP_CUR_C / 4] = r[ISP_NEXT_C / 4];
     r[ISP_INT_STATUS / 4] |= INT_FRAME;
     isp_update_irq(s);
-    isp_log(s, "frame %u %ux%u %s -> %08x", s->frames, w, h, nv12 ? "nv12" : "422", y);
     timer_mod(s->frame_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND / 15);
 }
 
@@ -354,7 +330,6 @@ static void isp_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 {
     S5L8930ISPState *s = opaque;
 
-    isp_log(s, "isp W %05x = %08x", (unsigned)addr, (uint32_t)val);
     if (addr == ISP_INT_STATUS) {
         s->isp[addr / 4] &= ~val;
         isp_update_irq(s);
@@ -381,7 +356,6 @@ static void isp_init(Object *obj)
 {
     S5L8930ISPState *s = S5L8930_ISP(obj);
     SysBusDevice *sbd = SYS_BUS_DEVICE(obj);
-    const char *trace = getenv("IT_ISP_TRACE");
 
     s->isp = g_new0(uint32_t, ISP_SIZE / 4);
     s->frame_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, isp_frame, s);
@@ -391,12 +365,6 @@ static void isp_init(Object *obj)
     sysbus_init_mmio(sbd, &s->cpu_mr);
     sysbus_init_irq(sbd, &s->irq[0]);
     sysbus_init_irq(sbd, &s->irq[1]);
-    if (trace && *trace) {
-        s->trace = fopen(trace, "a");
-        if (s->trace) {
-            setvbuf(s->trace, NULL, _IOLBF, 0);
-        }
-    }
 }
 
 static void isp_reset(DeviceState *dev)

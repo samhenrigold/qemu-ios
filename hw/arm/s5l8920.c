@@ -822,7 +822,7 @@ static void s5l8920_init(MachineState *machine)
             fifo = 16;
         }
         if (i == s->board->bt_uart) {
-            chr = it_bt_chardev(chr, true, 2000, s->board->bt_chip);
+            chr = it_bt_chardev(chr, s->board->bt_chip);
         }
         dev = exynos4210_uart_create(S5L8920_UART_BASE(i), fifo, i, chr,
                                      s5l8920_irq(s, S5L8920_IRQ_UART(i)), true);
@@ -873,9 +873,6 @@ static void s5l8920_init(MachineState *machine)
     /* AP side of the IOP; NAND pages come from its page store. */
     dev = qdev_new(TYPE_S5L8930_IOP);
     iop = dev;
-    if (sdio) {
-        object_property_set_link(OBJECT(dev), "sdio", OBJECT(sdio), &error_fatal);
-    }
     if (s->nand_path) {
         qdev_prop_set_string(dev, "nand", s->nand_path);
     }
@@ -1173,7 +1170,7 @@ static void s5l8920_init(MachineState *machine)
         dev = ipod_touch_init_usb_otg(s5l8920_irq(s, S5L8920_IRQ_USB_OTG), hwcfg);
         s->usb_otg = S5L8900USBOTG(dev);
         synopsys_usb_set_tcp_addr(s->usb_otg, s->usb_tcp_addr);
-        s->usb_otg->builtin_host = !s->usb_otg->server_host && !getenv("IT_USB_TCP");
+        s->usb_otg->builtin_host = !s->usb_otg->server_host;
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         memory_region_add_subregion(sysmem, S5L8920_USB_OTG_BASE, &s->usb_otg->iomem);
     }
@@ -1749,7 +1746,7 @@ static void s5l8920_class_init(ObjectClass *klass, const void *data)
     object_class_property_add_str(klass, "usb-tcp-addr", s5l8920_get_usb_tcp_addr,
                                   s5l8920_set_usb_tcp_addr);
     object_class_property_set_description(klass, "usb-tcp-addr",
-        "usbmuxd-qemu host bridge host:port; unset = IT_USB_TCP or the built-in host");
+        "usbmuxd-qemu host bridge host:port; unset = the built-in host");
     object_class_property_add_str(klass, "nor", s5l8920_get_nor, s5l8920_set_nor);
     object_class_property_set_description(klass, "nor",
         "1 MiB SPI NOR image on spi0 (nvram, effaceable); no NOR if neither this nor nor-rw is set");

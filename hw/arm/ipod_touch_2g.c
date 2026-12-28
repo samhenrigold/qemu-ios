@@ -3,7 +3,6 @@
 #include "hw/arm/it_iboot.h"
 #include "qapi/error.h"
 #include "qapi/visitor.h"
-#include "qapi/qapi-visit-common.h"
 #include "hw/arm/boot.h"
 #include "system/address-spaces.h"
 #include "hw/misc/unimp.h"
@@ -22,7 +21,6 @@
 #include "target/arm/arm-powerctl.h"
 #include "target/arm/multiprocessing.h"
 #include "qemu/error-report.h"
-#include "qemu/cutils.h"
 #include "net/util.h"
 #include "ui/input.h"
 #include "ui/clipboard.h"
@@ -34,11 +32,8 @@
 #define PMU_WAKE_IRQ 0x61
 
 /*
- * ARM1176 c7 whole-cache maintenance and the c15 peripheral port remap, which
- * the CPU model doesn't define: nothing to model, so no state. They used to
- * carry a .fieldoffset into this machine's state, but fieldoffset is an
- * offset into CPUARMState: every write, and every reset, stored into the CPU's
- * victim TLB (d[8].vtable[6] on this build).
+ * ARM1176 c7 whole-cache maintenance and the c15 peripheral port remap, which the CPU model doesn't define: nothing
+ * to model, so no state (a .fieldoffset here would be an offset into CPUARMState, not into this machine).
  */
 #define IT2G_CP_NOP(p_name, p_crn, p_crm, p_op2)                                \
     {                                                                          \
@@ -56,199 +51,6 @@ static MemoryRegion *allocate_ram(MemoryRegion *top, const char *name,
     memory_region_init_ram(sec, NULL, name, size, &error_fatal);
     memory_region_add_subregion(top, addr, sec);
     return sec;
-}
-
-/*
- * IT_AMC_WATCH -- a probe, not a device. Off unless the variable is set, and
- * when it is set the guest sees identical memory: every access is forwarded to
- * the RAM that would have served it.
- *
- * It exists to answer one question that no amount of dumping can: the AMC's
- * buffer aperture is ordinary RAM, so the guest reading and writing it is
- * invisible. In particular we cannot otherwise see WHICH addresses the driver
- * reads back after a job, and that set of addresses is, by definition, where
- * the engine's output is expected to be.
- *
- * Set it to "r", "w" or "rw" to choose which direction is logged; "1" means
- * reads, which is the interesting one. Every line carries the guest PC, so the
- * reads can be attributed the same way amc_log_caller() attributes registers.
- */
-typedef struct {
-    MemoryRegion io;
-    uint8_t *ram;          /* the shadowed RAM, which still holds the data */
-    bool log_reads;
-    bool log_writes;
-    bool nonzero_only;     /* IT_RAM_WATCH: only report writes that carry data */
-    const char *tag;
-    hwaddr base;
-    int budget;
-} ApertureWatch;
-
-static void aperture_watch_log(ApertureWatch *w, const char *dir, hwaddr off,
-                               unsigned size, uint64_t val)
-{
-    uint32_t pc = 0;
-
-    if (w->budget <= 0) {
-        return;
-    }
-    if (w->nonzero_only && val == 0) {
-        return;
-    }
-    w->budget--;
-    if (current_cpu) {
-        pc = ARM_CPU(current_cpu)->env.regs[15];
-    }
-    fprintf(stderr, "[%s] %s +%05x size=%u val=%08x pc=%08x t=%" PRId64 "\n",
-            w->tag, dir, (unsigned)off, size, (uint32_t)val, pc,
-            qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
-}
-
-static uint64_t aperture_watch_read(void *opaque, hwaddr off, unsigned size)
-{
-    ApertureWatch *w = opaque;
-    uint64_t val = 0;
-
-    memcpy(&val, w->ram + off, size);
-    if (w->log_reads) {
-        aperture_watch_log(w, "R", off, size, val);
-    }
-    return val;
-}
-
-static void aperture_watch_write(void *opaque, hwaddr off, uint64_t val,
-                                 unsigned size)
-{
-    ApertureWatch *w = opaque;
-
-    memcpy(w->ram + off, &val, size);
-    if (w->log_writes) {
-        aperture_watch_log(w, "W", off, size, val);
-    }
-}
-
-static const MemoryRegionOps aperture_watch_ops = {
-    .read = aperture_watch_read,
-    .write = aperture_watch_write,
-    .endianness = DEVICE_NATIVE_ENDIAN,
-    .valid.min_access_size = 1,
-    .valid.max_access_size = 4,
-};
-
-static void install_aperture_watch(MemoryRegion *top, MemoryRegion *backing,
-                                   hwaddr base, uint64_t size)
-{
-    const char *spec = getenv("IT_AMC_WATCH");
-    ApertureWatch *w;
-
-    if (!spec) {
-        return;
-    }
-    w = g_new0(ApertureWatch, 1);
-    w->ram = memory_region_get_ram_ptr(backing);
-    w->tag = "APW";
-    w->base = base;
-    w->log_reads = !strchr(spec, 'w') || strchr(spec, 'r');
-    w->log_writes = strchr(spec, 'w') != NULL;
-    w->budget = 400000;
-    memory_region_init_io(&w->io, NULL, &aperture_watch_ops, w,
-                          "amc-aperture-watch", size);
-    /* Higher priority than the RAM, so it intercepts; we then forward. */
-    memory_region_add_subregion_overlap(top, base, &w->io, 1);
-    warn_report("ipod: AMC aperture watch active (reads=%d writes=%d) -- "
-                "this is a probe and slows the guest",
-                w->log_reads, w->log_writes);
-}
-
-/*
- * IT_RAM_WATCH=<hex base>:<hex size>[:rw][:nz] -- the same shadow trick, but
- * over an arbitrary window of ordinary DRAM.
- *
- * The audio investigation needs it: the PL080 reads the guest's PCM ring out of
- * plain kernel RAM (0x08c99000, 64 KB) and delivers pure silence, and the only
- * way to tell "nobody wrote it" from "somebody wrote zeroes" or "somebody wrote
- * a DIFFERENT buffer" is to watch the physical pages themselves. `nz` logs only
- * writes carrying a non-zero value, which is what separates a producer from an
- * allocator zeroing a page.
- *
- * Off unless set, and when set the guest sees identical memory -- every access
- * is forwarded to the RAM that would have served it. It costs guest time, so
- * keep the window small (see the instrumentation trap in the memory notes: a
- * probe that slows the guest can change the gesture it observes).
- */
-static void install_ram_watch(MemoryRegion *top, MemoryRegion *backing,
-                              hwaddr backing_base, uint64_t backing_size)
-{
-    const char *spec = getenv("IT_RAM_WATCH");
-    unsigned long long base, size;
-    ApertureWatch *w;
-
-    if (!spec) {
-        return;
-    }
-    if (sscanf(spec, "%llx:%llx", &base, &size) != 2 || size == 0) {
-        error_report("IT_RAM_WATCH: expected <hexbase>:<hexsize>[:rw][:nz]");
-        exit(1);
-    }
-    if (base < backing_base || base + size > backing_base + backing_size) {
-        return;         /* not this region */
-    }
-    w = g_new0(ApertureWatch, 1);
-    w->ram = memory_region_get_ram_ptr(backing) + (base - backing_base);
-    w->tag = "RAMW";
-    w->base = base;
-    w->log_writes = strchr(spec, 'w') != NULL || !strchr(spec, 'r');
-    w->log_reads = strchr(spec, 'r') != NULL;
-    w->nonzero_only = strstr(spec, ":nz") != NULL;
-    w->budget = 200000;
-    memory_region_init_io(&w->io, NULL, &aperture_watch_ops, w,
-                          "ipod-ram-watch", size);
-    memory_region_add_subregion_overlap(top, base, &w->io, 1);
-    warn_report("ipod: RAM watch on %08llx+%llx (reads=%d writes=%d nz=%d) -- "
-                "a probe; it slows the guest",
-                base, size, w->log_reads, w->log_writes, w->nonzero_only);
-}
-
-static void ipod_touch_get_time_dilation(Object *obj, Visitor *v, const char *name,
-                                          void *opaque, Error **errp)
-{
-    uint32_t value = IPOD_TOUCH_MACHINE(obj)->time_dilation;
-    visit_type_uint32(v, name, &value, errp);
-}
-
-static void ipod_touch_set_time_dilation(Object *obj, Visitor *v, const char *name,
-                                          void *opaque, Error **errp)
-{
-    IPodTouchMachineState *s = IPOD_TOUCH_MACHINE(obj);
-    if (s->cpu) {
-        error_setg(errp, "time-dilation must be set before the machine starts");
-        return;
-    }
-    uint32_t value;
-    if (!visit_type_uint32(v, name, &value, errp)) {
-        return;
-    }
-    if (value < 1 || value > IT_TIMER_MAX_DILATION) {
-        error_setg(errp, "time-dilation must be between 1 and %u", IT_TIMER_MAX_DILATION);
-        return;
-    }
-    s->time_dilation = value;
-    s->time_dilation_explicit = true;
-}
-
-static bool ipod_touch_time_env_alias(IPodTouchMachineState *s, Error **errp)
-{
-    const char *text = getenv("IT_TIME_DILATION");
-    if (text && !s->time_dilation_explicit) {
-        uint64_t value;
-        if (qemu_strtou64(text, NULL, 0, &value) || value < 1 || value > IT_TIMER_MAX_DILATION) {
-            error_setg(errp, "IT_TIME_DILATION must be between 1 and %u", IT_TIMER_MAX_DILATION);
-            return false;
-        }
-        s->time_dilation = value;
-        warn_report_once("IT_TIME_DILATION is deprecated; use -M iPod-Touch,time-dilation=");
-    }
-    return true;
 }
 
 static const char *const n72_security_profiles[] = {
@@ -309,50 +111,6 @@ static void ipod_touch_set_ecid(Object *obj, Visitor *v, const char *name,
     s->ecid_explicit = true;
 }
 
-static void ipod_touch_get_bt(Object *obj, Visitor *v, const char *name,
-                                  void *opaque, Error **errp)
-{
-    bool value = IPOD_TOUCH_MACHINE(obj)->bt_enabled;
-    visit_type_bool(v, name, &value, errp);
-}
-
-static void ipod_touch_set_bt(Object *obj, Visitor *v, const char *name,
-                                  void *opaque, Error **errp)
-{
-    IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(obj);
-    if (nms->cpu) {
-        error_setg(errp, "bt must be set before the machine starts");
-        return;
-    }
-    bool value;
-    if (visit_type_bool(v, name, &value, errp)) {
-        nms->bt_enabled = value;
-        nms->bt_enabled_explicit = true;
-    }
-}
-
-static void ipod_touch_get_bt_latency_us(Object *obj, Visitor *v, const char *name,
-                                  void *opaque, Error **errp)
-{
-    uint32_t value = IPOD_TOUCH_MACHINE(obj)->bt_latency_us;
-    visit_type_uint32(v, name, &value, errp);
-}
-
-static void ipod_touch_set_bt_latency_us(Object *obj, Visitor *v, const char *name,
-                                  void *opaque, Error **errp)
-{
-    IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(obj);
-    if (nms->cpu) {
-        error_setg(errp, "bt-latency-us must be set before the machine starts");
-        return;
-    }
-    uint32_t value;
-    if (visit_type_uint32(v, name, &value, errp)) {
-        nms->bt_latency_us = value;
-        nms->bt_latency_us_explicit = true;
-    }
-}
-
 /* The BCM card's factory identity is separate from NOR/NVRAM. Old
  * AppleBCM4325 drivers read its CISTPL_FUNCE MAC before firmware bring-up. */
 static char *ipod_touch_get_wifi_mac(Object *obj, Error **errp)
@@ -409,210 +167,6 @@ static void ipod_touch_set_bt_mac(Object *obj, const char *value, Error **errp)
     nms->bt_mac_explicit = true;
 }
 
-static bool ipod_touch_bt_env_aliases(IPodTouchMachineState *nms, Error **errp)
-{
-    const char *enabled = getenv("IT_BT");
-    const char *latency = getenv("IT_BT_LATENCY_US");
-    if (enabled && !nms->bt_enabled_explicit) {
-        nms->bt_enabled = enabled[0] != '0';
-        warn_report_once("IT_BT is deprecated; use -M iPod-Touch,bt=on|off");
-    }
-    if (latency && !nms->bt_latency_us_explicit) {
-        uint64_t value;
-        if (qemu_strtou64(latency, NULL, 0, &value) || value > UINT32_MAX) {
-            error_setg(errp, "IT_BT_LATENCY_US must be an unsigned 32-bit microsecond value");
-            return false;
-        }
-        nms->bt_latency_us = value;
-        warn_report_once("IT_BT_LATENCY_US is deprecated; use -M iPod-Touch,bt-latency-us=");
-    }
-    return true;
-}
-
-static const char *const amc_mode_names[] = { "registers", "handshake", "decode" };
-
-static char *ipod_touch_get_amc_mode(Object *obj, Error **errp)
-{
-    return g_strdup(amc_mode_names[IPOD_TOUCH_MACHINE(obj)->amc_mode]);
-}
-
-static void ipod_touch_set_amc_mode(Object *obj, const char *value, Error **errp)
-{
-    IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(obj);
-    if (nms->cpu) {
-        error_setg(errp, "amc-mode must be set before the machine starts");
-        return;
-    }
-    for (unsigned i = 0; i < ARRAY_SIZE(amc_mode_names); i++) {
-        if (!strcmp(value, amc_mode_names[i])) {
-            nms->amc_mode = i;
-            nms->amc_mode_explicit = true;
-            return;
-        }
-    }
-    error_setg(errp, "amc-mode must be registers, handshake or decode");
-}
-
-static void ipod_touch_amc_env_alias(IPodTouchMachineState *nms)
-{
-    if (nms->amc_mode_explicit) {
-        return;
-    }
-    if (getenv("IT_AMC_DECODE") || getenv("IT_AMC_AAC")) {
-        nms->amc_mode = AMC_MODE_DECODE;
-        warn_report_once("IT_AMC_DECODE/IT_AMC_AAC are deprecated; use -M iPod-Touch,amc-mode=decode");
-    } else if (getenv("IT_AMC_STATE")) {
-        nms->amc_mode = AMC_MODE_HANDSHAKE;
-        warn_report_once("IT_AMC_STATE is deprecated; use -M iPod-Touch,amc-mode=handshake");
-    }
-}
-
-static void ipod_touch_get_h264_decode(Object *obj, Visitor *v, const char *name,
-                               void *opaque, Error **errp)
-{
-    bool value = IPOD_TOUCH_MACHINE(obj)->h264_decode;
-    visit_type_bool(v, name, &value, errp);
-}
-
-static void ipod_touch_set_h264_decode(Object *obj, Visitor *v, const char *name,
-                               void *opaque, Error **errp)
-{
-    IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(obj);
-    if (nms->cpu) {
-        error_setg(errp, "h264-decode must be set before the machine starts");
-        return;
-    }
-    bool value;
-    if (visit_type_bool(v, name, &value, errp)) {
-        nms->h264_decode = value;
-    }
-}
-
-static void ipod_touch_get_forge_sigcheck(Object *obj, Visitor *v, const char *name,
-                               void *opaque, Error **errp)
-{
-    bool value = IPOD_TOUCH_MACHINE(obj)->forge_sigcheck;
-    visit_type_bool(v, name, &value, errp);
-}
-
-static void ipod_touch_set_forge_sigcheck(Object *obj, Visitor *v, const char *name,
-                               void *opaque, Error **errp)
-{
-    IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(obj);
-    if (nms->cpu) {
-        error_setg(errp, "forge-sigcheck must be set before the machine starts");
-        return;
-    }
-    bool value;
-    if (visit_type_bool(v, name, &value, errp)) {
-        nms->forge_sigcheck = value;
-        nms->forge_sigcheck_explicit = true;
-    }
-}
-
-static void ipod_touch_forge_sigcheck_env_alias(IPodTouchMachineState *nms)
-{
-    if (!nms->forge_sigcheck_explicit && getenv("IT_FORGE_SIGCHECK") != NULL) {
-        /* The old alias tests presence, even for an empty or "0" value. */
-        nms->forge_sigcheck = true;
-        warn_report_once("IT_FORGE_SIGCHECK is deprecated; use -M iPod-Touch,forge-sigcheck=on");
-    }
-}
-
-static void ipod_touch_get_lcd_planes(Object *obj, Visitor *v, const char *name,
-                               void *opaque, Error **errp)
-{
-    bool value = IPOD_TOUCH_MACHINE(obj)->lcd_planes;
-    visit_type_bool(v, name, &value, errp);
-}
-
-static void ipod_touch_set_lcd_planes(Object *obj, Visitor *v, const char *name,
-                               void *opaque, Error **errp)
-{
-    IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(obj);
-    if (nms->cpu) {
-        error_setg(errp, "lcd-planes must be set before the machine starts");
-        return;
-    }
-    bool value;
-    if (visit_type_bool(v, name, &value, errp)) {
-        nms->lcd_planes = value;
-    }
-}
-
-static void ipod_touch_get_mpvd_decode(Object *obj, Visitor *v, const char *name,
-                               void *opaque, Error **errp)
-{
-    bool value = IPOD_TOUCH_MACHINE(obj)->mpvd_decode;
-    visit_type_bool(v, name, &value, errp);
-}
-
-static void ipod_touch_set_mpvd_decode(Object *obj, Visitor *v, const char *name,
-                               void *opaque, Error **errp)
-{
-    IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(obj);
-    if (nms->cpu) {
-        error_setg(errp, "mpvd-decode must be set before the machine starts");
-        return;
-    }
-    bool value;
-    if (visit_type_bool(v, name, &value, errp)) {
-        nms->mpvd_decode = value;
-    }
-}
-
-static void ipod_touch_get_scaler_decode(Object *obj, Visitor *v, const char *name,
-                               void *opaque, Error **errp)
-{
-    bool value = IPOD_TOUCH_MACHINE(obj)->scaler_decode;
-    visit_type_bool(v, name, &value, errp);
-}
-
-static void ipod_touch_set_scaler_decode(Object *obj, Visitor *v, const char *name,
-                               void *opaque, Error **errp)
-{
-    IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(obj);
-    if (nms->cpu) {
-        error_setg(errp, "scaler-decode must be set before the machine starts");
-        return;
-    }
-    bool value;
-    if (visit_type_bool(v, name, &value, errp)) {
-        nms->scaler_decode = value;
-    }
-}
-
-static void ipod_touch_get_wdt_noreset(Object *obj, Visitor *v, const char *name,
-                               void *opaque, Error **errp)
-{
-    bool value = IPOD_TOUCH_MACHINE(obj)->wdt_noreset;
-    visit_type_bool(v, name, &value, errp);
-}
-
-static void ipod_touch_set_wdt_noreset(Object *obj, Visitor *v, const char *name,
-                               void *opaque, Error **errp)
-{
-    IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(obj);
-    if (nms->cpu) {
-        error_setg(errp, "wdt-noreset must be set before the machine starts");
-        return;
-    }
-    bool value;
-    if (visit_type_bool(v, name, &value, errp)) {
-        nms->wdt_noreset = value;
-        nms->wdt_noreset_explicit = true;
-    }
-}
-
-static void ipod_touch_wdt_env_alias(IPodTouchMachineState *nms)
-{
-    if (!nms->wdt_noreset_explicit && getenv("IT_WDT_NORESET") != NULL) {
-        /* The old alias tests presence, even for an empty or "0" value. */
-        nms->wdt_noreset = true;
-        warn_report_once("IT_WDT_NORESET is deprecated; use -M iPod-Touch,wdt-noreset=on");
-    }
-}
-
 static void ipod_touch_get_osk(Object *obj, Visitor *v, const char *name,
                                void *opaque, Error **errp)
 {
@@ -631,16 +185,6 @@ static void ipod_touch_set_osk(Object *obj, Visitor *v, const char *name,
     bool value;
     if (visit_type_bool(v, name, &value, errp)) {
         nms->osk_enabled = value;
-        nms->osk_explicit = true;
-    }
-}
-
-static void ipod_touch_osk_env_alias(IPodTouchMachineState *nms)
-{
-    if (!nms->osk_explicit && getenv("IT_OSK") != NULL) {
-        /* The old alias tests presence, even for an empty or "0" value. */
-        nms->osk_enabled = true;
-        warn_report_once("IT_OSK is deprecated; use -M iPod-Touch,osk=on");
     }
 }
 
@@ -661,7 +205,6 @@ static void ipod_touch_set_direct_iboot(Object *obj, const char *value, Error **
         return;
     }
     g_strlcpy(nms->direct_iboot, value, sizeof(nms->direct_iboot));
-    nms->direct_iboot_explicit = true;
 }
 
 static char *ipod_touch_get_gid_blobs(Object *obj, Error **errp)
@@ -754,82 +297,9 @@ static void ipod_touch_set_direct_llb(Object *obj, const char *value, Error **er
         return;
     }
     g_strlcpy(nms->direct_llb, value, sizeof(nms->direct_llb));
-    nms->direct_llb_explicit = true;
 }
 
-static void ipod_touch_direct_boot_env_aliases(IPodTouchMachineState *nms)
-{
-    const char *iboot = getenv("IT_DIRECT_IBOOT");
-    if (!nms->direct_iboot_explicit && iboot) {
-        ipod_touch_set_direct_iboot(OBJECT(nms), iboot, &error_fatal);
-        warn_report_once("IT_DIRECT_IBOOT is deprecated; use direct-iboot=PATH");
-    }
-    const char *llb = getenv("IT_DIRECT_LLB");
-    if (!nms->direct_llb_explicit && llb) {
-        ipod_touch_set_direct_llb(OBJECT(nms), llb, &error_fatal);
-        warn_report_once("IT_DIRECT_LLB is deprecated; use direct-llb=PATH");
-    }
-    if (nms->direct_llb[0] && !nms->direct_iboot[0]) {
-        error_setg(&error_fatal, "direct-llb requires direct-iboot");
-    }
-}
-
-/*
- * Audio hardware: the CS42L58 codec on i2c0 at 0x4A, the LM48821 amp, I2S0
- * and the AMC. Every N72AP has them, so every boot gets them unless
- * audio-hw=off removes them (for bisecting).
- *
- * auto used to mean "only with direct-iboot", which kept them away from the
- * 2.1.1 SecureROM boot. The 5F138 kernel then got NAKs on every codec access
- * ("AppleCS42L58Audio: I2C register ... failed: device error"). When USB power
- * made mediaserverd play the charging sound, AppleS5L8900XI2SController wrote
- * I2S0's register 0 at 0x3CA00000. Nothing was mapped there, so the write took
- * an external abort (fsr 0x808), and the kernel panicked with "Fatal
- * Exception" at pc 0xc05f6eac. With the parts present, 5F138 runs the same
- * init sequence as 3.1.3 (chip ID 0xe0 at register 01, then the power and
- * volume registers) and neither failure happens.
- * Explicit machine options, including auto, override the legacy IT_AUDIO_HW
- * alias. Hardware topology cannot change after initialization.
- */
-static bool ipod_touch_audio_hw_enabled(IPodTouchMachineState *nms)
-{
-    return nms->audio_hw != ON_OFF_AUTO_OFF;
-}
-
-static void ipod_touch_get_audio_hw(Object *obj, Visitor *v, const char *name,
-                                  void *opaque, Error **errp)
-{
-    OnOffAuto value = IPOD_TOUCH_MACHINE(obj)->audio_hw;
-    visit_type_OnOffAuto(v, name, &value, errp);
-}
-
-static void ipod_touch_set_audio_hw(Object *obj, Visitor *v, const char *name,
-                                  void *opaque, Error **errp)
-{
-    IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(obj);
-    if (nms->cpu) {
-        error_setg(errp, "audio-hw must be set before the machine starts");
-        return;
-    }
-    OnOffAuto value;
-    if (visit_type_OnOffAuto(v, name, &value, errp)) {
-        nms->audio_hw = value;
-        nms->audio_hw_explicit = true;
-    }
-}
-
-static void ipod_touch_audio_env_alias(IPodTouchMachineState *nms)
-{
-    const char *env = getenv("IT_AUDIO_HW");
-    if (env && !nms->audio_hw_explicit) {
-        /* Preserve the old alias's first-byte semantics, including empty=on. */
-        nms->audio_hw = env[0] == '0' ? ON_OFF_AUTO_OFF : ON_OFF_AUTO_ON;
-        warn_report_once("IT_AUDIO_HW is deprecated; use -M iPod-Touch,audio-hw=on|off|auto");
-    }
-}
-
-/* Compatibility cp15 clock source for old research kernels. Stock 5F138 and
- * 7E18 now keep their native PMU RTC code; no clock trampoline is injected. */
+/* The host's date for guest code patched to ask for it. Nothing here does, but the register is in the saved state. */
 static uint64_t host_gmt_seconds(CPUARMState *env, const ARMCPRegInfo *ri)
 {
     return (uint64_t)(uint32_t)time(NULL);
@@ -877,24 +347,6 @@ static void ipod_touch_cpu_setup(MachineState *machine, MemoryRegion **sysmem, A
     object_unref(cpuobj);
 }
 
-/*
- * Put the bootrom back at the reset vector.
- *
- * "vrom" is plain RAM at address 0, filled from the bootrom file once during
- * ipod_touch_memory_setup(). Address 0 is also the ARM exception vector page,
- * which the running guest happily writes over. So by the time anything asks for
- * a reset, the bytes at VROM_MEM_BASE are whatever iOS left there, and the CPU
- * restarts into that instead of the bootrom -- the machine never boots again.
- *
- * That is why the guest's post-fsck reboot went nowhere: the watchdog really
- * did call qemu_system_reset_request(), and the CPU really was reset, but it
- * resumed executing junk. A bare "system_reset" from the monitor against a
- * healthy machine failed exactly the same way, which is what showed this is a
- * machine-model problem rather than anything the guest did.
- *
- * Re-staging it on every reset costs one file read per boot and makes the reset
- * vector mean what it says.
- */
 /* All boot-image callers share bounds/error handling: never jump into a
  * missing image or spill an oversized image into the next hardware window. */
 static size_t ipod_touch_stage_boot_image(IPodTouchMachineState *nms,
@@ -923,6 +375,10 @@ static size_t ipod_touch_stage_boot_image(IPodTouchMachineState *nms,
     return size;
 }
 
+/*
+ * Put the boot ROM back at the reset vector, on every reset: "vrom" is RAM at address 0, which is also the exception
+ * vector page, so the running guest has overwritten it by then.
+ */
 static void ipod_touch_load_bootrom(IPodTouchMachineState *nms)
 {
     ipod_touch_stage_boot_image(nms, nms->bootrom_path, VROM_MEM_BASE,
@@ -930,98 +386,11 @@ static void ipod_touch_load_bootrom(IPodTouchMachineState *nms)
 }
 
 /*
- * IT_DIRECT_IBOOT / IT_DIRECT_LLB: boot-chain substitution (explicitly
- * authorized for the 3.1.3 bring-up).
- *
- * This is an explicit compatibility/debugging shortcut, not evidence of a
- * SecureROM or LLB limitation. Stock 7E18 signatures validate independently,
- * and native retail and secure-development controls now reach their unmodified
- * ROM -> LLB -> iBoot entries with forge-sigcheck=off. The initial cold-chain
- * stall was a DSIM software-reset status gated on this shortcut's board flag.
- * Full stock kernel/restore qualification is tracked in security-profiles.md;
- * retain direct loading until that complete hardware path is qualified.
- *
- * The decrypted images are raw (they begin with the ARM vector table). Their
- * intended load address is the absolute value baked into the vector table at
- * offset 0x20: 7E18 iBoot -> 0x0ff00000 (== IBOOT_MEM_BASE), 7E18 LLB ->
- * 0x22000000 (== LLB region). We honor those.
- *
- * IT_DIRECT_LLB, if set, is staged first (it is what normally initializes DRAM
- * on real hardware); on QEMU DRAM is always-present RAM so iBoot alone is
- * usually enough, but this lets us reproduce the full LLB->iBoot handoff if
- * iBoot turns out to depend on state LLB leaves behind.
+ * direct-iboot and direct-llb: enter a decrypted iBoot (or LLB, which then finds iBoot staged) instead of the boot
+ * ROM, which checks signatures. The images are raw, and load at the address their vector table holds at 0x20:
+ * 0x0ff00000 for iBoot (IBOOT_MEM_BASE), 0x22000000 for LLB.
  */
 #define LLB_LOAD_BASE 0x22000000
-
-/*
- * Top of the "insecure" DRAM bank (0x08000000 + 0x3000000). Measured to be
- * zeroed by iBoot and then left untouched through kernel load, and it is inside
- * the kernel's static map (required, see ipod_touch_stage_ramdisk).
- */
-#define IT_RAMDISK_DEFAULT_BASE 0x0A000000
-
-/*
- * IT_RAMDISK: stage a filesystem image into guest DRAM so the 3.1.3 kernel can
- * use it as an md0 memory device (see /chosen/memory-map "RAMDisk" in the
- * injected device tree). XNU consumes the entry as
- *     mdevadd(-1, ml_static_ptovirt(paddr) >> 12, len >> 12, 0)
- * and ml_static_ptovirt() is only valid inside the kernel's static DRAM
- * mapping, so the image MUST live in DRAM -- it cannot be parked in a private
- * region outside it.
- *
- * The catch is that iBoot zeroes DRAM during early init, so anything staged at
- * machine-init time is wiped before the kernel runs. IT_RAMDISK_BASE lets us
- * probe where (if anywhere) a blob survives; the value is also what the DT's
- * RAMDisk entry must point at. Purely diagnostic/bring-up, gated on the env var.
- */
-static void ipod_touch_ramdisk_stage_now(void *opaque)
-{
-    IPodTouchMachineState *nms = (IPodTouchMachineState *)opaque;
-    const char *rd_path = getenv("IT_RAMDISK");
-    const char *rd_base_s = getenv("IT_RAMDISK_BASE");
-    uint8_t *rd_data = NULL;
-    gsize rd_size;
-    uint32_t rd_base = rd_base_s ? (uint32_t)strtoul(rd_base_s, NULL, 0)
-                                 : IT_RAMDISK_DEFAULT_BASE;
-
-    if (!g_file_get_contents(rd_path, (char **)&rd_data, &rd_size, NULL)) {
-        fprintf(stderr, "[IT_RAMDISK] could not read '%s'\n", rd_path);
-        return;
-    }
-
-    address_space_rw(nms->nsas, rd_base, MEMTXATTRS_UNSPECIFIED,
-                     rd_data, rd_size, 1);
-    g_free(rd_data);
-
-    fprintf(stderr, "[IT_RAMDISK] staged '%s' (%llu bytes) at 0x%08x\n",
-            rd_path, (unsigned long long)rd_size, rd_base);
-}
-
-static void ipod_touch_stage_ramdisk(IPodTouchMachineState *nms)
-{
-    const char *rd_delay_s = getenv("IT_RAMDISK_DELAY_MS");
-    uint64_t delay_ms = rd_delay_s ? strtoull(rd_delay_s, NULL, 0) : 15000;
-    QEMUTimer *t;
-
-    if (!getenv("IT_RAMDISK")) {
-        return;
-    }
-
-    /*
-     * Staging cannot happen at machine-init time: iBoot zeroes DRAM during
-     * early init, so the image would be wiped long before the kernel looks at
-     * it (measured -- a blob written at reset reads back as zeroes, and the low
-     * bank is reused by iBoot for img3 buffers). Defer the copy instead. The
-     * usable window is wide: iBoot finishes zeroing in the first second or so,
-     * and the kernel does not touch the RAMDisk range until it mounts root tens
-     * of seconds later, so a one-shot timer is sufficient and needs no guest
-     * patching. IT_RAMDISK_DELAY_MS tunes it.
-     */
-    t = timer_new_ms(QEMU_CLOCK_VIRTUAL, ipod_touch_ramdisk_stage_now, nms);
-    timer_mod(t, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + delay_ms);
-    fprintf(stderr, "[IT_RAMDISK] staging scheduled at T+%llu ms\n",
-            (unsigned long long)delay_ms);
-}
 
 /*
  * boot-args: the kernel command line, handed over by iBoot itself.
@@ -1032,8 +401,7 @@ static void ipod_touch_stage_ramdisk(IPodTouchMachineState *nms)
  * address is found by pattern (it_iboot_find_boot_args_format, every n72 iBoot
  * 2.1.1 .. 4.2.1) and pointed at commandLine itself, filled with the
  * arguments, '%' doubled, so snprintf copies them onto themselves and iBoot
- * hands the kernel exactly them (the idea is Martijn de Vos's, who used a
- * per-build address table). commandLine is iBoot BSS, cleared when it starts,
+ * hands the kernel exactly them (the idea is Martijn de Vos's). commandLine is iBoot BSS, cleared when it starts,
  * so both are written before each NAND read iBoot makes; reads made from
  * anywhere else (LLB, the kernel) are left alone. Empty boot-args leaves
  * iBoot's own empty command line.
@@ -1129,9 +497,6 @@ static void ipod_touch_load_direct_boot(IPodTouchMachineState *nms)
             warn_report_once("direct-iboot: no security epoch found in '%s'; "
                              "iBoot will panic \"Epoch Mismatch\"", iboot_path);
         }
-
-        /* Optional bring-up helpers run after staging the iBoot image. */
-        ipod_touch_stage_ramdisk(nms);
     }
 }
 
@@ -1167,11 +532,7 @@ static void ipod_touch_cpu_reset(void *opaque)
         return;
     }
 
-    //env->regs[0] = nms->kbootargs_pa;
     cpu_set_pc(CPU(cpu), VROM_MEM_BASE);
-    //env->regs[0] = 0x9000000;
-    //cpu_set_pc(CPU(cpu), LLB_BASE + 0x100);
-    //cpu_set_pc(CPU(cpu), VROM_MEM_BASE);
 }
 
 /*
@@ -1206,21 +567,13 @@ static void ipod_touch_memory_setup(MachineState *machine, MemoryRegion *sysmem,
 
     MemoryRegion *insecure = allocate_ram(sysmem, "insecure_ram",
                                           INSECURE_RAM_MEM_BASE, 0x3000000);
-    MemoryRegion *secure = allocate_ram(sysmem, "secure_ram",
-                                        SECURE_RAM_MEM_BASE, 0x4B04000);
-    install_ram_watch(sysmem, insecure, INSECURE_RAM_MEM_BASE, 0x3000000);
-    install_ram_watch(sysmem, secure, SECURE_RAM_MEM_BASE, 0x4B04000);
+    allocate_ram(sysmem, "secure_ram", SECURE_RAM_MEM_BASE, 0x4B04000);
     allocate_ram(sysmem, "iboot", IBOOT_MEM_BASE, 0x100000);
-    MemoryRegion *llb = allocate_ram(sysmem, "llb", 0x22000000, 0x100000);
-    install_aperture_watch(sysmem, llb, 0x22000000, AMC_BUF_SIZE);
+    allocate_ram(sysmem, "llb", LLB_LOAD_BASE, 0x100000);
     allocate_ram(sysmem, "sram1", SRAM1_MEM_BASE, 0x100000);
     allocate_ram(sysmem, "framebuffer", FRAMEBUFFER_MEM_BASE, 0x400000);
     allocate_ram(sysmem, "edgeic", EDGEIC_MEM_BASE, 0x1000);
     sysbus_create_simple("ipodtouch.swi", SWI_MEM_BASE, NULL);
-    if (!nms->h264_decode) {
-        MemoryRegion *h264 = allocate_ram(sysmem, "h264", H264_MEM_BASE, 0x4000);
-        install_ram_watch(sysmem, h264, H264_MEM_BASE, 0x4000);
-    }
 
     /* The bootrom itself is (re)staged by ipod_touch_load_bootrom(), which also
      * runs on every reset -- see the note there. */
@@ -1322,7 +675,6 @@ static void ipod_touch_set_boot_args(Object *obj, const char *value, Error **err
         return;
     }
     g_strlcpy(nms->boot_args, value, sizeof(nms->boot_args));
-    nms->boot_args_explicit = true;
 }
 
 static char *ipod_touch_get_nand_path(Object *obj, Error **errp)
@@ -1394,53 +746,6 @@ static void ipod_touch_set_usb_attached(Object *obj, bool value, Error **errp)
     nms->usb_attached = value;
     if (nms->pmu_state) {
         pcf50633_set_usb_cable(nms->pmu_state, value);
-    }
-}
-
-static bool ipod_touch_get_usb_patch_mux_gate(Object *obj, Error **errp)
-{
-    return IPOD_TOUCH_MACHINE(obj)->usb_patch_mux_gate;
-}
-
-static void ipod_touch_set_usb_patch_mux_gate(Object *obj, bool value, Error **errp)
-{
-    if (value) {
-        error_setg(errp, "usb-patch-mux-gate is retired: guest kernel patching is unsupported");
-    }
-}
-
-/*
- * Accelerometer controls, forwarded to the LIS302DL. These live on the machine
- * (a stable /machine QOM path) so a host can drive rotation/shake over QMP:
- *   qom-set path=/machine property=accel-orientation value=3   (0-6, UIDeviceOrientation)
- *   qom-set path=/machine property=accel-shake value=true
- *   qom-set path=/machine property=accel-x value=64
- * The i2c device itself cannot be given a fixed path (it is parented to the bus).
- */
-static void ipod_touch_get_battery_adc(Object *obj, Visitor *v, const char *name,
-                                      void *opaque, Error **errp)
-{
-    IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(obj);
-    if (nms->pmu_state) pcf50633_update_battery(nms->pmu_state);
-    int64_t value = nms->pmu_state ? nms->pmu_state->adc_values[4] : nms->battery_adc;
-    visit_type_int(v, name, &value, errp);
-}
-
-static void ipod_touch_set_battery_adc(Object *obj, Visitor *v, const char *name,
-                                      void *opaque, Error **errp)
-{
-    IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(obj);
-    int64_t value;
-    if (!visit_type_int(v, name, &value, errp)) {
-        return;
-    }
-    if (value < 0 || value > 1023) {
-        error_setg(errp, "battery-adc must be between 0 and 1023");
-        return;
-    }
-    nms->battery_adc = value;
-    if (nms->pmu_state) {
-        pcf50633_set_battery_adc(nms->pmu_state, value);
     }
 }
 
@@ -1521,6 +826,11 @@ static void ipod_touch_set_battery_charging(Object *obj, const char *value, Erro
     }
 }
 
+/*
+ * Accelerometer controls on the machine, whose QOM path is stable (the i2c device is parented to its bus):
+ *   qom-set path=/machine property=accel-orientation value=3   (1-6, UIDeviceOrientation)
+ *   qom-set path=/machine property=accel-shake value=true
+ */
 static double ipod_touch_accel_angle(IPodTouchMachineState *nms, bool pitch)
 {
     if (nms->lis302dl_state) {
@@ -1578,28 +888,6 @@ static void ipod_touch_set_accel_pose(Object *obj, const char *value, Error **er
     nms->accel_flat = !strcmp(value, "flat");
     if (nms->lis302dl_state) lis302dl_apply_attitude(nms->lis302dl_state,
         nms->accel_pitch, nms->accel_roll, nms->accel_flat);
-}
-
-static void ipod_touch_get_accel_rate(Object *obj, Visitor *v, const char *name,
-                                     void *opaque, Error **errp)
-{
-    IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(obj);
-    int64_t value = nms->lis302dl_state ? nms->lis302dl_state->rate_hz : nms->accel_rate_hz;
-    visit_type_int(v, name, &value, errp);
-}
-
-static void ipod_touch_set_accel_rate(Object *obj, Visitor *v, const char *name,
-                                     void *opaque, Error **errp)
-{
-    IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(obj);
-    int64_t value;
-    if (!visit_type_int(v, name, &value, errp)) return;
-    if (value < 0 || value > 400) {
-        error_setg(errp, "accel-rate-hz must be 0 (automatic) or 1..400");
-        return;
-    }
-    nms->accel_rate_hz = value;
-    if (nms->lis302dl_state) nms->lis302dl_state->rate_hz = value;
 }
 
 static void ipod_touch_get_accel_orientation(Object *obj, Visitor *v, const char *name,
@@ -1684,13 +972,6 @@ static char *ipod_touch_get_agent_status(Object *obj, Error **errp)
                                      qemu_clock_get_ms(QEMU_CLOCK_REALTIME)));
 }
 
-static void ipod_touch_get_gles_contexts(Object *obj, Visitor *v, const char *name,
-                                         void *opaque, Error **errp)
-{
-    int64_t count = gles_host_context_count();
-    visit_type_int(v, name, &count, errp);
-}
-
 static char *ipod_touch_get_gles_rejects(Object *obj, Error **errp)
 {
     return gles_host_rejects();
@@ -1724,16 +1005,6 @@ static void ipod_touch_instance_init(Object *obj)
     object_property_add_bool(obj, "display-sleeping", ipod_touch_get_display_sleeping, NULL);
     object_property_set_description(obj, "display-sleeping",
         "Guest-controlled LCD backlight is off; not PMU standby or shutdown");
-    IPOD_TOUCH_MACHINE(obj)->audio_hw = ON_OFF_AUTO_AUTO;
-    IPOD_TOUCH_MACHINE(obj)->bt_enabled = true;
-    IPOD_TOUCH_MACHINE(obj)->bt_latency_us = 2000;
-    IPOD_TOUCH_MACHINE(obj)->time_dilation = 1;
-    /* The real decoders and compositor; the off settings are legacy stubs. */
-    IPOD_TOUCH_MACHINE(obj)->h264_decode = true;
-    IPOD_TOUCH_MACHINE(obj)->scaler_decode = true;
-    IPOD_TOUCH_MACHINE(obj)->mpvd_decode = true;
-    IPOD_TOUCH_MACHINE(obj)->lcd_planes = true;
-    IPOD_TOUCH_MACHINE(obj)->amc_mode = AMC_MODE_DECODE;
     IPOD_TOUCH_MACHINE(obj)->agent = ipod_agent_new();
     /* -M ...,rtc-epoch=N: the PMU clock reads N (Unix seconds) at power-on and runs on; 0 is the host's */
     object_property_add_uint64_ptr(obj, "rtc-epoch", &IPOD_TOUCH_MACHINE(obj)->rtc_epoch, OBJ_PROP_FLAG_READWRITE);
@@ -1742,7 +1013,6 @@ static void ipod_touch_instance_init(Object *obj)
     object_property_add_str(obj, "agent-cancel", NULL, ipod_touch_cancel_agent_request);
     object_property_add_str(obj, "agent-result", ipod_touch_get_agent_result, NULL);
     object_property_add_str(obj, "agent-status", ipod_touch_get_agent_status, NULL);
-    object_property_add(obj, "gles-contexts", "int", ipod_touch_get_gles_contexts, NULL, NULL, NULL);
     object_property_add_str(obj, "gles-rejects", ipod_touch_get_gles_rejects, NULL);
     object_property_set_description(obj, "gles-rejects",
         "Every refusal the GL bridge made so far, one NAME<tab>COUNT per line");
@@ -1790,8 +1060,6 @@ static void ipod_touch_instance_init(Object *obj)
     /* On by default: the emulated device is effectively tethered to the host. */
     IPOD_TOUCH_MACHINE(obj)->usb_attached = true;
     IPOD_TOUCH_MACHINE(obj)->battery_adc = 850;
-    object_property_add(obj, "battery-adc", "int", ipod_touch_get_battery_adc,
-                        ipod_touch_set_battery_adc, NULL, NULL);
     object_property_add(obj, "battery-level", "int", ipod_touch_get_battery_level,
                         ipod_touch_set_battery_level, NULL, NULL);
     object_property_set_description(obj, "battery-level",
@@ -1808,14 +1076,7 @@ static void ipod_touch_instance_init(Object *obj)
         "Report a USB cable as present to the PMU. iOS leaves the whole USB device "
         "stack parked until it sees this");
 
-    object_property_add_bool(obj, "usb-patch-mux-gate", ipod_touch_get_usb_patch_mux_gate,
-                             ipod_touch_set_usb_patch_mux_gate);
-    object_property_set_description(obj, "usb-patch-mux-gate",
-        "Retired guest-kernel patch option; only off is accepted");
-
     /* Accelerometer (LIS302DL) host controls; see the getters/setters above. */
-    object_property_add(obj, "accel-rate-hz", "int", ipod_touch_get_accel_rate, ipod_touch_set_accel_rate, NULL, NULL);
-    object_property_set_description(obj, "accel-rate-hz", "Sample rate override, 1..400 Hz; 0 follows sensor DR (100/400 Hz)");
     object_property_add_str(obj, "accel-pose", ipod_touch_get_accel_pose, ipod_touch_set_accel_pose);
     object_property_add(obj, "accel-pitch", "number", ipod_touch_get_accel_angle, ipod_touch_set_accel_angle, NULL, NULL);
     object_property_add(obj, "accel-roll", "number", ipod_touch_get_accel_angle, ipod_touch_set_accel_angle, NULL, NULL);
@@ -1847,21 +1108,9 @@ static uint32_t s5l8720_usb_hwcfg[] = {
 };
 
 /*
- * The volume buttons are ACTIVE LOW; hold and menu are not.
- *
- * The device tree says so directly: function-button_hold <gpio 0x0c02 0x100>
- * and function-button_menu <gpio 0x0c01 0x100> carry 0x100, while
- * function-button_volup <gpio 0x0902 0x000> and function-button_voldown
- * <gpio 0x0c00 0x000> carry 0. We zeroed every pad at reset and treated
- * pad-set as pressed for all four, so from boot - with no input at all - iOS
- * saw BOTH volume buttons held down. It emitted volume changes continuously,
- * SpringBoard re-showed the HUD on each one so it never dismissed, and because
- * up and down were both held the level wandered instead of sitting still.
- * That is exactly the "volume HUD flickering between 3-4 bars from boot"
- * symptom, and visiting Settings > Sounds only masked it for that session.
- *
- * So park these two high and pull them down to press. Hold and menu are
- * untouched, which is why they always worked.
+ * The volume buttons are active low, hold and menu active high: the DT's function-button_volup/voldown carry 0,
+ * function-button_hold/menu 0x100. The volume pads rest high, or iOS sees both held from boot and never dismisses
+ * the volume HUD.
  */
 static bool volbtn_is_pressed(IPodTouchMultitouchState *s, uint32_t gpio)
 {
@@ -1949,16 +1198,9 @@ static void ipod_touch_key_event(void *opaque, int keycode)
     else return;
     ipod_touch_gpio_input_changed(s->gpio_state, button_gpio);
 
-    // Only raise a GPIO interrupt on a genuine press/release edge. Without this
-    // guard, SDL key auto-repeat (which resends KEY_*_DOWN while a key is held)
-    // would fire a fresh interrupt each time even though the button state did
-    // not change, spamming the interrupt controller with phantom presses.
+    // Only an edge interrupts: a host's key repeat sends the same press again.
     if(do_irq) {
-        // Mirror the physical pin level into the sysic. GPIO_INTLEVEL was read
-        // by the guest (sysic read handler) but never written anywhere, so it
-        // always returned 0 regardless of the real pin state. Reflect the
-        // current button level here so it is at least consistent with the pad
-        // registers and the latched interrupt status.
+        // GPIO_INTLEVEL reads back the pin's level.
         if(gpio_is_on(s->gpio_state->gpio_state, button_gpio)) {
             s->sysic->gpio_int_level[gpio_group] |= (1 << gpio_selector);
         } else {
@@ -1967,14 +1209,9 @@ static void ipod_touch_key_event(void *opaque, int keycode)
         s->sysic->gpio_int_status[gpio_group] |= (1 << gpio_selector);
         qemu_irq_raise(s->sysic->gpio_irqs[gpio_group]);
 
-        // The hold (power) and menu (home) buttons are also wake sources routed
-        // through the PMU, which is a nested interrupt controller on the SoC.
-        // The awake-state path above goes through the GPIO controller; the wake
-        // path goes through the PMU. On a press the PMU latches the button's
-        // EVENT_C interrupt bit (reg 0x03) and raises its own interrupt (GPIO
-        // IRQ 0x61); iOS reads the EVENT block, decodes the bit, and reads the
-        // live STAT reg 0x19 to confirm the button and re-enable the display.
-        // hold and menu occupy the same bit positions in EVENT_C and STAT.
+        // Hold and menu also wake the device through the PMU: it latches the button's EVENT_C bit (reg 0x03) and
+        // raises its own interrupt (GPIO IRQ 0x61); iOS reads the EVENT block, then the live STAT (0x19), where the
+        // buttons have the same bits.
         if (button_gpio == GPIO_BUTTON_POWER || button_gpio == GPIO_BUTTON_HOME) {
             uint8_t bit = (button_gpio == GPIO_BUTTON_POWER)
                               ? PMU_STAT_HOLD : PMU_STAT_MENU;
@@ -1993,15 +1230,8 @@ static void ipod_touch_key_event(void *opaque, int keycode)
 }
 
 /*
- * Host keyboard -> guest text input.
- *
- * The legacy ipod_touch_key_event above drives the four hardware buttons from
- * bare letter keys (P/H/-/+), which collides with typing. This modern handler
- * replaces it: it moves the buttons behind the host Command modifier so every
- * plain key is free for text, and queues bare printable keys as unichars for
- * injection into the guest's text-input system. The button/PMU-wake logic is
- * reused unchanged - a Command combo just calls ipod_touch_key_event with the
- * scancode that combo used to be.
+ * Host keyboard -> guest text input. The hardware buttons sit behind the host's Command key, so plain keys are free
+ * for text and are queued as unichars.
  */
 static IPodTouchMachineState *s_kbd_nms;
 static IPodTouchMultitouchState *s_kbd_mt;
@@ -2074,7 +1304,6 @@ static void ipod_touch_kbd_enqueue(IPodTouchMachineState *nms, uint16_t ch)
 	nms->kbd_tail = next;
 }
 
-/* Command+combo -> the button scancode the legacy handler already understands. */
 /*
  * Command+Left / Command+Right turn the device a quarter turn, the way you would
  * physically rotate it.
@@ -2198,8 +1427,7 @@ static void ipod_touch_kbd_event(DeviceState *dev, QemuConsole *src,
 		}
 		if (ch) {
 			ipod_touch_kbd_enqueue(nms, ch);
-			/* Injection into _GSPostSyntheticKeyEvent is wired up separately;
-			 * for now the queue is the interface the drain will consume. */
+			/* The guest agent takes it from the queue (QC_POLL_INPUT, guest-services.c). */
 			if (trace_event_get_state_backends(TRACE_IPOD_TOUCH_KBD_LOG)) {
 				TRACE_PRINTF(trace_ipod_touch_kbd_log, "[KBD] queued 0x%04x '%c'\n", ch,
 				        (ch >= 0x20 && ch < 0x7f) ? ch : '.');
@@ -2215,75 +1443,19 @@ static const QemuInputHandler ipod_touch_kbd_handler = {
 };
 
 /*
- * Scripted "slide to power off".
+ * Scripted "slide to power off", on QEMU's system_powerdown.
  *
- * iPhone OS 2.1.1 has no remote shutdown: lockdownd has neither a reboot
- * request nor a diagnostics relay, and nothing in the guest runs as root that
- * we can drive. The one path to a *clean* shutdown -- the one that unmounts the
- * root volume and so flushes HFS+'s in-memory catalog to flash -- is the user
- * gesture: hold the hold button until SpringBoard raises its power-off sheet,
- * then drag the slider. So the machine performs that gesture itself.
+ * The only clean shutdown iPhone OS offers, the one that unmounts the root volume and flushes HFS+'s catalog to flash,
+ * is the user's gesture: hold the hold button until SpringBoard raises its power-off sheet, then drag the slider. So
+ * the machine performs it, on the virtual clock, as SpringBoard times the hold in guest time.
  *
- * QEMU's own system_powerdown is the trigger, which is exactly what it means
- * elsewhere: ACPI machines send the guest a power-button event and let the OS
- * shut itself down. Here the "power button event" is a synthesized press plus
- * the slide the guest insists on.
- *
- * Everything is timed on QEMU_CLOCK_VIRTUAL so the sequence is deterministic
- * under host load: SpringBoard's hold-to-power-off threshold is measured in
- * guest time, so the hold must be too.
- *
- * The slider geometry is in display pixels on the 320x480 panel. The knob's Y
- * is FOUND, not assumed: it was hardcoded to 68, measured off a 2.1.1
- * screendump, and 3.1.3 puts its sheet at the top of the screen with the knob
- * centered at y=51 -- five pixels above where the synthetic finger came down. It
- * missed the knob entirely, the slide never happened, the PMU latch never
- * cleared, and QEMU sat until the caller's timeout and got killed. The visible
- * damage was two unrelated-looking regression failures (fsck "volume found
- * corrupt", persist "did not shut down cleanly"), both just downstream of an
- * unclean unmount.
- *
- * KNOWN BROKEN ON 3.1.3, and the coordinate is NOT the whole story.
- *
- * 68 is measured off 2.1.1's sheet and works there (clean halt in ~14s). On
- * 3.1.3 system_powerdown never completes: QEMU sits until the caller's timeout
- * and is killed, which surfaces as two unrelated-looking regression failures --
- * fsck "volume found corrupt" and persist "did not shut down cleanly" -- both
- * merely downstream of the unclean unmount.
- *
- * Measured on 3.1.3: the sheet DOES appear, and its knob is a red bar spanning
- * rows 39..63 (center 51, x 24..91), i.e. 68 lands five pixels below the knob.
- * But dragging at the measured 51 does NOT fix it either, and neither does
- * waking the digitizer with a Home press first. So the miss is real but there
- * is a second cause -- the likeliest suspect is ipod_touch_synth_touch(), which
- * is the ONE toucher that does not go through
- * ipod_touch_multitouch_set_finger(); that path may simply not deliver on
- * 3.1.3. Whoever picks this up: instrument synth_touch and confirm the guest
- * driver ever sees these frames before touching coordinates again.
- *
- * Auto-detection from scanout_base was tried and removed: it chose a row 27 px
- * off, because the panel triple-buffers and that pointer is not reliably the
- * surface on screen. IT_PWROFF_KNOB_Y overrides the row so a fix can be swept
- * without rebuilding.
+ * Coordinates are display pixels on the 320x480 panel, off 2.1.1's sheet.
  */
-/*
- * Time for the foreground app to quit and SpringBoard to come forward after the
- * synthetic Home press. The power-off sheet belongs to SpringBoard, so the
- * slide below cannot reach it from inside a full-screen app -- measured: a
- * powerdown requested while GLTest was foreground never completed, and the same
- * build powers off in 14s from the home screen. 3.1.3 has no app switcher, so
- * Home really does terminate the app, which also gives it its
- * applicationWillTerminate: to save with.
- */
+/* The sheet is SpringBoard's: Home first, and time for the app in front to quit. */
 #define PWROFF_HOME_MS      2500
 /*
- * Home is a tap, released long before Hold goes down. Holding Home for the
- * whole settle and pressing Hold in the same tick as the release put both
- * edges in ONE GPIO status read (group 3 = 0x06000000): 2.x's SpringBoard
- * saw Hold go down with Home still held (the Home+Hold chord) and never
- * raised the power-off sheet (smoke #19). From a dark lock screen the first
- * press only wakes the display, which is why it passed there. No hand
- * produces that simultaneity.
+ * Home is a tap, released long before Hold goes down: both edges in one GPIO status read look like the Home+Hold
+ * chord to 2.x's SpringBoard, which then never raises the sheet.
  */
 #define PWROFF_HOME_TAP_MS  150
 #define PWROFF_HOLD_MS      3500   /* > SpringBoard's hold threshold           */
@@ -2291,24 +1463,8 @@ static const QemuInputHandler ipod_touch_kbd_handler = {
 #define PWROFF_DRAG_STEPS   24
 #define PWROFF_DRAG_STEP_MS 80
 #define PWROFF_KNOB_X       65
-#define PWROFF_KNOB_Y       68     /* 2.1.1, verified; see the note above       */
+#define PWROFF_KNOB_Y       68     /* 2.1.1's; see above                        */
 #define PWROFF_TRACK_END_X  295
-
-/*
- * Which row the knob sits on, once per powerdown.
- *
- * This is a measured constant per OS, not something derivable: reading
- * scanout_base directly was tried and picked a row 27 px off, because the panel
- * triple-buffers and that pointer is not reliably the surface being displayed.
- * Rather than chase framebuffer semantics for a shutdown gesture, the value is
- * explicit and overridable.
- */
-static int pwroff_knob_row(void)
-{
-    const char *e = getenv("IT_PWROFF_KNOB_Y");
-
-    return e ? atoi(e) : PWROFF_KNOB_Y;
-}
 
 enum {
 	PWROFF_IDLE = 0,
@@ -2318,7 +1474,6 @@ enum {
 	PWROFF_SETTLING,
 	PWROFF_DRAGGING,
 	PWROFF_DARK,
-	PWROFF_DONE,
 };
 
 /*
@@ -2335,9 +1490,7 @@ enum {
  *     EVENT_C bit 2/3 (charger) event sends it to 0x0a bit 0; EVENT_A bit 2/5
  *     (rtc/acc) or EVENT_C bit 1 (hold) restarts ("pmu restarting").
  * So a tethered 2.x device that has been slid off stays dark and running
- * until the cable comes out, which is exactly what a real one does. The PMU
- * already latches EVENT_A bit 3 on a cable change; what was missing is the
- * last step of the user's gesture. Once the guest has turned the backlight
+ * until the cable comes out, as a real one does. Once the guest has turned the backlight
  * rail off (its own sign it is past user space), unplugging is harmless on
  * 3.x/4.x (they take 0x0a or have already written 0x6f) and ends 2.x's wait.
  */
@@ -2365,15 +1518,7 @@ static void ipod_touch_synth_touch(IPodTouchMachineState *nms,
 	} else if (!state && mt->touch_down) {
 		ipod_touch_multitouch_on_release(mt);
 	}
-	/*
-	 * While the finger is down the digitizer's own report timer (60 Hz since
-	 * the touch-rate work, and it also emits on motion) keeps producing
-	 * TOUCH_MOVED frames from touch_x/touch_y, so updating them is the move.
-	 *
-	 * This is the one caller that writes touch_x/touch_y directly instead of
-	 * going through ipod_touch_multitouch_set_finger(). It works because slot
-	 * 0 is mirrored into those fields, but it cannot express a second finger.
-	 */
+	/* While the finger is down the digitizer's report timer sends touch_x/touch_y, so setting them is the move. */
 }
 
 static void ipod_touch_powerdown_arm(IPodTouchMachineState *nms, int ms)
@@ -2383,14 +1528,7 @@ static void ipod_touch_powerdown_arm(IPodTouchMachineState *nms, int ms)
 	              (int64_t)ms * SCALE_MS);
 }
 
-/*
- * Press or release a hardware button from a host UI that has no keyboard.
- *
- * On a Mac the four buttons are Command combos routed through
- * ipod_touch_kbd_button(); a phone has nowhere to type them, and without the
- * power and home buttons an emulated device that sleeps can never be woken.
- * This is the same key path, addressed by name instead of by keystroke.
- */
+/* Press or release a hardware button by name, for a host UI without a keyboard. */
 void ipod_touch_press_button(IPodTouchButton button, bool down)
 {
 	int base;
@@ -2446,14 +1584,7 @@ static void ipod_touch_powerdown_tick(void *opaque)
 		break;
 
 	case PWROFF_SETTLING:
-		/* The sheet is up and still, so this is the moment its knob can be
-		 * located. Found once and held for the whole drag: re-scanning per
-		 * step would follow the knob we are ourselves dragging. */
-		nms->pwroff_knob_y = pwroff_knob_row();
-		if (trace) {
-			TRACE_PRINTF(trace_ipod_touch_pwroff_log, "[PWROFF] knob row %d\n", nms->pwroff_knob_y);
-		}
-		ipod_touch_synth_touch(nms, PWROFF_KNOB_X, nms->pwroff_knob_y, 1);
+		ipod_touch_synth_touch(nms, PWROFF_KNOB_X, PWROFF_KNOB_Y, 1);
 		nms->pwroff_phase = PWROFF_DRAGGING;
 		nms->pwroff_step = 0;
 		ipod_touch_powerdown_arm(nms, PWROFF_DRAG_STEP_MS);
@@ -2465,19 +1596,11 @@ static void ipod_touch_powerdown_tick(void *opaque)
 		        (PWROFF_TRACK_END_X - PWROFF_KNOB_X) * i / PWROFF_DRAG_STEPS;
 
 		if (i < PWROFF_DRAG_STEPS) {
-			ipod_touch_synth_touch(nms, x, nms->pwroff_knob_y, 1);
+			ipod_touch_synth_touch(nms, x, PWROFF_KNOB_Y, 1);
 			ipod_touch_powerdown_arm(nms, PWROFF_DRAG_STEP_MS);
 		} else {
 			ipod_touch_synth_touch(nms, PWROFF_TRACK_END_X,
-			                       nms->pwroff_knob_y, 0);
-			/* Back to IDLE, not DONE. The sequence is over -- the
-			 * guard this feeds only exists to stop a second request
-			 * interleaving with an IN-FLIGHT drag. Parking in DONE
-			 * meant the phase never returned to IDLE for the life of
-			 * the machine, so a second system_powerdown was silently
-			 * a no-op: if the first attempt did not halt the guest,
-			 * every later one (including the app's quit-time flush)
-			 * did nothing at all and the HFS+ catalog was lost. */
+			                       PWROFF_KNOB_Y, 0);
 			nms->pwroff_phase = PWROFF_DARK;
 			ipod_touch_powerdown_arm(nms, PWROFF_DARK_POLL_MS);
 			if (trace) {
@@ -2521,40 +1644,7 @@ static void ipod_touch_powerdown_req(Notifier *n, void *opaque)
 	if (trace_event_get_state_backends(TRACE_IPOD_TOUCH_PWROFF_LOG)) {
 		TRACE_PRINTF(trace_ipod_touch_pwroff_log, "[PWROFF] home first, to get SpringBoard in front\n");
 	}
-	/*
-	 * Clear the USB-cable bit while powering down.
-	 *
-	 * DISPROVEN RATIONALE, KEPT AS A WARNING. This was added believing that a
-	 * real device refuses to power off while plugged in and that 3.1.3 was
-	 * faithfully honoring that. **That is false.** Tested on real hardware
-	 * (iPod touch 2G, MB528, build 7E18, tethered over USB the whole time):
-	 * hold power, slide, and it powers off normally with the cable attached.
-	 * So the guest's refusal here is OUR bug, not emulated fidelity.
-	 *
-	 * What is still true is the observation, not the explanation: with the cable
-	 * bit asserted the guest sits in its power-source poll forever at 100% CPU
-	 * -- reg 0x04 read as 0x08, two writes to 0x40, repeat, one PC -- and
-	 * clearing the bit demonstrably advances it to 0x05/0x06/0x0a. It just does
-	 * not finish, so this is a perturbation that moves the stall, not a fix.
-	 *
-	 * The better lead, from the same hardware test: our PMU answers the
-	 * power-source block as 0x04=cable-bit-only, 0x05=0, 0x06=0, and the header
-	 * notes AppleD1759PMUPowerSource reads 0x04..0x06 AS A BLOCK. Real silicon
-	 * returns a coherent charger/battery state across all three. Returning zeros
-	 * for two thirds of it is the likelier reason the driver never concludes,
-	 * and it explains why toggling one bit in 0x04 changes where it hangs
-	 * without ever letting it finish. Model 0x04..0x06 properly before touching
-	 * anything else.
-	 *
-	 * Do NOT revisit the slide gesture: it is accepted and correct on 3.1.3
-	 * (screendumped mid-drag, knob on the track). Two investigations died there.
-	 *
-	 * The cable does come out now, but at the END of the gesture, once the
-	 * guest has darkened the screen (PWROFF_DARK): 2.x's halt waits for it.
-	 */
-	/* Home FIRST. The sheet the slide targets is SpringBoard's, so a
-	 * powerdown requested while an app is foreground had nothing to slide and
-	 * simply never completed -- which is precisely when a user hits quit. */
+	/* Home first: the sheet is SpringBoard's, and an app may be in front. The cable comes out at the end (PWROFF_DARK). */
 	if (s_kbd_mt) {
 		ipod_touch_key_event(s_kbd_mt, KEY_H_DOWN);
 	}
@@ -2567,21 +1657,12 @@ static Notifier ipod_touch_powerdown_notifier = {
 };
 
 /*
- * Host keyboard -> taps on the on-screen keyboard (IT_OSK=1).
+ * Host keyboard -> taps on the on-screen keyboard (osk=on).
  *
- * The guest-agent route (contrib/it-kbd-agent, QC_POLL_INPUT) cannot work in
- * general: on iPhone OS the focused text field and its UIKeyboardImpl live in
- * the frontmost APPLICATION's process, so an agent injected into SpringBoard
- * has nothing to insert into, and -[UIKeyboardImpl acceptInputString:] is a
- * stub on the 2.1.1 device UIKit anyway. Tapping iOS's own on-screen keyboard
- * sidesteps both: the taps go to whoever is frontmost, through the same path a
- * finger takes, so it needs no injected code and no armv6 toolchain.
- *
- * The cost is that the OSK must be visible, and that we have to track its page
- * and shift state. We only ever change those states ourselves, so tracking is
- * exact as long as the guest does not auto-capitalize behind our back - turn
- * "Auto-Capitalization" off in Settings > General > Keyboard (or bake
- * KeyboardAutocapitalization=false into the image) before relying on case.
+ * The focused text field lives in the frontmost app's process, so an agent in SpringBoard can't insert into it; taps
+ * on iOS's own keyboard go to whoever is in front, with no guest code. The keyboard must be on screen, and we track
+ * its page and shift state, which holds only while the guest doesn't auto-capitalize (Settings > General >
+ * Keyboard).
  */
 #define OSK_TAP_DOWN_MS 60    /* finger-down duration; long enough to register,
                                  short enough not to read as a long press      */
@@ -2593,10 +1674,8 @@ enum { OSK_IDLE = 0, OSK_DOWN, OSK_GAP };
  * Key centers in panel pixels for the portrait QWERTY keyboard, 320x480.
  * The keyboard occupies the bottom 216 px (y 264..480); rows are 44 px apart.
  *
- * MEASURED from a real 2.1.1 keyboard (Notes, portrait) by locating the light
- * key faces in a screendump: row 1 has ten 32px-pitch keys centered on 32i+15,
- * row 2 nine on 32i+31, row 3 seven on 32i+63, rows 54px apart. Verified by
- * typing: 'qwerty 42' came out exactly right, 9/9 characters.
+ * As 2.1.1 draws them: row 1 has ten keys centered on 32i+15, row 2 nine on 32i+31, row 3 seven on 32i+63, rows
+ * 54 px apart.
  */
 #define OSK_ROW1_Y 296        /* q w e r t y u i o p */
 #define OSK_ROW2_Y 350        /* a s d f g h j k l   */
@@ -2615,7 +1694,6 @@ static const char osk_alpha_row2[] = "asdfghjkl";
 static const char osk_alpha_row3[] = "zxcvbnm";
 static const char osk_num_row1[]   = "1234567890";
 static const char osk_num_row2[]   = "-/:;()$&@\"";
-static const char osk_num_row3[]   = ".,?!'";
 
 /*
  * Measured key centers. The three letter rows are each evenly spaced at a 32px
@@ -2676,16 +1754,8 @@ static bool osk_locate(uint16_t ch, int *x, int *y, bool *numeric, bool *shift)
 		*x = osk_row_x(p - osk_num_row2, 2); *y = OSK_ROW2_Y; return true;
 	}
 	/*
-	 * Row 3 of the NUMERIC page is deliberately not mapped. It is not the
-	 * letters-page geometry - its leftmost key is "#+=", which switches to a
-	 * THIRD page this state machine does not model. Reusing the letters-page
-	 * coordinates here put a tap on "#+=", stranding the keyboard on the
-	 * symbols page, after which every subsequent coordinate was wrong and
-	 * characters landed silently in the wrong places (observed: typing "Zz"
-	 * produced ".."). Failing loudly is much better than desynchronizing.
-	 *
-	 * To support . , ? ! ' properly, measure that row on the numeric page and
-	 * add it with its own offsets, exactly as the letter rows are handled.
+	 * Row 3 of the numeric page is not mapped: its leftmost key is "#+=", a third page this doesn't model, and a tap
+	 * there would leave every later coordinate wrong.
 	 */
 	return false;   /* not typeable without modeling the #+= third page */
 }
@@ -2797,11 +1867,7 @@ static void ipod_touch_osk_enqueue(IPodTouchMachineState *nms, uint16_t ch)
 	}
 }
 
-/* Ten devices here were only ever `qdev_new`ed and mapped, never realized.
- * An unrealized device is not parented into the QOM tree, so it is invisible
- * to BOTH machine reset and migration: a dc->reset on it would be dead code,
- * and its VMStateDescription would never be written to a snapshot. None of
- * them has a dc->realize hook, so this is purely tree membership. */
+/* An unrealized device is not in the QOM tree, so neither reset nor migration reaches it. */
 static void it_realize_into_qom_tree(DeviceState *dev)
 {
     sysbus_realize(SYS_BUS_DEVICE(dev), &error_fatal);
@@ -2826,16 +1892,9 @@ static void ipod_touch_machine_init(MachineState *machine)
     AddressSpace *nsas;
     ARMCPU *cpu;
 
-    if (!ipod_touch_time_env_alias(nms, &error_fatal) ||
-        !ipod_touch_bt_env_aliases(nms, &error_fatal)) {
-        return;
+    if (nms->direct_llb[0] && !nms->direct_iboot[0]) {
+        error_setg(&error_fatal, "direct-llb requires direct-iboot");
     }
-    ipod_touch_direct_boot_env_aliases(nms);
-    ipod_touch_audio_env_alias(nms);
-    ipod_touch_osk_env_alias(nms);
-    ipod_touch_wdt_env_alias(nms);
-    ipod_touch_amc_env_alias(nms);
-    ipod_touch_forge_sigcheck_env_alias(nms);
     ipod_touch_cpu_setup(machine, &sysmem, &cpu, &nsas);
 
     // setup clock
@@ -2905,11 +1964,9 @@ static void ipod_touch_machine_init(MachineState *machine)
     dev = qdev_new("ipodtouch.timer");
     IPodTouchTimerState *timer_state = IPOD_TOUCH_TIMER(dev);
     nms->timer1 = timer_state;
-    timer_state->dilation = nms->time_dilation;
     memory_region_add_subregion(sysmem, TIMER1_MEM_BASE, &timer_state->iomem);
     SysBusDevice *busdev = SYS_BUS_DEVICE(dev);
     sysbus_connect_irq(busdev, 0, s5l8900_get_irq(nms, S5L8720_TIMER1_IRQ));
-    //sysbus_connect_irq(busdev, 0, s5l8900_get_irq(nms, S5L8720_TIMER1_IRQ - 1));
     timer_state->sysclk = nms->sysclk;
     it_realize_into_qom_tree(dev);
 
@@ -2923,8 +1980,6 @@ static void ipod_touch_machine_init(MachineState *machine)
     for(int grp = 0; grp < GPIO_NUMINTGROUPS_2; grp++) {
         sysbus_connect_irq(busdev, grp, s5l8900_get_irq(nms, S5L8900_GPIO_IRQS[grp]));
     }
-    /* Unrealized devices are never parented into the QOM tree, so their reset
-     * handlers never run -- see the MIPI DSI note. */
     sysbus_realize(busdev, &error_fatal);
 
     // init GPIO
@@ -2974,7 +2029,7 @@ static void ipod_touch_machine_init(MachineState *machine)
      * once DMAC0 exists.
      */
     uart1_dev = exynos4210_uart_create(UART1_MEM_BASE, 256, 1,
-                                       it_bt_chardev(serial_hd(1), nms->bt_enabled, nms->bt_latency_us, "BCM4325"),
+                                       it_bt_chardev(serial_hd(1), "BCM4325"),
                                        nms->irq[0][25], true);
     if (!uart1_dev) {
         hw_error("Failed to create UART1 device!");
@@ -2989,12 +2044,6 @@ static void ipod_touch_machine_init(MachineState *machine)
     if (!dev) {
         hw_error("Failed to create UART0 device!");
     }
-
-    // dev = exynos4210_uart_create(UART4_MEM_BASE, 256, 4, serial_hd(4), nms->irq[0][28], nms->direct_iboot[0] != 0);
-    // if (!dev) {
-    //     printf("Failed to create uart4 device!\n");
-    //     abort();
-    // }
 
     // init spis
     dev = ipod_touch_spi_create(SPI0_MEM_BASE, s5l8900_get_irq(nms, S5L8720_SPI0_IRQ), 0, "nor", false);
@@ -3042,33 +2091,24 @@ static void ipod_touch_machine_init(MachineState *machine)
     // init the watchdog timer (models reset so the guest can reboot itself)
     dev = qdev_new("ipodtouch.wdt");
     IPodTouchWDTState *wdt_state = IPOD_TOUCH_WDT(dev);
-    wdt_state->noreset = nms->wdt_noreset;
     memory_region_add_subregion(sysmem, WDT_MEM_BASE, &wdt_state->iomem);
     it_realize_into_qom_tree(dev);
 
     // back the MPVD register window so the power-state path does not fault
     dev = qdev_new("ipodtouch.mpvd");
     IPodTouchMPVDState *mpvd_state = IPOD_TOUCH_MPVD(dev);
-    qdev_prop_set_bit(dev, "decode", nms->mpvd_decode);
+    qdev_prop_set_bit(dev, "decode", true);
     memory_region_add_subregion(sysmem, MPVD_MEM_BASE, &mpvd_state->iomem);
     it_realize_into_qom_tree(dev);
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, s5l8900_get_irq(nms, 45));
 
-    if (nms->h264_decode) {
-        sysbus_create_simple("ipodtouch.h264", H264_MEM_BASE, s5l8900_get_irq(nms, 35));
-    }
+    sysbus_create_simple("ipodtouch.h264", H264_MEM_BASE, s5l8900_get_irq(nms, 35));
 
     // init USB OTG
     dev = ipod_touch_init_usb_otg(s5l8900_get_irq(nms, S5L8720_USB_OTG_IRQ), s5l8720_usb_hwcfg);
     synopsys_usb_state *usb_otg = S5L8900USBOTG(dev);
     nms->usb_otg = usb_otg;
     synopsys_usb_set_tcp_addr(usb_otg, nms->usb_tcp_addr);
-    /*
-     * Unlike every other sysbus device here, this one was never realized, so
-     * its reset handler never ran and none of the register defaults applied -
-     * FIFO sizes and GRSTCTL all read back as zero. AHBIDLE reading clear is
-     * what made AppleSynopsysOTG2::_coreInit panic with "AHB not idle".
-     */
     sysbus_realize(SYS_BUS_DEVICE(dev), &error_fatal);
     memory_region_add_subregion(sysmem, USBOTG_MEM_BASE, &nms->usb_otg->iomem);
 
@@ -3080,77 +2120,19 @@ static void ipod_touch_machine_init(MachineState *machine)
     busdev = SYS_BUS_DEVICE(dev);
     sysbus_realize(busdev, &error_fatal);
     /*
-     * The UART RECEIVE request lines. Without these the model invents data that
-     * was never received, and the invented completion is what made DMAC0's
-     * interrupt undeliverable.
-     *
-     * The kernel's serial driver arms a 2048-byte peripheral-to-memory channel
-     * on the console UART's URXH with the terminal-count interrupt enabled and
-     * leaves it armed. On real hardware that channel moves a byte only when the
-     * UART asserts its DMA request, so an idle console never completes it and
-     * never raises a terminal count. This model ignored the request lines, so
-     * the whole 2048 bytes were "read" out of an empty FIFO inside the single
-     * Config write, terminal count fired immediately, and -- because the driver
-     * polls for this transfer rather than acknowledging it -- the pending bit
-     * sat in IntTCStatus for the rest of the boot with the interrupt line held
-     * high. Deliver that line to the kernel (which is what audio needs, since
-     * its channel is on this same controller) and the serial driver services a
-     * completion for a read that never happened, spins ~32000 register polls
-     * waiting for data, times out, rearms and repeats forever: measured as a
-     * boot that stops at the Apple logo, which is the wedge every previous
-     * attempt to route this interrupt correctly ran into.
-     *
-     * Declaring the lines paced is the honest model: nothing drives them, so an
-     * idle serial port produces no bytes and no interrupt, exactly as on real
-     * hardware. (If a chardev with real input is ever wired up, the UART model
-     * should drive these through pl080_set_dma_request().)
+     * The UART receive request lines. The kernel's serial driver arms a 2048-byte receive channel on the console
+     * UART and leaves it armed; on hardware an idle port never asserts its request, so the channel never completes.
+     * Unpaced, the DMAC would read 2048 bytes out of an empty FIFO at once and hold a terminal-count interrupt the
+     * driver never acknowledges: the boot stops at the Apple logo.
      */
     pl080_attach_paced_peripheral(pl080_1, UART0_RX_DMA_REQ_ID);
     pl080_attach_paced_peripheral(pl080_1, UART1_RX_DMA_REQ_ID);
-    /*
-     * ...and now one of them IS driven. UART1's Rx path is DMA: the Bluetooth
-     * driver arms a peripheral->memory channel on URXH and never reads the
-     * register itself, so bytes we put in the Rx FIFO sat there forever and
-     * BTServer retried HCI_Reset every 10 s for the whole session. Every
-     * BluetoothManager call in the guest then blocked for its full client-side
-     * timeout (~1 s), which is what stalls SpringBoard's status bar and eats
-     * the app-launch animation.
-     */
+    /* UART1's is driven: the Bluetooth driver reads URXH by DMA only. */
     sysbus_connect_irq(SYS_BUS_DEVICE(uart1_dev), 2,
                        qemu_allocate_irq(it_uart_rx_dma_req, pl080_1,
                                          UART1_RX_DMA_REQ_ID));
-    /*
-     * DMAC0's completion IRQ is VIC line 0x10, and DMAC1's is 0x11. They are
-     * NOT a shared line: our own 3.1.3 DeviceTree says so directly --
-     * /arm-io/dmac0 has interrupts = <0x10> and /arm-io/dmac1 has <0x11>, both
-     * with compatible = "dmac,pl080".
-     *
-     * This used to put DMAC0 on 0x11 under IT_DIRECT_IBOOT, on the theory that
-     * the 3.1.3 NAND stack blocked on it and root would not mount on 0x10. That
-     * was a misattribution. What actually happened on 0x10 was the wedge
-     * described at the paced UART receive lines above: DMAC0's line was held
-     * high by a terminal count invented for a serial read that never happened,
-     * so the kernel never got out of the handler and the boot stopped at the
-     * Apple logo -- which looks exactly like "root did not mount". With the
-     * receive lines paced and the interrupt masks no longer sticky (see
-     * pl080_refresh_masks in hw/dma/pl080.c), 0x10 boots and reboots normally
-     * and the kernel services DMAC0 for the first time: measured over one boot,
-     * 16 IntStatus reads and 32 IntTCClear writes on DMAC0, against zero on
-     * 0x11, with DMAC1's own servicing unchanged.
-     *
-     * Putting DMAC0 back on 0x11 also silently broke DMAC1, because
-     * s5l8900_get_irq() hands both devices the SAME qemu_irq and qemu_set_irq
-     * is last-writer-wins, so either controller's deassertion dropped the
-     * other's pending interrupt. Audio's DMA channel is channel 5 on DMAC0, so
-     * its per-period terminal counts went the same way.
-     *
-     * IT_DMAC0_IRQ=<decimal> still overrides the line, for bisecting.
-     */
-    int dmac0_irq = S5L8720_DMAC0_IRQ;
-    if (getenv("IT_DMAC0_IRQ")) {
-        dmac0_irq = atoi(getenv("IT_DMAC0_IRQ"));
-    }
-    sysbus_connect_irq(busdev, 0, s5l8900_get_irq(nms, dmac0_irq));
+    /* The DT: dmac0 interrupts = <0x10>, dmac1 <0x11>. */
+    sysbus_connect_irq(busdev, 0, s5l8900_get_irq(nms, S5L8720_DMAC0_IRQ));
 
     dev = qdev_new("pl080");
     PL080State *pl080_2 = PL080(dev);
@@ -3196,67 +2178,44 @@ static void ipod_touch_machine_init(MachineState *machine)
     i2c_slave_realize_and_unref(accelerometer, i2c_state->bus, &error_fatal);
     nms->lis302dl_state = LIS302DL(accelerometer);
     lis302dl_apply_attitude(nms->lis302dl_state, nms->accel_pitch, nms->accel_roll, nms->accel_flat);
-    nms->lis302dl_state->rate_hz = nms->accel_rate_hz;
-
-    /*
-     * Simulated "demo card" / AppleTetheredDevice.  The N72AP DeviceTree has an
-     * I2C node at i2c0/0x29 (compatible "tethered,tethereddevice"); the kext's
-     * probe reads one byte and requires 0x82 before it reports a card present.
-     * Present it only when asked, so ordinary runs stay untethered.
-     */
-    if (getenv("IT_TETHERED") != NULL) {
-        i2c_slave_create_simple(i2c_state->bus, TYPE_IPOD_TOUCH_TETHERED, 0x29);
-    }
 
     // init the audio codec (CS42L58, device tree /arm-io/i2c0/audio0) and the
     // LM48821 speaker amp (/arm-io/i2c0/spkr-amp)
-    I2CSlave *codec = NULL;
-    if (ipod_touch_audio_hw_enabled(nms)) {
-        codec = i2c_slave_create_simple(i2c_state->bus, "cs42l58", 0x4A);
-        I2CSlave *amp = i2c_slave_create_simple(i2c_state->bus, "lm48821", 0x76);
+    I2CSlave *codec = i2c_slave_create_simple(i2c_state->bus, "cs42l58", 0x4A);
+    I2CSlave *amp = i2c_slave_create_simple(i2c_state->bus, "lm48821", 0x76);
 
-        /*
-         * I2S0. The TX FIFO at +0x10 is a PL080 DMA target (dma-parent is
-         * dmac0), so PCM arrives as ordinary MMIO writes from the DMA engine.
-         *
-         * The interrupt goes through the *GPIO* controller, not the VIC. The
-         * device tree says i2s0 has interrupts=<0x2c> but its interrupt-parent
-         * is the GPIO IC -- the same numbering the multi-touch (0x6d -> group
-         * 3, bit 13) and the buttons use -- so 0x2c means GPIO group 1, bit 12,
-         * and wiring it as VIC line 0x2c would target an unrelated device.
-         *
-         * It is NOT optional, contrary to what this comment used to say. The
-         * driver enables that source and sleeps on it for 10 s before it will
-         * program a PL080 channel; measured with a gdbstub breakpoint, that
-         * sleep always timed out and the channel start returned
-         * kIOReturnNotReady. The I2S model raises it itself (see
-         * it_i2s_arm_ready), which is why it needs the sysic handle.
-         */
-        dev = qdev_new(TYPE_IPOD_TOUCH_I2S);
-        IPOD_TOUCH_I2S(dev)->amplifier = LM48821(amp);
-        IPOD_TOUCH_I2S(dev)->codec = CS42L58(codec);
-        qdev_connect_clock_in(dev, "lrclk",
-                              qdev_get_clock_out(DEVICE(codec), "lrclk"));
-        busdev = SYS_BUS_DEVICE(dev);
-        IPOD_TOUCH_I2S(dev)->sysic = sysic_state;
-        /*
-         * The TX DMA request line back to dmac0. The driver programs the
-         * channel with Config 0x00008a81 -- flow type 1 (memory to peripheral,
-         * DMAC as flow controller) with destination peripheral id 10 -- so
-         * request line 10 on dmac0 is this FIFO's, and without it the PL080
-         * drains the guest's whole 72 KB audio ring in zero guest time, before
-         * the audio stack has written a single sample into it. See the pacing
-         * comment in ipod_touch_i2s.c.
-         */
-        IPOD_TOUCH_I2S(dev)->dmac = pl080_1;
-        IPOD_TOUCH_I2S(dev)->dma_req_id = I2S0_DMA_REQ_ID;
-        pl080_attach_paced_peripheral(pl080_1, I2S0_DMA_REQ_ID);
-        IPOD_TOUCH_I2S(dev)->dma_rx_req_id = I2S0_DMA_RX_REQ_ID;
-        qdev_prop_set_bit(dev, "host-input", true);
-        sysbus_realize(busdev, &error_fatal);
-        memory_region_add_subregion(sysmem, I2S0_MEM_BASE,
-                                    &IPOD_TOUCH_I2S(dev)->iomem);
-    }
+    /*
+     * I2S0. The TX FIFO at +0x10 is a PL080 DMA target (dma-parent is
+     * dmac0), so PCM arrives as ordinary MMIO writes from the DMA engine.
+     *
+     * The interrupt goes through the *GPIO* controller, not the VIC. The
+     * device tree says i2s0 has interrupts=<0x2c> but its interrupt-parent
+     * is the GPIO IC -- the same numbering the multi-touch (0x6d -> group
+     * 3, bit 13) and the buttons use -- so 0x2c means GPIO group 1, bit 12,
+     * and wiring it as VIC line 0x2c would target an unrelated device.
+     *
+     * The driver sleeps on it for 10 s before it programs a PL080 channel, and gives up without it; the I2S model
+     * raises it itself (it_i2s_arm_ready), which is why it needs the sysic handle.
+     */
+    dev = qdev_new(TYPE_IPOD_TOUCH_I2S);
+    IPOD_TOUCH_I2S(dev)->amplifier = LM48821(amp);
+    IPOD_TOUCH_I2S(dev)->codec = CS42L58(codec);
+    qdev_connect_clock_in(dev, "lrclk",
+                          qdev_get_clock_out(DEVICE(codec), "lrclk"));
+    busdev = SYS_BUS_DEVICE(dev);
+    IPOD_TOUCH_I2S(dev)->sysic = sysic_state;
+    /*
+     * The TX DMA request line to dmac0: the driver's channel Config 0x00008a81 is flow type 1 with destination
+     * peripheral 10. Unpaced, the PL080 drains the guest's 72 KB audio ring in no time, before it is written.
+     */
+    IPOD_TOUCH_I2S(dev)->dmac = pl080_1;
+    IPOD_TOUCH_I2S(dev)->dma_req_id = I2S0_DMA_REQ_ID;
+    pl080_attach_paced_peripheral(pl080_1, I2S0_DMA_REQ_ID);
+    IPOD_TOUCH_I2S(dev)->dma_rx_req_id = I2S0_DMA_RX_REQ_ID;
+    qdev_prop_set_bit(dev, "host-input", true);
+    sysbus_realize(busdev, &error_fatal);
+    memory_region_add_subregion(sysmem, I2S0_MEM_BASE,
+                                &IPOD_TOUCH_I2S(dev)->iomem);
 
     // Init I2C1
     dev = qdev_new("ipodtouch.i2c");
@@ -3277,21 +2236,17 @@ static void ipod_touch_machine_init(MachineState *machine)
 
     // init the Mikey
     dev = DEVICE(i2c_slave_create_simple(i2c_state->bus, TYPE_CD3272MIKEY, 0x39));
-    if (codec) {
-        /* The PMU's inputs 7 (DT mikey function-interrupt_status) and 2 (audio0 function-hp_detect). */
-        cd3272_mikey_connect(dev, DEVICE(nms->pmu_state), 7, 2, DEVICE(codec));
-    }
+    /* The PMU's inputs 7 (DT mikey function-interrupt_status) and 2 (audio0 function-hp_detect). */
+    cd3272_mikey_connect(dev, DEVICE(nms->pmu_state), 7, 2, DEVICE(codec));
 
-    /* AMC (audio media codec) -- see ipod_touch_audio_hw_enabled(). */
-    if (ipod_touch_audio_hw_enabled(nms)) {
-        dev = qdev_new(TYPE_IPOD_TOUCH_AMC);
-        qdev_prop_set_uint8(dev, "mode", nms->amc_mode);
-        busdev = SYS_BUS_DEVICE(dev);
-        sysbus_realize(busdev, &error_fatal);
-        memory_region_add_subregion(sysmem, AMC_MEM_BASE,
-                                    &IPOD_TOUCH_AMC(dev)->iomem);
-        sysbus_connect_irq(busdev, 0, s5l8900_get_irq(nms, S5L8720_AMC_IRQ));
-    }
+    /* AMC (audio media codec) */
+    dev = qdev_new(TYPE_IPOD_TOUCH_AMC);
+    qdev_prop_set_uint8(dev, "mode", AMC_MODE_DECODE);
+    busdev = SYS_BUS_DEVICE(dev);
+    sysbus_realize(busdev, &error_fatal);
+    memory_region_add_subregion(sysmem, AMC_MEM_BASE,
+                                &IPOD_TOUCH_AMC(dev)->iomem);
+    sysbus_connect_irq(busdev, 0, s5l8900_get_irq(nms, S5L8720_AMC_IRQ));
 
     // init the FMSS flash controller
     dev = qdev_new("ipodtouch.fmss");
@@ -3322,17 +2277,12 @@ static void ipod_touch_machine_init(MachineState *machine)
     IPodTouchMIPIDSIState *mipi_dsi_state = IPOD_TOUCH_MIPI_DSI(dev);
     nms->mipi_dsi_state = mipi_dsi_state;
     memory_region_add_subregion(sysmem, MIPI_DSI_MEM_BASE, &mipi_dsi_state->iomem);
-    /* Has to be realized, not just created: an unrealized device is never
-     * parented into the QOM tree, so qemu_devices_reset() never reaches it and
-     * its DeviceClass reset handler is dead code. Without this the DSI link
-     * kept the previous boot's panel-ID latch across a warm reset and the panel
-     * was never brought up on the second boot. */
     sysbus_realize(SYS_BUS_DEVICE(dev), &error_fatal);
 
     // init LCD
     dev = qdev_new("ipodtouch.lcd");
     IPodTouchLCDState *lcd_state = IPOD_TOUCH_LCD(dev);
-    qdev_prop_set_bit(dev, "planes", nms->lcd_planes);
+    qdev_prop_set_bit(dev, "planes", true);
     if (nms->panel_w) {
         qdev_prop_set_uint32(dev, "panel-width", nms->panel_w);
         qdev_prop_set_uint32(dev, "panel-height", nms->panel_h);
@@ -3345,15 +2295,11 @@ static void ipod_touch_machine_init(MachineState *machine)
     sysbus_realize(busdev, &error_fatal);
     sysbus_connect_irq(busdev, 0, s5l8900_get_irq(nms, S5L8720_LCD_IRQ));
 
-    if (nms->scaler_decode) {
-        dev = qdev_new("ipodtouch.scaler");
-        busdev = SYS_BUS_DEVICE(dev);
-        sysbus_realize(busdev, &error_fatal);
-        sysbus_mmio_map(busdev, 0, SCALER_CSC_MEM_BASE);
-        sysbus_connect_irq(busdev, 0, s5l8900_get_irq(nms, 0x25));
-    } else {
-        create_unimplemented_device("scaler-csc", SCALER_CSC_MEM_BASE, 0x1000);
-    }
+    dev = qdev_new("ipodtouch.scaler");
+    busdev = SYS_BUS_DEVICE(dev);
+    sysbus_realize(busdev, &error_fatal);
+    sysbus_mmio_map(busdev, 0, SCALER_CSC_MEM_BASE);
+    sysbus_connect_irq(busdev, 0, s5l8900_get_irq(nms, 0x25));
 
     /*
      * 0x38100000: a block iBoot-385.49's LLB (iPhone OS 2.2/2.2.1) programs in the same routine that latches the
@@ -3385,8 +2331,6 @@ static void ipod_touch_machine_init(MachineState *machine)
     dev = qdev_new("ipodtouch.pke");
     IPodTouchPKEState *pke_state = IPOD_TOUCH_PKE(dev);
     nms->pke_state = pke_state;
-    pke_state->sha1 = nms->sha1_state;
-    qdev_prop_set_bit(dev, "forge-sigcheck", nms->forge_sigcheck);
     memory_region_add_subregion(sysmem, PKE_MEM_BASE, &pke_state->iomem);
     it_realize_into_qom_tree(dev);
 
@@ -3428,9 +2372,6 @@ static void ipod_touch_machine_init(MachineState *machine)
 static void ipod_touch_machine_class_init(ObjectClass *klass, const void *data)
 {
     gles_host_class_init(klass);
-    object_class_property_add(klass, "bt", "bool", ipod_touch_get_bt,
-                              ipod_touch_set_bt, NULL, NULL);
-    object_class_property_set_description(klass, "bt", "Emulated Bluetooth HCI controller (default on)");
     object_class_property_add_str(klass, "wifi-mac", ipod_touch_get_wifi_mac,
                                   ipod_touch_set_wifi_mac);
     object_class_property_set_description(klass, "wifi-mac",
@@ -3439,23 +2380,6 @@ static void ipod_touch_machine_class_init(ObjectClass *klass, const void *data)
                                   ipod_touch_set_bt_mac);
     object_class_property_set_description(klass, "bt-mac",
         "Provisioned Bluetooth address in the BCM4325 card's Apple OTP");
-    object_class_property_add(klass, "bt-latency-us", "uint32", ipod_touch_get_bt_latency_us,
-                              ipod_touch_set_bt_latency_us, NULL, NULL);
-    object_class_property_set_description(klass, "bt-latency-us", "HCI reply delay in microseconds (default 2000)");
-    object_class_property_add(klass, "time-dilation", "uint32", ipod_touch_get_time_dilation,
-                              ipod_touch_set_time_dilation, NULL, NULL);
-    object_class_property_set_description(klass, "time-dilation", "Timer-4 interrupt interval multiplier (1..1000000)");
-    object_class_property_add(klass, "h264-decode", "bool", ipod_touch_get_h264_decode,
-                              ipod_touch_set_h264_decode, NULL, NULL);
-    object_class_property_set_description(klass, "h264-decode", "Hardware H.264 decoding (default on; off: the legacy RAM register window)");
-    object_class_property_add(klass, "scaler-decode", "bool", ipod_touch_get_scaler_decode,
-                              ipod_touch_set_scaler_decode, NULL, NULL);
-    object_class_property_set_description(klass, "scaler-decode", "Scaler color conversion (default on; off: the legacy register stub)");
-    object_class_property_add(klass, "mpvd-decode", "bool", ipod_touch_get_mpvd_decode,
-                              ipod_touch_set_mpvd_decode, NULL, NULL);
-    object_class_property_set_description(klass, "mpvd-decode", "MPEG-4 Part 2 decoding (default on; off: register-only MPVD)");
-    object_class_property_add_str(klass, "amc-mode", ipod_touch_get_amc_mode, ipod_touch_set_amc_mode);
-    object_class_property_set_description(klass, "amc-mode", "AMC registers, handshake-only bring-up, or compressed audio decode (default)");
     object_class_property_add_str(klass, "direct-iboot", ipod_touch_get_direct_iboot, ipod_touch_set_direct_iboot);
     object_class_property_add_str(klass, "panel", ipod_touch_get_panel, ipod_touch_set_panel);
     object_class_property_add_str(klass, "direct-llb", ipod_touch_get_direct_llb, ipod_touch_set_direct_llb);
@@ -3468,23 +2392,10 @@ static void ipod_touch_machine_class_init(ObjectClass *klass, const void *data)
     object_class_property_add_str(klass, "gid-blobs", ipod_touch_get_gid_blobs, ipod_touch_set_gid_blobs);
     object_class_property_set_description(klass, "gid-blobs",
         "File of 64-byte KBAG || IV-key records extending the AES engine's GID table");
-    object_class_property_add(klass, "forge-sigcheck", "bool", ipod_touch_get_forge_sigcheck,
-                              ipod_touch_set_forge_sigcheck, NULL, NULL);
-    object_class_property_set_description(klass, "forge-sigcheck", "Allow malformed boot signature recovery for unsigned-image compatibility");
-    object_class_property_add(klass, "lcd-planes", "bool", ipod_touch_get_lcd_planes,
-                              ipod_touch_set_lcd_planes, NULL, NULL);
-    object_class_property_set_description(klass, "lcd-planes", "LCD multi-plane composition (default on)");
-    object_class_property_add(klass, "wdt-noreset", "bool", ipod_touch_get_wdt_noreset,
-                              ipod_touch_set_wdt_noreset, NULL, NULL);
-    object_class_property_set_description(klass, "wdt-noreset", "Suppress guest watchdog reset commands for debugging");
     object_class_property_add(klass, "osk", "bool", ipod_touch_get_osk,
                               ipod_touch_set_osk, NULL, NULL);
     object_class_property_set_description(klass, "osk",
         "Type host keys by tapping the legacy on-screen keyboard");
-    object_class_property_add(klass, "audio-hw", "OnOffAuto", ipod_touch_get_audio_hw,
-                              ipod_touch_set_audio_hw, NULL, NULL);
-    object_class_property_set_description(klass, "audio-hw",
-        "CS42L58 codec and AMC hardware (auto: present, as on the board)");
     MachineClass *mc = MACHINE_CLASS(klass);
     mc->desc = "iPod Touch";
     mc->init = ipod_touch_machine_init;

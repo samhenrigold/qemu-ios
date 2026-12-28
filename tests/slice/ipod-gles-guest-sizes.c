@@ -12,21 +12,20 @@
  *
  * SLICE:gles-prelude hw/arm/gles-host.c range /* TargetConditionals.h is Apple-only | /* Old guest engines retain
  * SLICE:gles-refusals hw/arm/gles-host.c range /* ---------------------------------------------------------------- refusals | /* Only expose formats our decoder accepts
- * SLICE hw/arm/gles-host.c range /* ---------------------------------------------------------- GPU memory | /*\n * Profiling and strictness
+ * SLICE hw/arm/gles-host.c range /* ---------------------------------------------------------- GPU memory | /* ---------------------------------------------------------------- context
  * SLICE hw/arm/gles-host.c define GLES_FIXED
  * SLICE hw/arm/gles-host.c define GLES_BUFFER_OBJECT_BYTES
  * SLICE hw/arm/gles-host.c fn gles_type_size gles_x gles_buffer_destroy gles_buffer_bind
  * SLICE hw/arm/gles-host.c range /* The ES half-float type | /* ---------------------------------------------------------------- refusals
- * SLICE hw/arm/gles-host.c range static const uint8_t *gles_zeroed( | /*\n * Report a draw the host rejected
+ * SLICE hw/arm/gles-host.c range static const uint8_t *gles_zeroed( | /* Texturing is on but no unit has
  * SLICE hw/arm/gles-host.c fn gles_array_layout_ok gles_set_pointer gles_es2_fetch gles_es2_bind_attr gles_texture_object
  * SLICE:attr hw/arm/gles-host.c range     case 511: |     case 512: case 513:
  * SLICE:uniform hw/arm/gles-host.c range     case 610 ... 617: { |     case 625: case 632: {
- * SLICE:teximage hw/arm/gles-host.c range case GLES_SLOT_TEX_IMAGE_2D: { | case GLES_SLOT_TEX_SUB_IMAGE_2D: {
+ * SLICE:teximage hw/arm/gles-host.c range case GLES_ID_glTexImage2D: { | case GLES_ID_glTexSubImage2D: {
  * CFLAGS -I$ROOT/include -Wno-pointer-to-int-cast -Wno-pointer-bool-conversion -framework OpenGL -framework VideoToolbox -framework CoreVideo -framework CoreMedia -framework CoreFoundation
  * PKG glib-2.0
  */
 #include "ipod-gles.h"
-static int gles_strict = 1;
 static inline uint32_t ldl_le_p(const void *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 /* Layout fixtures have no compressed texture storage. */
 static GLESPVRTC *gles_pvrtc_texture(bool create) { return NULL; }
@@ -98,7 +97,7 @@ static int64_t es2(uint32_t slot, const uint32_t *a)
 static int64_t teximage(const uint32_t *a)
 {
     CPUState *cpu = NULL;
-    switch (GLES_SLOT_TEX_IMAGE_2D) {
+    switch (GLES_ID_glTexImage2D) {
 #include "teximage.h"
     }
     return -1;

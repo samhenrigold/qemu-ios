@@ -1,37 +1,13 @@
 /*
- * S5L8930 SDIO: the SDHC block at 0x80000000 and the IOP's SDIO task in front
- * of it, with the Wi-Fi card (the iPod's Broadcom dongle model, as a BCM4329)
+ * S5L8930 SDIO: the SDHC block at 0x80000000 with the Wi-Fi card (the iPod's Broadcom dongle model, as a BCM4329)
  * behind. docs/ipad1/wifi.md.
  *
- * On the real part the AP never drives the SDHC for commands: the kext
- * (AppleS5L8920XIOPSDIO) sends 512-byte commands on IOP ring 3 and the IOP
- * firmware runs them. What the AP does touch directly is the standard SDHCI
- * interrupt block, for the card interrupt (IOSDIOFamily c057f830..c057f88a:
- * normal status 0x30 bit 8, status enable 0x34, signal enable 0x38), on IRQ
- * 0x26.
- *
- * With the IOP core (iop-core=on) the firmware's sdiodrv drives the SDHC
- * itself, a standard SDHCI 2.0 host: software reset (0x2f, self-clearing),
- * clock control (0x2c: internal clock stable follows enable), block size and
- * count, argument, transfer mode and command (a write to 0x0e issues it),
- * responses (0x10), present state (0x24), normal/error status with their
- * status and signal enables. Data moves through the buffer data port (0x20)
- * by the CDMA (fw 8C148 sdiodrv_performDMA 0xad04: transfer mode 3/0x23,
- * |0x10 for reads, then a channel on base + 0x20): a read's blocks are in the
- * FIFO when the command completes and transfer complete follows the last
- * word taken; a write's are collected there and go to the card with the last
- * word. The command's response does not depend on the data (the card's R5).
- * With the HLE the ring commands are run at the SD-command level instead
- * (s5l8930_sdio_iop_command).
- *
- * Ring command layout (kext 0xc0584000, getIOPSDIOMessage callers):
- *   +0x00 opcode  +0x08 status (0 = ok)  +0x0c SDHC base  +0x10 IOP state
- *   2 initIOPState    +0x10 out: state handle
- *   3 freeIOPState    4 resetController    5 setBusParam (clock, width)
- *   6 sendCommand     +0x14 u16 cmd, +0x18 arg; response[0..3] at +0x1c
- *   7 sendDMACommand  +0x2c u16 cmd, +0x30 arg, +0x36 u16 blkSize,
- *                     +0x38 u16 blkCount, +0x44 segment count,
- *                     +0x4c {u32 addr, u32 len}[]; response at +0x1c
+ * The IOP firmware's sdiodrv drives it, a standard SDHCI 2.0 host. The AP touches only the interrupt block, for the
+ * card interrupt (IOSDIOFamily c057f830..c057f88a: normal status 0x30 bit 8, status enable 0x34, signal enable 0x38),
+ * on IRQ 0x26. Data moves through the buffer data port (0x20) by the CDMA (fw 8C148 sdiodrv_performDMA 0xad04): a
+ * read's blocks are in the FIFO when the command completes and transfer complete follows the last word taken; a
+ * write's are collected there and go to the card with the last word. The command's response does not depend on the
+ * data (the card's R5).
  */
 
 #include "qemu/osdep.h"
@@ -78,30 +54,6 @@
 /* 50 MHz base clock, 512-byte blocks, high speed, SDMA, 3.3 V */
 #define SDHC_CAPS_VALUE     0x01603200u
 #define SDHC_FIFO_MAX       (2048 * 511)    /* the card's own CMD53 cap */
-
-#define CMD_OPCODE          0x00
-#define CMD_STATUS          0x08
-#define CMD_STATE           0x10
-#define CMD_RESPONSE        0x1c
-#define CMD6_CMD            0x14
-#define CMD6_ARG            0x18
-#define CMD7_CMD            0x2c
-#define CMD7_ARG            0x30
-#define CMD7_BLKSIZE        0x36
-#define CMD7_BLKCOUNT       0x38
-#define CMD7_NSEG           0x44
-#define CMD7_SEGS           0x4c
-#define CMD7_MAX_SEGS       ((S5L8930_SDIO_CMD_SIZE - CMD7_SEGS) / 8)
-
-#define OP_INIT             2
-#define OP_FREE             3
-#define OP_RESET            4
-#define OP_BUS_PARAM        5
-#define OP_COMMAND          6
-#define OP_DMA_COMMAND      7
-
-#define STATUS_OK           0
-#define STATUS_UNKNOWN      2           /* fw 0x164c "unrecognised sdio opcode" */
 
 OBJECT_DECLARE_SIMPLE_TYPE(S5L8930SDIOState, S5L8930_SDIO)
 
@@ -296,55 +248,6 @@ static const MemoryRegionOps sdhc_ops = {
     .valid = { .min_access_size = 1, .max_access_size = 4 },
     .impl = { .min_access_size = 1, .max_access_size = 4 },
 };
-
-void s5l8930_sdio_iop_command(DeviceState *dev, uint8_t *cmd)
-{
-    S5L8930SDIOState *s = S5L8930_SDIO(dev);
-    uint32_t op = ldl_le_p(cmd + CMD_OPCODE);
-    uint32_t status = STATUS_OK;
-    uint32_t resp = 0;
-
-    switch (op) {
-    case OP_INIT:
-        stl_le_p(cmd + CMD_STATE, 1);
-        break;
-    case OP_FREE:
-    case OP_RESET:
-    case OP_BUS_PARAM:
-        break;
-    case OP_COMMAND:
-        resp = ipod_touch_sdio_command(s->card, lduw_le_p(cmd + CMD6_CMD),
-                                       ldl_le_p(cmd + CMD6_ARG), 0, 0, NULL, 0);
-        break;
-    case OP_DMA_COMMAND: {
-        uint32_t nseg = MIN(ldl_le_p(cmd + CMD7_NSEG), CMD7_MAX_SEGS);
-        uint32_t sg[2 * CMD7_MAX_SEGS];
-
-        for (unsigned i = 0; i < 2 * nseg; i++) {
-            sg[i] = ldl_le_p(cmd + CMD7_SEGS + 4 * i);
-            if (!(i & 1)) {
-                sg[i] = s5l8930_iop_pa(sg[i]);   /* iOS 4.3+ passes IOP-window addresses */
-            }
-        }
-        resp = ipod_touch_sdio_command(s->card, lduw_le_p(cmd + CMD7_CMD),
-                                       ldl_le_p(cmd + CMD7_ARG),
-                                       lduw_le_p(cmd + CMD7_BLKSIZE),
-                                       lduw_le_p(cmd + CMD7_BLKCOUNT),
-                                       sg, nseg);
-        break;
-    }
-    default:
-        qemu_log_mask(LOG_UNIMP, "%s: sdio opcode %u\n", __func__, op);
-        status = STATUS_UNKNOWN;
-        break;
-    }
-    if (op == OP_COMMAND || op == OP_DMA_COMMAND) {
-        stl_le_p(cmd + CMD_RESPONSE, resp);
-        memset(cmd + CMD_RESPONSE + 4, 0, 12);
-    }
-    stl_le_p(cmd + CMD_STATUS, status);
-    sdhc_update(s);
-}
 
 static void s5l8930_sdio_init(Object *obj)
 {

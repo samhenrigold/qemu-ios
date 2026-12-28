@@ -4,7 +4,7 @@
 # the map-buffer-range pair as ...APPLE), 6.0 (10A403) and 7.1.2 (11D257, iPhone 4), without the leading _
 # (contrib/gles-public/seam_survey.py; docs/ipad1/gles-public-seam.md). Every name any of them exports, because dyld
 # binds each cached consumer's imports by name once the cached OpenGLES is overridden. 2.1.1 (5F138) and 2.2 export
-# 2.2.1's set (it-gles/opengles-2x.exports); 3.2 (7B367) and 4.3-4.3.4 are their families'. A new firmware's name
+# 2.2.1's set; 3.2 (7B367) and 4.3-4.3.4 are their families'. A new firmware's name
 # goes here (and, for a gl* name, to a gles-names.h row) or the prepare's fit check refuses the firmware.
 EAGLGetCurrentMacroContextPrivate
 EAGLGetVersion

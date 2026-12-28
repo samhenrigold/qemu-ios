@@ -201,8 +201,6 @@ typedef struct IPodTouch1GMachineState {
     char *iboot_path;
     char *nand_path;
     char *nand_overlay;
-    uint32_t tvout_workaround;
-    bool usb_wrangler_quirk;
 
     bool kbd_cmd, kbd_shift;
 

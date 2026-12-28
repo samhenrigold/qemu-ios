@@ -8,7 +8,7 @@
  * message rings in MTX data RAM, which the host sees at +0x2000.
  *
  * Only H.264 decodes (s5l8920_vxd_h264.c); MPEG-4 renders complete without a
- * picture. IT_VXD_TRACE=FILE logs the conversation to FILE.
+ * picture.
  */
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
@@ -116,7 +116,6 @@ struct S5L8920VXDState {
     bool compact[VXD_PENDING];       /* DEVA messages carry a 16-bit header fence */
     int64_t due[VXD_PENDING];
     int64_t busy_until;               /* when the last of them ends */
-    FILE *trace;
     bool h2;                          /* "h2": the S5L8920's and S5L8922's block: its shorter row strides */
     bool a6;                          /* "a6": AppleVXD390's messages, streams and strides (s5l8950.c) */
 };
@@ -153,8 +152,6 @@ static VXDStream *vxd_stream(S5L8920VXDState *s, uint32_t tag)
                            .used = ++s->stream_clock };
     return oldest;
 }
-
-#define VXD_LOG(s, ...) do { if ((s)->trace) fprintf((s)->trace, "vxd: " __VA_ARGS__); } while (0)
 
 static void vxd_update_irq(S5L8920VXDState *s)
 {
@@ -331,11 +328,8 @@ static bool vxd_parse_commands(uint32_t ptd, uint32_t commands,
                 i += 2;
                 break;
             }
-            /*
-             * A descriptor moves at most 0xffff bytes: a longer slice NAL (a 1024x768 movie's IDR, 290 KB) is a
-             * list, word 7 the next descriptor >> 4, word 1 bit 31 on the last. Only the first one read, every
-             * picture over 64 KiB failed.
-             */
+            /* A descriptor moves at most 0xffff bytes: a longer slice NAL is a list, word 7 the next
+             * descriptor >> 4, word 1 bit 31 on the last. */
             for (uint32_t ll = (c[i] & 0x0fffffff) << 4, k = 0; k < VXD_BS_SEGS; ll = d[7] << 4, k++) {
                 if (!vxd_rw(ptd, ll, d, sizeof(d), false) || d[2] != LLDMA_PERIPH_SHIFTREG) {
                     break;
@@ -452,13 +446,6 @@ static int vxd_decode(S5L8920VXDState *s, uint32_t ptd, const VXDRender *r)
     bool annexb;
     int nal = vxd_nal_start(buf, BACK, r->bs_len, &annexb);
     if (nal < 0) {
-        VXD_LOG(s, "no slice NAL before %08x (len %x sr %x)\n", r->bs_va, r->bs_len, r->sr_offset);
-        if (s->trace) {
-            for (unsigned i = 0; i < BACK + MIN(r->bs_len, 32u); i++) {
-                fprintf(s->trace, "%s%02x", i == BACK ? " | " : " ", buf[i]);
-            }
-            fprintf(s->trace, "\n");
-        }
         return -1;
     }
     /* The picture's last slice unless the sample's next NAL is another slice of it. */
@@ -481,14 +468,9 @@ static int vxd_decode(S5L8920VXDState *s, uint32_t ptd, const VXDRender *r)
     }
     VXDPicture pic;
     int got = vxd_h264_decode(stream->codec, &sl, &pic);
-    if (s->trace) {
-        fprintf(s->trace, "decode regs %08x %08x %08x %08x %08x sr=%u nal=%d bytes=%u last=%d\n",
-                r->fe[0], r->fe[1], r->fe[2], r->fe[3], r->fe[4], sl.sr_bit, nal, (unsigned)sl.len, last);
-    }
     for (int more = got; more > 0; more = vxd_h264_next(stream->codec, &pic)) {
         const VXDTarget *t = &stream->target[(uint64_t)pic.tag % VXD_TARGETS];
         if (pic.tag < 0 || t->seq != pic.tag) {
-            VXD_LOG(s, "picture %" PRId64 " has no buffer\n", pic.tag);
             continue;
         }
         if (s->a6 && t->stride < (unsigned)pic.width) return -1;
@@ -504,8 +486,6 @@ static int vxd_decode(S5L8920VXDState *s, uint32_t ptd, const VXDRender *r)
             }
             vxd_rw(t->ptd, t->chroma + y * t->stride, row, w, true);
         }
-        VXD_LOG(s, "picture %" PRId64 " %ux%u to %08x/%08x stride %u\n", pic.tag, w, hgt, t->luma, t->chroma,
-                t->stride);
     }
     return got;
 }
@@ -518,7 +498,6 @@ static void vxd_firmware_start(S5L8920VXDState *s)
     *vxd_comms(s, COMMS_TO_MTX_BUF) = TO_MTX_OFF << 16 | TO_MTX_WORDS;
     *vxd_comms(s, COMMS_TO_HOST_BUF) = TO_HOST_OFF << 16 | TO_HOST_WORDS;
     *vxd_comms(s, COMMS_SIGNATURE) = COMMS_SIGNATURE_VALUE;
-    VXD_LOG(s, "firmware started (flags %x)\n", *vxd_comms(s, COMMS_FLAGS));
 }
 
 static void vxd_post(S5L8920VXDState *s, const uint32_t *msg, unsigned words)
@@ -562,39 +541,17 @@ static void vxd_message(S5L8920VXDState *s, const uint32_t *msg, unsigned words)
 {
     uint8_t id = msg[0] >> 8;
 
-    if (s->trace) {
-        fprintf(s->trace, "message words");
-        for (unsigned i = 0; i < MIN(words, 12); i++) {
-            fprintf(s->trace, " %08x", msg[i]);
-        }
-        fprintf(s->trace, "\n");
-    }
-
     /* Padding wraps the command ring; INIT configures firmware resources.
      * Neither submits a picture or owns a decode fence. A synthetic
      * CMD_COMPLETED for fence zero can retire the native client's first job
      * early, or leave an unclaimed reply holding its interrupt asserted. */
     if (s->a6 && (id == MSG_PADDING || id == MSG_INIT)) {
-        VXD_LOG(s, "message %02x: no picture completion\n", id);
         return;
     }
     bool compact = s->a6 && words == 5 && id == MSG_RENDER;
     uint32_t fence = compact ? msg[0] >> 16 : words > 4 ? msg[4] : 0;
     uint32_t flags = compact ? msg[1] & 0xffff : words > 7 ? msg[7] : 0;
     uint32_t ptd = compact ? msg[3] : words > 1 ? msg[1] : 0;
-    if (s->trace && compact && id == MSG_RENDER) {
-        uint32_t head[32];
-        uint32_t dma[8];
-        unsigned count = MIN(msg[1] >> 16, G_N_ELEMENTS(head));
-        if (count && vxd_rw(ptd, msg[2], dma, sizeof(dma), false) &&
-            dma[2] == 0x350 && vxd_rw(ptd, dma[6], head, count * 4, false)) {
-            fprintf(s->trace, "command head");
-            for (unsigned i = 0; i < count; i++) {
-                fprintf(s->trace, " %08x", head[i]);
-            }
-            fprintf(s->trace, "\n");
-        }
-    }
     VXDRender r = {0};
     bool parsed = id == MSG_RENDER && words >= 3 &&
         vxd_parse_render(ptd, msg[2], &r, s->a6);
@@ -602,14 +559,12 @@ static void vxd_message(S5L8920VXDState *s, const uint32_t *msg, unsigned words)
         parsed = vxd_parse_packed(ptd, msg[2], msg[1] >> 16, &r);
     if (compact && !r.mode) r.mode = msg[4];
     int got = parsed ? vxd_decode(s, ptd, &r) : -2;
-    VXD_LOG(s, "message %02x fence %u slice %08x: %s\n", id, fence, words > 6 ? msg[6] : 0,
-            got == 1 ? "picture" : got == 0 ? "slice" : got == -1 ? "FAILED" : "not a render");
     /*
      * A render takes its decode time, decoded or not. The legacy fence/flags are in words 4/7;
      * DEVA packs them in the high half of word 0 / low half of word 1. Only a message whose flags
      * ask for the host's interrupt (FW_VA_RENDER_HOST_INT, a picture's last slice) or that doesn't waive the
      * reply (FW_VA_RENDER_NO_RESPONCE_MSG, every other slice) gets a CMD_COMPLETED: a picture completes once, at its
-     * end. Completed at each slice, a two-slice picture's fence came back while its second slice was still decoding.
+     * end.
      */
     int64_t cost = VXD_SETUP_NS;
     if (got != -2 && (flags & RENDER_HOST_INT)) {
@@ -676,7 +631,6 @@ static uint64_t vxd_read(void *opaque, hwaddr off, unsigned size)
         return *vxd_comms(s, off);
     }
     if (off >= 0x1000) {
-        VXD_LOG(s, "read %05" HWADDR_PRIx "\n", off);
         return 0;
     }
     switch (off) {
@@ -714,7 +668,6 @@ static void vxd_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
         return;
     }
     if (off >= 0x1000) {
-        VXD_LOG(s, "write %05" HWADDR_PRIx " = %08" PRIx64 "\n", off, val);
         return;
     }
     switch (off) {
@@ -743,30 +696,21 @@ static void vxd_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
         s->regs[off / 4] = val;
         if (val & DMAC_EN) {
             /* ponytail: the firmware download isn't copied into MTX RAM; nothing here runs it. */
-            VXD_LOG(s, "DMAC from %08x, %u words to periph %x\n", s->regs[0x500 / 4],
-                    (unsigned)(val & 0xffff), s->regs[0x514 / 4]);
             s->regs[DMAC_IRQ_STAT / 4] |= DMAC_FIN;
         }
         return;
     case VXD_CONTROL:
-        VXD_LOG(s, "control %08" PRIx64 " status %08x pending %u\n",
-                val, s->regs[VXD_INT_STATUS / 4], s->pending);
         s->regs[off / 4] = val & ~VXD_SOFT_RESETS;   /* resets finish at once */
         return;
     case VXD_INT_CLEAR:
-        VXD_LOG(s, "interrupt clear %08" PRIx64 " status %08x\n",
-                val, s->regs[VXD_INT_STATUS / 4]);
         s->regs[VXD_INT_STATUS / 4] &= ~val;
         vxd_update_irq(s);
         return;
     case VXD_HOST_INT_ENABLE:
-        VXD_LOG(s, "interrupt enable %08" PRIx64 " status %08x\n",
-                val, s->regs[VXD_INT_STATUS / 4]);
         s->regs[off / 4] = val;
         vxd_update_irq(s);
         return;
     default:
-        VXD_LOG(s, "reg %03" HWADDR_PRIx " = %08" PRIx64 "\n", off, val);
         s->regs[off / 4] = val;
         return;
     }
@@ -787,13 +731,6 @@ static void vxd_init(Object *obj)
     memory_region_init_io(&s->iomem, obj, &vxd_ops, s, TYPE_S5L8920_VXD, 0x100000);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->iomem);
     sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq);
-    const char *trace = getenv("IT_VXD_TRACE");
-    if (trace && *trace) {
-        s->trace = fopen(trace, "a");
-        if (s->trace) {
-            setvbuf(s->trace, NULL, _IOLBF, 0);
-        }
-    }
 }
 
 static void vxd_reset(DeviceState *dev)
@@ -826,7 +763,6 @@ static void vxd_finalize(Object *obj)
     S5L8920VXDState *s = S5L8920_VXD(obj);
     vxd_streams_clear(s);
     timer_free(s->done);
-    if (s->trace) fclose(s->trace);
 }
 
 static const VMStateDescription vxd_vmstate = {

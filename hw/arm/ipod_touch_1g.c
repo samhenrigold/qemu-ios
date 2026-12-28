@@ -18,8 +18,8 @@
  * Shared models (ipodtouch.*) carry the S5L8900 differences as properties:
  * timer irqlatch=0xF8, clock s5l8900=on, lcd s5l8900=on (register layout),
  * chipid word1/word2, spi index/peripheral. S5L8900-only blocks are the
- * s5l8900_* models (FMC, NAND ECC, ADM, LCD panel) and the two small stubs
- * kept here (8900 engine hook, TV-out workaround); the MBX is the 2G's ipodtouch.mbx.
+ * s5l8900_* models (FMC, NAND ECC, ADM, LCD panel) and the small stub
+ * kept here (8900 engine hook); the MBX is the 2G's ipodtouch.mbx.
  */
 #include "qemu/osdep.h"
 #include "hw/arm/machines-qom.h"
@@ -232,30 +232,6 @@ static const MemoryRegionOps engine_8900_ops = {
     .endianness = DEVICE_NATIVE_ENDIAN,
 };
 
-/* ---- TV-out workaround ------------------------------------------------- */
-
-/*
- * devos50's per-build hack: a 4-byte MMIO window laid over a kernel data word
- * (0x08a25960 in 3A101a) that always reads 0, "so that TVOut can be correctly
- * deallocated without reverse engineering the entire TVOut protocol". Off by
- * default; tvout-workaround=<paddr> turns it on for a build that needs it.
- * Debt: a faithful AppleTVOut model makes it unnecessary.
- */
-static uint64_t zero_read(void *opaque, hwaddr addr, unsigned size)
-{
-    return 0;
-}
-
-static void drop_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
-{
-}
-
-static const MemoryRegionOps zero_word_ops = {
-    .read = zero_read,
-    .write = drop_write,
-    .endianness = DEVICE_NATIVE_ENDIAN,
-};
-
 /* ---- USB wrangler quirk ------------------------------------------------ */
 
 /*
@@ -291,16 +267,12 @@ static const MemoryRegionOps zero_word_ops = {
  *
  * Found by its instruction words in RAM once iBoot has loaded the
  * kernelcache (the first timer-4 configuration), so it only ever touches a
- * build that has this exact sequence. Guest patch (fidelity class P);
- * usb-wrangler-quirk=off runs the stock code.
+ * build that has this exact sequence. Guest patch (fidelity class P).
  */
 static void n45_usb_wrangler_quirk(IPodTouch1GMachineState *s, const uint32_t *ram)
 {
     static const uint32_t sig[5] = { 0xe595006c, 0xe5903000, 0xe1a0e00f, 0xe593f000, 0xe5854068 };
 
-    if (!s->usb_wrangler_quirk) {
-        return;
-    }
     for (size_t i = 0; i + 5 <= N45_RAM_SIZE / 4; i++) {
         if (ram[i] != sig[0] || ram[i + 1] != sig[1] || ram[i + 2] != sig[2] ||
             (ram[i + 3] & 0xfffff000) != sig[3] || ram[i + 4] != sig[4]) {
@@ -317,8 +289,7 @@ static void n45_usb_wrangler_quirk(IPodTouch1GMachineState *s, const uint32_t *r
         int32_t off = ((int32_t)(4 * t) - (int32_t)(4 * (i + 3) + 8)) >> 2;
         uint32_t patch[3] = { 0xe3500000, 0x15903000, 0x1b000000 | (off & 0xffffff) };
         address_space_write(s->nsas, at + 4, MEMTXATTRS_UNSPECIFIED, patch, sizeof(patch));
-        qemu_log_mask(LOG_UNIMP, "[n45] USB wrangler phyRegistered guarded at 0x%08" HWADDR_PRIx
-                      " (usb-wrangler-quirk)\n", at);
+        qemu_log_mask(LOG_UNIMP, "[n45] USB wrangler phyRegistered guarded at 0x%08" HWADDR_PRIx "\n", at);
         return;
     }
 }
@@ -542,7 +513,7 @@ static void n45_stage_boot_chain(IPodTouch1GMachineState *s)
 
 /*
  * Guest services on the QEMU_CALL register (mcr p15, 3, rX, c15, c15, 0), as the 2G and iPad 1 have
- * it: the GL bridge the OpenGLES front ends (contrib/it-gles/gles2x.c, OpenGLES-1x; contrib/gles-public from 2.x)
+ * it: the GL bridge the OpenGLES front ends (contrib/it-gles, OpenGLES-1x; contrib/gles-public from 2.x)
  * call, guest-package delivery, and from 2.x the pasteboard and the guest agent (it_agent); 1.x runs neither.
  */
 static void n45_qemu_call(CPUARMState *env, const ARMCPRegInfo *ri, uint64_t value)
@@ -724,7 +695,7 @@ void ipod_touch_1g_press_button(IPodTouchButton button, bool down)
  * shutdown path (volumes unmounted, the FTL closed) ends in the PMU's power-off write, where QEMU
  * exits. Home first (quits a foreground app), hold Hold until SpringBoard raises "slide to power
  * off", then drag its knob along the track. QEMU_CLOCK_VIRTUAL throughout: SpringBoard's hold
- * threshold is guest time. The knob row is 1.1's sheet (IT_PWROFF_KNOB_Y overrides, as on the 2G).
+ * threshold is guest time. The knob row is 1.1's sheet.
  */
 enum { PWROFF_IDLE, PWROFF_HOME, PWROFF_WAKE, PWROFF_HOLD, PWROFF_SETTLE, PWROFF_DRAG };
 #define PWROFF_DRAG_STEPS 24
@@ -739,10 +710,7 @@ static void n45_pwroff_arm(IPodTouch1GMachineState *s, int ms)
 
 static void n45_pwroff_touch(IPodTouch1GMachineState *s, int px, bool down)
 {
-    const char *e = getenv("IT_PWROFF_KNOB_Y");
-    int py = e ? atoi(e) : PWROFF_KNOB_Y;
-
-    ipod_touch_multitouch_set_finger(s->mt, 0, px / 320.0f, 1.0f - py / 480.0f, down);
+    ipod_touch_multitouch_set_finger(s->mt, 0, px / 320.0f, 1.0f - PWROFF_KNOB_Y / 480.0f, down);
 }
 
 static void n45_pwroff_tick(void *opaque)
@@ -1180,7 +1148,6 @@ static void n45_machine_init(MachineState *machine)
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, n45_irq(s, N45_AES_IRQ));
     dev = qdev_new("ipodtouch.sha1");
     memory_region_add_subregion(sysmem, N45_SHA1_BASE, &IPOD_TOUCH_SHA1(dev)->iomem);
-    IPodTouchSHA1State *sha1 = IPOD_TOUCH_SHA1(dev);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     /* 2.x's AppleS5L8900XSHA1 sleeps until a job's completion interrupt; 1.x polls. */
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, n45_irq(s, N45_SHA1_IRQ));
@@ -1190,7 +1157,6 @@ static void n45_machine_init(MachineState *machine)
      * touches it.
      */
     dev = qdev_new("ipodtouch.pke");
-    IPOD_TOUCH_PKE(dev)->sha1 = sha1;
     memory_region_add_subregion(sysmem, N45_PKE_BASE, &IPOD_TOUCH_PKE(dev)->iomem);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
 
@@ -1230,7 +1196,7 @@ static void n45_machine_init(MachineState *machine)
     s->usb_otg = S5L8900USBOTG(dev);
     synopsys_usb_set_tcp_addr(s->usb_otg, s->usb_tcp_addr);
     /* No bridge, no cable: the PMU and the core's session comparators agree from power-on. */
-    s->usb_attached &= (s->usb_tcp_addr && s->usb_tcp_addr[0]) || getenv("IT_USB_TCP");
+    s->usb_attached &= s->usb_tcp_addr && s->usb_tcp_addr[0];
     s->usb_otg->cable_attached = s->usb_attached;
     sysbus_realize(SYS_BUS_DEVICE(dev), &error_fatal);
     memory_region_add_subregion(sysmem, N45_USBOTG_BASE, &S5L8900USBOTG(dev)->iomem);
@@ -1386,12 +1352,6 @@ static void n45_machine_init(MachineState *machine)
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, n45_irq(s, N45_TVOUT_SDO_IRQ));
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 1, n45_irq(s, N45_TVOUT_MIXER_IRQ));
 
-    if (s->tvout_workaround) {
-        iomem = g_new(MemoryRegion, 1);
-        memory_region_init_io(iomem, OBJECT(machine), &zero_word_ops, NULL, "tvout-workaround", 4);
-        memory_region_add_subregion_overlap(sysmem, s->tvout_workaround, iomem, 1);
-    }
-
     qemu_register_reset(n45_cpu_reset, s);
     qemu_input_handler_register(DEVICE(s->cpu), &n45_kbd_handler);
     s->pwroff_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, n45_pwroff_tick, s);
@@ -1450,19 +1410,6 @@ static void n45_set_gid_blobs(Object *obj, const char *value, Error **errp)
     s->gid_blobs = g_strdup(value);
 }
 
-static void n45_get_usb_wrangler_quirk(Object *obj, Visitor *v, const char *name,
-                                       void *opaque, Error **errp)
-{
-    bool value = IPOD_TOUCH_1G_MACHINE(obj)->usb_wrangler_quirk;
-    visit_type_bool(v, name, &value, errp);
-}
-
-static void n45_set_usb_wrangler_quirk(Object *obj, Visitor *v, const char *name,
-                                       void *opaque, Error **errp)
-{
-    visit_type_bool(v, name, &IPOD_TOUCH_1G_MACHINE(obj)->usb_wrangler_quirk, errp);
-}
-
 static bool n45_get_usb_attached(Object *obj, Error **errp)
 {
     IPodTouch1GMachineState *s = IPOD_TOUCH_1G_MACHINE(obj);
@@ -1483,18 +1430,6 @@ static void n45_set_usb_attached(Object *obj, bool value, Error **errp)
     }
 }
 
-static void n45_get_tvout_workaround(Object *obj, Visitor *v, const char *name,
-                                     void *opaque, Error **errp)
-{
-    visit_type_uint32(v, name, &IPOD_TOUCH_1G_MACHINE(obj)->tvout_workaround, errp);
-}
-
-static void n45_set_tvout_workaround(Object *obj, Visitor *v, const char *name,
-                                     void *opaque, Error **errp)
-{
-    visit_type_uint32(v, name, &IPOD_TOUCH_1G_MACHINE(obj)->tvout_workaround, errp);
-}
-
 static bool n45_get_gles_debug(Object *obj, Error **errp)
 {
     return IPOD_TOUCH_1G_MACHINE(obj)->gles_debug;
@@ -1509,12 +1444,6 @@ static void n45_set_gles_debug(Object *obj, bool value, Error **errp)
 static char *n45_get_gles_rejects(Object *obj, Error **errp)
 {
     return gles_host_rejects();
-}
-
-static void n45_get_gles_contexts(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
-{
-    int64_t count = gles_host_context_count();
-    visit_type_int(v, name, &count, errp);
 }
 
 /* The app's attitude (hw/arm/ipod-attitude.h) in the device's frame. The sensor keeps it, so an
@@ -1621,16 +1550,7 @@ static void n45_machine_class_init(ObjectClass *klass, const void *data)
     object_class_property_set_description(klass, "nand-overlay", "writable directory guest NAND programs land in");
     object_class_property_add_str(klass, "usb-tcp-addr", n45_get_usb_tcp_addr, n45_set_usb_tcp_addr);
     object_class_property_set_description(klass, "usb-tcp-addr",
-        "host:port of the USB host bridge (usbmuxd-qemu); empty = no cable (IT_USB_TCP)");
-    object_class_property_add(klass, "usb-wrangler-quirk", "bool", n45_get_usb_wrangler_quirk,
-                              n45_set_usb_wrangler_quirk, NULL, NULL);
-    object_class_property_set_description(klass, "usb-wrangler-quirk",
-        "let 1.x's USB wrangler take a PHY published before its notifier is stored (default on)");
-    object_class_property_add(klass, "tvout-workaround", "uint32", n45_get_tvout_workaround,
-                              n45_set_tvout_workaround, NULL, NULL);
-    object_class_property_set_description(klass, "tvout-workaround",
-        "physical address of a kernel word to pin at zero for the TV-out driver (0 = off)");
-
+        "host:port of the USB host bridge (usbmuxd-qemu); empty = no cable");
     object_class_property_add_bool(klass, "wifi", n45_get_wifi, n45_set_wifi);
     object_class_property_set_description(klass, "wifi",
         "on (default): the Marvell 88W8686 on the SDIO bus, its frames on -netdev id=wifi0, "
@@ -1716,7 +1636,6 @@ static void n45_instance_init(Object *obj)
     object_property_add_bool(obj, "display-sleeping", n45_get_display_sleeping, NULL);
     object_property_set_description(obj, "display-sleeping",
         "Guest-controlled LCD backlight is off; not PMU standby or shutdown");
-    IPOD_TOUCH_1G_MACHINE(obj)->usb_wrangler_quirk = true;
     IPOD_TOUCH_1G_MACHINE(obj)->usb_attached = true;
     object_property_add_bool(obj, "usb-attached", n45_get_usb_attached, n45_set_usb_attached);
     object_property_set_description(obj, "usb-attached",
@@ -1726,7 +1645,6 @@ static void n45_instance_init(Object *obj)
     object_property_add_str(obj, "gles-rejects", n45_get_gles_rejects, NULL);
     object_property_set_description(obj, "gles-rejects",
         "Every refusal the GL bridge made so far, one NAME<tab>COUNT per line");
-    object_property_add(obj, "gles-contexts", "int", n45_get_gles_contexts, NULL, NULL, NULL);
     object_property_add_bool(obj, "gles-debug", n45_get_gles_debug, n45_set_gles_debug);
 }
 

@@ -26,7 +26,6 @@
  *        version it takes for a later block than it knows, which it lets decode straight into BGRA.
  *   0x400 + 0x100 n quantization table n (64 words, natural order: the driver's standard table reads 16 11 10)
  *   0x800/0x840 DC luminance bits/values, 0x880/0x8c0 AC luminance, 0xc00/0xc40 DC chrominance, 0xc80/0xcc0 AC
- * IT_JPEG_TRACE=FILE logs each operation and keeps each size's last stream as FILE.WxH.jpg.
  */
 #include "qemu/osdep.h"
 #include <math.h>
@@ -88,8 +87,6 @@ struct S5L8920JPEGState {
     uint32_t version;
     QEMUTimer *done;
     uint32_t pending;               /* the status the running operation ends with */
-    FILE *trace;
-    char *trace_path;
 };
 
 void s5l8920_jpeg_set_iommu(DeviceState *dev, hwaddr (*xlate)(void *, unsigned, uint32_t), void *opaque)
@@ -660,10 +657,6 @@ static bool jpeg_dma(S5L8920JPEGState *s, uint32_t va, uint8_t *buf, size_t len,
         hwaddr pa = jpeg_pa(s, va);
 
         if (pa == (hwaddr)-1) {
-            if (s->trace) {
-                fprintf(s->trace, "DMA failed sid %u va %08x remaining %zu write %u\n",
-                        s->dart_sid, va, len, write);
-            }
             return false;
         }
         if (address_space_rw(&address_space_memory, pa, MEMTXATTRS_UNSPECIFIED,
@@ -726,10 +719,6 @@ static void jpeg_header(S5L8920JPEGState *s)
             code = f.comp[0].h == 1 && f.comp[0].v == 1 ? 0 : f.comp[0].h == 2 && f.comp[0].v == 1 ? 1
                  : f.comp[0].h == 2 && f.comp[0].v == 2 ? 2 : -1;
         }
-    }
-    if (s->trace) {
-        fprintf(s->trace, "header stream %08x len %u -> %ux%u subsampling %d\n", r[R_DEC_STREAM / 4],
-                r[R_DEC_LENGTH / 4], code < 0 ? 0 : f.w, code < 0 ? 0 : f.h, code);
     }
     if (code < 0) {
         jpeg_finish(s, INT_CORRUPT);
@@ -811,16 +800,6 @@ static void jpeg_decode_start(S5L8920JPEGState *s)
             }
         }
 #undef SAMPLE
-    }
-    if (s->trace) {
-        fprintf(s->trace, "decode %ux%u scale %u -> %ux%u%s", ok ? f.w : 0, ok ? f.h : 0, scale, ow, oh,
-                ok ? "" : " FAILED");
-        for (unsigned i = 0; i < 0x104 / 4; i++) {
-            if (r[i]) {
-                fprintf(s->trace, "  %02x=%08x", i * 4, r[i]);
-            }
-        }
-        fputc('\n', s->trace);
     }
     for (unsigned c = 0; c < 3; c++) {
         g_free(planes[c]);
@@ -910,22 +889,7 @@ static void jpeg_start(S5L8920JPEGState *s)
         if (jpeg_source(s, src, w, h)) {
             len = jpeg_encode(src, w, h, stride, v2, qt, huff, dst, cap, &overflow);
             ok = jpeg_dma(s, r[R_DST / 4], dst, MIN(len, cap), true);
-            if (s->trace_path && !overflow) {
-                g_autofree char *path = g_strdup_printf("%s.%ux%u.jpg", s->trace_path, w, h);
-                g_file_set_contents(path, (const char *)dst, len, NULL);
-            }
         }
-    }
-    if (s->trace) {
-        fprintf(s->trace, "encode mode %x %ux%u src %08x dst %08x cap %zu -> %zu%s%s q0 %u %u %u\n", r[R_MODE / 4],
-                w, h, r[R_SRC / 4], r[R_DST / 4], cap, len, overflow ? " overflow" : "", ok ? "" : " FAILED",
-                qt[0][0], qt[0][1], qt[0][2]);
-        for (unsigned i = 0; i < 0x100 / 4; i++) {
-            if (r[i]) {
-                fprintf(s->trace, "  %02x=%08x", i * 4, r[i]);
-            }
-        }
-        fputc('\n', s->trace);
     }
     if (!ok) {
         qemu_log_mask(LOG_GUEST_ERROR, "jpeg: unsupported or invalid encode, mode 0x%x %ux%u\n", r[R_MODE / 4], w, h);
@@ -1001,19 +965,11 @@ static const MemoryRegionOps jpeg_ops = {
 static void jpeg_init(Object *obj)
 {
     S5L8920JPEGState *s = S5L8920_JPEG(obj);
-    const char *trace = getenv("IT_JPEG_TRACE");
 
     memory_region_init_io(&s->iomem, obj, &jpeg_ops, s, TYPE_S5L8920_JPEG, JPEG_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->iomem);
     sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq);
     s->done = timer_new_ns(QEMU_CLOCK_VIRTUAL, jpeg_complete, s);
-    if (trace && *trace) {
-        s->trace = fopen(trace, "a");
-        s->trace_path = g_strdup(trace);
-        if (s->trace) {
-            setvbuf(s->trace, NULL, _IOLBF, 0);
-        }
-    }
 }
 
 static void jpeg_reset(DeviceState *dev)

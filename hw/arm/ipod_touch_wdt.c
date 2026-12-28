@@ -58,11 +58,6 @@ static void ipod_touch_wdt_write(void *opaque, hwaddr addr, uint64_t val, unsign
                                 __func__, (uint32_t)val);
                     }
                 }
-                if (s->noreset) {
-                    /* Diagnostic: don't actually reset, so the machine wedges at
-                     * the reset site and QMP can inspect it. */
-                    break;
-                }
                 qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
             }
             break;

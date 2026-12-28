@@ -43,16 +43,7 @@ static bool sha1_trace(void)
     return trace_event_get_state_backends(TRACE_IPOD_TOUCH_SHA1_LOG);
 }
 
-bool ipod_touch_sha1_last_hash(IPodTouchSHA1State *s, uint8_t out[20])
-{
-    if (!s || !s->last_hash_valid) {
-        return false;
-    }
-    memcpy(out, s->last_hash, sizeof(s->last_hash));
-    return true;
-}
-
-/* Publish the current chaining state for the PKE forge, big-endian. */
+/* The chaining state, big-endian. */
 static void sha1_publish(IPodTouchSHA1State *s)
 {
     for (int i = 0; i < 5; i++) {

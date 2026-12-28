@@ -6,47 +6,20 @@
 #include "hw/trace-printf.h"
 
 /*
- * freq_out is 10 MHz here while the tick counter at TIMER_TICKSHIGH/LOW runs at
- * SYSCLK/2 = 6 MHz, and they are one hardware block -- so a count the guest
- * derives from that counter and loads into timer 4 expires after only 60% of
- * the time it asked for. The mismatch is real, and the guest's own counts say
- * so: its commonest non-trivial loads are 5945/5939/5933 and 119550, which are
- * 0.99 ms and 19.9 ms at 6 MHz (a 1 ms and a 20 ms deadline, less the time
- * already elapsed) and nothing in particular at 10 MHz. With 6 MHz the guest
- * also re-arms 19% less often, which is what you would expect if the early
- * expiries were being retried.
- *
- * IT DOES NOT FIX ANYTHING VISIBLE, AND IT MADE FRAME DELIVERY WORSE. Measured
- * (2026-08-03, six app-launch/close transitions per arm, paired and
- * interleaved, identical warm overlay, host load 9-11): frames landing within
- * +/-2 ms of the 16.67 ms cadence fell from 93.4%/92.1% to 85.5%/84.1%, and
- * frame interrupts more than 1 ms late rose from 10.0%/13.4% to 18.1%/17.1%.
- * The guest's surplus early wakeups appear to keep QEMU's main loop responsive;
- * take them away and the vsync timer is dispatched later and more raggedly.
- * So the correct clock is left uncorrected on purpose, with the evidence
- * written down, rather than traded for measurably worse animation. Anyone
- * fixing it properly needs to deal with the dispatch latency first.
- */
-/*
- * Cached, because the second caller sits on the counter-read path: this file's
- * own accounting records 8.24 million reads of TICKSHIGH/TICKSLOW in one boot,
- * and getenv() scans environ on every one of them -- synchronously on the vCPU
- * thread, so it is guest stall rather than background work. Same pattern as
- * FMSS_ENV_FLAG in ipod_touch_fmss.c.
+ * freq_out is 10 MHz here while the tick counter (TIMER_TICKSHIGH/LOW) runs at SYSCLK/2 = 6 MHz, though they are one
+ * block: the guest computes its counts from the 6 MHz counter, so timer 4 expires after 60% of the time asked. Left so:
+ * at 6 MHz the vsync timer was dispatched later and fewer frames kept the 16.67 ms cadence.
  */
 static bool timer_trace(void)
 {
     return trace_event_get_state_backends(TRACE_IPOD_TOUCH_TIMER_LOG);
 }
 
-/* Dilation scales timer-4 interrupt intervals, preserving the existing counter
- * rate and default scheduling. It is bounded startup configuration. */
 static void s5l8900_st_update(IPodTouchTimerState *s)
 {
     s->freq_out = s->freq_hz ? s->freq_hz : 1000000000 / 100;
     s->tick_interval = /* bcount1 * get_ticks / freq  + ((bcount2 * get_ticks / freq)*/
     muldiv64((s->bcount1 < 1000) ? 1000 : s->bcount1, NANOSECONDS_PER_SECOND, s->freq_out);
-    s->tick_interval *= s->dilation;
     s->next_planned_tick = 0;
     if (timer_trace()) {
         TRACE_PRINTF(trace_ipod_touch_timer_log, "[TIMER] update: bcount1=%u bcount2=%u freq_out=%u "
@@ -224,21 +197,8 @@ static void s5l8900_timer1_write(void *opaque, hwaddr addr, uint64_t value, unsi
 }
 
 /*
- * -trace ipod_touch_timer_log: is the guest's 64-bit counter read ever torn?
- *
- * TIMER_TICKSHIGH latches BOTH halves as a side effect of reading high, so a
- * guest that reads LOW first and HIGH second recombines two words sampled at
- * different instants -- and one that reads only LOW gets a word from whenever
- * HIGH was last read, which on a free-running counter is arbitrarily stale.
- * Either would make every deadline the guest computes off mach_absolute_time
- * unreliable. Rather than assume, count it: `torn` is every read of LOW that
- * was not immediately preceded by a read of HIGH.
- *
- * ANSWER: never. 8.24 million counter reads across a boot, an unlock and a run
- * of home-screen transitions on 3.1.3 gave torn=0, in a steady 2:1 ratio of
- * high to low -- the guest reads high, low, high, the classic rollover-safe
- * idiom, and since reading high latches both halves the pair it gets is always
- * coherent. The latch is ugly but it is not a source of bad guest timekeeping.
+ * -trace ipod_touch_timer_log: counts torn counter reads. TIMER_TICKSHIGH latches both halves, so only a read of LOW not
+ * right after one of HIGH is stale; the guest reads high, low, high.
  */
 static void timer_count_order(bool high)
 {
@@ -338,7 +298,6 @@ static void s5l8900_timer_init(Object *obj)
     sysbus_init_irq(sbd, &s->irq);
 
     s->base_time = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-    s->dilation = 1;
     s->st_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, s5l8900_st_tick, s);
 }
 
@@ -456,9 +415,7 @@ static const VMStateDescription vmstate_ipod_touch_timer = {
         VMSTATE_UINT64(next_planned_tick, IPodTouchTimerState),
         VMSTATE_UINT64(base_time, IPodTouchTimerState),
         VMSTATE_TIMER_PTR(st_timer, IPodTouchTimerState),
-        /* Reprogramming must use the same multiplier as the saved interval. */
-        VMSTATE_UINT32_EQUAL_V(dilation, IPodTouchTimerState, 2,
-                               "time-dilation differs from snapshot"),
+        VMSTATE_UNUSED_V(2, 4),     /* an interval multiplier, always 1 */
         VMSTATE_END_OF_LIST()
     },
     .subsections = (const VMStateDescription * const []) {

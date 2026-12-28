@@ -18,8 +18,7 @@ game's `in.wav` after resampling (correlations 0.997 and 0.999 respectively).
 The movie's AAC track remained silent in those runs. Do not conflate the blocked
 movie launch with a broken PCM transport or call the AMC handshake a game-audio fix.
 
-`-M iPod-Touch,amc-mode=decode` enables the
-experimental AAC-LC/HE-AAC, MP3, and ALAC DMA decoder when built with
+The AMC model has an AAC-LC/HE-AAC, MP3, and ALAC DMA decoder when built with
 libavcodec/libavutil. In `/tmp/it-blitz-spore-50955`, all 259 AAC frames were
 decoded from 12 guest DMA submissions. The I2S capture matches all 264,821
 reference stereo frames with maximum S16 error 1 (rounding). This is real guest
@@ -184,9 +183,7 @@ The CABAC and weighted P guest runs (`/tmp/it-blitz-spore-81599` and
 These early runs established reconstruction; later presentation checks below
 also validate actual on-screen playback.
 
-`IT_VIDEO_DUMP=/path/to/capture.nv12` appends native output planes before guest
-composition (only real output frames, excluding reference priming). Geometry
-comes from the workload. The shared `ipod_video.c` uses VideoToolbox for both
+The shared `ipod_video.c` uses VideoToolbox for both
 MPVD and H.264. Synthetic H.264 headers have no VUI and request nominal limited
 range so coded samples remain unchanged; original full-range reference movies
 must request full-range output when comparing raw samples.
@@ -194,9 +191,8 @@ must request full-range output when comparing raw samples.
 ### MPEG-4 Part 2
 
 The kernel log names `AppleMPVDDriver`, not the separate H.264 aperture:
-"Was waiting for interrupt, but something unexpected happened." The default
-MPVD model is register backing only. `-M iPod-Touch,mpvd-decode=on` enables the native
-MPEG-4 I/P prototype, with real DMA output and IRQ 45 completion.
+"Was waiting for interrupt, but something unexpected happened." The
+MPVD model has a native MPEG-4 I/P decoder, with real DMA output and IRQ 45 completion.
 
 Enable QEMU's `-trace 'enable=ipod_touch_mpvd_*'` for register traffic.
 In the captured first job:
@@ -279,7 +275,7 @@ NV12 into RGB565 (not packed YUV): input format `0`, output format `4`,
 switches at `c073118c` / `c073129c` establish 0=NV12, 4=L565, 6=BGRA.
 The scaler DeviceTree node has VIC interrupt `0x25`.
 
-`-M iPod-Touch,scaler-decode=on` replaces that stub with register backing, reset, completion
+The scaler model has register backing, reset, completion
 mask/status/W1C, and the observed unscaled NV12-to-RGB path. It applies the
 programmed signed 12-bit matrix coefficients at `0x220..0x240` with 9 fractional
 bits. Source range selection uses control bit 9. Source/destination bounds are
@@ -306,7 +302,7 @@ GL readback during the transition contains the movie's colors. Once fullscreen,
 7E18 switches to the CLCD video plane and leaves transparent controls in a
 separate RGB plane. The old LCD model ignored both planes.
 
-`-M iPod-Touch,lcd-planes=on` enables the LCD compositor. Firmware provenance is
+The LCD model composes both. Firmware provenance is
 AppleM2CLCD at `c05e3640..c05e3efc` in the 7E18 kernel:
 
 - `4[3]` enables NV12 video, `4[8]` selects limited-range luma; `4[4:5]`
@@ -589,8 +585,7 @@ unity. I2C run `99609` records amplifier commands `b3, ab, a3, 9b, 8b, 83, 73,
 address. [TI SNAS354A, tables 2 and 3](https://www.ti.com/lit/ds/symlink/lm48821.pdf)
 specifies a complete control word per byte: gain in bits 7:3, mute in bit 2,
 and left/right enables in bits 1/0. The model now handles those controls and
-their gain table, with host PCM scaling, clipping and a bounded
-`IT_I2S_GAIN_DB` calibration override. The raw I2S tap remains before amplification;
+their gain table, with host PCM scaling and clipping. The raw I2S tap was before amplification;
 native unity comparisons require accounting for output gain. Amplifier checks
 are in `tests/slice/ipod-audio-volume.c`. Native run `201` matches independently
 scaled I2S samples exactly at 15 stable windows covering +6, +4, +2, 0, −4, −6,
@@ -834,24 +829,9 @@ replay frames. USB remains responsive and native PMU shutdown exits cleanly.
 The sanitizer check also rejects odd and out-of-range hardware offsets without
 writing destination pixels.
 
-The `scaler-decode` startup option defaults to off and cannot change after machine
-initialization. Explicit on/off overrides the deprecated presence-based
-`IT_SCALER_DECODE` alias (including its historical empty/`0` behavior).
-
-`mpvd-decode=on|off` is fixed at startup (default off). Explicit configuration
-wins over the deprecated presence-based `IT_MPVD_DECODE` alias. MMIO and restore
-use the device's configured mode rather than rereading process environment.
-Use matching hardware options when restoring a raw QEMU migration stream.
-
-`amc-mode=registers|handshake|decode` chooses AMC behavior at startup, defaulting
-to the historical register-only mode. Decode includes the handshake. Explicit
-mode selection overrides all legacy aliases; otherwise `IT_AMC_DECODE` or
-`IT_AMC_AAC` selects decode ahead of `IT_AMC_STATE` (handshake). Aliases retain
-their presence-based semantics and emit a deprecation warning. These modes
-require AMC hardware (`audio-hw=on`, or the existing auto-enabled boot path).
+The scaler, MPVD, AMC decoder and LCD compositor are part of every machine; none has an off switch.
 A build without libavcodec rejects decode mode instead of silently disabling
-it. Restores reject an AMC mode incompatible with the saved handshake/decoder
-state. Version-2 AMC snapshots preserve pending PCM, output-buffer ownership,
+it. Version-2 AMC snapshots preserve pending PCM, output-buffer ownership,
 DMA completion and compressed packets. Restore recreates the host codec by
 replaying its accepted packets without publishing duplicate guest output;
 unread frames inside the final packet remain pending. This preserves codec
@@ -872,11 +852,6 @@ slots, final completion, malformed input and replay-limit behavior under
 ASan/UBSan. `test_amc_snapshot.py` exercises real VMState into a fresh process
 with a 64-frame DMA, plus mode mismatch rejection. Its disposable ARM idle loop
 advances the production TCG virtual clock; firmware is not booted.
-
-`lcd-planes=on|off` configures each LCD device at startup, defaulting to off.
-Explicit selection overrides the deprecated presence-based `IT_LCD_PLANES`
-alias. Register reads and composition use the device flag, not a process-wide
-cached environment value. Use matching configuration for raw snapshot restore.
 
 ### MPVD snapshot reference replay
 

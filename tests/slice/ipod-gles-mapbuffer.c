@@ -2,7 +2,7 @@
  * and back at the unmap unless read-only; glGetBufferParameteriv answers the shim's size query and the mapped state.
  * Answered 0, as before, Asphalt 8 memcpy'd into a null pointer.
  *
- * SLICE hw/arm/gles-host.c range case GLES_SLOT_MAP_BUFFER: | case GLES_SLOT_GET_INTEGERV:
+ * SLICE hw/arm/gles-host.c range case GLES_ID_glMapBuffer: | case GLES_ID_glGetIntegerv:
  * CFLAGS -I$ROOT/include
  */
 #include <assert.h>
@@ -20,9 +20,9 @@
 #define GLES_ID_glMapBufferRangeEXT 858
 #define GLES_ID_glFlushMappedBufferRangeEXT 859
 #define GL_OUT_OF_MEMORY 0x505
-#define GLES_SLOT_MAP_BUFFER 649
-#define GLES_SLOT_UNMAP_BUFFER 650
-#define GLES_SLOT_GET_BUFFER_PARAMETERIV 651
+#define GLES_ID_glMapBuffer 649
+#define GLES_ID_glUnmapBuffer 650
+#define GLES_ID_glGetBufferParameteriv 651
 typedef int CPUState;
 typedef uint64_t vaddr;
 typedef struct {
@@ -65,56 +65,56 @@ int main(void)
     GLESBuffer b = { .data = bytes, .size = sizeof(bytes), .usage = 0x88E8 };
 
     /* Nothing bound or an empty buffer: the error, and a null pointer. */
-    assert(!CALL(GLES_SLOT_MAP_BUFFER, ARRAY, WRITE_ONLY, GUEST) && rejected == GL_INVALID_OPERATION);
+    assert(!CALL(GLES_ID_glMapBuffer, ARRAY, WRITE_ONLY, GUEST) && rejected == GL_INVALID_OPERATION);
     bound = &b;
 
     /* The shim's size query. */
-    assert(!CALL(GLES_SLOT_GET_BUFFER_PARAMETERIV, ARRAY, 0x8764, GUEST) && *(uint32_t *)guest == 8);
-    assert(!CALL(GLES_SLOT_GET_BUFFER_PARAMETERIV, ARRAY, 0x8765, GUEST) && *(uint32_t *)guest == 0x88E8);
-    assert(!CALL(GLES_SLOT_GET_BUFFER_PARAMETERIV, ARRAY, 0x88BC, GUEST) && *(uint32_t *)guest == 0);
+    assert(!CALL(GLES_ID_glGetBufferParameteriv, ARRAY, 0x8764, GUEST) && *(uint32_t *)guest == 8);
+    assert(!CALL(GLES_ID_glGetBufferParameteriv, ARRAY, 0x8765, GUEST) && *(uint32_t *)guest == 0x88E8);
+    assert(!CALL(GLES_ID_glGetBufferParameteriv, ARRAY, 0x88BC, GUEST) && *(uint32_t *)guest == 0);
     rejected = 0;
-    assert(!CALL(GLES_SLOT_GET_BUFFER_PARAMETERIV, ARRAY, 0x1234, GUEST) && rejected == GL_INVALID_ENUM);
+    assert(!CALL(GLES_ID_glGetBufferParameteriv, ARRAY, 0x1234, GUEST) && rejected == GL_INVALID_ENUM);
 
     /* A guest package from before the shim's half: refused, not a crash. */
-    assert(!CALL(GLES_SLOT_MAP_BUFFER, ARRAY, WRITE_ONLY) && refused == 1 && rejected == GL_OUT_OF_MEMORY);
+    assert(!CALL(GLES_ID_glMapBuffer, ARRAY, WRITE_ONLY) && refused == 1 && rejected == GL_OUT_OF_MEMORY);
 
     /* Write-only still copies in, so a mapping that fills part of the buffer keeps the rest. */
     memset(guest, 0, sizeof(guest));
-    assert(CALL(GLES_SLOT_MAP_BUFFER, ARRAY, WRITE_ONLY, GUEST) == GUEST);
+    assert(CALL(GLES_ID_glMapBuffer, ARRAY, WRITE_ONLY, GUEST) == GUEST);
     assert(!memcmp(guest, bytes, 8));
-    assert(CALL(GLES_SLOT_MAP_BUFFER, ARRAY, WRITE_ONLY, GUEST + 64) == GUEST);   /* mapped: the same pointer */
-    assert(!CALL(GLES_SLOT_GET_BUFFER_PARAMETERIV, ARRAY, 0x88BC, GUEST + 32) && *(uint32_t *)(guest + 32) == 1);
+    assert(CALL(GLES_ID_glMapBuffer, ARRAY, WRITE_ONLY, GUEST + 64) == GUEST);   /* mapped: the same pointer */
+    assert(!CALL(GLES_ID_glGetBufferParameteriv, ARRAY, 0x88BC, GUEST + 32) && *(uint32_t *)(guest + 32) == 1);
     guest[0] = 0x55;
-    assert(CALL(GLES_SLOT_UNMAP_BUFFER, ARRAY) == 1);
+    assert(CALL(GLES_ID_glUnmapBuffer, ARRAY) == 1);
     assert(bytes[0] == 0x55 && bytes[1] == 2 && !b.map_va);
     rejected = 0;
-    assert(!CALL(GLES_SLOT_UNMAP_BUFFER, ARRAY) && rejected == GL_INVALID_OPERATION);   /* not mapped */
+    assert(!CALL(GLES_ID_glUnmapBuffer, ARRAY) && rejected == GL_INVALID_OPERATION);   /* not mapped */
 
     /* Read-only: nothing comes back. */
-    assert(CALL(GLES_SLOT_MAP_BUFFER, ARRAY, READ_ONLY, GUEST) == GUEST);
+    assert(CALL(GLES_ID_glMapBuffer, ARRAY, READ_ONLY, GUEST) == GUEST);
     guest[1] = 0x66;
-    assert(CALL(GLES_SLOT_UNMAP_BUFFER, ARRAY) == 1 && bytes[1] == 2);
+    assert(CALL(GLES_ID_glUnmapBuffer, ARRAY) == 1 && bytes[1] == 2);
 
     /* A guest fault: no pointer on the map; on the unmap, -1 to be reissued, the mapping kept. */
     guest_fails = true;
-    assert(!CALL(GLES_SLOT_MAP_BUFFER, ARRAY, WRITE_ONLY, GUEST) && !b.map_va);
+    assert(!CALL(GLES_ID_glMapBuffer, ARRAY, WRITE_ONLY, GUEST) && !b.map_va);
     guest_fails = false;
-    assert(CALL(GLES_SLOT_MAP_BUFFER, ARRAY, WRITE_ONLY, GUEST) == GUEST);
+    assert(CALL(GLES_ID_glMapBuffer, ARRAY, WRITE_ONLY, GUEST) == GUEST);
     guest_fails = true;
-    assert(CALL(GLES_SLOT_UNMAP_BUFFER, ARRAY) == -1 && b.map_va);
+    assert(CALL(GLES_ID_glUnmapBuffer, ARRAY) == -1 && b.map_va);
     guest_fails = false;
-    assert(CALL(GLES_SLOT_UNMAP_BUFFER, ARRAY) == 1);
+    assert(CALL(GLES_ID_glUnmapBuffer, ARRAY) == 1);
 
     /* Storage changed under a mapping (glBufferData ends it): an unmap's copy can't overrun the new size. */
-    assert(CALL(GLES_SLOT_MAP_BUFFER, ARRAY, WRITE_ONLY, GUEST) == GUEST);
+    assert(CALL(GLES_ID_glMapBuffer, ARRAY, WRITE_ONLY, GUEST) == GUEST);
     b.size = 4;
-    assert(CALL(GLES_SLOT_UNMAP_BUFFER, ARRAY) == 1 && bytes[4] == 5);
+    assert(CALL(GLES_ID_glUnmapBuffer, ARRAY) == 1 && bytes[4] == 5);
     /* A subrange points at its own start; unmapping preserves its neighbors. */
     b.size = 8;
     assert(CALL(GLES_ID_glMapBufferRangeEXT, ARRAY, 2, 3, 2, GUEST) == GUEST);
     assert(!memcmp(guest, bytes + 2, 3));
     memset(guest, 0x77, 3);
-    assert(CALL(GLES_SLOT_UNMAP_BUFFER, ARRAY) == 1);
+    assert(CALL(GLES_ID_glUnmapBuffer, ARRAY) == 1);
     assert(bytes[1] == 2 && bytes[2] == 0x77 && bytes[4] == 0x77 && bytes[5] == 6);
 
     /* Explicit flush offsets are relative to the map. Unflushed bytes stay put. */
@@ -122,10 +122,10 @@ int main(void)
     memset(guest, 0x88, 4);
     assert(!CALL(GLES_ID_glFlushMappedBufferRangeEXT, ARRAY, 1, 1));
     assert(bytes[2] == 0x77 && bytes[3] == 0x88 && bytes[4] == 0x77);
-    assert(CALL(GLES_SLOT_UNMAP_BUFFER, ARRAY) == 1 && bytes[5] == 6);
+    assert(CALL(GLES_ID_glUnmapBuffer, ARRAY) == 1 && bytes[5] == 6);
     assert(CALL(GLES_ID_glMapBufferRangeEXT, ARRAY, 0, 8, 1, GUEST) == GUEST);
     memset(guest, 0x99, 8);
-    assert(CALL(GLES_SLOT_UNMAP_BUFFER, ARRAY) == 1 && bytes[0] == 0x55);
+    assert(CALL(GLES_ID_glUnmapBuffer, ARRAY) == 1 && bytes[0] == 0x55);
 
     rejected = 0;
     assert(!CALL(GLES_ID_glMapBufferRangeEXT, ARRAY, 7, 2, 2, GUEST));
@@ -146,7 +146,7 @@ int main(void)
     guest_fails = true;
     assert(CALL(GLES_ID_glFlushMappedBufferRangeEXT, ARRAY, 0, 1) == -1 && b.map_va);
     guest_fails = false;
-    assert(CALL(GLES_SLOT_UNMAP_BUFFER, ARRAY) == 1);
+    assert(CALL(GLES_ID_glUnmapBuffer, ARRAY) == 1);
 
     puts("PASS: full/range buffer maps, partial flushes, read-only access, bounds and fault retries");
     return 0;

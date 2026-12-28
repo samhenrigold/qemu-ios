@@ -1,54 +1,12 @@
 #include "hw/arm/ipod_touch_pke.h"
 #include "migration/vmstate.h"
-#include "hw/core/qdev-properties.h"
-#include "hw/arm/ipod_touch_sha1.h"
 #include "qemu/log.h"
 #include <openssl/bn.h>
 
 /*
- * Forging an img3 signature check.
- *
- * Every image the boot chain loads carries an RSA signature over its own
- * SHA1, and the bootrom and iBoot really do verify it: the Montgomery operations below
- * recover a PKCS#1 v1.5 block whose tail is the digest the SHA1 engine just
- * produced, and the caller compares the two.
- *
- * Stock 7E18 IPSW all_flash signatures independently verify against their
- * included public leaf certificates. Flash representation is separate: iBoot
- * unwraps SHSH under a device UID-derived key, so preparation must preserve
- * signed bytes and wrap the signature correctly (imgtools/build_nor.py).
- * Engineering fuses do not remove the RSA check. The authentic qualification
- * gate must use forge-sigcheck=off and reject a mutated signature.
- *
- * The explicit compatibility option below can instead vouch for an image:
- * When the recovered block is not well formed, synthesize the one
- * the caller is about to compare against, built from the last digest the SHA1
- * engine computed. Enabled with forge-sigcheck=on; off by default, so the
- * stock NOR keeps booting through the genuine verification path.
+ * The boot ROM and iBoot verify an image's RSA signature with the Montgomery operations below: they recover a
+ * PKCS#1 v1.5 block and compare its tail with the SHA1 engine's digest. Stock images verify; a changed one fails.
  */
-/* ASN.1 DigestInfo prefix for SHA1, as it appears in a PKCS#1 v1.5 block. */
-static const uint8_t sha1_digestinfo[] = {
-    0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e,
-    0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14,
-};
-
-/* Build 00 01 FF..FF 00 || DigestInfo || hash, big endian, len bytes. */
-static bool build_pkcs1_block(uint8_t *out, size_t len, const uint8_t hash[20])
-{
-    size_t tail = sizeof(sha1_digestinfo) + 20;
-
-    if (len < tail + 11) {
-        return false;
-    }
-    out[0] = 0x00;
-    out[1] = 0x01;
-    memset(out + 2, 0xff, len - tail - 3);
-    out[len - tail - 1] = 0x00;
-    memcpy(out + len - tail, sha1_digestinfo, sizeof(sha1_digestinfo));
-    memcpy(out + len - 20, hash, 20);
-    return true;
-}
-
 /* Each START performs A * B / R modulo the loaded modulus. The firmware
  * implements exponentiation by selecting operand segments between commands.
  * The radix includes the hardware's extra 16 bits per precision lane. */
@@ -76,7 +34,7 @@ static void pke_execute(IPodTouchPKEState *s, uint32_t command)
         qemu_log_mask(LOG_GUEST_ERROR, "[PKE] modulus has not been loaded\n");
         return;
     }
-    uint8_t result[256], expected[256];
+    uint8_t result[256];
     BIGNUM *mod = BN_lebin2bn(s->modulus, size, NULL);
     BIGNUM *left = BN_lebin2bn(s->segments + a * size, size, NULL);
     BIGNUM *right = one ? BN_new() : BN_lebin2bn(s->segments + b * size, size, NULL);
@@ -117,17 +75,6 @@ static void pke_execute(IPodTouchPKEState *s, uint32_t command)
         qemu_log_mask(LOG_GUEST_ERROR, "[PKE] Montgomery operation failed\n");
         return;
     }
-    /* The known boot verifier exits Montgomery form from segment 2 into 1.
-     * Keep its explicitly enabled unsigned-image compatibility at that final
-     * conversion, never on intermediate products or a command counter. */
-    if (one && a == 2 && dest == 1 && s->forge_sigcheck) {
-        bool valid = build_pkcs1_block(expected, size, result + size - 20) &&
-                     !memcmp(expected, result, size);
-        uint8_t hash[20];
-        if (!valid && ipod_touch_sha1_last_hash(s->sha1, hash)) {
-            build_pkcs1_block(result, size, hash);
-        }
-    }
     for (unsigned i = 0; i < size; i++) {
         s->segments[dest * size + i] = result[size - 1 - i];
     }
@@ -157,9 +104,6 @@ static uint64_t ipod_touch_pke_read(void *opaque, hwaddr offset, unsigned size)
 static void ipod_touch_pke_write(void *opaque, hwaddr offset, uint64_t value, unsigned size)
 {
     IPodTouchPKEState *s = opaque;
-    if (getenv("IT_PKE_DEBUG") && offset < REG_PKE_SEG_START) {
-        printf("[PKE] write +0x%03x = 0x%08x\n", (unsigned)offset, (unsigned)value);
-    }
     if (size && size <= 4 && offset >= REG_PKE_SEG_START &&
         offset - REG_PKE_SEG_START <= sizeof(s->segments) - size) {
         for (unsigned i = 0; i < size; i++) {
@@ -240,17 +184,12 @@ static const VMStateDescription vmstate_ipod_touch_pke = {
     }
 };
 
-static const Property pke_properties[] = {
-    DEFINE_PROP_BOOL("forge-sigcheck", IPodTouchPKEState, forge_sigcheck, false),
-};
-
 static void ipod_touch_pke_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
     device_class_set_legacy_reset(dc, ipod_touch_pke_reset);
     dc->vmsd = &vmstate_ipod_touch_pke;
-    device_class_set_props(dc, pke_properties);
 }
 
 static const TypeInfo ipod_touch_pke_info = {

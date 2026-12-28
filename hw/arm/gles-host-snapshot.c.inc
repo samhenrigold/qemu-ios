@@ -1262,13 +1262,9 @@ static void snap_get_host(SnapR *r, GLESHost *h, uint32_t version)
 
 /* ---- sections ------------------------------------------------------------- */
 
-/*
- * Each surface's page list, after the tables (v5). Without it a restored surface wrote its frames
- * back through the MMU of whatever process flushed them, until a bind found its pages again, and
- * CoreAnimation binds the surfaces it composites into once: the iPod touch 2G's restored screen kept
- * the frame it was saved with while SpringBoard went on drawing (LightTouchMac's sessions resume).
- * The pages are RAM offsets, which a snapshot restores on the same machine.
- */
+/* Each surface's page list, after the tables (v5): RAM offsets, which a snapshot restores on the same machine.
+ * Without it a restored surface is written back through the MMU of whatever process flushes it, and CoreAnimation
+ * binds the surfaces it composites into only once. */
 static void snap_put_pages(SnapW *w, GHashTable *surfaces)
 {
     GHashTableIter it;

@@ -13,15 +13,13 @@
  * SLICE hw/arm/gles-host.c fn gles_array_bytes gles_bind_array gles_elem gles_skin gles_bind_all_arrays gles_unbind_arrays
  * SLICE hw/arm/gles-host.c fn gles_palette_reset gles_palette_op gles_palette_call gles_compressed_count gles_query_count gles_unpack gles_fetch_params gles_trace_matrix_op gles_matrix_stack_check
  * SLICE:route hw/arm/gles-host.c range     if (gh.palette_mode && gles_palette_op(slot)) { |     switch (slot) {
- * SLICE:cases hw/arm/gles-host.c range     case GLES_SLOT_ENABLE: |     case GLES_SLOT_DRAW_ELEMENTS: {
- * SLICE:cases hw/arm/gles-host.c range     case GLES_SLOT_GET_INTEGERV: |     case GLES_SLOT_SCALEX:
- * SLICE:cases hw/arm/gles-host.c range     case GLES_SLOT_IS_ENABLED: |     case GLES_SLOT_IS_TEXTURE:
+ * SLICE:cases hw/arm/gles-host.c range     case GLES_ID_glEnable: |     case GLES_ID_glDrawElements: {
+ * SLICE:cases hw/arm/gles-host.c range     case GLES_ID_glGetIntegerv: |     case GLES_ID_glScalex:
+ * SLICE:cases hw/arm/gles-host.c range     case GLES_ID_glIsEnabled: |     case GLES_ID_glIsTexture:
  * CFLAGS -I$ROOT/include -Wno-pointer-to-int-cast -Wno-pointer-bool-conversion -framework OpenGL -framework VideoToolbox -framework CoreVideo -framework CoreMedia -framework CoreFoundation
  * PKG glib-2.0
  */
 #include "ipod-gles.h"
-static int gles_strict;
-static uint64_t gles_t(void) { return 0; }
 static const GLint gles_compressed_formats[] = { 0 };
 static uint8_t guest[0x1000];
 int gles_guest_rw(CPUState *cpu, vaddr addr, void *data, size_t n, bool write)
@@ -57,7 +55,7 @@ static uint32_t F(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 static GLint get(GLenum pname)
 {
     GLint v = -1;
-    assert(!call(GLES_SLOT_GET_INTEGERV, pname, 0x1000, 0, 0));
+    assert(!call(GLES_ID_glGetIntegerv, pname, 0x1000, 0, 0));
     memcpy(&v, guest, 4);
     return v;
 }
@@ -109,31 +107,31 @@ int main(void)
     /* the extension's state as a context starts it, and its limits */
     assert(get(GL_MAX_PALETTE_MATRICES_OES) == 11 && get(GL_MAX_VERTEX_UNITS_OES) == 4);
     assert(get(GL_MATRIX_INDEX_ARRAY_TYPE_OES) == GL_UNSIGNED_BYTE && get(GL_WEIGHT_ARRAY_TYPE_OES) == GL_FLOAT);
-    assert(!call(GLES_SLOT_IS_ENABLED, GL_MATRIX_PALETTE_OES, 0, 0, 0));
+    assert(!call(GLES_ID_glIsEnabled, GL_MATRIX_PALETTE_OES, 0, 0, 0));
 
     /* the modelview the palette replaces: everything 5 to the right, off the target */
-    assert(!call(GLES_SLOT_MATRIX_MODE, GL_MODELVIEW, 0, 0, 0));
-    assert(!call(GLES_SLOT_TRANSLATEF, F(5), 0, 0, 0));
+    assert(!call(GLES_ID_glMatrixMode, GL_MODELVIEW, 0, 0, 0));
+    assert(!call(GLES_ID_glTranslatef, F(5), 0, 0, 0));
     /* the game's order: matrix mode left at the texture matrix, then the palette */
-    assert(!call(GLES_SLOT_MATRIX_MODE, GL_TEXTURE, 0, 0, 0));
-    assert(!call(GLES_SLOT_ENABLE, GL_MATRIX_PALETTE_OES, 0, 0, 0));
-    assert(!call(GLES_SLOT_MATRIX_MODE, GL_MATRIX_PALETTE_OES, 0, 0, 0));
-    assert(get(GL_MATRIX_MODE) == GL_MATRIX_PALETTE_OES && call(GLES_SLOT_IS_ENABLED, GL_MATRIX_PALETTE_OES, 0, 0, 0));
+    assert(!call(GLES_ID_glMatrixMode, GL_TEXTURE, 0, 0, 0));
+    assert(!call(GLES_ID_glEnable, GL_MATRIX_PALETTE_OES, 0, 0, 0));
+    assert(!call(GLES_ID_glMatrixMode, GL_MATRIX_PALETTE_OES, 0, 0, 0));
+    assert(get(GL_MATRIX_MODE) == GL_MATRIX_PALETTE_OES && call(GLES_ID_glIsEnabled, GL_MATRIX_PALETTE_OES, 0, 0, 0));
     /* bone 0 loaded, bone 1 built by the matrix calls, bone 2 a half turn about y */
     float m0[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -0.5f, 0, 0, 1 };
     memcpy(guest, m0, sizeof(m0));
     assert(!call(GLES_ID_glCurrentPaletteMatrixOES, 0, 0, 0, 0));
-    assert(!call(GLES_SLOT_LOAD_MATRIXF, 0x1000, 0, 0, 0));
+    assert(!call(GLES_ID_glLoadMatrixf, 0x1000, 0, 0, 0));
     assert(!call(GLES_ID_glCurrentPaletteMatrixOES, 1, 0, 0, 0));
-    assert(!call(GLES_SLOT_LOAD_IDENTITY, 0, 0, 0, 0));
-    assert(!call(GLES_SLOT_TRANSLATEF, F(0.5f), 0, 0, 0));
+    assert(!call(GLES_ID_glLoadIdentity, 0, 0, 0, 0));
+    assert(!call(GLES_ID_glTranslatef, F(0.5f), 0, 0, 0));
     assert(!call(GLES_ID_glCurrentPaletteMatrixOES, 2, 0, 0, 0));
-    assert(!call(GLES_SLOT_ROTATEF, F(180), 0, F(1), 0));
+    assert(!call(GLES_ID_glRotatef, F(180), 0, F(1), 0));
     assert(get(GL_CURRENT_PALETTE_MATRIX_OES) == 2);
     /* out of range, and the palette has no stack */
     assert(call(GLES_ID_glCurrentPaletteMatrixOES, 11, 0, 0, 0) == -1 && gh.error == GL_INVALID_VALUE);
     gh.error = 0;
-    assert(call(GLES_SLOT_PUSH_MATRIX, 0, 0, 0, 0) == -1 && gh.error == GL_STACK_OVERFLOW);
+    assert(call(GLES_ID_glPushMatrix, 0, 0, 0, 0) == -1 && gh.error == GL_STACK_OVERFLOW);
     gh.error = 0;
     /* none of it reached the host's matrices */
     GLint mode;
@@ -152,10 +150,10 @@ int main(void)
     square(v + 12, 0, 0, 1, 0.5f, 0.5f);
     GLESBuffer vbo = { .data = (uint8_t *)v, .size = sizeof(v), .name = 7, .refs = 2 };
     gh.array_buffer = &vbo;
-    assert(!call(GLES_SLOT_ENABLE_CLIENT_STATE, GL_VERTEX_ARRAY, 0, 0, 0));
-    assert(!call(GLES_SLOT_ENABLE_CLIENT_STATE, GL_WEIGHT_ARRAY_OES, 0, 0, 0));
-    assert(!call(GLES_SLOT_ENABLE_CLIENT_STATE, GL_MATRIX_INDEX_ARRAY_OES, 0, 0, 0));
-    assert(!call(GLES_SLOT_VERTEX_POINTER, 3, GL_FLOAT, sizeof(Vertex), 0));
+    assert(!call(GLES_ID_glEnableClientState, GL_VERTEX_ARRAY, 0, 0, 0));
+    assert(!call(GLES_ID_glEnableClientState, GL_WEIGHT_ARRAY_OES, 0, 0, 0));
+    assert(!call(GLES_ID_glEnableClientState, GL_MATRIX_INDEX_ARRAY_OES, 0, 0, 0));
+    assert(!call(GLES_ID_glVertexPointer, 3, GL_FLOAT, sizeof(Vertex), 0));
     assert(!call(GLES_ID_glWeightPointerOES, 2, GL_FLOAT, sizeof(Vertex), offsetof(Vertex, w)));
     assert(!call(GLES_ID_glMatrixIndexPointerOES, 2, GL_UNSIGNED_BYTE, sizeof(Vertex), offsetof(Vertex, idx)));
     assert(call(GLES_ID_glMatrixIndexPointerOES, 5, GL_UNSIGNED_BYTE, 0, 0) == -1 && gh.error == GL_INVALID_VALUE);
@@ -165,13 +163,13 @@ int main(void)
     gh.array_buffer = NULL;
     assert(get(GL_WEIGHT_ARRAY_BUFFER_BINDING_OES) == 7 && get(GL_MATRIX_INDEX_ARRAY_SIZE_OES) == 2 &&
            get(GL_WEIGHT_ARRAY_STRIDE_OES) == sizeof(Vertex) && get(GL_MATRIX_INDEX_ARRAY_OES) == 1);
-    assert(!call(GLES_SLOT_GET_POINTERV, GL_WEIGHT_ARRAY_POINTER_OES, 0x1000, 0, 0));
+    assert(!call(GLES_ID_glGetPointerv, GL_WEIGHT_ARRAY_POINTER_OES, 0x1000, 0, 0));
     assert(!memcmp(guest, &(uint32_t){ offsetof(Vertex, w) }, 4));
 
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     glColor4f(1, 0, 0, 1);
-    assert(!call(GLES_SLOT_DRAW_ARRAYS, GL_TRIANGLES, 0, 18, 0));
+    assert(!call(GLES_ID_glDrawArrays, GL_TRIANGLES, 0, 18, 0));
     pixel(8, 16, 255, 255);     /* bone 0: x -0.5 */
     pixel(24, 16, 255, 255);    /* bone 1: x 0.5 */
     pixel(16, 16, 255, 255);    /* half each: x 0 */
@@ -184,19 +182,19 @@ int main(void)
 
     /* an ordinary draw after the skinned one: leaving palette mode for MODELVIEW selects the host's modelview, which
      * the next call moves, and the square lands where that puts it */
-    assert(!call(GLES_SLOT_DISABLE, GL_MATRIX_PALETTE_OES, 0, 0, 0));
-    assert(!call(GLES_SLOT_MATRIX_MODE, GL_MODELVIEW, 0, 0, 0));
-    assert(!call(GLES_SLOT_TRANSLATEF, F(-5), F(0.5f), 0, 0));
+    assert(!call(GLES_ID_glDisable, GL_MATRIX_PALETTE_OES, 0, 0, 0));
+    assert(!call(GLES_ID_glMatrixMode, GL_MODELVIEW, 0, 0, 0));
+    assert(!call(GLES_ID_glTranslatef, F(-5), F(0.5f), 0, 0));
     glClear(GL_COLOR_BUFFER_BIT);
-    assert(!call(GLES_SLOT_DRAW_ARRAYS, GL_TRIANGLES, 0, 6, 0));
+    assert(!call(GLES_ID_glDrawArrays, GL_TRIANGLES, 0, 6, 0));
     pixel(16, 24, 255, 255);    /* x 0, y 0.5 */
     pixel(8, 16, 0, 0);
     pixel(16, 16, 0, 0);
     glGetFloatv(GL_TEXTURE_MATRIX, m);
     assert(m[12] == 0 && m[0] == 1);
-    assert(!call(GLES_SLOT_TRANSLATEF, F(5), F(-0.5f), 0, 0));
-    assert(!call(GLES_SLOT_MATRIX_MODE, GL_MATRIX_PALETTE_OES, 0, 0, 0));
-    assert(!call(GLES_SLOT_ENABLE, GL_MATRIX_PALETTE_OES, 0, 0, 0));
+    assert(!call(GLES_ID_glTranslatef, F(5), F(-0.5f), 0, 0));
+    assert(!call(GLES_ID_glMatrixMode, GL_MATRIX_PALETTE_OES, 0, 0, 0));
+    assert(!call(GLES_ID_glEnable, GL_MATRIX_PALETTE_OES, 0, 0, 0));
 
     /* lit: a square facing away (normal -z), on bone 2's half turn, faces the default light (+z) once its normal
      * is skinned too */
@@ -207,29 +205,29 @@ int main(void)
     }
     GLESBuffer lit = { .data = (uint8_t *)lv, .size = sizeof(lv), .name = 8, .refs = 2 };
     gh.array_buffer = &lit;
-    assert(!call(GLES_SLOT_ENABLE_CLIENT_STATE, GL_NORMAL_ARRAY, 0, 0, 0));
-    assert(!call(GLES_SLOT_VERTEX_POINTER, 3, GL_FLOAT, sizeof(lv[0]), 0));
-    assert(!call(GLES_SLOT_NORMAL_POINTER, GL_FLOAT, sizeof(lv[0]), 12, 0));
+    assert(!call(GLES_ID_glEnableClientState, GL_NORMAL_ARRAY, 0, 0, 0));
+    assert(!call(GLES_ID_glVertexPointer, 3, GL_FLOAT, sizeof(lv[0]), 0));
+    assert(!call(GLES_ID_glNormalPointer, GL_FLOAT, sizeof(lv[0]), 12, 0));
     assert(!call(GLES_ID_glWeightPointerOES, 1, GL_FLOAT, sizeof(lv[0]), 24));
     assert(!call(GLES_ID_glMatrixIndexPointerOES, 1, GL_UNSIGNED_BYTE, sizeof(lv[0]), 28));
     gh.array_buffer = NULL;
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);
     glClear(GL_COLOR_BUFFER_BIT);
-    assert(!call(GLES_SLOT_DRAW_ARRAYS, GL_TRIANGLES, 0, 6, 0));
+    assert(!call(GLES_ID_glDrawArrays, GL_TRIANGLES, 0, 6, 0));
     pixel(16, 16, 200, 255);    /* diffuse 0.8 plus ambient, from the front */
     glDisable(GL_LIGHTING);
 
     /* disabled, the palette leaves the draw to the modelview: off the target */
-    assert(!call(GLES_SLOT_DISABLE, GL_MATRIX_PALETTE_OES, 0, 0, 0));
+    assert(!call(GLES_ID_glDisable, GL_MATRIX_PALETTE_OES, 0, 0, 0));
     glClear(GL_COLOR_BUFFER_BIT);
-    assert(!call(GLES_SLOT_DRAW_ARRAYS, GL_TRIANGLES, 0, 6, 0));
+    assert(!call(GLES_ID_glDrawArrays, GL_TRIANGLES, 0, 6, 0));
     pixel(16, 16, 0, 0);
     /* LoadPaletteFromModelViewMatrixOES copies the modelview, in any mode; leaving palette mode restores the
      * host's */
     assert(!call(GLES_ID_glLoadPaletteFromModelViewMatrixOES, 0, 0, 0, 0));
     assert(gh.palette[2][12] == 5);
-    assert(!call(GLES_SLOT_MATRIX_MODE, GL_MODELVIEW, 0, 0, 0));
+    assert(!call(GLES_ID_glMatrixMode, GL_MODELVIEW, 0, 0, 0));
     assert(get(GL_MATRIX_MODE) == GL_MODELVIEW);
     assert(glGetError() == GL_NO_ERROR && !gh.error);
     char *rejects = gles_host_rejects();
