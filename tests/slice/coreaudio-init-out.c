@@ -113,7 +113,6 @@ typedef struct coreaudioVoiceOut {
     uint32_t buffer_count;
     UInt32 device_frame_size;
     AudioDeviceIOProcID ioprocid;
-    bool enabled;
     UInt32 dev_nchannels;
 } CoreaudioVoiceOut;
 
@@ -182,7 +181,6 @@ static void audio_generic_initialize_buffer_out(HWVoiceOut *hw)
     buf_init_calls++;
 }
 
-static void ca_tap_init(HWVoiceOut *hw) {}
 static void bql_lock(void) {}
 static void bql_unlock(void) {}
 static void error_report(const char *fmt, ...) {}

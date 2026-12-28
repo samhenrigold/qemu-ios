@@ -50,7 +50,6 @@ typedef struct coreaudioVoiceOut {
     uint32_t buffer_count;
     UInt32 device_frame_size;
     AudioDeviceIOProcID ioprocid;
-    bool enabled;
     /*
      * Channels the DEVICE actually runs, which is not always the number we
      * asked it for. We request stereo, but a device is free to refuse: the
@@ -360,139 +359,6 @@ COREAUDIO_WRAPPER_FUNC(write, size_t, (HWVoiceOut *hw, void *buf, size_t size),
  * callback to feed audiooutput buffer. called without BQL.
  * allowed to lock "buf_mutex", but disallowed to have any other locks.
  */
-/*
- * IT_CA_TAP=<path> -- capture what CoreAudio's own IO thread actually plays,
- * and MUTE the device so nothing reaches the speakers.
- *
- * This exists because `-audio driver=wav` cannot see any timing defect: it has
- * no clock, so a starved sink, a burst delivery and a stopped voice all produce
- * a byte-perfect file. CoreAudio is the sink the user actually hears, and its
- * IOProc has a hard, all-or-nothing requirement -- if fewer than one full device
- * buffer of frames is queued it returns having written NOTHING, and the hardware
- * plays whatever was left in that buffer. Counting those is the measurement that
- * matters, and it can only be taken with the real device clock driving the real
- * callback.
- *
- * The tap therefore records, per callback, what was played (or the silence a
- * starved callback amounts to) into a preallocated heap buffer -- no file I/O on
- * the realtime thread -- and then zeroes the hardware buffer. Enabling it makes
- * the emulator silent by construction, which is what lets this run on a machine
- * somebody is working at.
- */
-typedef struct CATap {
-    uint8_t *pcm;
-    size_t cap, len;
-    uint64_t calls, starved, frames_played, frames_silent;
-    /* Margin: how many frames were queued when the IOProc ran, bucketed in
-     * units of the device buffer. Bucket 0 is a dropout; bucket 1 means we
-     * cleared the bar with nothing to spare, which is a dropout waiting for the
-     * first main-loop hiccup. This is the number the whole diagnosis turns on. */
-    uint64_t pend_hist[9];
-    uint64_t pend_min, pend_sum;
-    /* One byte per callback: 0 starved, 1 played silence, 2 played signal. A
-     * starved callback between two that carried signal is an audible dropout;
-     * one during an idle stretch is not, and the two are indistinguishable in
-     * the recording because both come out as zeroes. */
-    uint8_t *cls;
-    size_t cls_n, cls_cap;
-    /* Cost of the tap itself, on the realtime thread. The tap MUTES the device,
-     * and the fair objection to that is "a muted device may not be timed like a
-     * live one". The HAL's callback cadence comes from the device clock and is
-     * independent of the sample values written, so the only way this tap can
-     * perturb what it measures is by stealing time inside the IOProc. Measure
-     * that directly rather than argue it. */
-    uint64_t tap_ns_max, tap_ns_sum;
-    char *path;
-} CATap;
-
-static CATap ca_tap;
-
-static void ca_tap_dump(void)
-{
-    FILE *f;
-
-    if (!ca_tap.path || !ca_tap.pcm) {
-        return;
-    }
-    f = fopen(ca_tap.path, "wb");
-    if (f) {
-        fwrite(ca_tap.pcm, 1, ca_tap.len, f);
-        fclose(f);
-    }
-    f = fopen(g_strdup_printf("%s.log", ca_tap.path), "w");
-    if (f) {
-        fprintf(f, "callbacks      %" PRIu64 "\n", ca_tap.calls);
-        fprintf(f, "starved        %" PRIu64 "  (%.2f%%)\n", ca_tap.starved,
-                ca_tap.calls ? ca_tap.starved * 100.0 / ca_tap.calls : 0.0);
-        fprintf(f, "frames played  %" PRIu64 "\n", ca_tap.frames_played);
-        fprintf(f, "frames silent  %" PRIu64 "\n", ca_tap.frames_silent);
-        fprintf(f, "queued at callback: min %" PRIu64 " mean %.1f device buffers\n",
-                ca_tap.pend_min,
-                ca_tap.calls ? ca_tap.pend_sum * 1.0 / ca_tap.calls : 0.0);
-        for (int i = 0; i < 9; i++) {
-            fprintf(f, "  %s%d buf %8" PRIu64 "%s\n", i == 8 ? ">=" : " ", i,
-                    ca_tap.pend_hist[i], i == 0 ? "   <-- DROPOUT" : "");
-        }
-        /*
-         * A starved callback is only audible if it interrupts signal. Count the
-         * ones with signal within one second either side; the rest are the
-         * device sitting idle with the voice still open.
-         */
-        uint64_t audible = 0;
-        const size_t win = 86;          /* ~1 s of 11.6 ms callbacks */
-        for (size_t i = 0; i < ca_tap.cls_n; i++) {
-            if (ca_tap.cls[i] != 0) {
-                continue;
-            }
-            bool before = false, after = false;
-            for (size_t j = i > win ? i - win : 0; j < i; j++) {
-                before |= ca_tap.cls[j] == 2;
-            }
-            for (size_t j = i + 1; j < MIN(i + win, ca_tap.cls_n); j++) {
-                after |= ca_tap.cls[j] == 2;
-            }
-            audible += before && after;
-        }
-        fprintf(f, "tap cost on the RT thread: mean %.1f us, max %.1f us, "
-                "against an %.2f ms callback period\n",
-                ca_tap.calls ? ca_tap.tap_ns_sum / 1000.0 / ca_tap.calls : 0.0,
-                ca_tap.tap_ns_max / 1000.0,
-                ca_tap.calls ? 512 * 1000.0 / 44.1 / 1000.0 : 0.0);
-        fprintf(f, "starved DURING CONTENT %" PRIu64 "   <-- the audible ones\n",
-                audible);
-        fclose(f);
-    }
-    if (ca_tap.cls) {
-        char *cp = g_strdup_printf("%s.cls", ca_tap.path);
-        FILE *c = fopen(cp, "wb");
-        if (c) {
-            fwrite(ca_tap.cls, 1, ca_tap.cls_n, c);
-            fclose(c);
-        }
-        g_free(cp);
-    }
-}
-
-static void ca_tap_init(HWVoiceOut *hw)
-{
-    const char *p = getenv("IT_CA_TAP");
-
-    if (!p || ca_tap.pcm) {
-        return;
-    }
-    /* 180 s at the voice's own rate; a run that overruns it simply stops
-     * recording rather than growing on the realtime thread. */
-    ca_tap.cap = (size_t)hw->info.bytes_per_second * 180;
-    ca_tap.pcm = g_malloc0(ca_tap.cap);
-    ca_tap.cls_cap = 1 << 20;
-    ca_tap.cls = g_malloc0(ca_tap.cls_cap);
-    ca_tap.path = g_strdup(p);
-    atexit(ca_tap_dump);
-    info_report("coreaudio: IT_CA_TAP: muting output, recording %zu MiB "
-                "to %s (f32le %d ch @ %d Hz)", ca_tap.cap >> 20, p,
-                hw->info.nchannels, hw->info.freq);
-}
-
 static OSStatus out_device_ioproc(
     AudioDeviceID inDevice,
     const AudioTimeStamp *inNow,
@@ -536,52 +402,21 @@ static OSStatus out_device_ioproc(
     }
     pending_frames = hw->pending_emul / hw->info.bytes_per_frame;
 
-    if (ca_tap.pcm && frame_size) {
-        unsigned b = pending_frames / frame_size;
-        ca_tap.pend_hist[MIN(b, 8u)]++;
-        ca_tap.pend_sum += b;
-        if (pending_frames < ca_tap.pend_min * frame_size || !ca_tap.calls) {
-            ca_tap.pend_min = b;
-        }
-    }
-
     /*
      * If there are not enough samples, set signal and return.
      *
-     * Clear the hardware buffer first. Upstream returns leaving it untouched,
-     * so the device re-plays whatever it held -- the previous 11.6 ms, over and
-     * over for as long as the starvation lasts. That turns a dropout into a
-     * repeated fragment, which is far more audible than the silence it stands
-     * in for: measured on the iPod touch shutter, a single starved period in
-     * the middle of a 500 ms clip is what "recognizable but garbled" was.
-     * Silence is the honest thing to play when there is nothing to play.
+     * Clear the hardware buffer first: untouched, the device replays the
+     * previous buffer for as long as the starvation lasts.
      */
     if (pending_frames < frame_size) {
         memset(out, 0, frame_size * core->dev_nchannels *
                        (hw->info.bytes_per_frame / hw->info.nchannels));
-        if (ca_tap.pcm) {
-            size_t n = frame_size * hw->info.bytes_per_frame;
-            ca_tap.calls++;
-            ca_tap.starved++;
-            ca_tap.frames_silent += frame_size;
-            if (ca_tap.cls_n < ca_tap.cls_cap) {
-                ca_tap.cls[ca_tap.cls_n++] = 0;
-            }
-            if (ca_tap.len + n <= ca_tap.cap) {
-                memset(ca_tap.pcm + ca_tap.len, 0, n);   /* what a dropout is */
-                ca_tap.len += n;
-            }
-        }
         inInputTime = 0;
         coreaudio_voice_out_buf_unlock(core, "out_device_ioproc(empty)");
         return 0;
     }
 
     len = frame_size * hw->info.bytes_per_frame;
-    if (ca_tap.pcm) {
-        ca_tap.calls++;
-        ca_tap.frames_played += frame_size;
-    }
 
     if (core->dev_nchannels != hw->info.nchannels) {
         /*
@@ -641,35 +476,6 @@ static OSStatus out_device_ioproc(
             hw->pending_emul -= write_len;
             len -= write_len;
             out += write_len;
-        }
-    }
-
-    if (ca_tap.pcm) {
-        int64_t t_in = qemu_clock_get_ns(QEMU_CLOCK_HOST);
-        size_t n = MIN((size_t)frame_size * hw->info.bytes_per_frame,
-                       outOutputData->mBuffers[0].mDataByteSize);
-        const float *f = outOutputData->mBuffers[0].mData;
-        bool signal = false;
-        for (size_t i = 0; i < n / sizeof(float); i++) {
-            if (f[i] != 0.0f) {
-                signal = true;
-                break;
-            }
-        }
-        if (ca_tap.cls_n < ca_tap.cls_cap) {
-            ca_tap.cls[ca_tap.cls_n++] = signal ? 2 : 1;
-        }
-        if (ca_tap.len + n <= ca_tap.cap) {
-            memcpy(ca_tap.pcm + ca_tap.len, outOutputData->mBuffers[0].mData, n);
-            ca_tap.len += n;
-        }
-        memset(outOutputData->mBuffers[0].mData, 0, n);   /* mute the speakers */
-        int64_t dt = qemu_clock_get_ns(QEMU_CLOCK_HOST) - t_in;
-        if (dt > 0) {
-            ca_tap.tap_ns_sum += dt;
-            if ((uint64_t)dt > ca_tap.tap_ns_max) {
-                ca_tap.tap_ns_max = dt;
-            }
         }
     }
 
@@ -738,12 +544,10 @@ static OSStatus init_out_device(CoreaudioVoiceOut *core)
     }
 
     /*
-     * Play at the rate the device runs, never ask it to run ours. The voice
-     * used to stay at the audiodev's 44.1 kHz and ask the device for 44.1 kHz
-     * too: a device that cannot (AirPods: 48 kHz, 24 or 16 kHz with the mic
-     * open) keeps its own rate, takes the 44.1 kHz frames as its own and
-     * plays them 8.8% sharp, draining them faster than the guest makes them
-     * -- the crackle. One that can was switched for every app on the Mac.
+     * Play at the rate the device runs, never ask it to run ours: a device
+     * that cannot (AirPods: 48 kHz, 24 or 16 kHz with the mic open) would
+     * play our frames at its own rate, sharp and faster than the guest makes
+     * them, and one that can would switch for every app on the Mac.
      * Re-rating the voice makes mixeng resample the guest to the device.
      */
     {
@@ -962,15 +766,10 @@ static void update_out_device_playback_state(CoreaudioVoiceOut *core)
     }
 
     /*
-     * Start once, never stop. AudioDeviceStart takes 30-45 ms and runs with
-     * the BQL held, freezing the whole machine -- guest included -- at the
-     * start of EVERY stream. On the iPod touch that freeze lands ~180 ms into
-     * each sound (the voice activates after a prebuffer), and the guest's
-     * mixer, whose clock runs through the freeze, re-anchors and skips 3-4
-     * ring pages: pages of silence in the middle of the clip. Keeping the
-     * device running makes activation free. A running IOProc with an idle
-     * voice takes the starvation path, which plays (and now clears to)
-     * silence, so an open-but-quiet device is inaudible by construction.
+     * Start once, never stop. AudioDeviceStart takes 30-45 ms with the BQL
+     * held; at the start of every stream, that freeze makes the iPod touch's
+     * mixer skip ring pages, silence in the middle of a clip. A running IOProc
+     * with an idle voice plays silence.
      */
     if (!isrunning) {
         status = AudioDeviceStart(core->device_id, core->ioprocid);
@@ -1031,8 +830,6 @@ static int coreaudio_init_out(HWVoiceOut *hw, struct audsettings *as)
 
     core->buffer_count = cpdo->has_buffer_count ? cpdo->buffer_count : 4;
 
-    ca_tap_init(&core->hw);
-
     core->device_frame_size = core->frame_size_setting;
     core->hw.samples = core->buffer_count * core->device_frame_size;
     audio_generic_initialize_buffer_out(&core->hw);
@@ -1089,7 +886,6 @@ static void coreaudio_enable_out(HWVoiceOut *hw, bool enable)
 {
     CoreaudioVoiceOut *core = (CoreaudioVoiceOut *)hw;
 
-    core->enabled = enable;
     update_out_device_playback_state(core);
 }
 
