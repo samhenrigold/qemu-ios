@@ -416,17 +416,12 @@ struct S5L8950State {
     bool resume_boot;
     bool button_down[IPOD_TOUCH_BUTTON_VOLDOWN + 1];
     char *kboot, *nand, *restore_image;
-    char *usb_tcp_addr; /* the host USB bridge (usbmuxd-qemu); unset: IT_USB_TCP */
+    char *usb_tcp_addr; /* the host USB bridge (usbmuxd-qemu); unset: the built-in host */
     int restore_fd;
     uint64_t restore_size;
-    bool ppn, display_probe, ae2_probe, pmu_adc_probe, tristar_probe,
-        usb_host_probe;
-    bool audio_ports_probe;
+    bool ppn;
     bool camera;
     bool quiet_boot; /* omit -v in the RAM boot handoff */
-    bool battery_probe;
-    bool backlight_probe;
-    bool hsic_ready_probe;
     bool baseband;
     DeviceState *baseband_usb;
     USBBus *hsic_bus;
@@ -440,8 +435,6 @@ struct S5L8950State {
     bool pmgr_transition_pending;
     A6I2C *i2c[3];
     unsigned unimplemented, unimplemented_iop;
-    QemuConsole *console;
-    uint32_t framebuffer;
     GuestPackage pkg;
     GuestPasteboard pb;
     IPodAgent *agent;
@@ -585,21 +578,6 @@ static const ARMCPRegInfo a6_guest_cpregs[] = {
      .readfn = qemu_call_status,
      .writefn = a6_qemu_call},
 };
-
-static void a6_display_update(void *opaque)
-{
-    S5L8950State *s = opaque;
-    if (!s->framebuffer)
-        return;
-    DisplaySurface *surface = qemu_console_surface(s->console);
-    uint8_t *ram = memory_region_get_ram_ptr(&s->ram);
-    for (unsigned y = 0; y < s->board->height; y++) {
-        memcpy(surface_data(surface) + y * surface_stride(surface),
-               ram + s->framebuffer - A6_RAM_BASE + y * 640 * 4, 640 * 4);
-    }
-    dpy_gfx_update(s->console, 0, 0, 640, s->board->height);
-}
-static const GraphicHwOps a6_display_ops = {.gfx_update = a6_display_update};
 
 static hwaddr a6_scaler_xlate(void *opaque, uint32_t va, unsigned sid)
 {
@@ -1046,7 +1024,7 @@ static uint64_t a6_unimplemented_read(void *opaque, hwaddr offset,
     S5L8950State *s = opaque;
     /* Keep MCA observations independent of unrelated boot-time MMIO noise.
      * This is tracing only: unimplemented registers retain their old result. */
-    if (s->audio_ports_probe && offset >= 0x4196000 && offset < 0x4198000 &&
+    if (offset >= 0x4196000 && offset < 0x4198000 &&
         s->audio_accesses++ < 2048) {
         qemu_log_mask(LOG_UNIMP,
                       "A6 MCA read %08" HWADDR_PRIx " size%u PC=%08x\n",
@@ -1099,7 +1077,7 @@ static void a6_unimplemented_write(void *opaque, hwaddr offset, uint64_t value,
                                    unsigned size)
 {
     S5L8950State *s = opaque;
-    if (s->audio_ports_probe && offset >= 0x4196000 && offset < 0x4198000 &&
+    if (offset >= 0x4196000 && offset < 0x4198000 &&
         s->audio_accesses++ < 2048) {
         qemu_log_mask(LOG_UNIMP,
                       "A6 MCA write %08" HWADDR_PRIx " = %08x size%u PC=%08x\n",
@@ -1483,14 +1461,14 @@ static void a6_ae2_init(S5L8950State *s, MemoryRegion *memory)
                              0x10000000);
     memory_region_add_subregion(&s->ae2_mem, 0x30000000, &s->ae2_peripheral);
     /* The original firmware maps one section at 34000000 and allocates
-     * its heap there. The probe backs that local view with ae2/reg entry
+     * its heap there. This backs that local view with ae2/reg entry
      * 4's AP-visible SRAM; the full physical banking remains unqualified. */
     memory_region_init_alias(&s->ae2_work_sram, OBJECT(s), "a6.ae2-work-sram",
                              &s->ae2_sram, 0,
                              MIN(s->board->ae2_sram_size, 0x100000));
     memory_region_add_subregion_overlap(&s->ae2_mem, 0x34000000,
                                         &s->ae2_work_sram, 1);
-    /* ISA execution probe; the physical AE2 core identity remains unqualified. */
+    /* A Cortex-A9 runs its instructions; which core the AE2 is isn't known. */
     Object *core = object_new(ARM_CPU_TYPE_NAME("cortex-a9"));
     s->ae2_cpu = ARM_CPU(core);
     object_property_set_link(core, "memory", OBJECT(&s->ae2_mem), &error_abort);
@@ -1713,7 +1691,6 @@ static void a6_reset(void *opaque)
             address_space_write(&address_space_memory, pa,
                                 MEMTXATTRS_UNSPECIFIED, seg + 20, bytes);
     }
-    s->framebuffer = ldl_le_p((uint8_t *)data + arguments - load + 0x14);
     for (int i = 0; i < 2; i++) {
         cpu_reset(CPU(s->cpu[i]));
         s->cpu[i]->env.cp15.c14_timer[GTIMER_VIRT].cval = UINT64_MAX;
@@ -1913,7 +1890,7 @@ static void a6_init(MachineState *machine)
                                 qdev_get_gpio_in(gpio, b->touch_atn));
     qemu_add_mouse_event_handler(a6_mouse_event, mt, 1, "iPhone Touchscreen");
     ipod_touch_multitouch_register_input(mt);
-    if (s->audio_ports_probe && b->a5) {
+    if (b->a5) {
         /* DT i2s0 to i2s3 (i2s-1,samsung). The system's sound, i2s0/audio0,
          * is the CS42L63's; its rate is NCO 0's word in the PMGR. */
         for (int i = 0; i < 4; i++) {
@@ -1926,7 +1903,7 @@ static void a6_init(MachineState *machine)
             sysbus_realize_and_unref(SYS_BUS_DEVICE(port), &error_fatal);
             sysbus_mmio_map(SYS_BUS_DEVICE(port), 0, 0x34190000 + i * 0x1000);
         }
-    } else if (s->audio_ports_probe) {
+    } else {
         /* Original N42 DT: SPI3 uses the same spi-1,samsung controller
          * already used for touch. Its codec register-port protocol is
          * qualified separately in the CS42L65 model. */
@@ -2000,8 +1977,6 @@ static void a6_init(MachineState *machine)
         s->pmu = DEVICE(i2c_slave_new("a6.d1972-registers", b->pmu_address));
         qdev_prop_set_uint32(s->pmu, "chip", b->pmu);
         object_property_set_int(OBJECT(s->pmu), "clock-offset", clock_offset, &error_fatal);
-        qdev_prop_set_bit(s->pmu, "adc-probe", s->pmu_adc_probe);
-        qdev_prop_set_bit(s->pmu, "battery-swi", s->battery_probe);
         i2c_slave_realize_and_unref(I2C_SLAVE(s->pmu), s->i2c[0]->bus,
                                     &error_fatal);
         qdev_connect_gpio_out(s->pmu, 0, qdev_get_gpio_in(gpio, b->pmu_irq));
@@ -2030,15 +2005,15 @@ static void a6_init(MachineState *machine)
         i2c_slave_realize_and_unref(gyro, s->i2c[2]->bus, &error_fatal);
         s5l8930_l3g_set_accel(DEVICE(gyro), LIS302DL(accel));
     }
-    if (s->backlight_probe && b == &board_n42) {
+    if (b == &board_n42) {
         i2c_slave_create_simple(s->i2c[0]->bus, "a6.backlight-registers", 0x63);
     }
-    for (unsigned i = 0; s->audio_ports_probe && i < b->speaker_amps; i++) {
+    for (unsigned i = 0; i < b->speaker_amps; i++) {
         I2CSlave *amp = i2c_slave_new("cs35l19", 0x40 + i);
         qdev_prop_set_bit(DEVICE(amp), "trace-regs", true);
         i2c_slave_realize_and_unref(amp, s->i2c[0]->bus, &error_fatal);
     }
-    if (s->tristar_probe && b->tristar_irq) {
+    if (b->tristar_irq) {
         /* Original N42 DT: i2c0/tristar reg=0x1a, GPIO31, native cfg204:
          * active-high level interrupt. An absent accessory has no pending
          * status. The GPIO model's default high is appropriate for older
@@ -2049,135 +2024,131 @@ static void a6_init(MachineState *machine)
         qdev_connect_gpio_out(DEVICE(tristar), 0,
                               qdev_get_gpio_in(gpio, b->tristar_irq));
     }
-    if (s->usb_host_probe) {
-        /* N42's DT advertises the A4 PHY and S5L8900 device-controller
-         * compatibility strings, at 36000000/36100000 and IRQ11. Reuse
-         * qemu-ios's existing OTG and built-in host, including enumeration
-         * and the normal USB charging-current grant (not just VBUS). */
-        DeviceState *usb = qdev_new(TYPE_IPOD_TOUCH_USB_PHYS);
-        sysbus_realize_and_unref(SYS_BUS_DEVICE(usb), &error_fatal);
-        sysbus_mmio_map(SYS_BUS_DEVICE(usb), 0, 0x36000000);
-        uint32_t hwcfg[] = {0, 0x7a8f60d0, 0x082000e8, 0x01f08024};
-        usb = ipod_touch_init_usb_otg(qemu_allocate_irq(a6_irq, s, 11), hwcfg);
-        synopsys_usb_state *otg = S5L8900USBOTG(usb);
-        synopsys_usb_set_tcp_addr(otg, s->usb_tcp_addr);
-        otg->builtin_host = !otg->server_host && !getenv("IT_USB_TCP");
-        otg->host_charge = true;
-        otg->withhold_charge = false;
-        sysbus_realize_and_unref(SYS_BUS_DEVICE(usb), &error_fatal);
-        memory_region_add_subregion(memory, 0x36100000, &otg->iomem);
-        /* The baseband's native UART2 TX platform function polls the UART
-         * status before publishing. Reuse the existing Samsung UART model
-         * with no external endpoint; an absent modem supplies no RX bytes. */
-        if (!b->a5) {
-            exynos4210_uart_create(0x32700000, 256, 2, NULL,
-                                   qemu_allocate_irq(a6_irq, s, 0x17), true);
-        }
-        /* N42's native DT usb-complex range starts at 0x36100000:
-         * EHCI child +0x300000, OHCI children +0x400000/+0x500000.
-         * Reuse qemu-ios's existing A4 host-controller models. */
-        DeviceState *host;
-        if (b->wlan_ehci) {
-            /* the iPad 3's second complex, for the Wi-Fi alone; first, so usb-bus.0 is the Wi-Fi's on every board */
-            host = qdev_new(TYPE_EXYNOS4210_EHCI);
-            sysbus_realize_and_unref(SYS_BUS_DEVICE(host), &error_fatal);
-            s->hsic_bus = &SYS_BUS_EHCI(host)->ehci.bus;
-            sysbus_mmio_map(SYS_BUS_DEVICE(host), 0, b->wlan_ehci);
-            sysbus_connect_irq(SYS_BUS_DEVICE(host), 0,
-                               qemu_allocate_irq(a6_irq, s, b->wlan_ehci_irq));
-        }
+    /* N42's DT advertises the A4 PHY and S5L8900 device-controller
+     * compatibility strings, at 36000000/36100000 and IRQ11. Reuse
+     * qemu-ios's existing OTG and built-in host, including enumeration
+     * and the normal USB charging-current grant (not just VBUS). */
+    DeviceState *usb = qdev_new(TYPE_IPOD_TOUCH_USB_PHYS);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(usb), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(usb), 0, 0x36000000);
+    uint32_t hwcfg[] = {0, 0x7a8f60d0, 0x082000e8, 0x01f08024};
+    usb = ipod_touch_init_usb_otg(qemu_allocate_irq(a6_irq, s, 11), hwcfg);
+    synopsys_usb_state *otg = S5L8900USBOTG(usb);
+    synopsys_usb_set_tcp_addr(otg, s->usb_tcp_addr);
+    otg->builtin_host = !otg->server_host;
+    otg->host_charge = true;
+    otg->withhold_charge = false;
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(usb), &error_fatal);
+    memory_region_add_subregion(memory, 0x36100000, &otg->iomem);
+    /* The baseband's native UART2 TX platform function polls the UART
+     * status before publishing. Reuse the existing Samsung UART model
+     * with no external endpoint; an absent modem supplies no RX bytes. */
+    if (!b->a5) {
+        exynos4210_uart_create(0x32700000, 256, 2, NULL,
+                               qemu_allocate_irq(a6_irq, s, 0x17), true);
+    }
+    /* N42's native DT usb-complex range starts at 0x36100000:
+     * EHCI child +0x300000, OHCI children +0x400000/+0x500000.
+     * Reuse qemu-ios's existing A4 host-controller models. */
+    DeviceState *host;
+    if (b->wlan_ehci) {
+        /* the iPad 3's second complex, for the Wi-Fi alone; first, so usb-bus.0 is the Wi-Fi's on every board */
         host = qdev_new(TYPE_EXYNOS4210_EHCI);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(host), &error_fatal);
-        if (!s->hsic_bus) {
-            s->hsic_bus = &SYS_BUS_EHCI(host)->ehci.bus;
-        }
-        sysbus_mmio_map(SYS_BUS_DEVICE(host), 0, 0x36400000);
+        s->hsic_bus = &SYS_BUS_EHCI(host)->ehci.bus;
+        sysbus_mmio_map(SYS_BUS_DEVICE(host), 0, b->wlan_ehci);
         sysbus_connect_irq(SYS_BUS_DEVICE(host), 0,
-                           qemu_allocate_irq(a6_irq, s, 12));
-        qemu_add_machine_init_done_notifier(&a6_remote_wake_notifier);
-        if (s->hsic_ready_probe) {
-            if (!b->edp) {
-                s5l8930_gpio_set_rest_level(gpio, b->modem_ready, false);
-            }
-            s5l8930_gpio_set_rest_level(gpio, b->wlan_ready, false);
-            if (!b->edp) {
-                qdev_connect_gpio_out(gpio, b->modem_host_ready,
-                                      qemu_allocate_irq(a6_hsic_ready, s, 0));
-            }
-            qdev_connect_gpio_out(gpio, b->wlan_host_ready,
-                                  qemu_allocate_irq(a6_hsic_ready, s, 1));
-            qdev_connect_gpio_out_named(
-                s->pmu, "gpio", b->edp ? 3 : 10,
-                qemu_allocate_irq(a6_wlan_reset, s, 0));
-        }
-        /* The 4S's modem is an MDM6610, which nothing here models. */
-        if (s->baseband && b->hsic_modem) {
-            DeviceState *bb = qdev_new(TYPE_IOS_BASEBAND);
-            USBDevice *modem = USB_DEVICE(qdev_new("usb-mdm9x15"));
+                           qemu_allocate_irq(a6_irq, s, b->wlan_ehci_irq));
+    }
+    host = qdev_new(TYPE_EXYNOS4210_EHCI);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(host), &error_fatal);
+    if (!s->hsic_bus) {
+        s->hsic_bus = &SYS_BUS_EHCI(host)->ehci.bus;
+    }
+    sysbus_mmio_map(SYS_BUS_DEVICE(host), 0, 0x36400000);
+    sysbus_connect_irq(SYS_BUS_DEVICE(host), 0,
+                       qemu_allocate_irq(a6_irq, s, 12));
+    qemu_add_machine_init_done_notifier(&a6_remote_wake_notifier);
+    if (!b->edp) {
+        s5l8930_gpio_set_rest_level(gpio, b->modem_ready, false);
+    }
+    s5l8930_gpio_set_rest_level(gpio, b->wlan_ready, false);
+    if (!b->edp) {
+        qdev_connect_gpio_out(gpio, b->modem_host_ready,
+                              qemu_allocate_irq(a6_hsic_ready, s, 0));
+    }
+    qdev_connect_gpio_out(gpio, b->wlan_host_ready,
+                          qemu_allocate_irq(a6_hsic_ready, s, 1));
+    qdev_connect_gpio_out_named(
+        s->pmu, "gpio", b->edp ? 3 : 10,
+        qemu_allocate_irq(a6_wlan_reset, s, 0));
+    /* The 4S's modem is an MDM6610, which nothing here models. */
+    if (s->baseband && b->hsic_modem) {
+        DeviceState *bb = qdev_new(TYPE_IOS_BASEBAND);
+        USBDevice *modem = USB_DEVICE(qdev_new("usb-mdm9x15"));
 
-            object_property_set_int(OBJECT(bb), "answer-delay-ms", 1000,
-                                    &error_fatal);
-            object_property_set_int(OBJECT(bb), "signal-dbm", -51,
-                                    &error_fatal);
-            object_property_set_str(OBJECT(bb), "smsc", "+10000000000",
-                                    &error_fatal);
-            object_property_set_bool(OBJECT(bb), "gps", true, &error_fatal);
-            object_property_set_uint(OBJECT(bb), "rtc-epoch", s->rtc_epoch,
-                                     &error_fatal);
-            object_property_add_child(OBJECT(s), "baseband-modem", OBJECT(bb));
-            qdev_realize_and_unref(bb, NULL, &error_fatal);
-            s->baseband_usb = DEVICE(modem);
-            object_property_set_link(OBJECT(modem), "baseband", OBJECT(bb),
-                                     &error_fatal);
-            object_property_set_bool(OBJECT(modem), "managed-power", true,
-                                     &error_fatal);
-            qdev_prop_set_string(DEVICE(modem), "port", "2");
-            object_property_add_child(OBJECT(s), "baseband-usb", OBJECT(modem));
-            /* Original N42 DT: PMU GPIO2 supplies the modem; GPIO25.4
-             * releases active-low reset; GPIO5.5 is active-low reset detect
-             * (10A405 resetDetectInterrupt reports a reset on its falling edge). */
-            qdev_connect_gpio_out_named(
-                s->pmu, "gpio", 2,
-                qdev_get_gpio_in_named(DEVICE(modem), "power", 0));
-            /* nRESET is open-drain: input mode releases the pull-up. */
-            qdev_connect_gpio_out_named(gpio, "pad", 204,
-                                        qemu_irq_invert(qdev_get_gpio_in_named(
-                                            DEVICE(modem), "reset", 0)));
-            qdev_connect_gpio_out_named(DEVICE(modem), "device-ready", 0,
-                                        qdev_get_gpio_in(gpio, 211));
-            s5l8930_gpio_set_rest_level(gpio, 45, false);
-            qdev_connect_gpio_out_named(
-                DEVICE(modem), "reset-detect", 0,
-                qemu_irq_invert(qdev_get_gpio_in(gpio, 45)));
-            usb_realize_and_unref(modem, s->hsic_bus, &error_fatal);
-            /* N42's /dev/cu.debug is the modem UART, not the boot console
-             * on UART6. ETL bootstraps the H5 control link here, while the
-             * same modem exposes its auxiliary QMI/data channels on HSIC. */
-            /* The native UART driver reports16-byte FIFOs (80a4c2ac),
-             * unlike the256-byte UARTs used by the older Bluetooth board. */
-            modem_uart = qdev_new("exynos4210.uart");
-            qdev_prop_set_bit(modem_uart, "s5l8720-irq", true);
-            /* As with the existing M68 UART modem, this bounded virtual
-             * peer accepts AP writes and holds clear-to-send asserted. */
-            qdev_prop_set_bit(modem_uart, "cts", true);
-            qdev_prop_set_chr(modem_uart, "chardev",
-                              mdm9x15_chardev(DEVICE(modem)));
-            qdev_prop_set_uint32(modem_uart, "channel", 1);
-            qdev_prop_set_uint32(modem_uart, "rx-size", 16);
-            qdev_prop_set_uint32(modem_uart, "tx-size", 16);
-            sysbus_realize_and_unref(SYS_BUS_DEVICE(modem_uart), &error_fatal);
-            sysbus_mmio_map(SYS_BUS_DEVICE(modem_uart), 0, 0x32600000);
-            sysbus_connect_irq(SYS_BUS_DEVICE(modem_uart), 0,
-                               qemu_allocate_irq(a6_irq, s, 0x16));
-        }
-        for (int i = 0; i < 2; i++) {
-            host = qdev_new(TYPE_SYSBUS_OHCI);
-            qdev_prop_set_uint32(host, "num-ports", 1);
-            sysbus_realize_and_unref(SYS_BUS_DEVICE(host), &error_fatal);
-            sysbus_mmio_map(SYS_BUS_DEVICE(host), 0, 0x36500000 + i * 0x100000);
-            sysbus_connect_irq(SYS_BUS_DEVICE(host), 0,
-                               qemu_allocate_irq(a6_irq, s, 13 + i));
-        }
+        object_property_set_int(OBJECT(bb), "answer-delay-ms", 1000,
+                                &error_fatal);
+        object_property_set_int(OBJECT(bb), "signal-dbm", -51,
+                                &error_fatal);
+        object_property_set_str(OBJECT(bb), "smsc", "+10000000000",
+                                &error_fatal);
+        object_property_set_bool(OBJECT(bb), "gps", true, &error_fatal);
+        object_property_set_uint(OBJECT(bb), "rtc-epoch", s->rtc_epoch,
+                                 &error_fatal);
+        object_property_add_child(OBJECT(s), "baseband-modem", OBJECT(bb));
+        qdev_realize_and_unref(bb, NULL, &error_fatal);
+        s->baseband_usb = DEVICE(modem);
+        object_property_set_link(OBJECT(modem), "baseband", OBJECT(bb),
+                                 &error_fatal);
+        object_property_set_bool(OBJECT(modem), "managed-power", true,
+                                 &error_fatal);
+        qdev_prop_set_string(DEVICE(modem), "port", "2");
+        object_property_add_child(OBJECT(s), "baseband-usb", OBJECT(modem));
+        /* Original N42 DT: PMU GPIO2 supplies the modem; GPIO25.4
+         * releases active-low reset; GPIO5.5 is active-low reset detect
+         * (10A405 resetDetectInterrupt reports a reset on its falling edge). */
+        qdev_connect_gpio_out_named(
+            s->pmu, "gpio", 2,
+            qdev_get_gpio_in_named(DEVICE(modem), "power", 0));
+        /* nRESET is open-drain: input mode releases the pull-up. */
+        qdev_connect_gpio_out_named(gpio, "pad", 204,
+                                    qemu_irq_invert(qdev_get_gpio_in_named(
+                                        DEVICE(modem), "reset", 0)));
+        qdev_connect_gpio_out_named(DEVICE(modem), "device-ready", 0,
+                                    qdev_get_gpio_in(gpio, 211));
+        s5l8930_gpio_set_rest_level(gpio, 45, false);
+        qdev_connect_gpio_out_named(
+            DEVICE(modem), "reset-detect", 0,
+            qemu_irq_invert(qdev_get_gpio_in(gpio, 45)));
+        usb_realize_and_unref(modem, s->hsic_bus, &error_fatal);
+        /* N42's /dev/cu.debug is the modem UART, not the boot console
+         * on UART6. ETL bootstraps the H5 control link here, while the
+         * same modem exposes its auxiliary QMI/data channels on HSIC. */
+        /* The native UART driver reports16-byte FIFOs (80a4c2ac),
+         * unlike the256-byte UARTs used by the older Bluetooth board. */
+        modem_uart = qdev_new("exynos4210.uart");
+        qdev_prop_set_bit(modem_uart, "s5l8720-irq", true);
+        /* As with the existing M68 UART modem, this bounded virtual
+         * peer accepts AP writes and holds clear-to-send asserted. */
+        qdev_prop_set_bit(modem_uart, "cts", true);
+        qdev_prop_set_chr(modem_uart, "chardev",
+                          mdm9x15_chardev(DEVICE(modem)));
+        qdev_prop_set_uint32(modem_uart, "channel", 1);
+        qdev_prop_set_uint32(modem_uart, "rx-size", 16);
+        qdev_prop_set_uint32(modem_uart, "tx-size", 16);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(modem_uart), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(modem_uart), 0, 0x32600000);
+        sysbus_connect_irq(SYS_BUS_DEVICE(modem_uart), 0,
+                           qemu_allocate_irq(a6_irq, s, 0x16));
+    }
+    for (int i = 0; i < 2; i++) {
+        host = qdev_new(TYPE_SYSBUS_OHCI);
+        qdev_prop_set_uint32(host, "num-ports", 1);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(host), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(host), 0, 0x36500000 + i * 0x100000);
+        sysbus_connect_irq(SYS_BUS_DEVICE(host), 0,
+                           qemu_allocate_irq(a6_irq, s, 13 + i));
     }
     /* N42AP's boot-console is UART6, N94AP's UART0 as the A4's. */
     exynos4210_uart_create(0x32500000 + b->console_uart * 0x100000, 256,
@@ -2192,19 +2163,17 @@ static void a6_init(MachineState *machine)
         exynos4210_uart_create(0x32800000, 256, 3, NULL,
                                qemu_allocate_irq(a6_irq, s, 24), true);
     }
-    if (s->battery_probe) {
-        /* Original N42 10A405 DT: UART5 +02a00000, IRQ26, and child
-         * gas-gauge,bq27540|gas-gauge,hdq. Reuse the same UART/HDQ wire
-         * protocol and 16-byte FIFO as the older qemu-ios boards.
-         * Capacity is an explicit virtual 1440mAh fixture, not a measured
-         * N42 pack's calibrated data-flash contents. */
-        s->gauge = qemu_chardev_new(NULL, TYPE_CHARDEV_S5L8930_HDQ, NULL, NULL,
-                                    &error_fatal);
-        s5l8930_hdq_set_capacity(s->gauge, b->battery_mah);
-        s5l8930_hdq_set_battery(s->gauge, 100, true);
-        exynos4210_uart_create(0x32a00000, 16, 5, s->gauge,
-                               qemu_allocate_irq(a6_irq, s, 26), true);
-    }
+    /* Original N42 10A405 DT: UART5 +02a00000, IRQ26, and child
+     * gas-gauge,bq27540|gas-gauge,hdq. Reuse the same UART/HDQ wire
+     * protocol and 16-byte FIFO as the older qemu-ios boards.
+     * Capacity is an explicit virtual 1440mAh fixture, not a measured
+     * N42 pack's calibrated data-flash contents. */
+    s->gauge = qemu_chardev_new(NULL, TYPE_CHARDEV_S5L8930_HDQ, NULL, NULL,
+                                &error_fatal);
+    s5l8930_hdq_set_capacity(s->gauge, b->battery_mah);
+    s5l8930_hdq_set_battery(s->gauge, 100, true);
+    exynos4210_uart_create(0x32a00000, 16, 5, s->gauge,
+                           qemu_allocate_irq(a6_irq, s, 26), true);
     for (int i = 0; !b->a5 && i < 2; i++) {
         DeviceState *timers = qdev_new(TYPE_OR_IRQ);
         qdev_prop_set_uint16(timers, "num-lines", 2);
@@ -2229,10 +2198,8 @@ static void a6_init(MachineState *machine)
     qdev_prop_set_bit(cdma, "nand-file-aes", true);
     /* AppleKeyStore derives its keys with it (5.x on the A5, 6.0 to 9.x on the A6) and waits forever. */
     qdev_prop_set_bit(cdma, "skg-probe", true);
-    if (s->audio_ports_probe) {
-        qdev_prop_set_uint32(cdma, "paced-base", 0x34190000);
-        qdev_prop_set_uint32(cdma, "paced-ports", b->a5 ? 4 : 8);
-    }
+    qdev_prop_set_uint32(cdma, "paced-base", 0x34190000);
+    qdev_prop_set_uint32(cdma, "paced-ports", b->a5 ? 4 : 8);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(cdma), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(cdma), 0, 0x37000000);
     sysbus_mmio_map(SYS_BUS_DEVICE(cdma), 1, 0x37800000);
@@ -2271,7 +2238,7 @@ static void a6_init(MachineState *machine)
                            qemu_allocate_irq(a6_irq, s, 33 + i));
     }
     /* Separate IOP address space: shared DRAM uses the firmware's c0000000
-     * window. Cortex-A9 is an ISA bring-up probe pending core-ID validation. */
+     * window. A Cortex-A9 runs its instructions; which core it is isn't known. */
     memory_region_init(&s->iop_mem, OBJECT(s), "a6.iop-memory", 1ULL << 32);
     memory_region_init_alias(&s->iop_dram, OBJECT(s), "a6.iop-dram", &s->ram, 0,
                              s->board->ram_size);
@@ -2295,9 +2262,7 @@ static void a6_init(MachineState *machine)
     memory_region_init_alias(&s->iop_private, OBJECT(s),
                              "a6.iop-private-control", &s->iop_ctrl, 0, 0x1000);
     memory_region_add_subregion(&s->iop_mem, 0x10040000, &s->iop_private);
-    if (s->ae2_probe) {
-        a6_ae2_init(s, memory);
-    }
+    a6_ae2_init(s, memory);
     /* The video encoder and decoder, at the same place on every board from the A5 to the A6X (DT vxe, vxd). An
      * absent one answers its driver nothing, and mediaserverd waits in the kernel for it. */
     sysbus_create_simple("img.topaz-hp", 0x38000000,
@@ -2315,92 +2280,84 @@ static void a6_init(MachineState *machine)
         sysbus_connect_irq(SYS_BUS_DEVICE(isp), 0,
                            qemu_allocate_irq(a6_irq, s, 7));
     }
-    if (s->display_probe) {
-        /* H5P shares the pipe's UI address/stride, packet FIFO and basic
-         * CLCD ENVID/size registers with H3. This probe reuses those modeled
-         * blocks while qualifying the additional H5P register/IRQ contract.
-         * It is not yet a claim of complete A6 display hardware support. */
-        DeviceState *display = qdev_new(TYPE_S5L8930_DISPLAY);
-        qdev_prop_set_bit(display, "h5p", true);
-        /* the last 9 MiB of DRAM but the PRAM's, where iBoot puts it */
-        qdev_prop_set_uint64(display, "fb-base",
-                             A6_RAM_BASE + b->ram_size -
-                                 (b->edp ? 16 : 9) * MiB);
-        qdev_prop_set_uint16(display, "width", b->width);
-        qdev_prop_set_uint16(display, "height", b->height);
-        sysbus_realize_and_unref(SYS_BUS_DEVICE(display), &error_fatal);
-        sysbus_mmio_map(SYS_BUS_DEVICE(display), 0, 0x3a100000);
-        sysbus_mmio_map(SYS_BUS_DEVICE(display), 1, 0x39200000);
-        if (b->a5) {
-            /* DT rgbout and tv-out: the second display's own pipe, control
-             * block and SDO, as on the A4, and nothing of the panel's. */
-            sysbus_mmio_map(SYS_BUS_DEVICE(display), 3, 0x3a200000);
-            sysbus_mmio_map(SYS_BUS_DEVICE(display), 4, 0x39400000);
-            sysbus_mmio_map(SYS_BUS_DEVICE(display), 5, 0x39600000);
-            sysbus_connect_irq(SYS_BUS_DEVICE(display), 2,
-                               qemu_allocate_irq(a6_irq, s, 44));
-        } else {
-            /* N42 clcd/dma-channels names channel 40's destination explicitly
-             * as 3a20103c. Route that DMA FIFO aperture to the same pipe command
-             * FIFO the AP accesses at 3a10103c. Other offsets in the DMA aperture
-             * remain unmodeled rather than aliasing an unqualified register bank. */
-            memory_region_init_alias(
-                &s->display_dma_fifo, OBJECT(s), "a6.display-dma-fifo",
-                sysbus_mmio_get_region(SYS_BUS_DEVICE(display), 0), 0x103c, 4);
-            memory_region_add_subregion_overlap(memory, 0x3a20103c,
-                                                &s->display_dma_fifo, 1);
-        }
-        sysbus_connect_irq(SYS_BUS_DEVICE(display), 0,
-                           qemu_allocate_irq(a6_irq, s, 43));
-        sysbus_connect_irq(SYS_BUS_DEVICE(display), 1,
-                           qemu_allocate_irq(a6_irq, s, 42));
-        if (!b->edp) {
-        /* Original N42 DT: Samsung DSIM-1, four lanes, first reg window
-         * 0x39500000, IRQ 41. The native AppleSamsungMIPIDSIController uses
-         * the shared STATUS/CLKCTRL/PKTHDR register contract. The second
-         * DT window (0x3f110000) is the separate, unmodeled SAC block. */
-        DeviceState *dsi = qdev_new(TYPE_IPOD_TOUCH_MIPI_DSI);
-        IPOD_TOUCH_MIPI_DSI(dsi)->hs_clock_at_reset = true;
-        qdev_prop_set_uint32(dsi, "lanes", 4);
-        qdev_prop_set_uint32(dsi, "panel-id", b->panel_id);
-        qdev_prop_set_uint32(dsi, "panel-id-len", 4);
-        sysbus_realize_and_unref(SYS_BUS_DEVICE(dsi), &error_fatal);
-        sysbus_mmio_map(SYS_BUS_DEVICE(dsi), 0, 0x39500000);
-        sysbus_connect_irq(SYS_BUS_DEVICE(dsi), 0,
-                           qemu_allocate_irq(a6_irq, s, 41));
-        }
-        /* Original N42 scaler/dart-nrt compatibility includes the shared
-         * Samsung M2 and S5L8930 DART interfaces. Mapper-scaler uses SIDs 2/3;
-         * the existing scaler model consumes SID 2. Its reported 0x20007 is
-         * the implemented virtual block version, not a measured N42 value. */
-        DeviceState *dart =
-            sysbus_create_simple(TYPE_S5L8930_DART, 0x38b00000, NULL);
-        /* N42's two JPEG providers retain the Samsung codec interface and
-         * share mapper-jpeg (streams 0/1) on dart-nrt. */
-        for (unsigned i = 0; i < 2 && b->jpeg_irq[i]; i++) {
-            DeviceState *jpeg = qdev_new("s5l8920.jpeg");
-            qdev_prop_set_uint32(jpeg, "dart-sid", i);
-            qdev_prop_set_uint32(jpeg, "version", b->jpeg_version);
-            s5l8920_jpeg_set_iommu(jpeg, a6_jpeg_xlate, dart);
-            sysbus_realize_and_unref(SYS_BUS_DEVICE(jpeg), &error_fatal);
-            sysbus_mmio_map(SYS_BUS_DEVICE(jpeg), 0, b->jpeg_base[i]);
-            sysbus_connect_irq(SYS_BUS_DEVICE(jpeg), 0,
-                               qemu_allocate_irq(a6_irq, s, b->jpeg_irq[i]));
-        }
-        /* Both DT siblings are named "scaler": retain their distinct reg,
-         * interrupt and device_type properties. Native HAL objects confirm
-         * scaler0 at 0x38300000 and scaler1 at 0x38400000. Both providers
-         * reference the same mapper-scaler (streams 2/3). */
-        for (unsigned i = 0; i < 2; i++) {
-            DeviceState *scaler = sysbus_create_simple(
-                "ipodtouch.scaler", b->scaler_base[i],
-                qemu_allocate_irq(a6_irq, s, 9 + i));
-            ipod_scaler_set_iommu(scaler, a6_scaler_xlate, dart, 2);
-            ipod_scaler_set_version(scaler, 0x20007);
-        }
+    /* H5P shares the pipe's UI address/stride, packet FIFO and basic CLCD ENVID/size registers with H3. */
+    DeviceState *display = qdev_new(TYPE_S5L8930_DISPLAY);
+    qdev_prop_set_bit(display, "h5p", true);
+    /* the last 9 MiB of DRAM but the PRAM's, where iBoot puts it */
+    qdev_prop_set_uint64(display, "fb-base",
+                         A6_RAM_BASE + b->ram_size -
+                             (b->edp ? 16 : 9) * MiB);
+    qdev_prop_set_uint16(display, "width", b->width);
+    qdev_prop_set_uint16(display, "height", b->height);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(display), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(display), 0, 0x3a100000);
+    sysbus_mmio_map(SYS_BUS_DEVICE(display), 1, 0x39200000);
+    if (b->a5) {
+        /* DT rgbout and tv-out: the second display's own pipe, control
+         * block and SDO, as on the A4, and nothing of the panel's. */
+        sysbus_mmio_map(SYS_BUS_DEVICE(display), 3, 0x3a200000);
+        sysbus_mmio_map(SYS_BUS_DEVICE(display), 4, 0x39400000);
+        sysbus_mmio_map(SYS_BUS_DEVICE(display), 5, 0x39600000);
+        sysbus_connect_irq(SYS_BUS_DEVICE(display), 2,
+                           qemu_allocate_irq(a6_irq, s, 44));
     } else {
-        s->console = graphic_console_init(NULL, 0, &a6_display_ops, s);
-        qemu_console_resize(s->console, 640, s->board->height);
+        /* N42 clcd/dma-channels names channel 40's destination explicitly
+         * as 3a20103c. Route that DMA FIFO aperture to the same pipe command
+         * FIFO the AP accesses at 3a10103c. Other offsets in the DMA aperture
+         * remain unmodeled rather than aliasing an unqualified register bank. */
+        memory_region_init_alias(
+            &s->display_dma_fifo, OBJECT(s), "a6.display-dma-fifo",
+            sysbus_mmio_get_region(SYS_BUS_DEVICE(display), 0), 0x103c, 4);
+        memory_region_add_subregion_overlap(memory, 0x3a20103c,
+                                            &s->display_dma_fifo, 1);
+    }
+    sysbus_connect_irq(SYS_BUS_DEVICE(display), 0,
+                       qemu_allocate_irq(a6_irq, s, 43));
+    sysbus_connect_irq(SYS_BUS_DEVICE(display), 1,
+                       qemu_allocate_irq(a6_irq, s, 42));
+    if (!b->edp) {
+    /* Original N42 DT: Samsung DSIM-1, four lanes, first reg window
+     * 0x39500000, IRQ 41. The native AppleSamsungMIPIDSIController uses
+     * the shared STATUS/CLKCTRL/PKTHDR register contract. The second
+     * DT window (0x3f110000) is the separate, unmodeled SAC block. */
+    DeviceState *dsi = qdev_new(TYPE_IPOD_TOUCH_MIPI_DSI);
+    IPOD_TOUCH_MIPI_DSI(dsi)->hs_clock_at_reset = true;
+    qdev_prop_set_uint32(dsi, "lanes", 4);
+    qdev_prop_set_uint32(dsi, "panel-id", b->panel_id);
+    qdev_prop_set_uint32(dsi, "panel-id-len", 4);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dsi), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dsi), 0, 0x39500000);
+    sysbus_connect_irq(SYS_BUS_DEVICE(dsi), 0,
+                       qemu_allocate_irq(a6_irq, s, 41));
+    }
+    /* Original N42 scaler/dart-nrt compatibility includes the shared
+     * Samsung M2 and S5L8930 DART interfaces. Mapper-scaler uses SIDs 2/3;
+     * the existing scaler model consumes SID 2. Its reported 0x20007 is
+     * the implemented virtual block version, not a measured N42 value. */
+    DeviceState *dart =
+        sysbus_create_simple(TYPE_S5L8930_DART, 0x38b00000, NULL);
+    /* N42's two JPEG providers retain the Samsung codec interface and
+     * share mapper-jpeg (streams 0/1) on dart-nrt. */
+    for (unsigned i = 0; i < 2 && b->jpeg_irq[i]; i++) {
+        DeviceState *jpeg = qdev_new("s5l8920.jpeg");
+        qdev_prop_set_uint32(jpeg, "dart-sid", i);
+        qdev_prop_set_uint32(jpeg, "version", b->jpeg_version);
+        s5l8920_jpeg_set_iommu(jpeg, a6_jpeg_xlate, dart);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(jpeg), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(jpeg), 0, b->jpeg_base[i]);
+        sysbus_connect_irq(SYS_BUS_DEVICE(jpeg), 0,
+                           qemu_allocate_irq(a6_irq, s, b->jpeg_irq[i]));
+    }
+    /* Both DT siblings are named "scaler": retain their distinct reg,
+     * interrupt and device_type properties. Native HAL objects confirm
+     * scaler0 at 0x38300000 and scaler1 at 0x38400000. Both providers
+     * reference the same mapper-scaler (streams 2/3). */
+    for (unsigned i = 0; i < 2; i++) {
+        DeviceState *scaler = sysbus_create_simple(
+            "ipodtouch.scaler", b->scaler_base[i],
+            qemu_allocate_irq(a6_irq, s, 9 + i));
+        ipod_scaler_set_iommu(scaler, a6_scaler_xlate, dart, 2);
+        ipod_scaler_set_version(scaler, 0x20007);
     }
     qemu_register_reset(a6_reset, s);
     qemu_register_powerdown_notifier(&a6_powerdown_notifier);
@@ -2462,54 +2419,6 @@ static void a6_set_camera(Object *obj, bool value, Error **errp)
 {
     S5L8950_MACHINE(obj)->camera = value;
 }
-static bool a6_get_display_probe(Object *obj, Error **errp)
-{
-    return S5L8950_MACHINE(obj)->display_probe;
-}
-static void a6_set_display_probe(Object *obj, bool value, Error **errp)
-{
-    S5L8950_MACHINE(obj)->display_probe = value;
-}
-static bool a6_get_ae2_probe(Object *obj, Error **errp)
-{
-    return S5L8950_MACHINE(obj)->ae2_probe;
-}
-static void a6_set_ae2_probe(Object *obj, bool value, Error **errp)
-{
-    S5L8950_MACHINE(obj)->ae2_probe = value;
-}
-static bool a6_get_pmu_adc_probe(Object *obj, Error **errp)
-{
-    return S5L8950_MACHINE(obj)->pmu_adc_probe;
-}
-static void a6_set_pmu_adc_probe(Object *obj, bool value, Error **errp)
-{
-    S5L8950_MACHINE(obj)->pmu_adc_probe = value;
-}
-static bool a6_get_tristar_probe(Object *obj, Error **errp)
-{
-    return S5L8950_MACHINE(obj)->tristar_probe;
-}
-static void a6_set_tristar_probe(Object *obj, bool value, Error **errp)
-{
-    S5L8950_MACHINE(obj)->tristar_probe = value;
-}
-static bool a6_get_usb_host_probe(Object *obj, Error **errp)
-{
-    return S5L8950_MACHINE(obj)->usb_host_probe;
-}
-static void a6_set_usb_host_probe(Object *obj, bool value, Error **errp)
-{
-    S5L8950_MACHINE(obj)->usb_host_probe = value;
-}
-static bool a6_get_hsic_ready_probe(Object *obj, Error **errp)
-{
-    return S5L8950_MACHINE(obj)->hsic_ready_probe;
-}
-static void a6_set_hsic_ready_probe(Object *obj, bool value, Error **errp)
-{
-    S5L8950_MACHINE(obj)->hsic_ready_probe = value;
-}
 static bool a6_get_baseband(Object *obj, Error **errp)
 {
     return S5L8950_MACHINE(obj)->baseband;
@@ -2517,64 +2426,6 @@ static bool a6_get_baseband(Object *obj, Error **errp)
 static void a6_set_baseband(Object *obj, bool value, Error **errp)
 {
     S5L8950_MACHINE(obj)->baseband = value;
-}
-static bool a6_get_audio_ports_probe(Object *obj, Error **errp)
-{
-    return S5L8950_MACHINE(obj)->audio_ports_probe;
-}
-static bool a6_get_backlight_probe(Object *obj, Error **errp)
-{
-    return S5L8950_MACHINE(obj)->backlight_probe;
-}
-static void a6_set_backlight_probe(Object *obj, bool value, Error **errp)
-{
-    S5L8950_MACHINE(obj)->backlight_probe = value;
-}
-static bool a6_get_battery_probe(Object *obj, Error **errp)
-{
-    return S5L8950_MACHINE(obj)->battery_probe;
-}
-static void a6_set_battery_probe(Object *obj, bool value, Error **errp)
-{
-    S5L8950_MACHINE(obj)->battery_probe = value;
-}
-static void a6_set_audio_ports_probe(Object *obj, bool value, Error **errp)
-{
-    if (S5L8950_MACHINE(obj)->cpu[0]) {
-        error_setg(
-            errp,
-            "audio-ports-probe must be set before machine initialization");
-        return;
-    }
-    S5L8950_MACHINE(obj)->audio_ports_probe = value;
-}
-static char *a6_get_timer_status(Object *obj, Error **errp)
-{
-    S5L8950State *s = S5L8950_MACHINE(obj);
-    int64_t ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-    uint64_t ticks = a6_ticks(ns);
-    GString *out = g_string_new(NULL);
-    g_string_append_printf(out,
-                           "{\"virtual_ns\":%" PRId64
-                           ",\"counter_ticks\":%" PRIu64 ",\"cpus\":[",
-                           ns, ticks);
-    for (int i = 0; i < 2; i++) {
-        CPUARMState *env = &s->cpu[i]->env;
-        g_string_append_printf(
-            out,
-            "%s{\"physical_ctl\":%" PRIu64
-            ",\"physical_cval\":%" PRIu64 ",\"virtual_ctl\":%" PRIu64
-            ",\"virtual_cval\":%" PRIu64 ",\"virtual_offset\":%" PRIu64
-            ",\"aic_local\":[%u,%u,%u]}",
-            i ? "," : "",
-            env->cp15.c14_timer[GTIMER_PHYS].ctl,
-            env->cp15.c14_timer[GTIMER_PHYS].cval,
-            env->cp15.c14_timer[GTIMER_VIRT].ctl,
-            env->cp15.c14_timer[GTIMER_VIRT].cval, env->cp15.cntvoff_el2,
-            s->local_timer[i][0], s->local_timer[i][1], s->local_timer[i][2]);
-    }
-    g_string_append(out, "]}");
-    return g_string_free(out, false);
 }
 /* N42's original DT buttons functions use GPIO 0/1/2/3 for menu, hold,
  * volume up and volume down, respectively. All have active-low flags.
@@ -2646,35 +2497,12 @@ static void a6_class_init(ObjectClass *klass, const void *data)
     object_class_property_add_str(klass, "usb-tcp-addr", a6_get_usb_tcp_addr,
                                   a6_set_usb_tcp_addr);
     object_class_property_set_description(klass, "usb-tcp-addr",
-        "the host USB bridge the device-mode core dials (host:port or a unix socket path); unset: IT_USB_TCP");
+        "the host USB bridge the device-mode core dials (host:port or a unix socket path); unset: the built-in host");
     object_class_property_add_bool(klass, "ppn", a6_get_ppn, a6_set_ppn);
     object_class_property_add_bool(klass, "camera", a6_get_camera,
                                    a6_set_camera);
-    object_class_property_add_bool(klass, "display-probe", a6_get_display_probe,
-                                   a6_set_display_probe);
-    object_class_property_add_bool(klass, "ae2-probe", a6_get_ae2_probe,
-                                   a6_set_ae2_probe);
-    object_class_property_add_bool(klass, "pmu-adc-probe", a6_get_pmu_adc_probe,
-                                   a6_set_pmu_adc_probe);
-    object_class_property_add_bool(klass, "tristar-probe", a6_get_tristar_probe,
-                                   a6_set_tristar_probe);
-    object_class_property_add_bool(
-        klass, "usb-host-probe", a6_get_usb_host_probe, a6_set_usb_host_probe);
-    object_class_property_add_bool(klass, "hsic-ready-probe",
-                                   a6_get_hsic_ready_probe,
-                                   a6_set_hsic_ready_probe);
     object_class_property_add_bool(klass, "baseband", a6_get_baseband,
                                    a6_set_baseband);
-    object_class_property_add_bool(klass, "audio-ports-probe",
-                                   a6_get_audio_ports_probe,
-                                   a6_set_audio_ports_probe);
-    object_class_property_add_bool(klass, "backlight-probe",
-                                   a6_get_backlight_probe,
-                                   a6_set_backlight_probe);
-    object_class_property_add_bool(klass, "battery-probe", a6_get_battery_probe,
-                                   a6_set_battery_probe);
-    object_class_property_add_str(klass, "timer-status", a6_get_timer_status,
-                                  NULL);
     object_class_property_add_bool(klass, "button-home", a6_get_button_home,
                                    a6_set_button_home);
     object_class_property_add_str(klass, "restore-image", a6_get_restore_image,
@@ -2719,18 +2547,6 @@ static void a6_instance_init(Object *obj)
                              a6_set_quiet_boot);
     /* -M ...,rtc-epoch=N: the PMU clock reads N (Unix seconds) at power-on and runs on; 0 is the host's */
     object_property_add_uint64_ptr(obj, "rtc-epoch", &s->rtc_epoch, OBJ_PROP_FLAG_READWRITE);
-    /* These switches originally gated hardware bring-up. The normal device
-     * now includes that hardware; keep the properties for compatibility with
-     * older launch configurations and targeted development. */
-    s->display_probe = true;
-    s->ae2_probe = true;
-    s->pmu_adc_probe = true;
-    s->tristar_probe = true;
-    s->usb_host_probe = true;
-    s->audio_ports_probe = true;
-    s->backlight_probe = true;
-    s->battery_probe = true;
-    s->hsic_ready_probe = true;
     guest_pkg_init(&S5L8950_MACHINE(obj)->pkg, obj);
     guest_pb_init(&S5L8950_MACHINE(obj)->pb, obj, "iphone5");
     S5L8950_MACHINE(obj)->agent = ipod_agent_new();

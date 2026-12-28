@@ -31,53 +31,8 @@ static bool i2c_trace(void)
 }
 
 /*
- * Address-phase acknowledge.
- *
- * S5L8900_IICSTAT_LASTBIT is the "last bit received was 1", i.e. the slave did
- * NOT pull SDA low: a NAK. i2c_start_transfer() returns non-zero when no slave
- * on the bus matched the address, which is exactly that case.
- *
- * Until this existed the model threw the return value away and cleared the bit
- * unconditionally on every START, so an address nobody answers looked like a
- * successful transfer and the following reads returned QEMU's unmatched-bus
- * default of 0xff. Every absent device therefore presented as a present device
- * reporting all-ones -- which is how the missing CS42L58 codec was mistaken for
- * a misbehaving one, and it is latent for every other unmodeled I2C address.
- *
- * A NAK is still a completed address phase: the interrupt must still be raised
- * so the driver runs, inspects the status bit and returns an error, rather than
- * waiting for a transfer that will not come. This is the default: falsely
- * acknowledging the absent tethered/demo card at 0x29 makes SpringBoard rewrite
- * sound and idle preferences for demo mode. IT_I2C_NAK=0 retains the old fake
- * ACK behavior only for diagnostics.
- */
-static bool i2c_nak_enabled(void)
-{
-    static int on = -1;
-    if (on < 0) {
-        const char *value = getenv("IT_I2C_NAK");
-        on = !value || strcmp(value, "0") != 0;
-    }
-    return on;
-}
-
-/*
- * Whether any slave on this bus claims an address.
- *
- * The first version of this NAKed on i2c_start_transfer()'s return value, which
- * looked right and was not: both call sites re-derive the address from IICDS at
- * every START, including a REPEATED start. A register read is
- * START / addr+W / reg-index / repeated-START / addr+R, so at the repeated start
- * IICDS need not hold the address at all, the lookup misses, and a device that
- * is genuinely present gets NAKed. That is not theoretical - with the flag on,
- * the D1759 PMU could no longer read or write its own registers (19 read and 35
- * write failures in one boot) and USB cable detection stopped entirely, which is
- * strictly worse than the bug this was meant to fix.
- *
- * Asking the bus which addresses are claimed cannot misfire that way: it is a
- * property of the machine's topology, not of what happens to be in a register
- * mid-transaction. An address no device claims is genuinely absent no matter
- * which phase of a transfer we are in.
+ * Whether any slave on this bus claims an address: the machine's topology, unlike i2c_start_transfer()'s result, which
+ * at a repeated START comes from whatever IICDS then holds.
  */
 static bool i2c_addr_is_claimed(IPodTouchI2CState *s, uint8_t addr)
 {
@@ -94,18 +49,8 @@ static bool i2c_addr_is_claimed(IPodTouchI2CState *s, uint8_t addr)
 }
 
 /*
- * The address this START is really for.
- *
- * A register read is START / addr+W / reg-index / repeated-START / addr+R, and
- * this controller does not re-present the address on the repeated START - IICDS
- * still holds the register index. Deriving the address from IICDS every time
- * therefore looks up a register number as if it were a bus address: reading PMU
- * register 0x5c produced a lookup of 0x5c >> 1 = 0x2e, which no device claims,
- * so the PMU got NAKed on every read while writes (which issue no repeated
- * START) were fine. That is exactly the 108-failures-all-at-addr-5c signature.
- *
- * s->active is still set from the previous START when a repeated START arrives,
- * and is cleared at STOP, so it distinguishes the two cases.
+ * The address this START is for. At the repeated START of a register read, IICDS still holds the register index;
+ * s->active is set from the previous START then, and cleared at STOP.
  */
 static uint8_t s5l8900_i2c_start_addr(IPodTouchI2CState *s)
 {
@@ -115,18 +60,14 @@ static uint8_t s5l8900_i2c_start_addr(IPodTouchI2CState *s)
     return s->cur_addr;
 }
 
+/*
+ * LASTBIT is "the last bit received was 1", a NAK. An absent device must give one: SpringBoard takes an ACK at 0x29 for
+ * the demo card and rewrites the sound and idle preferences.
+ */
 static void s5l8900_i2c_set_ack(IPodTouchI2CState *s, uint8_t addr)
 {
-    if (!i2c_nak_enabled()) {
-        return;   /* legacy behavior: every address appears to ACK */
-    }
     if (!i2c_addr_is_claimed(s, addr)) {
-        /*
-         * NAK, but leave s->active alone. A NAK is a completed address phase:
-         * the driver still needs its interrupt so it can read the status bit and
-         * return an error. Tearing the transfer down here as well turned a
-         * reported error into a wedged bus.
-         */
+        /* The address phase is complete all the same: s->active stays and the driver gets its interrupt. */
         s->status |= S5L8900_IICSTAT_LASTBIT;
     } else {
         s->status &= ~S5L8900_IICSTAT_LASTBIT;

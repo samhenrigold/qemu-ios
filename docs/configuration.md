@@ -1,47 +1,30 @@
 # Machine configuration
 
-Behavior options are moving to typed QEMU machine properties. This migration is
-incremental; most existing `IT_*` variables still retain their documented behavior.
+A machine's options are QEMU properties; `-M iPod-Touch,help` (or another machine's name) lists most, with their
+types. The hardware a board has is always there.
 
-| Property | Values | Default | Legacy alias |
-| --- | --- | --- | --- |
-| `boot-args` | kernel command line iBoot hands over, at most 255 bytes with each `%` counted twice; empty keeps iBoot's own | no override | none: the property is the only input |
-| `bt` | `on`, `off` | `on` | `IT_BT`: leading `0` disables, otherwise enables |
-| `bt-latency-us` | unsigned 32-bit microseconds | `2000` | `IT_BT_LATENCY_US` |
-| `osk` | `on`, `off` | `off` | `IT_OSK`: any present value enables |
-| `h264-decode`, `scaler-decode`, `mpvd-decode`, `lcd-planes` | `on`, `off` | `on`; `off` selects the legacy register stubs | none |
-| `amc-mode` | `registers`, `handshake`, `decode` | `decode` | `IT_AMC_STATE` selects `handshake` |
-| `audio-hw` | `auto`, `on`, `off` | `auto`: CS42L58, amp, I2S0 and AMC present on every boot (2.1.1 panics without them) | `IT_AUDIO_HW`: leading `0` disables; any other value enables |
+| Property | Values | Default |
+| --- | --- | --- |
+| `boot-args` | kernel command line iBoot hands over, at most 255 bytes with each `%` counted twice | empty: iBoot's own |
+| `osk` | `on`, `off`: type host keys by tapping iOS's on-screen keyboard | `off` |
+| `usb-tcp-addr` | `host:port` of the USB host bridge (a Unix socket path on the A5 and A6 boards) | none: no cable on the iPod touch 1G and 2G, the built-in host elsewhere |
 
-Use `-M iPod-Touch,audio-hw=on` to force audio hardware. An explicitly supplied
-property, including `auto`, wins over the environment alias. The alias remains
-compatible and emits a deprecation warning when used. The option controls
-hardware presence, not output volume or decoding, and is immutable after the
-machine starts. `-M iPod-Touch,help` lists the property and its type.
+`boot-args` and `osk` are fixed when the machine starts.
 
-The retired regression harness accepted `--audio-hw auto|on|off`. `tests/slice/ipod-audio-config.c` checks
-default behavior, alias precedence, explicit auto, invalid values and rejection
-of changes after startup.
+Read from the environment:
 
-The legacy on-screen-keyboard tapper uses `osk=on`. Explicit `osk=off` overrides
-any `IT_OSK` value, and the option cannot change after startup. The launcher’s
-`--keyboard` / `--appsync` flags and Light Touch now use this property. The app
-also passes its USB session through the existing `usb-tcp-addr` option rather
-than changing process-wide `IT_USB_TCP`. Agent text insertion is unchanged.
-`tests/slice/ipod-osk-config.c` checks alias presence, explicit precedence and immutability.
-
-The existing Bluetooth HCI controller uses `bt` and `bt-latency-us`. Both are
-startup-only, and explicit options override aliases. A user-supplied UART1
-chardev still takes precedence over the built-in controller. Reply delay is
-stored per controller and converted to nanoseconds without signed overflow;
-invalid, negative and oversized legacy values are rejected. These controls do
-not add Bluetooth peers. `test_bt_config.py` checked the real paused machine,
-including aliases, boundaries and runtime rejection (retired; see git history at 5508b504b8).
+| Variable | Effect |
+| --- | --- |
+| `IT_TVOUT_READY` | the iPod touch 2G's TV-out block reports its ready bits, which 3.1.3's AppleM2TVOut waits for on SpringBoard's thread |
+| `FMSS_PHYSICAL` | the 2G's NAND is physical page files (contrib/ipod-restore), not a generated image |
+| `FMSS_ERASE` | infer block erases on a generated image (`tests/qtest/ipod-fmss-test.c`) |
+| `IOS_BB_TRACE` | the modem's AT lines and SPI frames on stderr |
+| `IT_WIFI_SSID` | the emulated access point's name |
+| `IT_GLES_VERBOSE` | the GL bridge's log |
 
 ## Boot arguments
 
-`boot-args` is fixed before machine startup and has no environment alias (the
-`IT_BOOT_ARGS*` variables are ignored). Release iBoots ignore the boot-args NVRAM
+`boot-args` is fixed before machine startup. Release iBoots ignore the boot-args NVRAM
 variable and format the kernel command line with
 `snprintf(gBootArgs.commandLine, 0x100, "%s ", "")`. The literal-pool slot holding
 that format's address is found by pattern in the staged iBoot
@@ -51,11 +34,3 @@ NAND read iBoot makes (its BSS is cleared when it starts). iBoot then hands the 
 exactly those arguments, on direct-iBoot and SecureROM boots alike. The arguments
 become the format, so they are limited to 255 bytes with each `%` counted twice;
 longer strings are rejected. An empty value leaves iBoot's own command line.
-`tests/qtest/ipod-boot-args-test.c` and `tests/slice/ipod-early-boot-args.c` check it.
-
-## Firmware profiles
-
-There are none. The per-build kernel-banner table (`ipod_touch_firmware.c`, 5F138 and 7E18) had no caller
-left and was deleted with its unit test; the build-specific addresses it once keyed (MBX, FMSS, the AMFI
-task-port patch, the 5F138 clock trampoline) were removed before it. iBoot's command-line format slot and
-security epoch are found by pattern in any iBoot (`hw/arm/it_iboot.c`).

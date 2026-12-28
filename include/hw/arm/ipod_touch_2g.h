@@ -6,7 +6,6 @@
 #include "hw/arm/guest-pasteboard.h"
 #include "hw/arm/guest-package.h"
 #include "hw/core/boards.h"
-#include "qapi/qapi-types-common.h"
 #include "hw/intc/pl192.h"
 #include "hw/arm/boot.h"
 #include "ui/console.h"
@@ -39,7 +38,6 @@
 #include "hw/arm/ipod_touch_lis302dl.h"
 #include "hw/arm/ipod_touch_pcf50633_pmu.h"
 #include "hw/arm/ipod_touch_cd3272_mikey.h"
-#include "hw/arm/ipod_touch_tethered.h"
 #include "hw/arm/guest-services/general.h"
 
 #define TYPE_IPOD_TOUCH "iPod-Touch"
@@ -182,11 +180,6 @@ typedef struct {
 
 typedef struct {
 	MachineState parent;
-    OnOffAuto audio_hw;
-    bool audio_hw_explicit;
-    bool bt_enabled, bt_enabled_explicit;
-    uint32_t bt_latency_us;
-    bool bt_latency_us_explicit;
     uint8_t wifi_mac[6];
     bool wifi_mac_explicit;
     uint8_t bt_mac[6];
@@ -195,7 +188,6 @@ typedef struct {
     uint64_t ecid;
     bool ecid_explicit;
 	AddressSpace *nsas;
-	/* boot-args: repeated early writes of the kernel command line. */
 	qemu_irq **irq;
 	ARMCPU *cpu;
 	PL192State *vic0;
@@ -228,7 +220,6 @@ typedef struct {
 	LIS302DLState *lis302dl_state;
     double accel_pitch, accel_roll;
     bool accel_flat;
-    uint32_t accel_rate_hz;
     Pcf50633State *pmu_state;
     uint32_t battery_adc;
     double battery_drain;
@@ -239,13 +230,11 @@ typedef struct {
     char nor_rw_path[1024];
 	char nand_path[1024];
 	char nand_overlay[1024];  /* writable COW overlay dir; empty = writes discarded */
-	bool boot_args_explicit;
 	char boot_args[512];      /* replaces boot-args in the NOR's nvram, in memory only */
 
 	/* USB device-mode options; see ipod_touch_instance_init(). */
 	char usb_tcp_addr[256];   /* host:port of the host bridge, empty = disabled */
 	bool usb_attached;        /* assert PMU USB cable presence */
-	bool usb_patch_mux_gate;  /* retired option, always false */
 	bool wifi;                /* present a BCM4325 on the SDIO bus */
 	bool gles_debug;          /* paint what the GL bridge refuses magenta (tests) */
 
@@ -270,25 +259,14 @@ typedef struct {
 	QEMUTimer *pwroff_timer;
 	int pwroff_phase;
 	int pwroff_step;
-	int pwroff_knob_y;   /* found once when the sheet settles, then held */
 
 	/*
-	 * On-screen-keyboard typist (see ipod_touch_osk_tick). Enabled with
-	 * osk=on (legacy IT_OSK). Instead of queueing unichars for a guest agent to insert,
+	 * On-screen-keyboard typist (see ipod_touch_osk_tick), with osk=on. Instead of queueing unichars for a guest agent to insert,
 	 * each typed character is turned into taps on iOS's own on-screen
 	 * keyboard, so the text lands in whatever process is frontmost with no
 	 * guest code at all.
 	 */
 	bool osk_enabled;
-	bool osk_explicit;
-    bool wdt_noreset, wdt_noreset_explicit;
-    bool h264_decode;
-    bool scaler_decode;
-    bool mpvd_decode;
-    uint8_t amc_mode;
-    bool amc_mode_explicit;
-    bool lcd_planes;
-    bool forge_sigcheck, forge_sigcheck_explicit;
     char direct_iboot[PATH_MAX], direct_llb[PATH_MAX];
     MemoryRegion dram_at_zero;   /* DRAM's base, shown at 0 by the remap */
     bool resume_boot;   /* the next reset is the PMU powering the AP on from hibernate */
@@ -296,9 +274,6 @@ typedef struct {
     char gid_blobs[PATH_MAX];
     bool aes_uid_engine;             /* aes-uid=engine; see ipod_touch_aes.c AES_GO */
     bool aes_mode_readback;          /* aes-uid=hardware; see ipod_touch_aes.c */
-    bool direct_iboot_explicit, direct_llb_explicit;
-    uint32_t time_dilation;
-    bool time_dilation_explicit;
 	QEMUTimer *osk_timer;
 	uint16_t osk_pending[64];   /* unichars waiting to be turned into taps */
 	unsigned osk_p_head, osk_p_tail;
@@ -315,11 +290,7 @@ typedef struct {
     uint64_t rtc_epoch;       /* "rtc-epoch": pcf50633_set_rtc_epoch */
 } IPodTouchMachineState;
 
-/*
- * The Bluetooth HCI that lives on UART1 (hw/arm/ipod_touch_bt.c). Returns
- * `user` unchanged if the user pointed -serial at that port, so the HCI can be
- * watched or replaced from outside. bt=off disables the model entirely.
- */
-Chardev *it_bt_chardev(Chardev *user, bool enabled, uint32_t latency_us, const char *chip);
+/* The Bluetooth HCI on UART1 (hw/arm/ipod_touch_bt.c), or `user`, the -serial chardev given for that port. */
+Chardev *it_bt_chardev(Chardev *user, const char *chip);
 
 #endif

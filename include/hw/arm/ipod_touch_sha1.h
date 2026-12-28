@@ -53,9 +53,4 @@ typedef struct IPodTouchSHA1State {
     qemu_irq irq;
 } IPodTouchSHA1State;
 
-/* Most recent chaining state produced by the SHA1 engine, big-endian. For a
- * message the guest pre-padded this is the finished digest. False if the
- * engine has not run. */
-bool ipod_touch_sha1_last_hash(IPodTouchSHA1State *s, uint8_t out[20]);
-
 #endif

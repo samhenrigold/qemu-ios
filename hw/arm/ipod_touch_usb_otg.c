@@ -259,22 +259,8 @@ static int synopsys_usb_tcp_callback(tcp_usb_state_t *_state, void *_arg,
 			}
 
 			/*
-			 * An armed IN transfer is frequently larger than one host
-			 * transaction: the guest hands the pipe a whole mux packet, and
-			 * AppleSynopsysOTG2 arms it as one contiguous physical segment - 32764
-			 * bytes has been observed, against a host that asks for 16384 at a
-			 * time. This used to disable the endpoint and raise XferCompl on the
-			 * first transaction regardless, so the guest was told the whole
-			 * transfer had gone out while the residue was thrown away. That is
-			 * what corrupted every large device->host read: the host received a
-			 * mux header declaring 32764 bytes followed by only 16384, then took
-			 * the *next* packet's bytes as the continuation.
-			 *
-			 * Real hardware retires an IN transfer when XferSize drains, not when
-			 * one host transaction ends, so keep the endpoint armed and stay
-			 * silent until it does. The host then sees exactly-MRU chunks
-			 * followed by a short final one, which is ordinary USB framing and
-			 * what its reassembly already expects.
+			 * An IN transfer is often larger than one host transaction (32764 bytes armed, 16384 asked for): it
+			 * retires when XferSize drains, as on hardware, so the endpoint stays armed and silent until then.
 			 */
 			size_t remaining = sz - amtDone;
 
@@ -353,16 +339,8 @@ static int synopsys_usb_tcp_callback(tcp_usb_state_t *_state, void *_arg,
 			size_t amtDone = MIN(sz, hdr_len);
 
 			/*
-			 * DMA mode: write straight to guest memory.
-			 *
-			 * The original clamped this byte count against GRXFSIZ, which is the
-			 * receive FIFO depth in 32-bit WORDS and is not even the data path in
-			 * DMA mode. With the value iOS programs (0x11b = 283) every bulk OUT
-			 * over 283 bytes was truncated - a 316-byte mux packet became 283 + 33
-			 * - and since the endpoint is disabled after each transaction the
-			 * guest saw two malformed packets instead of one. That is what made
-			 * lockdownd time out and RST. The real bounds are the guest's armed
-			 * transfer size and the host's payload, already applied above.
+			 * DMA mode: write straight to guest memory. The bounds are the guest's armed transfer size and the
+			 * host's payload, applied above; GRXFSIZ is a FIFO depth in words and no part of this path.
 			 */
 
 			uint32_t dma_before = eps->dma_address;
@@ -538,8 +516,7 @@ void synopsys_usb_set_tcp_addr(synopsys_usb_state *state, const char *spec)
  * Bring up the host link if it is configured and not already up. Safe to call
  * repeatedly - a missing host bridge is not fatal, it just means no cable.
  *
- * Configured with IT_USB_TCP=host:port (default port 1235). QEMU is the client
- * and dials out, matching the original protocol direction.
+ * QEMU is the client and dials out (the machine's usb-tcp-addr).
  */
 static void synopsys_usb_tcp_start(synopsys_usb_state *_state)
 {
@@ -549,10 +526,7 @@ static void synopsys_usb_tcp_start(synopsys_usb_state *_state)
 	}
 
 	if (!_state->server_host) {
-		synopsys_usb_set_tcp_addr(_state, getenv("IT_USB_TCP"));
-		if (!_state->server_host) {
-			return;
-		}
+		return;
 	}
 
 	if (_state->tcp_connected) {
@@ -1109,21 +1083,8 @@ static void s5l8900_usb_otg_reset(DeviceState *d)
 	}
 
 	/*
-	 * Drop the host link so the reset looks like a cable replug.
-	 *
-	 * Everything above returns the core to its power-on state, but the TCP
-	 * connection to usbmuxd used to survive untouched -- and usbmuxd had no way
-	 * to notice. Its device record stayed alive (no EOF on the socket), the
-	 * bulk IN poll just NAKed forever, and NAK is not one of the codes that
-	 * clears `alive`, so the device was never reaped or re-enumerated. After a
-	 * guest reboot or Device > Restart the daemon therefore held a permanently
-	 * dead device: the app still reported "Running", deviceReady() still said
-	 * yes (idevice_new succeeds against the stale record), and every install or
-	 * list hung until its own deadline with no recovery short of quitting.
-	 *
-	 * Closing it here gives usbmuxd the EOF it needs to reap and re-enumerate,
-	 * and the 3 s retry tick below redials once the guest re-arms the core --
-	 * which is exactly the replug this transport already knows how to handle.
+	 * Drop the host link so the reset looks like a cable replug: usbmuxd reaps the device at EOF (a NAKed poll never
+	 * tells it), and the 3 s retry tick below redials once the guest re-arms the core.
 	 */
 	if (state->tcp_connected) {
 		tcp_usb_cleanup(&state->tcp_state);

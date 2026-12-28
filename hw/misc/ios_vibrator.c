@@ -3,11 +3,9 @@
  * state is global so the app-facing API needs no QOM lookup from its thread.
  * It runs while any of its drives is high (the iPhone 4 has two: iOS 4's SoC
  * PWM channel and iOS 6's motor-driver enable).
- * IOS_VIBRATOR_TRACE=1 prints each change with the guest's clock.
  */
 #include "qemu/osdep.h"
 #include "qemu/atomic.h"
-#include "qemu/timer.h"
 #include "qom/object.h"
 #include "hw/misc/ios_vibrator.h"
 
@@ -38,10 +36,6 @@ static void vibrator_set(void *opaque, int n, int level)
         qatomic_inc(&vibrator_pulses);
     }
     qatomic_set(&vibrator_on, on);
-    if (getenv("IOS_VIBRATOR_TRACE")) {
-        fprintf(stderr, "%.3f ios-vibrator: %s (drive %d)\n",
-                qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e6, on ? "on" : "off", n);
-    }
 }
 
 static bool vibrator_get_prop(Object *obj, Error **errp)

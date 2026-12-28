@@ -342,15 +342,8 @@ static void sdio_handle_set_ssid(BCMFullmacState *s, const uint8_t *payload,
 }
 
 /*
- * Join without waiting to be asked. iOS only scans while the Wi-Fi pane is open
- * or when it already knows a network, so a device that has never been taken
- * through Settings sits with the radio up and never associates - no scan, no
- * WLC_SET_SSID, no link, no DHCP. That is the state every fresh image and every
- * app-shipped image is in, and there is no UI to tap on a headless run, so the
- * model asserts the association itself. Set IT_WIFI_AUTOJOIN=0 to require a
- * real driver-driven join instead; any other value is the delay in seconds
- * (fractions allowed), counted from when the host's network interface is up
- * (sdpcm_handle_cdc).
+ * Join without waiting to be asked: iOS scans only while the Wi-Fi pane is open or when it knows a network, so a fresh
+ * device would never associate. 10 s after the host's network interface is up (sdpcm_handle_cdc).
  */
 static void sdio_autojoin(void *opaque)
 {
@@ -360,12 +353,8 @@ static void sdio_autojoin(void *opaque)
         return;
     }
     /*
-     * Not in the middle of a scan: the driver's scan manager is busy until it
-     * has the results, and a join reported then is lost for good ("Can't add
-     * beacon, scan manager is busy", no BSS object, no link, and the model
-     * thinking itself associated). 5.x's first wifid scan lands about when
-     * this timer does, so a fresh device missed the join now and then
-     * (LightTouchMac smoke #40).
+     * Not in the middle of a scan: the driver's scan manager is busy until it has the results, and drops a join
+     * reported then for good ("Can't add beacon, scan manager is busy").
      */
     if (!s->iscan_reported) {
         trace_sdio("[SDIO] a scan is outstanding: joining after it\n");
@@ -380,22 +369,11 @@ static void sdio_autojoin(void *opaque)
 
 static void sdio_arm_autojoin(BCMFullmacState *s)
 {
-    const char *v = getenv("IT_WIFI_AUTOJOIN");
-    double delay = 10;
-
-    /* Fractions too: tests/ipad1/regress.py's wifi-early check joins 10 ms
-     * after the arming point, the order a heavily loaded host produces. */
-    if (v && (!*v || *v == '0') && strtod(v, NULL) <= 0) {
-        return;
-    }
     if (s->associated || !s->join_timer) {
         return;
     }
-    if (v && strtod(v, NULL) > 0) {
-        delay = strtod(v, NULL);
-    }
     timer_mod(s->join_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                                 (int64_t)(delay * NANOSECONDS_PER_SECOND));
+                                 10 * NANOSECONDS_PER_SECOND);
 }
 
 /*
@@ -621,27 +599,11 @@ void bcm_fullmac_cdc(BCMFullmacState *s, const uint8_t *cdc, uint32_t len,
     }
 
     /*
-     * A real dongle reports a join only after the host asked for one, and the
-     * host can only ask through its network interface, so a join never lands
-     * before that interface exists. The auto-join stands in for the host's
-     * request and has to keep that order. WLC_UP is not the point: the driver
-     * sends it in the middle of initFirmware and attaches its IO80211Interface
-     * only after the rest of the init iovars. A join reported in between goes
-     * through bringUpLink into AppleBCMWLAN::setLinkState with no interface
-     * (8F190: IO80211Interface's link-state getter at 0x80656f7c reads +0xc4
-     * of NULL), and a 10 s clock from WLC_UP gets there whenever host load
-     * slows the guest (LightTouchMac matrix 09-29, 8F190 and 8G4 run 2).
-     * mcast_list is the first thing the host sends that needs the interface:
-     * IOEthernetController::setMulticastList, called once the network stack
-     * has attached it (3.1.3 AppleBCM4325, 4.2-4.3 AppleBCMWLAN and 5.x
-     * AppleBCMWLANCore all send it before they could join).
-     * A scan needs the interface as well (wifid asks through it). 9B176 may
-     * have no mcast_list at all: when wifid gets to the interface before
-     * initDongle ends, enabling it fails and only wifid's scans follow.
-     * Firmware coming up is not in a BSS: after the driver's watchdog reset
-     * (a command-queue stall under host load re-downloads the firmware
-     * without a machine reset) the join has to happen again, and the
-     * interface from before is still attached.
+     * A dongle joins only when the host asks, through its network interface, so the auto-join is armed no earlier than
+     * that: at mcast_list, the first command that needs the interface (setMulticastList), or at a scan, as 9B176 may
+     * send no mcast_list. WLC_UP is too early: AppleBCMWLAN sends it inside initFirmware, and a join reported before
+     * its IO80211Interface exists reads NULL in setLinkState (8F190 0x80656f7c). Firmware coming up is not in a BSS:
+     * after the driver's watchdog reset the join has to happen again, with the interface still attached.
      */
     if (cmd == WLC_UP) {
         s->associated = false;
