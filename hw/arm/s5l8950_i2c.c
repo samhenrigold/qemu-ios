@@ -32,24 +32,15 @@ void s5l8950_guest_shutdown(void)
     qemu_system_shutdown_request(SHUTDOWN_CAUSE_GUEST_SHUTDOWN);
 }
 
-/* D1972 register interface with an opt-in ADC experiment. The original N42
- * driver starts conversions with register 48 bit 5 and consumes the completion
- * at event register 2 bit 5 (80bdc86c..c8de). Its result unpacking at
- * 80bde192..e1c0 defines a 12-bit value across registers 49/4a.
- * The configurable raw input supplies nonthermal channels. Separate virtual
- * calibration-resistor and NTC inputs keep the native thermal correction
- * meaningful; these are fixtures, not measurements of a physical phone. */
+/* The D1972: N42's driver starts an ADC conversion with register 48 bit 5 and takes its end at event register 2 bit 5
+ * (80bdc86c..c8de); the 12-bit result is in registers 49/4a (80bde192..e1c0). The readings are fixed, not a measured
+ * phone's. */
 typedef struct A6PMU {
     I2CSlave parent_obj;
     uint8_t regs[256], reg;
     unsigned log_count;
     uint32_t chip;
     bool address;
-    bool adc_probe;
-    bool thermal_sensors;
-    bool battery_swi;
-    bool usb_power;
-    uint16_t adc_input;
     uint32_t rtc_latch;
     int64_t clock_offset;   /* the machine's rtc-epoch less the host's clock, 0 without one */
     qemu_irq irq, ap_power;
@@ -142,19 +133,17 @@ static void a6_pmu_adc_complete(void *opaque)
     A6PMU *s = opaque;
     const A6PMUMap *m = a6_pmu_map(s);
     uint8_t adc = m->adc;
-    uint16_t raw = s->adc_input & 0xfff;
+    uint16_t raw = 0x800;
     unsigned channel = s->regs[adc] & (m->adc_start - 1);
-    if (s->thermal_sensors) {
-        /* N42's calibration resistor and external NTCs are separate analog
-         * inputs. Equal counts make the native calibration correction force
-         * the external sensors to the reference resistor's temperature. */
-        if (channel == 10) {
-            raw = 256;
-        } else if (channel >= 11 && channel <= (m->adc_event == 2 ? 14 : 18)) {
-            raw = 800;
-        }
+    /* N42's calibration resistor and external NTCs are separate analog
+     * inputs. Equal counts make the native calibration correction force
+     * the external sensors to the reference resistor's temperature. */
+    if (channel == 10) {
+        raw = 256;
+    } else if (channel >= 11 && channel <= (m->adc_event == 2 ? 14 : 18)) {
+        raw = 800;
     }
-    if (channel == 6 && s->usb_power) {
+    if (channel == 6) {
         /* Channel 6 is the Lightning port's USB data lines, which TriStar
          * switches to the ADC to tell a host from a charger (its switch
          * writes 01=0c and 0d around each conversion). A host's pull-downs
@@ -225,14 +214,12 @@ static int a6_pmu_send(I2CSlave *dev, uint8_t data)
                 qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
             }
         }
-        if (s->adc_probe) {
-            if (reg == m->adc) {
-                if ((data & m->adc_start) && !(previous & m->adc_start)) {
-                    timer_mod(s->adc_timer,
-                              qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 1000000);
-                } else if (!(data & m->adc_start)) {
-                    timer_del(s->adc_timer);
-                }
+        if (reg == m->adc) {
+            if ((data & m->adc_start) && !(previous & m->adc_start)) {
+                timer_mod(s->adc_timer,
+                          qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 1000000);
+            } else if (!(data & m->adc_start)) {
+                timer_del(s->adc_timer);
             }
         }
         a6_pmu_irq_update(s);
@@ -260,11 +247,11 @@ static uint8_t a6_pmu_recv(I2CSlave *dev)
      * 80be415c uses B bits1/2 for the charging phase.
      * This fixed virtual supply complements the full HDQ battery. */
     if (reg == m->status) {
-        value = (value & ~0x48) | (s->usb_power ? 0x48 : 0);
+        value |= 0x48;
     } else if (reg == m->status + 1) {
-        value = (value & ~0x06) | (s->usb_power ? 0x02 : 0);
+        value = (value & ~0x06) | 0x02;
     }
-    if (s->battery_swi && reg == m->status + 2) {
+    if (reg == m->status + 2) {
         /* Original N42 GPIO getter80b0b5ec reads pin5 in bank0C.
          * It releases the wire by setting control6D mode60 (input).
          * The HDQ line has a pull-up; output mode follows data bit1.
@@ -314,9 +301,7 @@ static void a6_pmu_reset(DeviceState *dev)
     s->ap_off = false;
     s->rtc_latch = 0;
     memset(s->regs, 0, sizeof(s->regs));
-    if (s->battery_swi) {
-        s->regs[a6_pmu_map(s)->gpio + 5] = 0x60; /* released battery single-wire input */
-    }
+    s->regs[a6_pmu_map(s)->gpio + 5] = 0x60; /* released battery single-wire input */
     memset(s->regs + a6_pmu_map(s)->mask, 0xff, a6_pmu_map(s)->events);
     s->reg = 0;
     s->address = false;
@@ -330,11 +315,6 @@ static const Property a6_pmu_properties[] = {
     /* the part's number: 0x1972, 0x1974 or 0x2018 */
     DEFINE_PROP_UINT32("chip", A6PMU, chip, 0x1972),
     DEFINE_PROP_INT64("clock-offset", A6PMU, clock_offset, 0),
-    DEFINE_PROP_BOOL("adc-probe", A6PMU, adc_probe, false),
-    DEFINE_PROP_BOOL("thermal-sensors", A6PMU, thermal_sensors, true),
-    DEFINE_PROP_BOOL("battery-swi", A6PMU, battery_swi, false),
-    DEFINE_PROP_BOOL("usb-power", A6PMU, usb_power, true),
-    DEFINE_PROP_UINT16("adc-input", A6PMU, adc_input, 0x800),
 };
 static void a6_pmu_class_init(ObjectClass *klass, const void *data)
 {
@@ -472,10 +452,7 @@ static const TypeInfo a6_tristar_type = {
     .instance_init = a6_tristar_init,
 };
 
-/* Diagnostic LM3534 transport. Run45 native BackBoard kernel stack waits
- * indefinitely for IOFunctionParent2B000000 (DT lm3534 phandle). Retest the
- * previously inconclusive endpoint now that UI touch is qualified. Register
- * storage is not a complete analog chip model; keep gated until wake passes. */
+/* The LM3534 backlight driver: register storage only. BackBoard waits for it (DT lm3534) before it lights the screen. */
 typedef struct A6Backlight {
     I2CSlave parent_obj;
     uint8_t regs[256], reg;
@@ -499,7 +476,7 @@ static int a6_backlight_send(I2CSlave *dev, uint8_t value)
         s->address = false;
     } else {
         if (s->log_count++ < 128) {
-            qemu_log_mask(LOG_UNIMP, "A6 backlight probe write %02x=%02x\n",
+            qemu_log_mask(LOG_UNIMP, "A6 backlight write %02x=%02x\n",
                           s->reg, value);
         }
         /* bounded: uint8_t reg wraps within the 256-byte register file. */
@@ -514,7 +491,7 @@ static uint8_t a6_backlight_recv(I2CSlave *dev)
     /* bounded: uint8_t reg addresses the 256-byte register file. */
     uint8_t value = s->regs[s->reg];
     if (s->log_count++ < 128) {
-        qemu_log_mask(LOG_UNIMP, "A6 backlight probe read %02x=%02x\n", s->reg,
+        qemu_log_mask(LOG_UNIMP, "A6 backlight read %02x=%02x\n", s->reg,
                       value);
     }
     s->reg++;
