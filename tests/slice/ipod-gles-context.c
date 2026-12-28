@@ -19,7 +19,7 @@
  * CFLAGS -I$ROOT/include -Wno-pointer-to-int-cast -Wno-pointer-bool-conversion -framework OpenGL -framework VideoToolbox -framework CoreVideo -framework CoreMedia -framework CoreFoundation
  * PKG glib-2.0
  */
-// SLICE:create hw/arm/gles-host.c range /* CGL */ | /*\n * Every request used to call
+// SLICE:create hw/arm/gles-host.c range /* CGL */ | /* A thread-local read, against a call
 #include "ipod-gles.h"
 typedef char Error;
 static bool migration_busy;

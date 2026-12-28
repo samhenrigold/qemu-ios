@@ -68,26 +68,18 @@ void gles_native_end(bool unlocked)
 }
 
 /*
- * Guest memory behind the pointers a GL call hands the host (client arrays,
- * indices, texels, parameter and output arrays).
+ * Guest memory behind the pointers a GL call hands the host (client arrays, indices, texels, parameter and output
+ * arrays).
  *
- * A debug access walks the page tables and nothing more: a page the guest
- * never touched (a static const vertex table in __TEXT, fresh zero-fill heap,
- * an untouched __DATA or __bss page) is not mapped yet and cannot be read, and
- * a debug write ignores protection, so it would land in a copy-on-write page
- * shared with other processes, or behind the kernel's modified-bit tracking.
- * Real GL reads these pointers with ordinary loads and stores, which fault.
+ * A debug access only walks the page tables: a page the guest never touched cannot be read, and a debug write
+ * ignores protection, so it could land in a shared copy-on-write page. Real GL's loads and stores would fault.
  *
- * So inside a single GL call each access is first probed page by page through
- * the caller's MMU, at the caller's privilege. A page that would fault fails
- * the access and every later one in the call; when the call returns,
- * gles_guest_fault_in raises that fault as a data abort on the trapping mcr.
- * The kernel pages it in (or signals the app, as a bad pointer does on the
- * device) and returns to the mcr, which reissues the call. A call is only
- * armed when it is restartable: batches carry no guest pointers (the front end
- * queues only pointer-free calls) and are never armed. The draw paths check
- * gles_guest_fault_pending so a draw is never issued with an array missing.
- * Needs ARM_CP_RAISES_EXC on the trap register, so the PC is synced first.
+ * So each access is first probed page by page through the caller's MMU, at its privilege. A page that would fault
+ * fails the access and every later one in the call; when the call returns, gles_guest_fault_in raises that fault as
+ * a data abort on the trapping mcr. The kernel pages it in (or signals the app) and returns to the mcr, which
+ * reissues the call. Only a restartable call is armed: a batch carries no guest pointers and never is. The draw
+ * paths check gles_guest_fault_pending, so a draw is never issued with an array missing. Needs ARM_CP_RAISES_EXC on
+ * the trap register, so the PC is synced first.
  */
 static struct {
     bool armed, pending;
@@ -101,14 +93,9 @@ bool gles_guest_fault_pending(void)
     return gf.pending;
 }
 
-/*
- * The common case: every page is in the caller's TLB as plain RAM (no MMIO,
- * dirty tracking or watchpoint flags), so the bytes are copied through the
- * host pointers the probe returns, as a guest load or store would. A debug
- * access walks the page tables again for each page: a draw's three client
- * arrays cost ~1 us of walks before. Returns false, having possibly copied
- * part, when any page needs the full path; that path redoes the whole access.
- */
+/* The common case: every page is in the caller's TLB as plain RAM (no MMIO, dirty tracking or watchpoint flags), so
+ * the bytes are copied through the host pointers the probe returns, with no page walk. Returns false, having
+ * possibly copied part, when any page needs the full path; that path redoes the whole access. */
 bool guest_rw_ram(CPUState *cpu, vaddr va, uint8_t *buf, size_t len, bool write)
 {
     CPUArchState *env = cpu_env(cpu);

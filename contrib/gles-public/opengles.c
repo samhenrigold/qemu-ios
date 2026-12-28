@@ -912,8 +912,8 @@ static int fe_bind_layer(GuestGC *gc, void *drawable, unsigned format)
 }
 
 /* The frame goes into this GC's layer surface (or, for the CA compositor, the surface it attached as the
- * renderbuffer). The host writes it with a debug write, which cannot fault pages in, and a buffer CA has just
- * allocated may have none mapped: take the frame's buffer now and touch every page of it. */
+ * renderbuffer). A buffer CA has just allocated may have no page mapped: take the frame's buffer now and touch every
+ * page of it. */
 static int fe_present(GuestGC *gc)
 {
     ca_view_t *v = ca_view_for_gc(gc, 0);

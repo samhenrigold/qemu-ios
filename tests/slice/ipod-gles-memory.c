@@ -11,7 +11,7 @@
  * SLICE hw/arm/gles-host.c define GLES_PRIVATE_NAME
  * SLICE hw/arm/gles-host.c fn gles_type_size gles_x
  * SLICE hw/arm/gles-host.c range /* The ES half-float type | /* ---------------------------------------------------------------- refusals
- * SLICE hw/arm/gles-host.c range static const uint8_t *gles_zeroed( | /*\n * Report a draw the host rejected
+ * SLICE hw/arm/gles-host.c range static const uint8_t *gles_zeroed( | /* Texturing is on but no unit has
  * SLICE hw/arm/gles-host.c fn gles_texture_begin gles_texture_end gles_guest_name_ok gles_guest_names gles_rb_format gles_texture_object gles_renderbuffer_storage
  * SLICE:teximage hw/arm/gles-host.c range case GLES_SLOT_TEX_IMAGE_2D: { | case GLES_SLOT_TEX_SUB_IMAGE_2D: {
  * SLICE:teximage hw/arm/gles-host.c range case GLES_SLOT_DELETE_TEXTURES: { | case GLES_SLOT_ALPHA_FUNC:

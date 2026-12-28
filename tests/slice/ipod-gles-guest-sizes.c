@@ -17,7 +17,7 @@
  * SLICE hw/arm/gles-host.c define GLES_BUFFER_OBJECT_BYTES
  * SLICE hw/arm/gles-host.c fn gles_type_size gles_x gles_buffer_destroy gles_buffer_bind
  * SLICE hw/arm/gles-host.c range /* The ES half-float type | /* ---------------------------------------------------------------- refusals
- * SLICE hw/arm/gles-host.c range static const uint8_t *gles_zeroed( | /*\n * Report a draw the host rejected
+ * SLICE hw/arm/gles-host.c range static const uint8_t *gles_zeroed( | /* Texturing is on but no unit has
  * SLICE hw/arm/gles-host.c fn gles_array_layout_ok gles_set_pointer gles_es2_fetch gles_es2_bind_attr gles_texture_object
  * SLICE:attr hw/arm/gles-host.c range     case 511: |     case 512: case 513:
  * SLICE:uniform hw/arm/gles-host.c range     case 610 ... 617: { |     case 625: case 632: {

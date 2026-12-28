@@ -1,12 +1,9 @@
 /*
- * The iPhone OS 1.x OpenGLES front end over the shared guest transport core.
- * LayerKit renders through EGL/CoreSurface; 1.x has no EAGL and uses the old
- * Objective-C runtime. This file is plain C and exports opengles-1x.exports.
- * iOS 2.x–5.x use contrib/gles-public/opengles.c and its one EAGL implementation.
+ * The iPhone OS 1.x OpenGLES front end over the shared guest core (mbxshim.c). LayerKit renders through EGL and
+ * CoreSurface; 1.x has no EAGL and the old ObjC runtime, so this is plain C and exports opengles-1x.exports. 2.x on
+ * use contrib/gles-public/opengles.c.
  *
- * The GL forwarders use gles-names.h wire ids and the current context's GC.
- * Nothing runs at load; the first context reports the transport protocol.
- * Build with build-gles1x.sh using the shared legacy armv6 linker.
+ * Nothing runs at load; the first context reports the transport protocol. Built by build-gles1x.sh.
  */
 #include "mbxshim.c"
 
@@ -25,8 +22,7 @@ enum {
 
 /* ------------------------------------------------------------ the current context --- */
 
-/* Per thread: the GC gl* calls go to, and whose it is (an EAGLContext or an egl context) so
- * +currentContext / eglGetCurrentContext answer with the object that was made current. */
+/* Per thread: the GC gl* calls go to, and the egl context it belongs to, for eglGetCurrentContext. */
 typedef struct { GuestGC *gc; void *owner; int is_egl; void *draw, *read; } gles2x_cur_t;
 static pthread_key_t gles2x_key;
 static pthread_once_t gles2x_once = PTHREAD_ONCE_INIT;
@@ -56,7 +52,7 @@ static GuestGC *gles2x_gc(void)
     return c ? c->gc : 0;
 }
 
-/* The first context: hello, and the front end reported the way gles_discover reports a table. */
+/* The first context: hello, and what this front end found. */
 static void gles2x_hello(void)
 {
     static int done;

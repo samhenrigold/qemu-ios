@@ -3,7 +3,7 @@
  * sanitized dylib in the scratch directory and ltm_pvrtc_decode forwards to it.
  *
  * SLICE:types hw/arm/gles-host.c range } GLESSurface; | typedef struct {\n#if
- * SLICE hw/arm/gles-host.c range #define PVRTC_RGB_4BPP | /*\n * The paletted formats:
+ * SLICE hw/arm/gles-host.c range #define PVRTC_RGB_4BPP | /* The paletted formats:
  * SLICE hw/arm/gles-host.c define GLES_PRIVATE_NAME
  * SLICE hw/arm/gles-host.c define GLES_MAX_GPU_BYTES
  * SLICE hw/arm/gles-host.c range /* Bytes held by every buffer object | /*\n * Grow-and-keep
