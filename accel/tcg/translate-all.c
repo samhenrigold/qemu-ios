@@ -678,16 +678,9 @@ void cpu_io_recompile(CPUState *cpu, uintptr_t retaddr)
  * Called by generic code at e.g. cpu reset after cpu creation,
  * therefore we must be prepared to allocate the jump cache.
  */
-extern bool it_acct_on;
-extern uint64_t it_acct_jc_flushes;
-
 void tcg_flush_jmp_cache(CPUState *cpu)
 {
     CPUJumpCache *jc = cpu->tb_jmp_cache;
-
-    if (unlikely(it_acct_on)) {
-        it_acct_jc_flushes++;
-    }
 
     /* During early initialization, the cache may not yet be allocated. */
     if (unlikely(jc == NULL)) {
