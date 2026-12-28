@@ -14,8 +14,7 @@
 
 #endif
 
-/* Experimental 7E18 M2H264 bit reader and native progressive I/P
- * reconstruction. The machine h264-decode option must be explicitly enabled. */
+/* 7E18 M2H264 bit reader and progressive I/P reconstruction (the machine's h264-decode option). */
 typedef struct IPodH264State {
     SysBusDevice parent_obj;
     MemoryRegion iomem;
@@ -25,7 +24,6 @@ typedef struct IPodH264State {
     bool exhausted;
     qemu_irq irq;
     bool irq_level;
-    unsigned frame_num_bits; /* SPS frame_num width of the current picture */
 #ifdef IT_HAVE_AVCODEC
     AVCodecContext *codec;
     AVFrame *frame;
@@ -152,17 +150,6 @@ static void h264_se(uint8_t *buf, unsigned *bit, int value)
     h264_ue(buf, bit, value <= 0 ? -2 * value : 2 * value - 1);
 }
 
-/* Widen a u(v) field in place by n leading zero bits (bits pos.. shift up). */
-static void h264_insert_zeros(uint8_t *buf, unsigned pos, unsigned n, unsigned *total)
-{
-    for (unsigned i = *total; i-- > pos;) {
-        unsigned v = (buf[i / 8] >> (7 - i % 8)) & 1, j = i + n;
-        buf[j / 8] = (buf[j / 8] & ~(0x80 >> (j % 8))) | (v << (7 - j % 8));
-    }
-    for (unsigned i = pos; i < pos + n; i++) buf[i / 8] &= ~(0x80 >> (i % 8));
-    *total += n;
-}
-
 static GByteArray *h264_escape(uint8_t *buf, unsigned bit)
 {
     GByteArray *nal = g_byte_array_new();
@@ -217,9 +204,10 @@ static bool h264_planes(IPodH264State *s, uint32_t slots, unsigned bytes,
     return true;
 }
 
+#define H264_FRAME_NUM_BITS 16      /* of every synthetic header */
+
 typedef struct H264References {
     unsigned count;
-    unsigned indices[16];
     unsigned list[16];
 } H264References;
 
@@ -231,33 +219,9 @@ static bool h264_size_ok(IPodH264State *s)
     return mw && mw <= 128 && mh && mh <= 128;
 }
 
-static bool h264_references(IPodH264State *s, H264References *refs)
-{
-    uint32_t y[16], uv[16];
-    unsigned active = s->regs[0x1040 / 4] + 1;
-    unsigned bytes = s->regs[0x1030 / 4] * s->regs[0x1034 / 4] * 256;
-    refs->count = 0;
-    if (!active || active > 16 || !h264_size_ok(s)) return false;
-    for (unsigned i = 0; i < active; i++) {
-        uint32_t ry, ruv;
-        if (!h264_planes(s, s->regs[0x100 / 4 + i], bytes, &ry, &ruv)) return false;
-        unsigned j;
-        for (j = 0; j < refs->count; j++) {
-            if (y[j] == ry && uv[j] == ruv) break;
-        }
-        refs->list[i] = j;
-        if (j == refs->count) {
-            y[j] = ry; uv[j] = ruv;
-            refs->indices[j] = i;
-            refs->count++;
-        }
-    }
-    return true;
-}
-
 static bool h264_slice_nals(IPodH264State *s, GByteArray **sps,
                             GByteArray **pps, GByteArray **slice,
-                            const H264References *reference_map,
+                            const H264References *references,
                             unsigned *pcm_bit_offset)
 {
     uint8_t config[64] = {0};
@@ -285,24 +249,14 @@ static bool h264_slice_nals(IPodH264State *s, GByteArray **sps,
         s->exhausted || s->bit >= s->rbsp->len * 8) {
         return false;
     }
-    H264References references = {0};
-    if (reference_map) references = *reference_map;
-    else if (type == 0 && !h264_references(s, &references)) return false;
-    bool idr = type == 2 && !references.count;
-    /* CAVLC I_PCM padding follows the NAL's byte alignment, so the payload
-     * must keep its alignment after header replacement. Without a decoder
-     * option carrying the original alignment (pcm_bit_offset == NULL), widen
-     * frame_num (5..12 bits) until the synthetic header preserves it. The
-     * offset path keeps 16-bit frame numbers for retained/replayed slices. */
-    unsigned frame_num_bits = pcm_bit_offset ? 16 : 5;
+    bool idr = type == 2 && !references->count;
     *pps = h264_pps(chroma, cabac, weighted, s->regs[0x1018 / 4], 0);
     g_autofree uint8_t *picture = g_malloc0(s->rbsp->len + 512);
     h264_put(picture, &bit, idr ? 0x65 : 0x41, 8);
     h264_ue(picture, &bit, s->regs[0x1038 / 4] * width + s->regs[0x103c / 4]);
     h264_ue(picture, &bit, type);
     h264_ue(picture, &bit, 0);
-    unsigned frame_num_pos = bit;
-    h264_put(picture, &bit, idr ? 0 : references.count, frame_num_bits);
+    h264_put(picture, &bit, idr ? 0 : references->count, H264_FRAME_NUM_BITS);
     if (idr) h264_ue(picture, &bit, 0);
     if (type == 0) {
         h264_put(picture, &bit, 1, 1); /* override active L0 count */
@@ -311,13 +265,13 @@ static bool h264_slice_nals(IPodH264State *s, GByteArray **sps,
          * as different pictures changes deblocking reference identity even
          * though the pixel planes are identical. Reorder the unique DPB into
          * the guest's actual list, including repeated entries. */
-        bool reordered = references.count != refs;
-        for (unsigned i = 0; i < refs; i++) reordered |= references.list[i] != i;
+        bool reordered = references->count != refs;
+        for (unsigned i = 0; i < refs; i++) reordered |= references->list[i] != i;
         h264_put(picture, &bit, reordered, 1);
         if (reordered) {
-            int previous = references.count;
+            int previous = references->count;
             for (unsigned i = 0; i < refs; i++) {
-                int next = references.count - 1 - references.list[i];
+                int next = references->count - 1 - references->list[i];
                 int delta = previous - next;
                 h264_ue(picture, &bit, delta < 0 ? 1 : 0);
                 h264_ue(picture, &bit, delta ? abs(delta) - 1 : 65535);
@@ -361,21 +315,15 @@ static bool h264_slice_nals(IPodH264State *s, GByteArray **sps,
     }
     /* Retain the RBSP stop bit, replacing only its byte-alignment padding. */
     unsigned payload = s->bit, end = s->rbsp->len * 8;
-    if (pcm_bit_offset) {
-        *pcm_bit_offset = cabac ? 0 : (payload - bit) & 7;
-    } else if (!cabac && ((payload - bit) & 7)) {
-        unsigned pad = (payload - bit) & 7;
-        h264_insert_zeros(picture, frame_num_pos, pad, &bit);
-        frame_num_bits += pad;
-    }
-    s->frame_num_bits = frame_num_bits;
+    /* CAVLC I_PCM padding follows the original NAL's byte alignment, which the decoder is told. */
+    *pcm_bit_offset = cabac ? 0 : (payload - bit) & 7;
     unsigned sps_bit = 0;
     h264_put(config, &sps_bit, 0x67, 8);
     h264_put(config, &sps_bit, (cabac || weighted) ? 77 : 66, 8); /* Main/Baseline */
     h264_put(config, &sps_bit, (cabac || weighted) ? 0x40 : 0xc0, 8);
     h264_put(config, &sps_bit, 51, 8);
     h264_ue(config, &sps_bit, 0); /* SPS ID */
-    h264_ue(config, &sps_bit, frame_num_bits - 4);
+    h264_ue(config, &sps_bit, H264_FRAME_NUM_BITS - 4);
     h264_ue(config, &sps_bit, 2); /* decode-order POC */
     h264_ue(config, &sps_bit, 16); /* hardware L0 references, seeded losslessly */
     h264_put(config, &sps_bit, 0, 1);
@@ -423,7 +371,7 @@ static GByteArray *h264_reference_pixels(IPodH264State *s, uint32_t y,
     h264_put(picture, &bit, frame ? 0x41 : 0x65, 8);
     h264_ue(picture, &bit, 0); h264_ue(picture, &bit, 2);
     h264_ue(picture, &bit, s->regs[0x1020 / 4] ? 1 : 0);
-    h264_put(picture, &bit, frame, s->frame_num_bits ? s->frame_num_bits : 16);
+    h264_put(picture, &bit, frame, H264_FRAME_NUM_BITS);
     if (!frame) {
         h264_ue(picture, &bit, 0); h264_put(picture, &bit, 0, 2);
     } else {
