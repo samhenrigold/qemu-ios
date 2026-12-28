@@ -16,20 +16,7 @@
 #include "trace.h"
 #include "hw/trace-printf.h"
 
-/*
- * Cached env lookups.
- *
- * fmss_load_page called getenv() four to five times PER 4 KB PAGE (FMSS_RTRACE
- * twice, FMSS_ERASE via fmss_block_is_erased, FMSS_USEDSPARE, FMSS_BASESPARE),
- * and fmss_store_page two more per written page. Each call is a linear scan of
- * environ, and all of it runs synchronously on the vCPU thread inside the MMIO
- * handler - so it is guest stall, not background work. A 20 MB app launch is
- * roughly 5,000 pages, i.e. 20,000+ environ scans.
- *
- * Same static-cached pattern already used by mbx_tracing(), amc_trace() and
- * mt_trace(). Purely mechanical: no semantic change, since none of these are
- * meant to be togglable mid-run.
- */
+/* Read once: each page the guest reads or writes asks, on the vCPU thread. */
 #define FMSS_ENV_FLAG(fn, name)                                               \
     static bool fn(void)                                                      \
     {                                                                         \
@@ -40,11 +27,8 @@
         return on;                                                            \
     }
 
-FMSS_ENV_FLAG(fmss_erase_on,  "FMSS_ERASE")
-FMSS_ENV_FLAG(fmss_usedspare, "FMSS_USEDSPARE")
-FMSS_ENV_FLAG(fmss_basespare, "FMSS_BASESPARE")
-FMSS_ENV_FLAG(fmss_legacy_on, "FMSS_LEGACY")
-FMSS_ENV_FLAG(fmss_physical,  "FMSS_PHYSICAL")
+FMSS_ENV_FLAG(fmss_erase_on, "FMSS_ERASE")
+FMSS_ENV_FLAG(fmss_physical, "FMSS_PHYSICAL")
 
 /* The tracing switches are trace events now: -trace 'ipod_touch_fmss_*'. */
 #define FMSS_TRACE_FLAG(fn, id)                                               \
@@ -65,32 +49,11 @@ FMSS_TRACE_FLAG(fmss_script_trace_on, TRACE_IPOD_TOUCH_FMSS_SCRIPT_LOG)
  * remains compatibility behavior even when a program reaches END. */
 #define FMSS_SCRIPT_TRACE_LIMIT 16384
 static void fmss_script_trace(const char *event, uint32_t program, uint32_t pc,
-                              uint32_t arg, uint32_t value, uint32_t command)
+                              uint32_t arg, uint32_t value)
 {
     static unsigned records;
-    static int selector = -1;
-    static uint32_t selected_command;
 
     if (!fmss_script_trace_on() || records > FMSS_SCRIPT_TRACE_LIMIT) {
-        return;
-    }
-    if (selector < 0) {
-        const char *text = getenv("FMSS_SCRIPT_TRACE_CSGENRC");
-        selector = 0;
-        if (text) {
-            char *end;
-            unsigned long long parsed = strtoull(text, &end, 0);
-            if (*text < '0' || *text > '9' || *end || parsed > UINT32_MAX) {
-                selector = 2;
-                TRACE_PRINTF(trace_ipod_touch_fmss_script_log, "FMSS_SCRIPT_TRACE invalid CSGENRC selector; "
-                                "tracing disabled\n");
-            } else {
-                selected_command = parsed;
-                selector = 1;
-            }
-        }
-    }
-    if (selector == 2 || (selector == 1 && command != selected_command)) {
         return;
     }
     if (records++ == FMSS_SCRIPT_TRACE_LIMIT) {
@@ -107,13 +70,7 @@ static void fmss_script_trace(const char *event, uint32_t program, uint32_t pc,
  * -trace ipod_touch_fmss_stats_log: how many pages the guest reads, and how long the host spends
  * serving them.
  *
- * The page-in cost of a large app is the leading hypothesis for why big apps
- * open with no zoom animation while small ones animate, so it has to be
- * measured rather than assumed. Every read runs synchronously on the vCPU
- * thread inside the MMIO handler, so time spent here is guest stall.
- *
- * Reported every 256 reads to keep the volume low enough to correlate against
- * a launch window without perturbing what is being measured.
+ * Every read runs synchronously on the vCPU thread, so its time is guest stall. Reported every 256 reads.
  */
 static struct {
     uint64_t reads, base, overlay, recall, blank, ns;
@@ -253,7 +210,7 @@ static void fmss_run_script(IPodTouchFMSSState *s)
         bool ok = true;
         pc += 8;
         fmss_script_trace("instruction", s->reg_cs_script, pc - 8,
-                          insn[0], insn[1], s->reg_csgenrc);
+                          insn[0], insn[1]);
 
         switch (op) {
         case 0x00:
@@ -311,7 +268,7 @@ static void fmss_run_script(IPodTouchFMSSState *s)
                                   "fmc_write_unmodeled", s->reg_cs_script,
                                   pc - 8, b,
                                   ((b >= 0x60 && b <= 0x68) || b >= sizeof(fmc)) ?
-                                  0 : v, s->reg_csgenrc);
+                                  0 : v);
                 if (b < sizeof(fmc)) {
                     fmc[b / 4] = v;
                 }
@@ -372,7 +329,7 @@ static void fmss_run_script(IPodTouchFMSSState *s)
             }
             uint32_t address = r[b & 0x1f];
             fmss_script_trace("descriptor_read", s->reg_cs_script, pc - 8,
-                              address, sizeof(word), s->reg_csgenrc);
+                              address, sizeof(word));
             if (address_space_read(&address_space_memory, address,
                                    MEMTXATTRS_UNSPECIFIED, word,
                                    sizeof(word)) != MEMTX_OK) {
@@ -386,7 +343,7 @@ static void fmss_run_script(IPodTouchFMSSState *s)
         }
         case 0x04: {
             uint32_t v = 0;
-            fmss_script_trace("register_read", s->reg_cs_script, pc - 8, b, imm, s->reg_csgenrc);
+            fmss_script_trace("register_read", s->reg_cs_script, pc - 8, b, imm);
             if (b >= 0xd00) {
                 v = fmss_var_read(s, b, &ok);
             } else if (b < sizeof(fmc)) {
@@ -435,7 +392,7 @@ static void fmss_run_script(IPodTouchFMSSState *s)
             uint32_t address = r[b & 0x1f];
             stl_le_p(word, r[a]);
             fmss_script_trace("store", s->reg_cs_script, pc - 8,
-                              address, sizeof(word), s->reg_csgenrc);
+                              address, sizeof(word));
             if (address_space_write(&address_space_memory, address,
                                     MEMTXATTRS_UNSPECIFIED, word,
                                     sizeof(word)) != MEMTX_OK) {
@@ -923,7 +880,6 @@ static void fmss_load_page_inner(IPodTouchFMSSState *s, uint32_t cs,
 {
     char filename[1088];
     FILE *f = NULL;
-    bool from_overlay = false;
     bool open_failed = false, base_absent = false;
 
     /*
@@ -953,9 +909,6 @@ static void fmss_load_page_inner(IPodTouchFMSSState *s, uint32_t cs,
         memcpy(data, record, NAND_BYTES_PER_PAGE);
         memcpy(spare, record + NAND_BYTES_PER_PAGE, NAND_BYTES_PER_SPARE);
         fmss_stats.base++;
-        if (fmss_usedspare() && ((uint32_t *)spare)[2] == 0x00FF00FF) {
-            ((uint32_t *)spare)[2] = 0xFFFF40FF;
-        }
         return;
     }
 
@@ -965,8 +918,7 @@ static void fmss_load_page_inner(IPodTouchFMSSState *s, uint32_t cs,
         if (!f && errno != ENOENT) {
             open_failed = true;
         }
-        from_overlay = (f != NULL);
-        if (from_overlay) { fmss_stats.overlay++; }
+        if (f) { fmss_stats.overlay++; }
         if (f && fmss_rtrace()) {
             TRACE_PRINTF(trace_ipod_touch_fmss_read_log, "RH cs=%u page=%u", cs, page_nr);
         }
@@ -978,12 +930,6 @@ static void fmss_load_page_inner(IPodTouchFMSSState *s, uint32_t cs,
             FMSSPackedRead result = fmss_packed_page(s, cs, page_nr, data, spare);
             if (result == FMSS_PACKED_DATA) {
                 fmss_stats.base++;
-                /* The two diagnostics below only ever rewrite the spare of a
-                 * base-image page, and both are off unless asked for. */
-                if (fmss_usedspare() &&
-                    ((uint32_t *)spare)[2] == 0x00FF00FF) {
-                    ((uint32_t *)spare)[2] = 0xFFFF40FF;
-                }
                 return;
             }
             fmss_stats.blank++;
@@ -1021,34 +967,6 @@ static void fmss_load_page_inner(IPodTouchFMSSState *s, uint32_t cs,
         memset(spare + got, 0, NAND_BYTES_PER_SPARE - got);
     }
     fclose(f);
-
-    /* Diagnostic: every page of the reference image carries the emulator's own
-     * "clean" marker in its spare, so the guest FTL believes the whole device
-     * is free and happily allocates new writes on top of pages that are still
-     * live. Claim occupied pages are programmed instead, and see whether the
-     * allocator then steers around them. */
-    if (!from_overlay && fmss_usedspare()) {
-        if (((uint32_t *)spare)[2] == 0x00FF00FF) {
-            ((uint32_t *)spare)[2] = 0xFFFF40FF;
-        }
-    }
-
-    /* Diagnostic: serve the base image's spare metadata even for overlay
-     * pages, to test whether the persisted FTL metadata is what breaks the
-     * next boot. */
-    if (from_overlay && fmss_basespare()) {
-        snprintf(filename, sizeof(filename), "%s/cs%d/%d.page", s->nand_path, cs, page_nr);
-        FILE *bf = fopen(filename, "rb");
-        memset(spare, 0, NAND_BYTES_PER_SPARE);
-        if (bf) {
-            if (fseek(bf, NAND_BYTES_PER_PAGE, SEEK_SET) == 0) {
-                if (fread(spare, 1, NAND_BYTES_PER_SPARE, bf) != NAND_BYTES_PER_SPARE) { }
-            }
-            fclose(bf);
-        } else {
-            ((uint32_t *)spare)[2] = 0x00FF00FF;
-        }
-    }
 }
 
 /*
@@ -1458,37 +1376,16 @@ static void write_nand_pages(IPodTouchFMSSState *s)
 
     uint32_t desc = s->reg_cs_buf_addr;
 
-    /* FMSS_LEGACY: the pre-2026-07-31 reading, kept so the two decodes can be
-     * compared back to back -- treat pages_in as a flat array from word 3 with
-     * reg_num_pages entries, striping chip-selects from the header bitmap. */
-    bool legacy = fmss_legacy_on();
-    int legacy_np = s->reg_num_pages;
-    uint32_t legacy_hdr = 0;
-    if (legacy) {
-        if (!fmss_write_dma_read(s->reg_pages_in_addr, &legacy_hdr, 4)) return;
-        legacy_hdr = find_bit_index(legacy_hdr & 0xff);
-        desc = s->reg_pages_in_addr;
-    }
-
     bool terminated = false;
     for (int i = 0; i < FMSS_MAX_WRITE_ENTRIES; i++) {
         uint32_t cmd = 0, page_nr = 0;
 
-        if (legacy) {
-            if (i >= legacy_np) {
-                terminated = true;
-                break;
-            }
-            if (!fmss_write_dma_read((uint64_t)desc + (3 + i) * 4, &page_nr, 4)) return;
-            cmd = 1u << ((legacy_hdr + i) & 3);
-        } else {
-            if (!fmss_write_dma_read((uint64_t)desc + (2 * i) * 4, &cmd, 4)) return;
-            if (cmd == 0) {
-                terminated = true;
-                break; /* end-of-script terminator */
-            }
-            if (!fmss_write_dma_read((uint64_t)desc + (2 * i + 1) * 4, &page_nr, 4)) return;
+        if (!fmss_write_dma_read((uint64_t)desc + (2 * i) * 4, &cmd, 4)) return;
+        if (cmd == 0) {
+            terminated = true;
+            break; /* end-of-script terminator */
         }
+        if (!fmss_write_dma_read((uint64_t)desc + (2 * i + 1) * 4, &page_nr, 4)) return;
 
         uint32_t cs = find_bit_index(cmd & 0xff);
         /* A malformed entry must not acknowledge an incomplete file write. */
@@ -1527,10 +1424,6 @@ static void write_nand_pages(IPodTouchFMSSState *s)
                        i, cmd, cs, page_nr, src0, src1, d0, d1, sp[0], sp[1], sp[2]);
             }
         }
-
-        /* Before the relocation below, which can drop the page entirely: what
-         * matters here is that the guest wrote these bytes, not where they end
-         * up living. */
 
         /*
          * The page reads back at the address it was programmed to for the rest
@@ -1720,8 +1613,7 @@ static void ipod_touch_fmss_write(void *opaque, hwaddr addr, uint64_t val, unsig
     }
     if ((addr >= 0xd00 && addr <= 0xd7c) ||
         addr == 0xc00 || addr == 0xc04) {
-        fmss_script_trace("cpu_write", s->reg_cs_script, 0, addr, val,
-                          addr == FMSS_CSGENRC ? val : s->reg_csgenrc);
+        fmss_script_trace("cpu_write", s->reg_cs_script, 0, addr, val);
     }
     switch(addr) {
         case 0xC00:
@@ -1856,9 +1748,7 @@ static void ipod_touch_fmss_init(Object *obj)
     notifier_list_init(&s->before_read);
     s->completion_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, fmss_complete, s);
 
-    s->snapshot_mode = fmss_physical() | (fmss_erase_on() << 1) |
-                       (fmss_usedspare() << 2) | (fmss_basespare() << 3) |
-                       (fmss_legacy_on() << 4);
+    s->snapshot_mode = fmss_physical() | (fmss_erase_on() << 1);
     s->phys_pages = g_tree_new_full(fmss_key_compare, NULL, NULL, g_free);
     s->erased_blocks = g_tree_new_full(fmss_key_compare, NULL, NULL, g_free);
     s->page_buffer = (uint8_t *)g_malloc(NAND_BYTES_PER_PAGE);

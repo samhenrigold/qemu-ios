@@ -14,11 +14,9 @@
  * off with the last. Each channel's output is GPIO out n: high while its
  * control has bit 0 (run) set. The waveform itself is not modeled; nothing on
  * these boards is fed by it but the motor, which only cares that it runs.
- * IOS_PWM_TRACE=1 prints every register write.
  */
 #include "qemu/osdep.h"
 #include "qemu/log.h"
-#include "qemu/timer.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/irq.h"
 #include "migration/vmstate.h"
@@ -60,10 +58,6 @@ static void pwm_write(void *opaque, hwaddr offset, uint64_t value, unsigned size
 {
     S5L8920PWMState *s = opaque;
 
-    if (getenv("IOS_PWM_TRACE")) {
-        fprintf(stderr, "%.3f s5l8920.pwm: [0x%02" HWADDR_PRIx "] = 0x%" PRIx64 "\n",
-                qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e6, offset, value);
-    }
     if (offset >= sizeof(s->regs)) {
         qemu_log_mask(LOG_UNIMP, "s5l8920.pwm: write 0x%" HWADDR_PRIx " = 0x%" PRIx64 "\n",
                       offset, value);

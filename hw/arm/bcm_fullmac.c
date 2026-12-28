@@ -380,22 +380,11 @@ static void sdio_autojoin(void *opaque)
 
 static void sdio_arm_autojoin(BCMFullmacState *s)
 {
-    const char *v = getenv("IT_WIFI_AUTOJOIN");
-    double delay = 10;
-
-    /* Fractions too: tests/ipad1/regress.py's wifi-early check joins 10 ms
-     * after the arming point, the order a heavily loaded host produces. */
-    if (v && (!*v || *v == '0') && strtod(v, NULL) <= 0) {
-        return;
-    }
     if (s->associated || !s->join_timer) {
         return;
     }
-    if (v && strtod(v, NULL) > 0) {
-        delay = strtod(v, NULL);
-    }
     timer_mod(s->join_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                                 (int64_t)(delay * NANOSECONDS_PER_SECOND));
+                                 10 * NANOSECONDS_PER_SECOND);
 }
 
 /*

@@ -1292,9 +1292,6 @@ static void ipad1_init(MachineState *machine)
     int i;
 
     s->board = IPAD1_MACHINE_GET_CLASS(s)->board;
-    if (g_strcmp0(getenv("IT_CAMERA"), "1") == 0) {   /* camera=on for a session the app starts (no camera= yet) */
-        s->camera = true;
-    }
     if (!!s->kboot_path + !!s->iboot_path + !!s->bootrom_path != 1) {
         error_report("ipad1: specify exactly one of iboot=, bootrom=, or kboot=");
         exit(1);
@@ -1660,12 +1657,11 @@ static void ipad1_init(MachineState *machine)
     /*
      * USB device mode: the same Synopsys DWC OTG core and PHY register layout
      * as the S5L8720 (gap-kernel-platform-mmio.md §6), so both iPod models are
-     * reused unchanged. The host bridge (usbmuxd-qemu) is dialed from
-     * usb-tcp-addr, or IT_USB_TCP=host:port when that is unset. Without a
-     * host the guest would never be configured, the power source would see
-     * < 500 mA and let the device deep-sleep a few minutes after SpringBoard,
-     * so without a bridge the OTG's built-in host enumerates it; either way
-     * it behaves like an iPad on a Mac (charging, idle sleep disabled).
+     * reused unchanged. usb-tcp-addr names the host bridge (usbmuxd-qemu);
+     * without one the OTG's built-in host enumerates the device, or the power
+     * source would see < 500 mA and let it deep-sleep minutes after
+     * SpringBoard. Either way it behaves like an iPad on a Mac (charging, idle
+     * sleep disabled).
      */
     dev = qdev_new(TYPE_IPOD_TOUCH_USB_PHYS);
     sbd = SYS_BUS_DEVICE(dev);
@@ -1678,7 +1674,7 @@ static void ipad1_init(MachineState *machine)
     synopsys_usb_set_tcp_addr(s->usb_otg, s->usb_tcp_addr);
     /* No bridge: a built-in host enumerates and configures the device, which
      * is what keeps an iPad on a Mac charging and out of deep sleep. */
-    s->usb_otg->builtin_host = !s->usb_otg->server_host && !getenv("IT_USB_TCP");
+    s->usb_otg->builtin_host = !s->usb_otg->server_host;
     s->usb_otg->host_charge = s->usb_charger;
     s->usb_otg->withhold_charge = !s->usb_charger;
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
@@ -2583,7 +2579,7 @@ static void ipad1_class_init(ObjectClass *klass, const void *data)
     object_class_property_add_str(klass, "usb-tcp-addr", ipad1_get_usb_tcp_addr,
                                   ipad1_set_usb_tcp_addr);
     object_class_property_set_description(klass, "usb-tcp-addr",
-        "usbmuxd-qemu host bridge host:port (default port 1235); unset = IT_USB_TCP or no link");
+        "usbmuxd-qemu host bridge host:port (default port 1235); unset = the built-in host");
     object_class_property_add_bool(klass, "development-fuses",
                                   ipad1_get_development_fuses,
                                   ipad1_set_development_fuses);

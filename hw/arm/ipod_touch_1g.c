@@ -724,7 +724,7 @@ void ipod_touch_1g_press_button(IPodTouchButton button, bool down)
  * shutdown path (volumes unmounted, the FTL closed) ends in the PMU's power-off write, where QEMU
  * exits. Home first (quits a foreground app), hold Hold until SpringBoard raises "slide to power
  * off", then drag its knob along the track. QEMU_CLOCK_VIRTUAL throughout: SpringBoard's hold
- * threshold is guest time. The knob row is 1.1's sheet (IT_PWROFF_KNOB_Y overrides, as on the 2G).
+ * threshold is guest time. The knob row is 1.1's sheet.
  */
 enum { PWROFF_IDLE, PWROFF_HOME, PWROFF_WAKE, PWROFF_HOLD, PWROFF_SETTLE, PWROFF_DRAG };
 #define PWROFF_DRAG_STEPS 24
@@ -739,10 +739,7 @@ static void n45_pwroff_arm(IPodTouch1GMachineState *s, int ms)
 
 static void n45_pwroff_touch(IPodTouch1GMachineState *s, int px, bool down)
 {
-    const char *e = getenv("IT_PWROFF_KNOB_Y");
-    int py = e ? atoi(e) : PWROFF_KNOB_Y;
-
-    ipod_touch_multitouch_set_finger(s->mt, 0, px / 320.0f, 1.0f - py / 480.0f, down);
+    ipod_touch_multitouch_set_finger(s->mt, 0, px / 320.0f, 1.0f - PWROFF_KNOB_Y / 480.0f, down);
 }
 
 static void n45_pwroff_tick(void *opaque)
@@ -1228,7 +1225,7 @@ static void n45_machine_init(MachineState *machine)
     s->usb_otg = S5L8900USBOTG(dev);
     synopsys_usb_set_tcp_addr(s->usb_otg, s->usb_tcp_addr);
     /* No bridge, no cable: the PMU and the core's session comparators agree from power-on. */
-    s->usb_attached &= (s->usb_tcp_addr && s->usb_tcp_addr[0]) || getenv("IT_USB_TCP");
+    s->usb_attached &= s->usb_tcp_addr && s->usb_tcp_addr[0];
     s->usb_otg->cable_attached = s->usb_attached;
     sysbus_realize(SYS_BUS_DEVICE(dev), &error_fatal);
     memory_region_add_subregion(sysmem, N45_USBOTG_BASE, &S5L8900USBOTG(dev)->iomem);
@@ -1509,12 +1506,6 @@ static char *n45_get_gles_rejects(Object *obj, Error **errp)
     return gles_host_rejects();
 }
 
-static void n45_get_gles_contexts(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
-{
-    int64_t count = gles_host_context_count();
-    visit_type_int(v, name, &count, errp);
-}
-
 /* The app's attitude (hw/arm/ipod-attitude.h) in the device's frame. The sensor keeps it, so an
  * accel-orientation in between leaves the angles it set (as the 2G's machine reads them back). */
 static void n45_get_accel_angle(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
@@ -1619,7 +1610,7 @@ static void n45_machine_class_init(ObjectClass *klass, const void *data)
     object_class_property_set_description(klass, "nand-overlay", "writable directory guest NAND programs land in");
     object_class_property_add_str(klass, "usb-tcp-addr", n45_get_usb_tcp_addr, n45_set_usb_tcp_addr);
     object_class_property_set_description(klass, "usb-tcp-addr",
-        "host:port of the USB host bridge (usbmuxd-qemu); empty = no cable (IT_USB_TCP)");
+        "host:port of the USB host bridge (usbmuxd-qemu); empty = no cable");
     object_class_property_add(klass, "usb-wrangler-quirk", "bool", n45_get_usb_wrangler_quirk,
                               n45_set_usb_wrangler_quirk, NULL, NULL);
     object_class_property_set_description(klass, "usb-wrangler-quirk",
@@ -1724,7 +1715,6 @@ static void n45_instance_init(Object *obj)
     object_property_add_str(obj, "gles-rejects", n45_get_gles_rejects, NULL);
     object_property_set_description(obj, "gles-rejects",
         "Every refusal the GL bridge made so far, one NAME<tab>COUNT per line");
-    object_property_add(obj, "gles-contexts", "int", n45_get_gles_contexts, NULL, NULL, NULL);
     object_property_add_bool(obj, "gles-debug", n45_get_gles_debug, n45_set_gles_debug);
 }
 

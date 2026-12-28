@@ -538,8 +538,7 @@ void synopsys_usb_set_tcp_addr(synopsys_usb_state *state, const char *spec)
  * Bring up the host link if it is configured and not already up. Safe to call
  * repeatedly - a missing host bridge is not fatal, it just means no cable.
  *
- * Configured with IT_USB_TCP=host:port (default port 1235). QEMU is the client
- * and dials out, matching the original protocol direction.
+ * QEMU is the client and dials out (the machine's usb-tcp-addr).
  */
 static void synopsys_usb_tcp_start(synopsys_usb_state *_state)
 {
@@ -549,10 +548,7 @@ static void synopsys_usb_tcp_start(synopsys_usb_state *_state)
 	}
 
 	if (!_state->server_host) {
-		synopsys_usb_set_tcp_addr(_state, getenv("IT_USB_TCP"));
-		if (!_state->server_host) {
-			return;
-		}
+		return;
 	}
 
 	if (_state->tcp_connected) {

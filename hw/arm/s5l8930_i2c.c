@@ -428,8 +428,7 @@ static void d1815_adc_done(void *opaque)
      * 0x43/0x44 (0x425 when unprogrammed, as here): 0x418 is 30 C
      * (mid-scale read -290 C).
      * Nothing here follows the host: these are fixed readings.
-     * ponytail: every other mux (3, 9) stays mid-scale;
-     * S5L8930_ADC="mux:val,..." overrides for experiments.
+     * ponytail: every other mux (3, 9) stays mid-scale.
      */
     unsigned mux = s->regs[PMU_ADC_CTRL] & 0xf;
     unsigned mv = s->vbat_mv ? s->vbat_mv : 3900;
@@ -438,14 +437,7 @@ static void d1815_adc_done(void *opaque)
                  mux == PMU_ADC_MUX_TJUNC ? PMU_ADC_TJUNC_30C :
                  mux == PMU_ADC_MUX_TCAL ? PMU_ADC_TCAL :
                  (1u << mux) & PMU_ADC_MUX_NTC ? PMU_ADC_NTC_25C : 0x800;
-    const char *ov = getenv("S5L8930_ADC");
 
-    for (const char *p = ov; p && *p; p = strchr(p, ',') ? strchr(p, ',') + 1 : "") {
-        unsigned m, val;
-        if (sscanf(p, "%x:%x", &m, &val) == 2 && m == mux) {
-            v = val;
-        }
-    }
     if (trace_event_get_state_backends(TRACE_S5L8930_I2C_LOG)) {
         TRACE_PRINTF(trace_s5l8930_i2c_log, "[ADC] mux %u -> 0x%03x\n", mux, v);
     }
