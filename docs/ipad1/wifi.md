@@ -20,8 +20,7 @@ reload, reboot (system_reset), rejoin, Safari again. All passed after one fix:
   initFirmware and attaches its IO80211Interface later; the 10 s clock from WLC_UP outran that under host
   load, and the join panicked the guest in AppleBCMWLAN::setLinkState (IO80211Interface's link-state getter,
   8F190 pc 0x80656f7c, reads +0xc4 of a NULL interface). A real dongle only joins when the host asks, which
-  it does through that interface. `IT_WIFI_AUTOJOIN` takes fractions; regress `wifi-early` (0.01 s)
-  reproduces the old panic deterministically. Host check: tests/slice/ipod-sdio-autojoin.c.
+  it does through that interface. Host check: tests/slice/ipod-sdio-autojoin.c.
 
 ## Status (2026-09-27): works, stock stack, no guest changes
 

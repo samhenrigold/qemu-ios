@@ -1078,13 +1078,6 @@ identifies accepted controller writes beyond the current shadow, including
 results, supply data or qualify completion. Descriptor contents, controller
 data-window values, auxiliary write values and store payloads are omitted.
 
-An optional `FMSS_SCRIPT_TRACE_CSGENRC=0xa02` selector records only requests
-whose current CSGENRC operation matches the specified hardware register value.
-The selector is validated once, invalid values disable tracing with one message,
-and nonmatching operations do not consume the record budget. Matching the stock
-write mode captures later restore writes without flooding the budget with early
-read retries; it does not select execution behavior or match firmware addresses.
-
 The trace emits at most 16,384 records, followed by one truncation marker;
 subsequent events are silent. Reset does not reset this diagnostic cap. Run
 a disposable blank-flash restore from process start to capture the first

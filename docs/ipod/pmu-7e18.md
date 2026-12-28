@@ -53,8 +53,6 @@ ASan/UBSan checks cover conversions, masks, read-to-clear, cable transitions,
 reset, and shared GPIO handling. Live 7E18 validation in
 `/tmp/it-blitz-spore-54671` reached home, locked at 100/300/800 ms press lengths,
 woke through Home, unlocked, and completed native shutdown with QEMU exit 0.
-The runtime `battery-adc` control accepts raw ten-bit channel-4 counts, with 850
-as the default. It deliberately does not claim a calibrated percentage yet.
 
 Remaining calibration:
 
@@ -91,7 +89,7 @@ these native measurement/filtering intervals.
 
 ## Recovery after probing an absent I2C slave
 
-With `IT_I2C_NAK=1`, unplugged operation exposed a controller bug: after an
+Unplugged operation exposed a controller bug: after an
 absent-address 0x29 probe set LASTBIT, `I2CDS=0xe6` was discarded. START therefore
 kept using stale data 0x52/address 0x29, and PMU accesses failed indefinitely
 (`e00002e9`). The data register now always stages writes even when the previous
@@ -107,7 +105,7 @@ shutdown. Its auto-lock test did not engage because the inherited demo preferenc
 ## Host controls
 
 `battery-level=0..100` converts a voltage target through the guest's published
-0003-default table. `battery-adc=0..1023` remains available for raw diagnostics.
+0003-default table.
 The reported host target is not the guest's filtered CurrentCapacity. Plateaus
 in the real table and ten-bit quantization mean arbitrary percentages are
 approximate; calibrated targets 20 and 60 report exactly on fresh boots.

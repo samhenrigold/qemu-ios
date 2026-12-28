@@ -82,7 +82,7 @@ bootrom.
 | Board | How |
 |---|---|
 | M68 1.0 | `RUN=/tmp/x tools/boot.py SECS --extra '-gdb tcp:127.0.0.1:PORT'` (qemu-ios-files/m68/tools) |
-| iPod 2G 3.1.3 | an `iPod-Touch` command line plus `-gdb tcp:127.0.0.1:PORT`, with `IT_DIRECT_IBOOT`, `IT_TVOUT_READY=1` and `IT_LCD_BRIGHT=255` in the environment (without them it stays in iBoot; the retired `tests/ipod/regress.py` `boot_env` set them, see git history at 5508b504b8) |
+| iPod 2G 3.1.3 | an `iPod-Touch` command line plus `-gdb tcp:127.0.0.1:PORT`, with `direct-iboot=PATH`, and `IT_TVOUT_READY=1` in the environment |
 | iPad 3.2.2 | an `ipad1` machine command line plus `-gdb tcp:127.0.0.1:PORT` (the retired `tests/ipad1/boot-smoke.py` took it as `IPAD1_QEMU_EXTRA`; see git history at 5508b504b8) |
 | N81, N90, N18, N88 (kboot) | the `iPod-Touch-4G`, `iPhone-4`, `n18` or `n88` machine line plus `-gdb tcp:127.0.0.1:PORT` (the retired `tests/ipad1` harnesses took it as `IPAD1_QEMU_EXTRA`, and `debug-check.py` ran both passes; see git history at 5508b504b8). Target arch `armv7-apple-ios` |
 

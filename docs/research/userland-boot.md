@@ -277,7 +277,7 @@ qemu-system-arm -machine ipad1,kboot=...,nand=...,usb-tcp-addr=127.0.0.1:1235 ..
 USBMUXD_SOCKET_ADDRESS=127.0.0.1:27015 idevice_id -l
 ```
 
-Machine properties: `usb-tcp-addr=host:port` (unset: `IT_USB_TCP`, else the built-in host) and
+Machine properties: `usb-tcp-addr=host:port` (unset: the built-in host) and
 `usb-cable=on|off` (default on). The cable can be pulled and replugged at runtime with
 `qom-set /machine usb-cable false` / `true` over QMP: the LTC4099's usb_det level flips, the PMU raises
 charger0's vector (event F bit 0) and the "usb" event, the power source logs `AppleUSBCableType Detached` /

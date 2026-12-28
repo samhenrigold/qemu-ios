@@ -29,10 +29,7 @@ replayed. There is no SSH path: devices built from an IPSW get no shell
 (`ipod/from-ipsw.md`), the harness runs no `guest_ssh`, and the app's guest
 commands are agent ops.
 
-[Typed machine configuration](configuration.md) is being introduced incrementally.
-`audio-hw=auto|on|off` is the first migrated hardware-presence option; explicit
-values override its legacy environment alias. The remaining `IT_*` migration is
-unfinished. See machine help and the configuration document for tested semantics.
+[Machine configuration](configuration.md) lists what a machine takes.
 
 The built-in HTTP proxy now supports live stock Weather search/forecasts, host
 TLS for old clients, and optional Internet Archive replay. Stocks has native

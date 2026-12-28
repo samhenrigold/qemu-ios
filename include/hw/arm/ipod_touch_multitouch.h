@@ -2,18 +2,8 @@
 #define IPOD_TOUCH_MULTITOUCH_H
 
 /*
- * Scratch in/out buffer for short commands, and the bound on how many bytes of
- * one transfer the model will hold.
- *
- * This was 0x100 and sized independently of the frame it has to be able to
- * hold. A 5-finger frame is 21 + 24 + 5*28 + 2 = 187 bytes and the guest clocks
- * every one of them through in_buffer, so it already reached 187 of 256;
- * raising MT_MAX_FINGERS (or IT_MT_PAD_FINGERS, which the code accepts up to
- * MT_MAX_FINGERS) to 8 puts it at 271 and overruns. Two constants that must
- * agree, declared a hundred lines apart. Matched to MT_FRAME_ALLOC and
- * asserted against the frame arithmetic in a QEMU_BUILD_BUG_ON in the .c, so
- * the next person to raise the finger count gets a compile error instead of a
- * heap overrun.
+ * In/out buffer for short commands, and the bound on how much of one transfer the model holds: a whole frame, as
+ * MT_FRAME_ALLOC (a QEMU_BUILD_BUG_ON in the .c checks it against the finger count).
  */
 #define MT_BUFFER_SIZE 0x400
 
@@ -166,8 +156,7 @@ typedef struct FingerData
 #define MT_MAX_FINGERS 5
 
 /*
- * A touch frame is VARIABLE LENGTH and the layout below is only the fixed
- * prefix. The full wire frame is
+ * A touch frame is variable length; the struct below is only the fixed prefix. The full wire frame is
  *
  *   [0 .. 15]                       length packet   (16 bytes)
  *   [16 .. 20]                      frame packet prologue (5 bytes)
@@ -175,21 +164,8 @@ typedef struct FingerData
  *   [45 .. 45+n*28)                 n x FingerData
  *   [45+n*28 .. 45+n*28+2)          16-bit checksum
  *
- * with dataLength = sizeof(MTFrameHeader) + n * sizeof(FingerData) + 2 stored
- * in the length packet, and the total frame length 21 + dataLength.
- *
- * The trailing checksum's POSITION therefore moves with the finger count: the
- * driver reads dataLength out of the length packet and sums dataLength - 2
- * bytes starting at the header, then expects the checksum immediately after.
- * The struct used to end in `FingerData finger_data; uint8_t checksum1,
- * checksum2;` with the comment "TODO we assume one finger for now", which
- * nailed the checksum to offset 73 -- correct for exactly one finger and wrong
- * for every other count. Getting it wrong is not benign: the driver counts
- * checksum failures, and past a threshold it kills the panel and re-probes,
- * which desynchronizes the SPI state machine permanently.
- *
- * So the frame is built into a plain byte buffer by mt_build_frame(), which
- * returns the length alongside it. Nothing may reach for a fixed offset.
+ * with dataLength = sizeof(MTFrameHeader) + n * sizeof(FingerData) + 2 in the length packet. The checksum's place moves
+ * with the finger count, so mt_build_frame() builds the frame in a byte buffer.
  */
 typedef struct MTFrame {
     MTFrameLengthPacket frame_length;

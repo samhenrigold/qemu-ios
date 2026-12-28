@@ -104,7 +104,7 @@ It was reproduced with (retired; see git history at 5508b504b8):
 
 ```
 python3 contrib/ipod-touch-usbdesc.py 1330 105
-qemu-system-arm -M iPod-Touch,...,usb-attached=on,usb-patch-mux-gate=on,\
+qemu-system-arm -M iPod-Touch,...,usb-attached=on,\
     usb-tcp-addr=127.0.0.1:1330 ...
 ```
 

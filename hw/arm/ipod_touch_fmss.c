@@ -119,12 +119,8 @@ static uint8_t find_bit_index(uint8_t num) {
  * D08 = buffer, D0C = number of chip enables, then run the READ ID program).
  * Firmware program locations belong in docs/ipod/from-ipsw.md and fixtures.
  *
- * The ID used to be DMAed at the moment the CPU wrote D08. Real hardware
- * writes it when the program runs, and 4.2.1 zeroes the buffer between the
- * two, so it saw no chip ("[NAND] findNandInfo: No NAND Detected"). 4.2.1's
- * program also reads 8 ID bytes per CE (FMDNUM 7, two words from 0x60/0x64)
- * where 3.1.3 reads 5 (FMDNUM 4, one word). Running the program gives each
- * build its own layout.
+ * Running the program gives each build its own layout: 4.2.1's reads 8 ID
+ * bytes per CE (FMDNUM 7, two words from 0x60/0x64), 3.1.3's 5 (one word).
  *
  * Instruction: word0 = op << 24 | a << 16 | b, word1 = imm. r[] are the
  * sequencer's registers, FMC registers are offsets below 0xC00.
@@ -421,23 +417,11 @@ static void fmss_run_script(IPodTouchFMSSState *s)
 /*
  * Erased-block bookkeeping.
  *
- * The driver erases through a sequencer program (0x60, row, 0xD0), which
- * fmss_run_script carries out on physical images. Generated images relocate
- * writes to their logical home, so a physical erase means nothing there -- but
- * it certainly happens, because the FTL rewrites blocks that are fully
- * populated in the base image while only programming a handful of their pages.
- * Without modeling the erase, the pages the FTL did not rewrite still read
- * back as the base image's *old* contents instead of as erased flash, so on
- * the next boot the FTL's scan finds stale valid-looking data where it expects
- * clean pages.
- *
- * NAND cannot program a page without erasing its block first, so FMSS_ERASE infers
- * the erase from the write: the first time a block is programmed in the
- * overlay (and again whenever a page already present in the overlay is
- * reprogrammed) the whole block must have been erased just beforehand. We
- * record that as a marker file next to the pages so it survives a reboot, and
- * reads of unwritten pages in a marked block return erased flash rather than
- * falling through to the base image.
+ * The driver erases through a sequencer program (0x60, row, 0xD0), which fmss_run_script carries out on physical
+ * images. Generated images relocate writes to their logical home, so a physical erase means nothing there. FMSS_ERASE
+ * infers one instead, as NAND can't be programmed without it: the first write to a block in the overlay (and a write to
+ * a page already there) erases it. A marker file next to the pages records it across reboots, and unwritten pages of a
+ * marked block read as erased flash.
  */
 static gpointer fmss_block_key(uint32_t cs, uint32_t block)
 {
@@ -972,31 +956,12 @@ static void fmss_load_page_inner(IPodTouchFMSSState *s, uint32_t cs,
 /*
  * Where the *generated* NAND image puts a filesystem block.
  *
- * `nand=` is not a dump of real flash. It is a synthetic image built by laying
- * a single HFSX volume (SugarBowl5F138.N72OS, 4096-byte allocation blocks,
- * 128000 of them) out across the four chip-selects with a fixed formula, and
- * every page carries the same placeholder spare, so the guest FTL believes the
- * whole device is free. Reads work because the FTL's mapping for the pristine
- * image is exactly this formula.
+ * Such an image lays one HFSX volume (4096-byte blocks) out across the four chip-selects by a fixed formula, every page
+ * with the same placeholder spare, so the guest FTL takes the whole device as free. Reads work, as the FTL's mapping of
+ * the pristine image is this formula. Its writes go to freshly allocated physical pages, which here hold other files'
+ * data, so they are translated back: the spare's first word is the logical page number, `logical = block + 3`.
  *
- * Writes do not, because the FTL is log-structured: it programs each page to a
- * freshly allocated physical page, which here is still holding another file's
- * data. Persisting at that physical address corrupts the image -- measurably
- * so: it rewrites system frameworks (CoreAudio, AudioCodecs, aosnotifyd, ...)
- * and never touches /private/var, which is the opposite of what a first boot
- * should do.
- *
- * The destination the FTL actually intends is in the spare: its first word is
- * the logical page number, and `logical = block + 3` -- the same +3 that
- * appears in the layout formula. That was pinned down by content-anchoring 22
- * written pages against the pristine volume, and confirmed end to end: placing
- * the pages at their logical blocks yields a volume whose only changes are
- * /private/var/run/{configd.pid,lockdown,SCHelper,utmpx}, SpringBoard's and
- * mobile installation's plists, and Library/Keychains/TrustStore.sqlite3.
- *
- * So translate back into the generated layout on the way out. Returns false
- * for logical numbers outside the volume, which are FTL bookkeeping rather
- * than filesystem blocks and are meaningless once the indirection is undone.
+ * False for logical numbers outside the volume, which are FTL bookkeeping.
  */
 /*
  * How much of the flash the volume actually covers.
@@ -1176,19 +1141,9 @@ static bool fmss_store_page(IPodTouchFMSSState *s, uint32_t cs, uint32_t page_nr
         return fmss_io_error(filename, err);
     }
     /*
-     * DETECTION, not a fix. Reads consult phys_pages (pages the guest
-     * programmed this session, remembered at the address it programmed
-     * them to) BEFORE the overlay, and nothing invalidates an entry when a
-     * later store lands on those same coordinates -- so in principle a
-     * stale cached page can shadow a newer overlay write forever.
-     *
-     * Whether that is reachable depends on the FTL's allocation colliding
-     * with fmss_generated_layout's relocation target, which is not obvious
-     * either way. Removing the entry here would "fix" it and would ALSO
-     * break the invariant the cache exists for -- the FTL must read back
-     * what it programmed at an address, and a different logical block now
-     * living there on disk is not that. So: count it, and only act if a
-     * real session ever hits it. -trace ipod_touch_fmss_shadow_log prints each one.
+     * Counted only (-trace ipod_touch_fmss_shadow_log): reads consult phys_pages before the overlay, so an entry there
+     * could shadow this store. It must stay: the FTL reads back what it programmed at an address, whatever logical
+     * block the overlay now has there.
      */
     if (s->phys_pages &&
         g_tree_lookup(s->phys_pages, fmss_block_key(cs, page_nr))) {
@@ -1307,19 +1262,8 @@ static void read_nand_pages(IPodTouchFMSSState *s)
         }
 
         /*
-         * Finally, the spare -- 0xc bytes, NOT NAND_BYTES_PER_SPARE.
-         *
-         * The driver's array is 3 words per page (stride 0xc; the write path at
-         * the bottom of this file reads exactly 0xc back). Writing the full
-         * 64-byte spare at a 12-byte stride meant every entry scribbled 52
-         * bytes over the following four entries, which happened to work because
-         * the next iteration rewrote them -- but the LAST entry had nothing
-         * after it, so it ran 52 bytes past the end of the driver's array into
-         * guest kernel heap. On every NAND read, for the life of the run.
-         *
-         * Writing 0xc is behavior-identical for every entry except that
-         * overspill: bytes 0xc..0x3f were always overwritten by the next
-         * iteration anyway.
+         * bounded: the spare is 0xc bytes, not NAND_BYTES_PER_SPARE: the driver's array is 3 words per page, and more
+         * would run past its end into the kernel heap.
          */
         if (!fmss_read_dma_write(s->reg_page_spare_out_addr +
                                  page_ind * 0xc, s->page_spare_buffer, 0xc)) {
@@ -1436,15 +1380,9 @@ static void write_nand_pages(IPodTouchFMSSState *s)
         memcpy(physical_spare, s->page_spare_buffer, sizeof(physical_spare));
 
         /*
-         * Undo the FTL's relocation -- see fmss_generated_layout(). The
-         * physical page the driver picked is freshly allocated as far as it is
-         * concerned, but in the generated image it is still holding somebody
-         * else's file data. Store the page where its logical block actually
-         * lives, and leave the synthetic clean spare in place so the image
-         * stays uniformly "generated".
-         *
-         * This is what makes the *persisted* image correct across a reboot;
-         * fmss_remember_physical below makes it correct before one.
+         * Undo the FTL's relocation (fmss_generated_layout): store the page where its logical block lives, with the
+         * image's own clean spare, so the image is right after a reboot; fmss_remember_physical below makes it right
+         * before one.
          */
         if (!fmss_physical()) {
             uint32_t logical = ldl_le_p(s->page_spare_buffer);
