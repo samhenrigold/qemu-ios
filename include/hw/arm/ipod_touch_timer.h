@@ -19,8 +19,6 @@ OBJECT_DECLARE_SIMPLE_TYPE(IPodTouchTimerState, IPOD_TOUCH_TIMER)
 #define TIMER_STATE_STOP 0
 #define TIMER_STATE_MANUALUPDATE 2
 #define NUM_TIMERS 7
-/* Bounds the largest guest count * 100 ns * dilation below INT64_MAX. */
-#define IT_TIMER_MAX_DILATION 1000000
 #define TIMER_4 0xA0
 #define TIMER_CONFIG 0 
 #define TIMER_STATE 0x4
@@ -69,7 +67,6 @@ typedef struct IPodTouchTimerState
     Clock *sysclk;
     uint32_t bcreload;
     uint32_t freq_out;
-    uint32_t dilation;
     uint32_t irqlatch;     /* "irqlatch" property */
     uint32_t freq_hz;      /* "freq-hz" property: timer-4 count rate, 0 = 10 MHz */
     /* Board hook run at every timer-4 CONFIG write. On the S5L8900 iBoot

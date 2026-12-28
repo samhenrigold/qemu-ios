@@ -50,7 +50,6 @@ typedef struct LIS302DLState {
 	uint16_t ctrl_reg1;
 	uint16_t ctrl_reg2;
 	uint16_t ctrl_reg3;
-    uint32_t rate_hz;       /* zero: follow CTRL_REG1 DR (100/400 Hz) */
     uint8_t whoami;         /* 0x3B LIS302DL (default), 0x32 LIS331DLH */
     /* "dt-orientation": the board DT accelerometer node's "orientation" bytes in hex, as the guest's driver
      * reads them; the part reads as that driver expects (ios_dt_mount). Empty: the device's own axes. */

@@ -104,7 +104,6 @@ ipod_touch_nor_finish(uint32_t command, uint32_t address, unsigned address_bytes
 # qemu-ios debug logs (formerly getenv-gated fprintf)
 cd3272_mikey_log(const char *msg) "%s"
 ipod_touch_unknown1_log(const char *msg) "%s"
-ipod_touch_tethered_log(const char *msg) "%s"
 ipod_touch_mipi_dsi_log(const char *msg) "%s"
 ipod_touch_usb_phys_log(const char *msg) "%s"
 ipod_touch_clock_log(const char *msg) "%s"

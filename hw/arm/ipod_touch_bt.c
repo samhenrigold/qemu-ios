@@ -100,22 +100,11 @@ struct ItBtChardev {
     unsigned resp_head, resp_tail;
 
     /*
-     * Replies go out from a timer, never from inside chr_write. Two reasons,
-     * and the second is the one that actually bites:
-     *
-     * 1. The guest reaches chr_write from its own UTXH store, so answering
-     *    synchronously re-enters the UART model mid-write.
-     * 2. A real BCM4325 takes milliseconds to answer. Replying in zero guest
-     *    time beats the driver to its own receive setup: the bytes were in the
-     *    Rx FIFO before it had armed the DMA it reads them with, its Rx
-     *    timeout then fired against a channel that had moved nothing, and it
-     *    reset the port and started over -- forever.
-     *
-     * The machine bt-latency-us option tunes it; the default is comfortably inside the 10 s
-     * the guest allows per HCI_Reset and well clear of its setup path.
+     * Replies go out from a timer, never from inside chr_write: the guest gets there from its own UTXH store, and
+     * a reply in zero time reaches the Rx FIFO before the driver has armed the DMA that reads it, so its Rx
+     * timeout resets the port forever. A BCM4325 takes milliseconds.
      */
     QEMUTimer *timer;
-    int64_t latency_ns;
 
     /*
      * The M68's CSR BlueCore (BC4) on UART3, H4 until BlueTool's warm reset: it answers
@@ -241,10 +230,12 @@ static bool bt_is_write_command(uint16_t opcode)
 
 static void bt_timer(void *opaque);
 
+#define BT_REPLY_NS (2 * SCALE_MS)
+
 static void bt_arm(ItBtChardev *bt)
 {
     timer_mod(bt->timer,
-              qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + bt->latency_ns);
+              qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + BT_REPLY_NS);
 }
 
 static void bt_flush(ItBtChardev *bt)
@@ -503,7 +494,6 @@ static void bt_chr_finalize(Object *obj)
 static bool bt_chr_open(Chardev *chr, ChardevBackend *backend,
                         Error **errp)
 {
-    IT_BT_CHARDEV(chr)->latency_ns = 2000000;
     IT_BT_CHARDEV(chr)->timer =
         timer_new_ns(QEMU_CLOCK_VIRTUAL, bt_timer, chr);
     bt_machine_reset(chr);
@@ -537,20 +527,14 @@ static void bt_register_types(void)
 
 type_init(bt_register_types)
 
-Chardev *it_bt_chardev(Chardev *user, bool enabled, uint32_t latency_us, const char *chip)
+/* The Bluetooth HCI on the board's UART; a chardev the user asked for on that -serial port wins. */
+Chardev *it_bt_chardev(Chardev *user, const char *chip)
 {
-    /*
-     * A chardev the user asked for on -serial wins, so UART1 can still be
-     * pointed at a socket to watch or replace the HCI. bt=off leaves the port
-     * bare, which is the pre-2026-08 behavior and the way to bisect against
-     * this model.
-     */
-    if (user || !enabled) {
+    if (user) {
         return user;
     }
     Chardev *chr = qemu_chardev_new(NULL, TYPE_CHARDEV_IT_BT, NULL, NULL,
                                     &error_abort);
-    IT_BT_CHARDEV(chr)->latency_ns = (int64_t)latency_us * 1000;
     IT_BT_CHARDEV(chr)->chip = bt_chip(chip);
     return chr;
 }

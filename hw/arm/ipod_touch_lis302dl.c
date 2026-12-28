@@ -179,7 +179,7 @@ void lis302dl_apply_orientation(LIS302DLState *s, uint32_t o)
  * avoids an always-running timer on a part whose interrupt pin is not modeled. */
 static void lis302dl_sample(LIS302DLState *s, int64_t now)
 {
-    uint32_t rate = s->rate_hz ? s->rate_hz : (s->ctrl_reg1 & 0x80 ? 400 : 100);
+    uint32_t rate = s->ctrl_reg1 & 0x80 ? 400 : 100;
     int64_t period = 1000000000LL / rate;
     if (s->last_sample_ns >= 0 && now >= s->last_sample_ns &&
         now - s->last_sample_ns < period) return;
@@ -468,8 +468,7 @@ static int lis302dl_post_load(void *opaque, int version)
     }
     if (s->pitch_mdeg < -180000 || s->pitch_mdeg > 180000 ||
         s->roll_mdeg < -180000 || s->roll_mdeg > 180000) return -EINVAL;
-    if (version < 3) { s->rate_hz = 0; s->noise_state = 0x302d1; }
-    if (s->rate_hz > 400) return -EINVAL;
+    if (version < 3) { s->noise_state = 0x302d1; }
     s->last_sample_ns = s->shake_start_ns = s->trace_last_poll_ns = -1;
     s->motion_start_ns = -1;              /* a turn in progress lands where it was going */
     s->trace_last_report_ns = s->trace_poll_sum_ns = s->trace_polls = 0;
@@ -503,7 +502,7 @@ static const VMStateDescription vmstate_lis302dl = {
         VMSTATE_INT32_V(pitch_mdeg, LIS302DLState, 2),
         VMSTATE_INT32_V(roll_mdeg, LIS302DLState, 2),
         VMSTATE_BOOL_V(flat_pose, LIS302DLState, 2),
-        VMSTATE_UINT32_V(rate_hz, LIS302DLState, 3),
+        VMSTATE_UNUSED_V(3, 4),     /* a sample rate override, always 0 */
         VMSTATE_UINT32_V(noise_state, LIS302DLState, 3),
         VMSTATE_END_OF_LIST()
     }

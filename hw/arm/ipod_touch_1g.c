@@ -1180,7 +1180,6 @@ static void n45_machine_init(MachineState *machine)
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, n45_irq(s, N45_AES_IRQ));
     dev = qdev_new("ipodtouch.sha1");
     memory_region_add_subregion(sysmem, N45_SHA1_BASE, &IPOD_TOUCH_SHA1(dev)->iomem);
-    IPodTouchSHA1State *sha1 = IPOD_TOUCH_SHA1(dev);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     /* 2.x's AppleS5L8900XSHA1 sleeps until a job's completion interrupt; 1.x polls. */
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, n45_irq(s, N45_SHA1_IRQ));
@@ -1190,7 +1189,6 @@ static void n45_machine_init(MachineState *machine)
      * touches it.
      */
     dev = qdev_new("ipodtouch.pke");
-    IPOD_TOUCH_PKE(dev)->sha1 = sha1;
     memory_region_add_subregion(sysmem, N45_PKE_BASE, &IPOD_TOUCH_PKE(dev)->iomem);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
 

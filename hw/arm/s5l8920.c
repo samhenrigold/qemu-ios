@@ -822,7 +822,7 @@ static void s5l8920_init(MachineState *machine)
             fifo = 16;
         }
         if (i == s->board->bt_uart) {
-            chr = it_bt_chardev(chr, true, 2000, s->board->bt_chip);
+            chr = it_bt_chardev(chr, s->board->bt_chip);
         }
         dev = exynos4210_uart_create(S5L8920_UART_BASE(i), fifo, i, chr,
                                      s5l8920_irq(s, S5L8920_IRQ_UART(i)), true);

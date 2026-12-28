@@ -27,26 +27,16 @@
  * written down, rather than traded for measurably worse animation. Anyone
  * fixing it properly needs to deal with the dispatch latency first.
  */
-/*
- * Cached, because the second caller sits on the counter-read path: this file's
- * own accounting records 8.24 million reads of TICKSHIGH/TICKSLOW in one boot,
- * and getenv() scans environ on every one of them -- synchronously on the vCPU
- * thread, so it is guest stall rather than background work. Same pattern as
- * FMSS_ENV_FLAG in ipod_touch_fmss.c.
- */
 static bool timer_trace(void)
 {
     return trace_event_get_state_backends(TRACE_IPOD_TOUCH_TIMER_LOG);
 }
 
-/* Dilation scales timer-4 interrupt intervals, preserving the existing counter
- * rate and default scheduling. It is bounded startup configuration. */
 static void s5l8900_st_update(IPodTouchTimerState *s)
 {
     s->freq_out = s->freq_hz ? s->freq_hz : 1000000000 / 100;
     s->tick_interval = /* bcount1 * get_ticks / freq  + ((bcount2 * get_ticks / freq)*/
     muldiv64((s->bcount1 < 1000) ? 1000 : s->bcount1, NANOSECONDS_PER_SECOND, s->freq_out);
-    s->tick_interval *= s->dilation;
     s->next_planned_tick = 0;
     if (timer_trace()) {
         TRACE_PRINTF(trace_ipod_touch_timer_log, "[TIMER] update: bcount1=%u bcount2=%u freq_out=%u "
@@ -338,7 +328,6 @@ static void s5l8900_timer_init(Object *obj)
     sysbus_init_irq(sbd, &s->irq);
 
     s->base_time = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-    s->dilation = 1;
     s->st_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, s5l8900_st_tick, s);
 }
 
@@ -456,9 +445,7 @@ static const VMStateDescription vmstate_ipod_touch_timer = {
         VMSTATE_UINT64(next_planned_tick, IPodTouchTimerState),
         VMSTATE_UINT64(base_time, IPodTouchTimerState),
         VMSTATE_TIMER_PTR(st_timer, IPodTouchTimerState),
-        /* Reprogramming must use the same multiplier as the saved interval. */
-        VMSTATE_UINT32_EQUAL_V(dilation, IPodTouchTimerState, 2,
-                               "time-dilation differs from snapshot"),
+        VMSTATE_UNUSED_V(2, 4),     /* an interval multiplier, always 1 */
         VMSTATE_END_OF_LIST()
     },
     .subsections = (const VMStateDescription * const []) {
