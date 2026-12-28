@@ -14,7 +14,7 @@
  * SLICE:shim contrib/it-gles/mbxshim.c range static int guest_fault_read( | static unsigned texture_bytes(
  * SLICE:shim contrib/it-gles/mbxshim.c range static int surface_fault_read( | static int GLESBindCoreSurface(
  * SLICE:bind contrib/it-gles/mbxshim.c range static int GLESBindCoreSurface( | /*\n * GLESBindView is
- * SLICE:finish contrib/it-gles/mbxshim.c fn GLESFinishTexture GLESSwapNotification
+ * SLICE:finish contrib/it-gles/mbxshim.c fn GLESFinishTexture
  * SLICE:layout contrib/gles-public/opengles.c fn fe_gl_fourcc
  * CFLAGS -I$ROOT/include -Wno-pointer-to-int-cast -Wno-pointer-bool-conversion -framework OpenGL -framework VideoToolbox -framework CoreVideo -framework CoreMedia -framework CoreFoundation
  * PKG glib-2.0
@@ -114,8 +114,7 @@ static int abi_surface_fault_read(unsigned long base,unsigned stride,unsigned ro
   bool packed=abi_format==GLES_SURFACE_RGB555;
   assert((base==0x10000000 || base==0x10000100) && stride==(packed?16:abi_plane_stride) && bytes==(packed?4:abi_plane_stride) && rows<=2);return 1; }
 #define A(...) (const unsigned[]){__VA_ARGS__}
-static unsigned abi_args[9], abi_locks, abi_finished, abi_signals;
-static int abi_signal_error;
+static unsigned abi_args[9], abi_locks;
 static void iosurface_init(void) {}
 static void surface_arg(void *s) { assert(s == (void *)0x1234); }
 static int p_IOSurfaceLock(void *s, unsigned mode, unsigned *seed)
@@ -137,20 +136,8 @@ static unsigned p_IOSurfaceGetBytesPerRowOfPlane(void *s, unsigned plane)
 static unsigned p_IOSurfaceGetWidthOfPlane(void *s, unsigned plane) { surface_arg(s); return plane ? abi_plane_stride/2 : abi_plane_stride; }
 static unsigned p_IOSurfaceGetHeightOfPlane(void *s, unsigned plane) { surface_arg(s); return plane ? 1 : 2; }
 static long long qc(unsigned op, void *gc, unsigned argc, const unsigned *a)
-{ if(op==89) { assert(!argc); abi_finished++; return 0; } assert(op==GLES_OP_BIND_SURFACE && (argc==8 || argc==9)); memset(abi_args,0,sizeof(abi_args)); memcpy(abi_args,a,argc*4); return 0; }
+{ if(op==89) { assert(!argc); return 0; } assert(op==GLES_OP_BIND_SURFACE && (argc==8 || argc==9)); memset(abi_args,0,sizeof(abi_args)); memcpy(abi_args,a,argc*4); return 0; }
 
-#define RTLD_NOW 2
-static int swap_signal(unsigned port,unsigned selector,const unsigned long long *args,
-                       unsigned count,unsigned long long *out,unsigned *n)
-{
-    assert(abi_finished && port==0x123 && selector==20 && count==2);
-    assert(args[0]==42 && args[1]==3 && !out && !n);abi_signals++;
-    return abi_signal_error;
-}
-/* IOKit's swap signal; the 4.x fallback's IOMobileFramebuffer lookups find nothing here. */
-static void *dlopen(const char *path,int mode) { assert(strstr(path,"IOKit") || strstr(path,"IOMobileFramebuffer"));return (void *)1; }
-static void *dlsym(void *lib,const char *name)
-{ assert(lib==(void *)1);return strcmp(name,"IOConnectCallScalarMethod") ? NULL : (void *)swap_signal; }
 #include "shim.h"
 /* GLESBindCoreSurface reads the surface through the fake above, not the real fault probe. */
 #define surface_fault_read abi_surface_fault_read
@@ -201,10 +188,6 @@ int main(void)
     assert(GLESFinishTexture(NULL, 0x0de1));
     assert(GLESFinishTexture(NULL, 0x84f5));
     assert(!GLESFinishTexture(NULL, 0xdead));
-    abi_finished=0;
-    assert(GLESSwapNotification(NULL,0x123,42,3));assert(abi_finished==1 && abi_signals==1);
-    abi_signal_error=-1;assert(!GLESSwapNotification(NULL,0x123,42,3));
-    assert(abi_finished==2 && abi_signals==2);
     CGLPixelFormatAttribute attrs[] = { kCGLPFAOpenGLProfile,
         (CGLPixelFormatAttribute)kCGLOGLPVersion_Legacy, (CGLPixelFormatAttribute)0 };
     CGLPixelFormatObj pixel; GLint count; CGLContextObj context;

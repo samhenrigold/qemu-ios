@@ -319,7 +319,7 @@ static GuestGC *gles2x_new_gc(void *share_sg, void **sg_out)
     void *sg = share_sg, *gc = 0;
     gles2x_hello();
     if (!sg && !GLESCreateSharegroup(&sg)) return 0;
-    if (!GLESCreateGCWithAPI(sg, 0, 0, &gc, 1)) {
+    if (!GLESCreateGCWithAPI(sg, &gc, 1)) {
         if (!share_sg) GLESDestroySharegroup(sg);
         return 0;
     }

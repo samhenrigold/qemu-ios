@@ -14,9 +14,8 @@
  * SLICE:ops2 hw/arm/gles-host.c fn gles_host_reset
  * SLICE:queryfree hw/arm/gles-queries.h fn gles_queries_free
  * SLICE:guestgc contrib/it-gles/mbxshim.c range typedef struct MapStorage MapStorage; | \nextern void *calloc
- * SLICE:sharegroup contrib/it-gles/mbxshim.c range static int GLESCreateSharegroup( | /*\n * The one that matters.
- * SLICE:sharegroup contrib/it-gles/mbxshim.c define GLES_N_SLOTS|GLES_N_HAND
- * SLICE:gc contrib/it-gles/mbxshim.c range static int GLESCreateGCWithAPI( | static int GLESDestroyGC(void *gc);
+ * SLICE:sharegroup contrib/it-gles/mbxshim.c range static int GLESCreateSharegroup( | /* The thunks above, by wire id
+ * SLICE:gc contrib/it-gles/mbxshim.c range static int GLESCreateGCWithAPI( | /*\n * The layer a GC draws to
  * CFLAGS -I$ROOT/include -Wno-pointer-to-int-cast -Wno-pointer-bool-conversion -framework OpenGL -framework VideoToolbox -framework CoreVideo -framework CoreMedia -framework CoreFoundation
  * PKG glib-2.0
  */
@@ -50,8 +49,6 @@ static long long qc(unsigned slot, void *gc, unsigned argc, const unsigned *args
 static void map_free(void *owner, unsigned n, const unsigned *names) { (void)owner; (void)n; (void)names; }
 #include "sharegroup.h"
 static void w(const char *s) {}
-static void gles_hand_table(void **t) {}
-static unsigned gles_fill(void **a, unsigned n, void *const *b) { return 0; }
 #include "gc.h"
 static GLESHost *select_context(unsigned id)
 {
@@ -140,18 +137,18 @@ int main(void)
     gles_host_reset();
     assert(GLESCreateSharegroup(&guest_group));
     void *known=NULL;
-    assert(GLESCreateGCWithAPI(guest_group,NULL,NULL,&known,2));
+    assert(GLESCreateGCWithAPI(guest_group,&known,2));
     assert(((GuestGC*)known)->api==2);
     assert(select_context(((GuestGC*)known)->host)->api_version==2);
     assert(!gles_context_operation(GLES_OP_DELETE_CONTEXT,((GuestGC*)known)->host,0,NULL));free(known);
     older_host=true;
-    assert(GLESCreateGCWithAPI(guest_group,NULL,NULL,&known,1));
+    assert(GLESCreateGCWithAPI(guest_group,&known,1));
     assert(((GuestGC*)known)->api==1);
     assert(select_context(((GuestGC*)known)->host)->api_version==0);
     assert(!gles_context_operation(GLES_OP_DELETE_CONTEXT,((GuestGC*)known)->host,0,NULL));free(known);
-    assert(!GLESCreateGCWithAPI(guest_group,NULL,NULL,&known,3));
+    assert(!GLESCreateGCWithAPI(guest_group,&known,3));
     older_host=false;reject_api=true;
-    assert(!GLESCreateGCWithAPI(guest_group,NULL,NULL,&known,2));
+    assert(!GLESCreateGCWithAPI(guest_group,&known,2));
     assert(!gles_host_context_count());
     assert(!GLESDestroySharegroup(guest_group));
     g_hash_table_destroy(gles_contexts);g_hash_table_destroy(gles_groups);
