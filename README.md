@@ -93,6 +93,11 @@ tests/gate.sh --all      # both
 One line per check (PASS or FAIL with seconds); non-zero exit on any FAIL; every log under the printed
 directory. `QEMU=` overrides the emulator (default `build/qemu-system-arm`).
 
+Write a test only for a failure worth catching: a guest reaching past its bounds, lost data, a wrong picture or sound
+against an independent decoder, a timing or translation bug a boot shows only now and then. A register that answers
+wrong is a device that doesn't start: `sessions` is its test. Docs that name a check no longer here mean git history
+at 11879c1a11.
+
 | Gate | What it covers | Inputs |
 |---|---|---|
 | `tests/slice/run.sh tests/slice/<board>-<name>.c` | Host-only unit checks, one file each: the `SLICE` lines at the top name the code under test, compiled under ASan/UBSan | No emulator |
