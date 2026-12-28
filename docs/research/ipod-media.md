@@ -184,9 +184,7 @@ The CABAC and weighted P guest runs (`/tmp/it-blitz-spore-81599` and
 These early runs established reconstruction; later presentation checks below
 also validate actual on-screen playback.
 
-`IT_VIDEO_DUMP=/path/to/capture.nv12` appends native output planes before guest
-composition (only real output frames, excluding reference priming). Geometry
-comes from the workload. The shared `ipod_video.c` uses VideoToolbox for both
+The shared `ipod_video.c` uses VideoToolbox for both
 MPVD and H.264. Synthetic H.264 headers have no VUI and request nominal limited
 range so coded samples remain unchanged; original full-range reference movies
 must request full-range output when comparing raw samples.
@@ -589,8 +587,7 @@ unity. I2C run `99609` records amplifier commands `b3, ab, a3, 9b, 8b, 83, 73,
 address. [TI SNAS354A, tables 2 and 3](https://www.ti.com/lit/ds/symlink/lm48821.pdf)
 specifies a complete control word per byte: gain in bits 7:3, mute in bit 2,
 and left/right enables in bits 1/0. The model now handles those controls and
-their gain table, with host PCM scaling, clipping and a bounded
-`IT_I2S_GAIN_DB` calibration override. The raw I2S tap remains before amplification;
+their gain table, with host PCM scaling and clipping. The raw I2S tap was before amplification;
 native unity comparisons require accounting for output gain. Amplifier checks
 are in `tests/slice/ipod-audio-volume.c`. Native run `201` matches independently
 scaled I2S samples exactly at 15 stable windows covering +6, +4, +2, 0, −4, −6,

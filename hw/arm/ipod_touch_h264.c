@@ -618,14 +618,6 @@ static bool h264_decode_software(IPodH264State *s)
     }
     if (address_space_write(&address_space_memory, y, MEMTXATTRS_UNSPECIFIED, pixels, bytes) ||
         address_space_write(&address_space_memory, uv, MEMTXATTRS_UNSPECIFIED, pixels + bytes, bytes / 2)) goto fail;
-    const char *dump_path = getenv("IT_VIDEO_DUMP");
-    FILE *dump = dump_path ? fopen(dump_path, "ab") : NULL;
-    if (dump) {
-        if (fwrite(pixels, 1, bytes * 3 / 2, dump) != bytes * 3 / 2) {
-            warn_report("H264: diagnostic frame dump failed");
-        }
-        fclose(dump);
-    }
     av_frame_unref(frame);
     return true;
 fail:

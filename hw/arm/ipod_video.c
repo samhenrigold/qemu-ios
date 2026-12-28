@@ -133,19 +133,12 @@ bool ipod_video_frame(IPodVideoDecoder *d, uint8_t *data, size_t length,
     if (CVPixelBufferLockBaseAddress(d->image, kCVPixelBufferLock_ReadOnly)) {
         goto done;
     }
-    const char *dump_path = getenv("IT_VIDEO_DUMP");
-    FILE *dump = dump_path ? fopen(dump_path, "ab") : NULL;
     ok = true;
     for (unsigned plane = 0; plane < 2 && ok; plane++) {
         const uint8_t *pixels = CVPixelBufferGetBaseAddressOfPlane(d->image, plane);
         size_t stride = CVPixelBufferGetBytesPerRowOfPlane(d->image, plane);
         uint32_t dst = plane ? uv : y;
         for (unsigned row = 0; row < (plane ? height / 2 : height); row++) {
-            if (dump && fwrite(pixels + row * stride, 1, width, dump) != width) {
-                warn_report("ipod video: diagnostic frame dump failed");
-                fclose(dump);
-                dump = NULL;
-            }
             if (address_space_write(&address_space_memory, dst + row * width,
                                     MEMTXATTRS_UNSPECIFIED,
                                     pixels + row * stride, width)) {
@@ -153,9 +146,6 @@ bool ipod_video_frame(IPodVideoDecoder *d, uint8_t *data, size_t length,
                 break;
             }
         }
-    }
-    if (dump) {
-        fclose(dump);
     }
     CVPixelBufferUnlockBaseAddress(d->image, kCVPixelBufferLock_ReadOnly);
 done:

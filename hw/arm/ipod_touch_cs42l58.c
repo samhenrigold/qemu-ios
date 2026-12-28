@@ -181,14 +181,13 @@ static int cs42l58_send(I2CSlave *i2c, uint8_t data)
 static void cs42l58_reset(DeviceState *dev)
 {
     CS42L58State *s = CS42L58(dev);
-    const char *id = getenv("IT_CODEC_ID");
 
     memset(s->regs, 0, sizeof(s->regs));
     s->cmd = 0;
     s->have_cmd = false;
     s->autoinc = false;
     /* Chip ID / revision: read-only on the real part. */
-    s->regs[CS42L58_REG_CHIPID] = id ? (uint8_t)strtoul(id, NULL, 0) : 0xe0;
+    s->regs[CS42L58_REG_CHIPID] = 0xe0;
 }
 
 static void cs42l58_init(Object *obj)
