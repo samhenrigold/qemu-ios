@@ -22,8 +22,6 @@
  *
  * Pictures are NV12, a line as long as the picture is wide. The reference is the guest's too, so a re-encode, a
  * restored session and a loaded snapshot need nothing of the model but its counters.
- *
- * IT_VENC_TRACE=FILE logs the commands to FILE.
  */
 #include "qemu/osdep.h"
 #include "qemu/log.h"
@@ -117,7 +115,6 @@ struct S5L8920VencState {
     bool h2;
     QEMUTimer *done;
     uint32_t pending;               /* the interrupt the running command ends with */
-    FILE *trace;
 };
 
 QEMU_BUILD_BUG_ON(sizeof(VencClient) % 4);
@@ -126,18 +123,6 @@ void s5l8920_venc_set_iommu(DeviceState *dev, hwaddr (*xlate)(void *, unsigned, 
 {
     S5L8920_VENC(dev)->xlate = xlate;
     S5L8920_VENC(dev)->xlate_opaque = opaque;
-}
-
-static void G_GNUC_PRINTF(2, 3) venc_trace(S5L8920VencState *s, const char *format, ...)
-{
-    va_list ap;
-
-    if (s->trace) {
-        va_start(ap, format);
-        vfprintf(s->trace, format, ap);
-        va_end(ap);
-        fflush(s->trace);
-    }
 }
 
 static bool venc_dma(S5L8920VencState *s, uint32_t va, void *buf, size_t len, bool write)
@@ -312,8 +297,6 @@ static bool venc_picture(S5L8920VencState *s, VencClient *c)
     r[R_FW_INFO / 4] = p.inter << 16 | p.intra;
     r[R_STAT_ACT / 4] = p.sad / (cw * ch / 256);
     r[R_RC_QOUT / 4] = p.qp;
-    venc_trace(s, "picture type %u frame_num %u qp %u %ux%u at 0x%x 0x%x: %u bytes, intra %u inter %u\n",
-               type, p.frame_num, p.qp, c->width, c->height, r[R_CUR_Y / 4], r[R_CUR_C / 4], out->len, p.intra, p.inter);
     if (controlled) {
         uint32_t fps = MAX(r[R_RC_FRAME_RATE / 4], 1), bound = r[R_RC_QBOUND / 4];
         h264_encoder_rate(&c->rate, r[R_RC_BIT_RATE / 4] / fps, fps, out->len * 8, type != 1, bound & 63, bound >> 8 & 63);
@@ -360,9 +343,6 @@ static void venc_command(S5L8920VencState *s)
     switch (ok ? op : 0) {
     case OP_SESSION:
         venc_session(s, c);
-        venc_trace(s, "session %u: %ux%u profile 0x%x refs 0x%x rc 0x%x fps %u bits/s %u qp 0x%x\n", client, c->width,
-                   c->height, s->regs[R_PROFILE / 4], s->regs[R_REF_PIC_SEL / 4], s->regs[R_RC_CONFIG / 4],
-                   s->regs[R_RC_FRAME_RATE / 4], s->regs[R_RC_BIT_RATE / 4], s->regs[R_RC_QBOUND / 4]);
         ok = venc_parameter_sets(s, c);
         break;
     case OP_PICTURE:
@@ -371,7 +351,6 @@ static void venc_command(S5L8920VencState *s)
         ns = (uint64_t)c->width * c->height / 256 * VENC_MB_NS;
         break;
     case OP_PICTURE_AGAIN:
-        venc_trace(s, "again: ");
         c[0] = c[VENC_CLIENTS];
         ok = venc_picture(s, c);
         ns = (uint64_t)c->width * c->height / 256 * VENC_MB_NS;
@@ -381,12 +360,10 @@ static void venc_command(S5L8920VencState *s)
         ok = venc_save(s, c, op == OP_SAVE);
         break;
     default:                        /* 4, the session's end, answers nothing */
-        venc_trace(s, "command 0x%x\n", control);
         return;
     }
     if (!ok) {
         qemu_log_mask(LOG_GUEST_ERROR, "s5l8920.venc: command 0x%x failed\n", control);
-        venc_trace(s, "command 0x%x failed\n", control);
     }
     venc_finish(s, INT_DONE, ns);   /* a failure too: a client that hears nothing waits for good */
 }
@@ -425,7 +402,6 @@ static void venc_write(void *opaque, hwaddr offset, uint64_t value, unsigned siz
         break;
     case R_DMA_START:
         if (value & 1) {
-            venc_trace(s, "firmware: %u bytes\n", s->regs[R_FW_SIZE / 4] * 4);
             venc_finish(s, INT_FW_LOADED, 100000);
         }
         break;
@@ -470,13 +446,11 @@ static void venc_reset(DeviceState *dev)
 static void venc_init(Object *obj)
 {
     S5L8920VencState *s = S5L8920_VENC(obj);
-    const char *trace = getenv("IT_VENC_TRACE");
 
     memory_region_init_io(&s->iomem, obj, &venc_ops, s, TYPE_S5L8920_VENC, VENC_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->iomem);
     sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq);
     s->done = timer_new_ns(QEMU_CLOCK_VIRTUAL, venc_done, s);
-    s->trace = trace && *trace ? fopen(trace, "a") : NULL;
 }
 
 static const VMStateDescription venc_vmstate = {
