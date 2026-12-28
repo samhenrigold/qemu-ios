@@ -142,12 +142,13 @@ static void *agent_report_sampler(void *unused)
         unsigned sb = ag_sb.port();
         int up = sb && !ag_sb.lock(sb, &s.locked, &s.passcode);
         gettimeofday(&answered, 0);
-        /* Which SpringBoard answered is looked up again only when it may be another: none was up, or this answer
-         * took its time (where launchd keeps SpringBoard's port, a question asked across a respring waits for the
-         * next one and is answered as if nothing happened). */
+        /* Which SpringBoard answered is looked up again only when it may be another: none was up, the last is gone (a
+         * respring between two samples: Tweaks waited a minute for the new one), or this answer took its time (where
+         * launchd keeps SpringBoard's port, a question asked across a respring waits for the next one and is answered
+         * as if nothing happened). */
         long took = (answered.tv_sec - asked.tv_sec) * 1000 + (answered.tv_usec - asked.tv_usec) / 1000;
         if (!up) pid = 0;
-        else if (!pid || took < 0 || took >= 500) pid = agent_report_pid("SpringBoard");
+        else if (!pid || kill(pid, 0) || took < 0 || took >= 500) pid = agent_report_pid("SpringBoard");
         s.springboard = !up ? 0 : pid > 0 ? pid : 1;
         s.front[0] = 0;
         s.front_pid = 0;
