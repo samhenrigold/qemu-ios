@@ -42,7 +42,7 @@ typedef struct __attribute__((packed)) {
  * Each call names its function with an id from gles-names.h, the table the guest front ends are built from too
  * (GLES_ID_glClear and friends). An id below 822 is the 3.1.3 dispatch slot (the entry point's byte offset in that
  * firmware's OpenGLES table, divided by four). Later firmwares moved the slots; the guest maps them to ids, so the
- * wire never carries a firmware's own numbering. The GLES_SLOT_* names below are the ids the host handles.
+ * wire never carries a firmware's own numbering.
  */
 #define GLES_FN(n, f, id, argc, fl) GLES_ID_##n = id,
 enum {
@@ -59,165 +59,10 @@ static inline const char *gles_id_name(uint32_t id)
     }
 #undef GLES_FN
 }
-#define GLES_SLOT_CLEAR_STENCIL                GLES_ID_glClearStencil
-#define GLES_SLOT_COLOR4UB                     GLES_ID_glColor4ub
-#define GLES_SLOT_CULL_FACE                    GLES_ID_glCullFace
-#define GLES_SLOT_NORMAL3F                     GLES_ID_glNormal3f
-#define GLES_SLOT_POINT_SIZE                   GLES_ID_glPointSize
-#define GLES_SLOT_POLYGON_OFFSET               GLES_ID_glPolygonOffset
-#define GLES_SLOT_STENCIL_FUNC                 GLES_ID_glStencilFunc
-#define GLES_SLOT_STENCIL_OP                   GLES_ID_glStencilOp
-#define GLES_SLOT_MULTI_TEX_COORD4F            GLES_ID_glMultiTexCoord4f
-#define GLES_SLOT_SAMPLE_COVERAGE              GLES_ID_glSampleCoverage
-#define GLES_SLOT_ALPHA_FUNCX                  GLES_ID_glAlphaFuncx
-#define GLES_SLOT_CLEAR_COLORX                 GLES_ID_glClearColorx
-#define GLES_SLOT_CLEAR_DEPTHX                 GLES_ID_glClearDepthx
-#define GLES_SLOT_COLOR4X                      GLES_ID_glColor4x
-#define GLES_SLOT_DEPTH_RANGEF                 GLES_ID_glDepthRangef
-#define GLES_SLOT_DEPTH_RANGEX                 GLES_ID_glDepthRangex
-#define GLES_SLOT_FRUSTUMX                     GLES_ID_glFrustumx
-#define GLES_SLOT_LINE_WIDTHX                  GLES_ID_glLineWidthx
-#define GLES_SLOT_NORMAL3X                     GLES_ID_glNormal3x
-#define GLES_SLOT_ORTHOX                       GLES_ID_glOrthox
-#define GLES_SLOT_POINT_SIZEX                  GLES_ID_glPointSizex
-#define GLES_SLOT_POLYGON_OFFSETX              GLES_ID_glPolygonOffsetx
-#define GLES_SLOT_ROTATEX                      GLES_ID_glRotatex
-#define GLES_SLOT_TRANSLATEX                   GLES_ID_glTranslatex
-#define GLES_SLOT_MULTI_TEX_COORD4X            GLES_ID_glMultiTexCoord4x
-#define GLES_SLOT_POINT_SIZE_POINTER_OES       GLES_ID_glPointSizePointerOES
-#define GLES_SLOT_COPY_TEX_SUB_IMAGE_2D        GLES_ID_glCopyTexSubImage2D
-#define GLES_SLOT_IS_ENABLED                   GLES_ID_glIsEnabled
-#define GLES_SLOT_IS_TEXTURE                   GLES_ID_glIsTexture
-#define GLES_SLOT_LIGHT_MODELF                 GLES_ID_glLightModelf
-#define GLES_SLOT_LIGHT_MODELFV                GLES_ID_glLightModelfv
-#define GLES_SLOT_LIGHTF                       GLES_ID_glLightf
-#define GLES_SLOT_LOGIC_OP                     GLES_ID_glLogicOp
-#define GLES_SLOT_BLEND_FUNC_SEPARATE          GLES_ID_glBlendFuncSeparate
-#define GLES_SLOT_BLEND_EQUATION               GLES_ID_glBlendEquation
-#define GLES_SLOT_BLEND_EQUATION_SEPARATE      GLES_ID_glBlendEquationSeparate
-#define GLES_SLOT_POINT_PARAMETERF             GLES_ID_glPointParameterf
-#define GLES_SLOT_POINT_PARAMETERFV            GLES_ID_glPointParameterfv
-#define GLES_SLOT_CLIP_PLANEF                  GLES_ID_glClipPlanef
-/* OES_draw_texture: s/i/x/sv/iv/xv/f/fv, in that order. */
-#define GLES_SLOT_DRAW_TEXS_OES                GLES_ID_glDrawTexsOES
-#define GLES_SLOT_DRAW_TEXI_OES                GLES_ID_glDrawTexiOES
-#define GLES_SLOT_DRAW_TEXX_OES                GLES_ID_glDrawTexxOES
-#define GLES_SLOT_DRAW_TEXSV_OES               GLES_ID_glDrawTexsvOES
-#define GLES_SLOT_DRAW_TEXIV_OES               GLES_ID_glDrawTexivOES
-#define GLES_SLOT_DRAW_TEXXV_OES               GLES_ID_glDrawTexxvOES
-#define GLES_SLOT_DRAW_TEXF_OES                GLES_ID_glDrawTexfOES
-#define GLES_SLOT_DRAW_TEXFV_OES               GLES_ID_glDrawTexfvOES
-#define GLES_SLOT_SAMPLE_COVERAGEX             GLES_ID_glSampleCoveragex
-#define GLES_SLOT_GET_BOOLEANV                 GLES_ID_glGetBooleanv
-#define GLES_SLOT_GET_POINTERV                 GLES_ID_glGetPointerv
-#define GLES_SLOT_LOAD_MATRIXX                 GLES_ID_glLoadMatrixx
-#define GLES_SLOT_MULT_MATRIXX                 GLES_ID_glMultMatrixx
-#define GLES_SLOT_COLOR_MASK                   GLES_ID_glColorMask
-#define GLES_SLOT_STENCIL_MASK                 GLES_ID_glStencilMask
-#define GLES_SLOT_IS_RENDERBUFFER              GLES_ID_glIsRenderbuffer
-#define GLES_SLOT_IS_FRAMEBUFFER               GLES_ID_glIsFramebuffer
-#define GLES_SLOT_GENERATE_MIPMAP              GLES_ID_glGenerateMipmap
-#define GLES_SLOT_BIND_TEXTURE                 GLES_ID_glBindTexture    /* 0x0024 */
-#define GLES_SLOT_CLEAR                        GLES_ID_glClear   /* 0x0038 */
-#define GLES_SLOT_CLEAR_COLOR                  GLES_ID_glClearColor   /* 0x0040 */
-#define GLES_SLOT_COLOR4F                      GLES_ID_glColor4f   /* 0x00a4 */
-#define GLES_SLOT_DISABLE                      GLES_ID_glDisable   /* 0x010c */
-#define GLES_SLOT_DISABLE_CLIENT_STATE         GLES_ID_glDisableClientState   /* 0x0110 */
-#define GLES_SLOT_DRAW_ARRAYS                  GLES_ID_glDrawArrays   /* 0x0114 */
-#define GLES_SLOT_ENABLE                       GLES_ID_glEnable   /* 0x0130 */
-#define GLES_SLOT_ENABLE_CLIENT_STATE          GLES_ID_glEnableClientState   /* 0x0134 */
-#define GLES_SLOT_FINISH                       GLES_ID_glFinish   /* 0x0174 */
-#define GLES_SLOT_FLUSH                        GLES_ID_glFlush   /* 0x0178 */
-#define GLES_SLOT_GEN_TEXTURES                 GLES_ID_glGenTextures   /* 0x0198 */
-#define GLES_SLOT_GET_ERROR                    GLES_ID_glGetError  /* 0x01a8 */
-#define GLES_SLOT_LOAD_IDENTITY                GLES_ID_glLoadIdentity  /* 0x0284 */
-#define GLES_SLOT_MATRIX_MODE                  GLES_ID_glMatrixMode  /* 0x02c8 */
-#define GLES_SLOT_TEXCOORD_POINTER             GLES_ID_glTexCoordPointer  /* 0x0494 */
-#define GLES_SLOT_TEX_IMAGE_2D                 GLES_ID_glTexImage2D  /* 0x04c4 */
-#define GLES_SLOT_GET_LIGHTFV                  GLES_ID_glGetLightfv
-#define GLES_SLOT_GET_MATERIALFV               GLES_ID_glGetMaterialfv
-#define GLES_SLOT_GET_TEX_ENVFV                GLES_ID_glGetTexEnvfv
-#define GLES_SLOT_GET_TEX_ENVIV                GLES_ID_glGetTexEnviv
-#define GLES_SLOT_GET_TEX_PARAMETERFV          GLES_ID_glGetTexParameterfv
-#define GLES_SLOT_GET_TEX_PARAMETERIV          GLES_ID_glGetTexParameteriv
-#define GLES_SLOT_TEX_ENVIV                    GLES_ID_glTexEnviv
-#define GLES_SLOT_TEX_PARAMETERF               GLES_ID_glTexParameterf
-#define GLES_SLOT_TEX_PARAMETERFV              GLES_ID_glTexParameterfv
-#define GLES_SLOT_TEX_PARAMETERIV              GLES_ID_glTexParameteriv
-#define GLES_SLOT_TEX_PARAMETERI               GLES_ID_glTexParameteri  /* 0x04d0 */
-#define GLES_SLOT_VERTEX_POINTER               GLES_ID_glVertexPointer  /* 0x0548 */
-#define GLES_SLOT_VIEWPORT                     GLES_ID_glViewport  /* 0x054c */
-#define GLES_SLOT_ORTHOF                       GLES_ID_glOrthof  /* 0x0c6c */
 
-#define GLES_SLOT_BLEND_FUNC                   GLES_ID_glBlendFunc    /* 0x002c */
-#define GLES_SLOT_COLOR_POINTER                GLES_ID_glColorPointer   /* 0x00dc */
-#define GLES_SLOT_DEPTH_MASK                   GLES_ID_glDepthMask   /* 0x0104 */
-#define GLES_SLOT_DRAW_ELEMENTS                GLES_ID_glDrawElements   /* 0x011c */
-#define GLES_SLOT_FOGF                         GLES_ID_glFogf   /* 0x017c */
-#define GLES_SLOT_FOGFV                        GLES_ID_glFogfv   /* 0x0180 */
-#define GLES_SLOT_HINT                         GLES_ID_glHint  /* 0x0210 */
-#define GLES_SLOT_LIGHTFV                      GLES_ID_glLightfv  /* 0x026c */
-#define GLES_SLOT_LINE_WIDTH                   GLES_ID_glLineWidth  /* 0x027c */
-#define GLES_SLOT_MATERIALFV                   GLES_ID_glMaterialfv  /* 0x02bc */
-#define GLES_SLOT_MATERIALF                    GLES_ID_glMaterialf  /* 0x02b8 */
-
-#define GLES_SLOT_COPY_TEX_IMAGE_2D            GLES_ID_glCopyTexImage2D  /* 0x00d8 */
-#define GLES_SLOT_GET_FLOATV                   GLES_ID_glGetFloatv  /* 0x019c */
-#define GLES_SLOT_READ_PIXELS                  GLES_ID_glReadPixels  /* 0x03b4 */
-#define GLES_SLOT_TEX_ENVF                     GLES_ID_glTexEnvf  /* 0x0498 */
-#define GLES_SLOT_TEX_ENVFV                    GLES_ID_glTexEnvfv  /* 0x049c */
-#define GLES_SLOT_TEX_PARAMETERX               GLES_ID_glTexParameterx  /* 0x0c7c */
-#define GLES_SLOT_MULT_MATRIXF                 GLES_ID_glMultMatrixf  /* 0x02d0 */
-#define GLES_SLOT_NORMAL_POINTER               GLES_ID_glNormalPointer  /* 0x0300 */
-#define GLES_SLOT_POP_MATRIX                   GLES_ID_glPopMatrix  /* 0x0344 */
-#define GLES_SLOT_PUSH_MATRIX                  GLES_ID_glPushMatrix  /* 0x0358 */
-#define GLES_SLOT_ROTATEF                      GLES_ID_glRotatef  /* 0x03f0 */
-#define GLES_SLOT_SCALEF                       GLES_ID_glScalef  /* 0x03f8 */
-#define GLES_SLOT_SHADE_MODEL                  GLES_ID_glShadeModel  /* 0x0404 */
-#define GLES_SLOT_TRANSLATEF                   GLES_ID_glTranslatef  /* 0x04e4 */
-#define GLES_SLOT_CLEAR_DEPTHF                 GLES_ID_glClearDepthf  /* 0x0bfc */
-#define GLES_SLOT_FRUSTUMF                     GLES_ID_glFrustumf  /* 0x0c20 */
-
-#define GLES_SLOT_ALPHA_FUNC                   GLES_ID_glAlphaFunc    /* 0x0014 */
-#define GLES_SLOT_DELETE_TEXTURES              GLES_ID_glDeleteTextures   /* 0x00fc */
-#define GLES_SLOT_GET_INTEGERV                 GLES_ID_glGetIntegerv  /* 0x01b0 */
-#define GLES_SLOT_LOAD_MATRIXF                 GLES_ID_glLoadMatrixf  /* 0x028c */
-#define GLES_SLOT_TEX_SUB_IMAGE_2D             GLES_ID_glTexSubImage2D  /* 0x04dc */
-#define GLES_SLOT_BIND_BUFFER                  GLES_ID_glBindBuffer  /* 0x0a18 */
-#define GLES_SLOT_SCALEX                       GLES_ID_glScalex  /* 0x0c80 */
-
-#define GLES_SLOT_DEPTH_FUNC                   GLES_ID_glDepthFunc   /* 0x0100 */
-#define GLES_SLOT_FRONT_FACE                   GLES_ID_glFrontFace   /* 0x018c */
-#define GLES_SLOT_PIXEL_STOREI                 GLES_ID_glPixelStorei  /* 0x031c */
-#define GLES_SLOT_SCISSOR                      GLES_ID_glScissor  /* 0x03fc */
-#define GLES_SLOT_TEX_ENVI                     GLES_ID_glTexEnvi  /* 0x04a0 */
-#define GLES_SLOT_CLIENT_ACTIVE_TEXTURE        GLES_ID_glClientActiveTexture  /* 0x0558 */
-#define GLES_SLOT_ACTIVE_TEXTURE               GLES_ID_glActiveTexture  /* 0x055c */
-
-#define GLES_SLOT_COMPRESSED_TEX_IMAGE_2D      GLES_ID_glCompressedTexImage2D  /* 0x0600 */
-#define GLES_SLOT_COMPRESSED_TEX_SUB_IMAGE_2D  GLES_ID_glCompressedTexSubImage2D  /* 0x060c */
-#define GLES_SLOT_DELETE_BUFFERS               GLES_ID_glDeleteBuffers  /* 0x0a1c */
-#define GLES_SLOT_GEN_BUFFERS                  GLES_ID_glGenBuffers  /* 0x0a20 */
-#define GLES_SLOT_BUFFER_DATA                  GLES_ID_glBufferData  /* 0x0a28 */
-#define GLES_SLOT_BUFFER_SUB_DATA              GLES_ID_glBufferSubData  /* 0x0a2c */
 /* OES_mapbuffer: the guest shim owns the mapping's memory and passes it as a third argument. */
-#define GLES_SLOT_MAP_BUFFER                   GLES_ID_glMapBuffer
-#define GLES_SLOT_UNMAP_BUFFER                 GLES_ID_glUnmapBuffer
-#define GLES_SLOT_GET_BUFFER_PARAMETERIV       GLES_ID_glGetBufferParameteriv
 
 /* OES framebuffer objects: the OES and plain spellings share an id. */
-#define GLES_SLOT_BIND_RENDERBUFFER            GLES_ID_glBindRenderbuffer  /* 0x0a78 */
-#define GLES_SLOT_DELETE_RENDERBUFFERS         GLES_ID_glDeleteRenderbuffers  /* 0x0a7c */
-#define GLES_SLOT_GEN_RENDERBUFFERS            GLES_ID_glGenRenderbuffers  /* 0x0a80 */
-#define GLES_SLOT_RENDERBUFFER_STORAGE         GLES_ID_glRenderbufferStorage  /* 0x0a84 */
-#define GLES_SLOT_GET_RB_PARAMETERIV           GLES_ID_glGetRenderbufferParameteriv  /* 0x0a88 */
-#define GLES_SLOT_BIND_FRAMEBUFFER             GLES_ID_glBindFramebuffer  /* 0x0a90 */
-#define GLES_SLOT_DELETE_FRAMEBUFFERS          GLES_ID_glDeleteFramebuffers  /* 0x0a94 */
-#define GLES_SLOT_GEN_FRAMEBUFFERS             GLES_ID_glGenFramebuffers  /* 0x0a98 */
-#define GLES_SLOT_CHECK_FB_STATUS              GLES_ID_glCheckFramebufferStatus  /* 0x0a9c */
-#define GLES_SLOT_FB_TEXTURE_2D                GLES_ID_glFramebufferTexture2D  /* 0x0aa4 */
-#define GLES_SLOT_FB_RENDERBUFFER              GLES_ID_glFramebufferRenderbuffer  /* 0x0aac */
-#define GLES_SLOT_GET_FB_ATTACH_PARAM          GLES_ID_glGetFramebufferAttachmentParameteriv  /* 0x0ab0 */
 
 /* Ids stop at GLES_ID_MAX (< 0x1000). Engine-level operations that are not
  * GL functions at all live above them. */

@@ -5,7 +5,7 @@
  *
  * SLICE hw/arm/gles-host.c define GLES_PRIVATE_NAME
  * SLICE hw/arm/gles-host.c fn gles_guest_name_ok gles_sync_surface_1
- * SLICE:attach hw/arm/gles-host.c range     case GLES_SLOT_FB_RENDERBUFFER: { |     case GLES_SLOT_DELETE_RENDERBUFFERS:
+ * SLICE:attach hw/arm/gles-host.c range     case GLES_ID_glFramebufferRenderbuffer: { |     case GLES_ID_glDeleteRenderbuffers:
  * PKG glib-2.0
  */
 #include <assert.h>
@@ -25,7 +25,7 @@ enum {
     GL_TEXTURE, GL_RENDERBUFFER_EXT,
     GLES_SURFACE_RGBA16F, GLES_SURFACE_RGB555_BE, GLES_SURFACE_ARGB64, GLES_SURFACE_AG32, GLES_SURFACE_NV12,
     GLES_SURFACE_BGRA32, GLES_SURFACE_RGBA32, GLES_SURFACE_RGB565, GLES_SURFACE_RGB555,
-    GLES_SLOT_FB_RENDERBUFFER, GLES_SLOT_FB_TEXTURE_2D, GL_INVALID_OPERATION,
+    GLES_ID_glFramebufferRenderbuffer, GLES_ID_glFramebufferTexture2D, GL_INVALID_OPERATION,
 };
 typedef struct GLESSurface { bool dirty, detached; unsigned format; } GLESSurface;
 static struct { unsigned bound_framebuffer; bool fb_dirty; GHashTable *surfaces, *rb_sized; } gh;
@@ -91,21 +91,21 @@ int main(void)
     /* surface 1 drawn into, then texture 2 attached: 1 is marked, 2 isn't yet, and the flush's own
      * sync then marks 2 */
     reset();
-    assert(call(GLES_SLOT_FB_TEXTURE_2D, tex2) == 0);
+    assert(call(GLES_ID_glFramebufferTexture2D, tex2) == 0);
     assert(color == 2 && surf[1].dirty && !surf[2].dirty && gh.fb_dirty);
     assert(gles_sync_surface(NULL) == 0 && surf[2].dirty);
 
     /* surface 1 swapped for the CA drawable (a renderbuffer without storage) */
     reset();
-    assert(call(GLES_SLOT_FB_RENDERBUFFER, rb) == 0 && surf[1].dirty && drawable);
+    assert(call(GLES_ID_glFramebufferRenderbuffer, rb) == 0 && surf[1].dirty && drawable);
 
     /* ... or for a sized renderbuffer, which is attached for real */
     reset();
     g_hash_table_add(gh.rb_sized, GUINT_TO_POINTER(10));
-    assert(call(GLES_SLOT_FB_RENDERBUFFER, rb) == 0 && surf[1].dirty && !drawable && color == 0);
+    assert(call(GLES_ID_glFramebufferRenderbuffer, rb) == 0 && surf[1].dirty && !drawable && color == 0);
 
-    for (uint32_t slot = GLES_SLOT_FB_RENDERBUFFER; slot <= GLES_SLOT_FB_TEXTURE_2D; slot++) {
-        const uint32_t *a = slot == GLES_SLOT_FB_TEXTURE_2D ? tex2 : rb;
+    for (uint32_t slot = GLES_ID_glFramebufferRenderbuffer; slot <= GLES_ID_glFramebufferTexture2D; slot++) {
+        const uint32_t *a = slot == GLES_ID_glFramebufferTexture2D ? tex2 : rb;
         /* a surface the bridge can't write back refuses the change and leaves the attachment */
         reset(); surf[1].format = 0;
         assert(call(slot, a) == -1 && refusals == 1 && color == 1 && !gh.fb_dirty);
@@ -117,9 +117,9 @@ int main(void)
 
     /* a detached surface's texture stops being a surface; the default framebuffer has none */
     reset(); surf[1].detached = true;
-    assert(call(GLES_SLOT_FB_TEXTURE_2D, tex2) == 0 && !g_hash_table_contains(gh.surfaces, GUINT_TO_POINTER(1)));
+    assert(call(GLES_ID_glFramebufferTexture2D, tex2) == 0 && !g_hash_table_contains(gh.surfaces, GUINT_TO_POINTER(1)));
     reset(); gh.bound_framebuffer = 0;
-    assert(call(GLES_SLOT_FB_TEXTURE_2D, tex2) == 0 && !surf[1].dirty);
+    assert(call(GLES_ID_glFramebufferTexture2D, tex2) == 0 && !surf[1].dirty);
 
     puts("PASS: a surface swapped out of its framebuffer's color attachment is marked for writeback");
     return 0;

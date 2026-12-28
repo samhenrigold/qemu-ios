@@ -6,7 +6,7 @@
  * SLICE hw/arm/gles-host.c range /* ---------------------------------------------------------- GPU memory | /* ---------------------------------------------------------------- context
  * SLICE hw/arm/gles-host.c range #define GLES_PRIVATE_NAME | static bool gles_is_drawable(
  * SLICE hw/arm/gles-host.c fn gles_texture_begin gles_image_bytes gles_read_pixels gles_drawable_storage gles_present_to_surface
- * SLICE:query hw/arm/gles-host.c range case GLES_SLOT_GET_RB_PARAMETERIV: | case GLES_SLOT_GET_FB_ATTACH_PARAM:
+ * SLICE:query hw/arm/gles-host.c range case GLES_ID_glGetRenderbufferParameteriv: | case GLES_ID_glGetFramebufferAttachmentParameteriv:
  * PKG glib-2.0
  * CFLAGS -framework OpenGL
  */
@@ -26,7 +26,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#define GLES_SLOT_GET_RB_PARAMETERIV 670
+#define GLES_ID_glGetRenderbufferParameteriv 670
 #define GLES_SURFACE_BGRA32 0x42475241
 #define GLES_SURFACE_RGBA32 0x52474241
 #define GLES_SURFACE_RGB565 0x4c353635
@@ -73,7 +73,7 @@ static void gles_report_progress(void) {}
 #include "slice.h"
 static int64_t query(uint32_t *a,CPUState *cpu)
 {
- switch(GLES_SLOT_GET_RB_PARAMETERIV) {
+ switch(GLES_ID_glGetRenderbufferParameteriv) {
 #include "query.h"
  }
  return -1;

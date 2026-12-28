@@ -464,7 +464,7 @@ typedef struct {
     GLESArray color;
     GLESArray normal;
     /* GL_POINT_SIZE_ARRAY_OES: per-point sizes for point sprites. Desktop GL
-     * has no such array, so the draw path emulates it (see GLES_SLOT_DRAW_ARRAYS). */
+     * has no such array, so the draw path emulates it (see GLES_ID_glDrawArrays). */
     GLESArray pointsize;
     /* OES_matrix_palette (GLES_MAX_PALETTE): its two arrays, its enable, whether it is the matrix mode (the host
      * keeps the mode before it), the current palette matrix and the palette. A draw with it enabled is skinned
@@ -3845,7 +3845,7 @@ static void gles_attachment(GLenum point, GLint out[3])
 /* The drawable's depth and stencil are the ones the guest attached to the framebuffer it has bound, as on the
  * device, where a framebuffer with no depth attachment passes every depth test and one with no stencil attachment
  * every stencil test: gh.fbo takes the named framebuffer's own DEPTH and STENCIL attachments (which
- * GLES_SLOT_FB_RENDERBUFFER and GLES_SLOT_FB_TEXTURE_2D record there), or none; framebuffer 0 is an EGL surface,
+ * GLES_ID_glFramebufferRenderbuffer and GLES_ID_glFramebufferTexture2D record there), or none; framebuffer 0 is an EGL surface,
  * whose configs have neither. Called with a drawable bound, which it leaves bound (gh.fbo). */
 static void gles_drawable_depth_stencil(void)
 {
@@ -6804,10 +6804,10 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
 static bool gles_palette_op(uint32_t slot)
 {
     static const uint32_t ops[] = {
-        GLES_SLOT_LOAD_IDENTITY, GLES_SLOT_LOAD_MATRIXF, GLES_SLOT_LOAD_MATRIXX, GLES_SLOT_MULT_MATRIXF,
-        GLES_SLOT_MULT_MATRIXX, GLES_SLOT_TRANSLATEF, GLES_SLOT_TRANSLATEX, GLES_SLOT_SCALEF, GLES_SLOT_SCALEX,
-        GLES_SLOT_ROTATEF, GLES_SLOT_ROTATEX, GLES_SLOT_ORTHOF, GLES_SLOT_ORTHOX, GLES_SLOT_FRUSTUMF,
-        GLES_SLOT_FRUSTUMX, GLES_SLOT_PUSH_MATRIX, GLES_SLOT_POP_MATRIX,
+        GLES_ID_glLoadIdentity, GLES_ID_glLoadMatrixf, GLES_ID_glLoadMatrixx, GLES_ID_glMultMatrixf,
+        GLES_ID_glMultMatrixx, GLES_ID_glTranslatef, GLES_ID_glTranslatex, GLES_ID_glScalef, GLES_ID_glScalex,
+        GLES_ID_glRotatef, GLES_ID_glRotatex, GLES_ID_glOrthof, GLES_ID_glOrthox, GLES_ID_glFrustumf,
+        GLES_ID_glFrustumx, GLES_ID_glPushMatrix, GLES_ID_glPopMatrix,
     };
     for (unsigned i = 0; i < ARRAY_SIZE(ops); i++) {
         if (ops[i] == slot) return true;
@@ -6823,8 +6823,8 @@ static int64_t gles_palette_call(CPUState *cpu, uint32_t slot, uint32_t ctx, uin
     GLint mode = GL_MODELVIEW;
     int64_t r;
 
-    if (slot == GLES_SLOT_PUSH_MATRIX || slot == GLES_SLOT_POP_MATRIX) {
-        return gles_reject(slot == GLES_SLOT_PUSH_MATRIX ? GL_STACK_OVERFLOW : GL_STACK_UNDERFLOW);
+    if (slot == GLES_ID_glPushMatrix || slot == GLES_ID_glPopMatrix) {
+        return gles_reject(slot == GLES_ID_glPushMatrix ? GL_STACK_OVERFLOW : GL_STACK_UNDERFLOW);
     }
     glGetIntegerv(GL_MATRIX_MODE, &mode);
     glMatrixMode(GL_MODELVIEW);
@@ -6918,11 +6918,11 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
     }
 
     /* ---- GL calls, by wire id (gles.h) ---- */
-    case GLES_SLOT_CLEAR_COLOR:                 /* glClearColor(r,g,b,a) */
+    case GLES_ID_glClearColor:                 /* glClearColor(r,g,b,a) */
         glClearColor(gles_f(a[0]), gles_f(a[1]), gles_f(a[2]), gles_f(a[3]));
         return 0;
 
-    case GLES_SLOT_CLEAR:
+    case GLES_ID_glClear:
         if (a[0] & GL_DEPTH_BUFFER_BIT) {
             gh.depth_cleared_this_frame = true;
         }                       /* glClear(mask) */
@@ -6930,15 +6930,15 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         glClear(a[0]);
         return 0;
 
-    case GLES_SLOT_VIEWPORT:                    /* glViewport(x,y,w,h) */
+    case GLES_ID_glViewport:                    /* glViewport(x,y,w,h) */
         glViewport(a[0], a[1], a[2], a[3]);
         return 0;
 
-    case GLES_SLOT_COLOR4F:                     /* glColor4f(r,g,b,a) */
+    case GLES_ID_glColor4f:                     /* glColor4f(r,g,b,a) */
         glColor4f(gles_f(a[0]), gles_f(a[1]), gles_f(a[2]), gles_f(a[3]));
         return 0;
 
-    case GLES_SLOT_ENABLE:
+    case GLES_ID_glEnable:
 #if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
         if (gh.api_version == 2 && a[0] >= 0x3000 && a[0] < 0x3008) {
             gh.clip_enabled |= 1u << (a[0]-0x3000); return 0;
@@ -6951,7 +6951,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         glEnable(a[0]);
         return 0;
 
-    case GLES_SLOT_DISABLE:
+    case GLES_ID_glDisable:
 #if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
         if (gh.api_version == 2 && a[0] >= 0x3000 && a[0] < 0x3008) {
             gh.clip_enabled &= ~(1u << (a[0]-0x3000)); return 0;
@@ -6964,9 +6964,9 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         glDisable(a[0]);
         return 0;
 
-    case GLES_SLOT_ENABLE_CLIENT_STATE:
-    case GLES_SLOT_DISABLE_CLIENT_STATE: {
-        bool on = (slot == GLES_SLOT_ENABLE_CLIENT_STATE);
+    case GLES_ID_glEnableClientState:
+    case GLES_ID_glDisableClientState: {
+        bool on = (slot == GLES_ID_glEnableClientState);
         switch (a[0]) {
         case GL_VERTEX_ARRAY:        gh.vertex.enabled = on;   break;
         /* Per-unit: this enables the array of the CLIENT-active unit only. */
@@ -6985,19 +6985,19 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_VERTEX_POINTER:              /* size,type,stride,ptr */
+    case GLES_ID_glVertexPointer:              /* size,type,stride,ptr */
         return gles_set_pointer(&gh.vertex, a[0], a[1], a[2], a[3]);
 
-    case GLES_SLOT_POINT_SIZE_POINTER_OES:      /* type,stride,ptr */
+    case GLES_ID_glPointSizePointerOES:      /* type,stride,ptr */
         return gles_set_pointer(&gh.pointsize, 1, a[0], a[1], a[2]);
 
-    case GLES_SLOT_TEXCOORD_POINTER:
+    case GLES_ID_glTexCoordPointer:
         return gles_set_pointer(&gh.texcoord[gh.client_active_unit], a[0], a[1], a[2], a[3]);
 
-    case GLES_SLOT_COLOR_POINTER:               /* size,type,stride,ptr */
+    case GLES_ID_glColorPointer:               /* size,type,stride,ptr */
         return gles_set_pointer(&gh.color, a[0], a[1], a[2], a[3]);
 
-    case GLES_SLOT_NORMAL_POINTER:              /* type,stride,ptr */
+    case GLES_ID_glNormalPointer:              /* type,stride,ptr */
         return gles_set_pointer(&gh.normal, 3, a[0], a[1], a[2]);  /* always 3, per GL */
 
     /* OES_matrix_palette: up to GLES_MAX_VERTEX_UNITS unsigned byte indices, weights in float or fixed. */
@@ -7024,7 +7024,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         glGetFloatv(GL_MODELVIEW_MATRIX, gh.palette[gh.palette_current]);
         return 0;
 
-    case GLES_SLOT_DRAW_ARRAYS: {               /* mode, first, count */
+    case GLES_ID_glDrawArrays: {               /* mode, first, count */
         uint32_t mode = a[0], first = a[1], count = a[2];
         uint32_t bound;
 
@@ -7055,7 +7055,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_DRAW_ELEMENTS: {             /* mode, count, type, indices */
+    case GLES_ID_glDrawElements: {             /* mode, count, type, indices */
         uint32_t mode = a[0], count = a[1], itype = a[2], iptr = a[3];
         uint32_t isz = gles_type_size(itype);
         uint32_t bound, minidx, nverts;
@@ -7126,7 +7126,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_GEN_TEXTURES: {              /* n, guest uint* */
+    case GLES_ID_glGenTextures: {              /* n, guest uint* */
         uint32_t n = a[0];
         g_autofree GLuint *ids = NULL;
         if (n > GLES_MAX_NAMES) {
@@ -7139,7 +7139,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_BIND_TEXTURE:                /* target, texture */
+    case GLES_ID_glBindTexture:                /* target, texture */
         if (!gles_guest_name_ok(a[1])) {
             gles_refuse("name:private:%u", slot);
             return gles_reject(GL_INVALID_OPERATION);
@@ -7147,20 +7147,20 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         glBindTexture(a[0], a[1]);
         return 0;
 
-    case GLES_SLOT_GET_LIGHTFV:
-    case GLES_SLOT_GET_MATERIALFV:
-    case GLES_SLOT_GET_TEX_ENVFV:
-    case GLES_SLOT_GET_TEX_ENVIV:
-    case GLES_SLOT_GET_TEX_PARAMETERFV:
-    case GLES_SLOT_GET_TEX_PARAMETERIV: {
+    case GLES_ID_glGetLightfv:
+    case GLES_ID_glGetMaterialfv:
+    case GLES_ID_glGetTexEnvfv:
+    case GLES_ID_glGetTexEnviv:
+    case GLES_ID_glGetTexParameterfv:
+    case GLES_ID_glGetTexParameteriv: {
         unsigned n;
         union { GLfloat f[4]; GLint i[4]; } p = {0};
-        if (slot == GLES_SLOT_GET_LIGHTFV) {
+        if (slot == GLES_ID_glGetLightfv) {
             n = a[0] >= GL_LIGHT0 && a[0] <= GL_LIGHT7 ? gles_light_nparams(a[1]) : 0;
-        } else if (slot == GLES_SLOT_GET_MATERIALFV) {
+        } else if (slot == GLES_ID_glGetMaterialfv) {
             n = (a[0] == GL_FRONT || a[0] == GL_BACK) && a[1] != GL_AMBIENT_AND_DIFFUSE ?
                 gles_material_nparams(a[1]) : 0;
-        } else if (slot == GLES_SLOT_GET_TEX_ENVFV || slot == GLES_SLOT_GET_TEX_ENVIV) {
+        } else if (slot == GLES_ID_glGetTexEnvfv || slot == GLES_ID_glGetTexEnviv) {
             n = gles_texenv_nparams(a[0], a[1]);
         } else {
             n = gles_texparam_nparams(a[0], a[1]);
@@ -7172,17 +7172,17 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         if (!a[2]) return 0;
         if ((uint64_t)a[2] + n * 4 > UINT64_C(0x100000000)) return -1;
         switch (slot) {
-        case GLES_SLOT_GET_LIGHTFV: glGetLightfv(a[0], a[1], p.f); break;
-        case GLES_SLOT_GET_MATERIALFV: glGetMaterialfv(a[0], a[1], p.f); break;
-        case GLES_SLOT_GET_TEX_ENVFV: glGetTexEnvfv(a[0], a[1], p.f); break;
-        case GLES_SLOT_GET_TEX_ENVIV: glGetTexEnviv(a[0], a[1], p.i); break;
-        case GLES_SLOT_GET_TEX_PARAMETERFV: glGetTexParameterfv(a[0], a[1], p.f); break;
-        case GLES_SLOT_GET_TEX_PARAMETERIV: glGetTexParameteriv(a[0], a[1], p.i); break;
+        case GLES_ID_glGetLightfv: glGetLightfv(a[0], a[1], p.f); break;
+        case GLES_ID_glGetMaterialfv: glGetMaterialfv(a[0], a[1], p.f); break;
+        case GLES_ID_glGetTexEnvfv: glGetTexEnvfv(a[0], a[1], p.f); break;
+        case GLES_ID_glGetTexEnviv: glGetTexEnviv(a[0], a[1], p.i); break;
+        case GLES_ID_glGetTexParameterfv: glGetTexParameterfv(a[0], a[1], p.f); break;
+        case GLES_ID_glGetTexParameteriv: glGetTexParameteriv(a[0], a[1], p.i); break;
         }
         return gles_guest_rw(cpu, a[2], (uint8_t *)&p, n * 4, 1) ? -1 : 0;
     }
 
-    case GLES_SLOT_TEX_PARAMETERF:
+    case GLES_ID_glTexParameterf:
         if (!gles_texparam_nparams(a[0], a[1])) {
             gles_refuse("texparam:0x%x/0x%x", a[0], a[1]);
             return gles_reject(GL_INVALID_ENUM);
@@ -7190,13 +7190,13 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         glTexParameterf(a[0], a[1], gles_f(a[2]));
         return 0;
 
-    case GLES_SLOT_TEX_PARAMETERFV:
-    case GLES_SLOT_TEX_PARAMETERIV:
-    case GLES_SLOT_TEX_ENVIV: {
+    case GLES_ID_glTexParameterfv:
+    case GLES_ID_glTexParameteriv:
+    case GLES_ID_glTexEnviv: {
         union { GLfloat f[4]; GLint i[4]; } p = {0};
-        unsigned n = slot == GLES_SLOT_TEX_ENVIV ? gles_texenv_nparams(a[0], a[1]) :
+        unsigned n = slot == GLES_ID_glTexEnviv ? gles_texenv_nparams(a[0], a[1]) :
                                                  gles_texparam_nparams(a[0], a[1]);
-        if (slot != GLES_SLOT_TEX_ENVIV && a[0] == GL_TEXTURE_2D &&
+        if (slot != GLES_ID_glTexEnviv && a[0] == GL_TEXTURE_2D &&
             a[1] == GL_TEXTURE_CROP_RECT_OES) {
             /* Desktop GL has no crop rect; it lives here, keyed by the bound
              * texture, until glDrawTex*OES reads it. */
@@ -7204,24 +7204,24 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
             GLint *rect = g_new0(GLint, 4);
             if (!gles_fetch_params(cpu, a[2], 4, &p)) { g_free(rect); return -1; }
             for (unsigned i = 0; i < 4; i++)
-                rect[i] = slot == GLES_SLOT_TEX_PARAMETERFV ? (GLint)p.f[i] : p.i[i];
+                rect[i] = slot == GLES_ID_glTexParameterfv ? (GLint)p.f[i] : p.i[i];
             glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
             if (!gh.crop) gh.crop = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
             g_hash_table_insert(gh.crop, GUINT_TO_POINTER((guint)bound), rect);
             return 0;
         }
         if (!n) {
-            gles_refuse("%s:0x%x/0x%x", slot == GLES_SLOT_TEX_ENVIV ? "texenv" : "texparam", a[0], a[1]);
+            gles_refuse("%s:0x%x/0x%x", slot == GLES_ID_glTexEnviv ? "texenv" : "texparam", a[0], a[1]);
             return gles_reject(GL_INVALID_ENUM);
         }
         if (!gles_fetch_params(cpu, a[2], n, &p)) return -1;
-        if (slot == GLES_SLOT_TEX_PARAMETERFV) glTexParameterfv(a[0], a[1], p.f);
-        else if (slot == GLES_SLOT_TEX_PARAMETERIV) glTexParameteriv(a[0], a[1], p.i);
+        if (slot == GLES_ID_glTexParameterfv) glTexParameterfv(a[0], a[1], p.f);
+        else if (slot == GLES_ID_glTexParameteriv) glTexParameteriv(a[0], a[1], p.i);
         else glTexEnviv(a[0], a[1], p.i);
         return 0;
     }
 
-    case GLES_SLOT_TEX_PARAMETERI:              /* target, pname, param */
+    case GLES_ID_glTexParameteri:              /* target, pname, param */
         /* 0x28FF: a texture parameter only Apple's 5.x GLEngine knows
          * (glTexParameterI_Exec stores it in the texture object and nothing
          * reads it back to the GPU); CoreAnimation sets it on its layer
@@ -7233,7 +7233,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
     case GLES_ID_glTexStorage2DEXT:
         return gles_tex_storage_2d(a);
 
-    case GLES_SLOT_TEX_IMAGE_2D: {
+    case GLES_ID_glTexImage2D: {
         /* target, level, internalformat, width, height, border, format, type,
          * pixels -- nine arguments, so they arrive spilled. */
         uint32_t target = a[0], level = a[1], ifmt = a[2];
@@ -7334,7 +7334,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_TEX_SUB_IMAGE_2D: {
+    case GLES_ID_glTexSubImage2D: {
         /* target, level, xoffset, yoffset, width, height, format, type, pixels */
         uint32_t target = a[0], level = a[1], xoff = a[2], yoff = a[3];
         uint32_t w = a[4], h = a[5], fmt = a[6], type = a[7], pixels = a[8];
@@ -7372,7 +7372,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_COMPRESSED_TEX_IMAGE_2D: {
+    case GLES_ID_glCompressedTexImage2D: {
         GLESPVRTC *storage = a[0] == GL_TEXTURE_2D ? gles_pvrtc_texture(false) : NULL;
         if (storage && storage->immutable_levels) return gles_reject(GL_INVALID_OPERATION);
         /* target, level, internalformat, width, height, border, imageSize,
@@ -7464,7 +7464,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return -1;
     }
 
-    case GLES_SLOT_COMPRESSED_TEX_SUB_IMAGE_2D: {
+    case GLES_ID_glCompressedTexSubImage2D: {
         if (!gles_is_pvrtc(a[6])) {
             gles_refuse("compressed-sub:0x%x", a[6]);
             gles_debug_texture(a[0]);
@@ -7478,7 +7478,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return gles_pvrtc_upload(cpu, a[0], a[1], a[6], a[4], a[5], 0, a[7], a[8], true);
     }
 
-    case GLES_SLOT_DELETE_TEXTURES: {           /* n, guest uint* */
+    case GLES_ID_glDeleteTextures: {           /* n, guest uint* */
         uint32_t n = a[0];
         g_autofree GLuint *ids = NULL;
         if (!n || !a[1]) {
@@ -7511,11 +7511,11 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_ALPHA_FUNC:                  /* func, ref(float) */
+    case GLES_ID_glAlphaFunc:                  /* func, ref(float) */
         glAlphaFunc(a[0], gles_f(a[1]));
         return 0;
 
-    case GLES_SLOT_BIND_BUFFER: {               /* target, buffer */
+    case GLES_ID_glBindBuffer: {               /* target, buffer */
         GLESBuffer *b = gles_buffer_intern(a[1]);
 
         if (a[0] == GLES_ELEMENT_ARRAY_BUFFER) {
@@ -7526,7 +7526,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_GEN_BUFFERS: {               /* n, guest uint* */
+    case GLES_ID_glGenBuffers: {               /* n, guest uint* */
         uint32_t n = a[0], i;
         g_autofree uint32_t *ids = NULL;
 
@@ -7546,7 +7546,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_DELETE_BUFFERS: {            /* n, guest uint* */
+    case GLES_ID_glDeleteBuffers: {            /* n, guest uint* */
         uint32_t n = a[0], i;
         g_autofree uint32_t *ids = NULL;
 
@@ -7575,7 +7575,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_BUFFER_DATA: {               /* target, size, data, usage */
+    case GLES_ID_glBufferData: {               /* target, size, data, usage */
         GLESBuffer *b = gles_buffer_bound(a[0]);
         size_t n = a[1];
 
@@ -7612,7 +7612,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_BUFFER_SUB_DATA: {           /* target, offset, size, data */
+    case GLES_ID_glBufferSubData: {           /* target, offset, size, data */
         GLESBuffer *b = gles_buffer_bound(a[0]);
         size_t off = a[1], n = a[2];
 
@@ -7645,7 +7645,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
      * memory of its own as a third argument, at least the buffer's size. The map copies the buffer into it, whatever
      * the access, so a write mapping that fills only part keeps the rest; the unmap copies it back unless the
      * mapping was read-only. */
-    case GLES_SLOT_MAP_BUFFER: {                /* target, access, the shim's storage */
+    case GLES_ID_glMapBuffer: {                /* target, access, the shim's storage */
         GLESBuffer *b = gles_buffer_bound(a[0]);
         uint32_t storage = argc >= 3 ? a[2] : 0;
 
@@ -7737,7 +7737,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_UNMAP_BUFFER: {              /* target */
+    case GLES_ID_glUnmapBuffer: {              /* target */
         GLESBuffer *b = gles_buffer_bound(a[0]);
 
         if (!b || !b->map_va) {
@@ -7758,7 +7758,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 1;
     }
 
-    case GLES_SLOT_GET_BUFFER_PARAMETERIV: {    /* target, pname, params */
+    case GLES_ID_glGetBufferParameteriv: {    /* target, pname, params */
         GLESBuffer *b = gles_buffer_bound(a[0]);
         uint32_t v;
 
@@ -7778,17 +7778,17 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_GET_INTEGERV:
-    case GLES_SLOT_GET_BOOLEANV:
-    case GLES_SLOT_GET_FLOATV: {
+    case GLES_ID_glGetIntegerv:
+    case GLES_ID_glGetBooleanv:
+    case GLES_ID_glGetFloatv: {
         uint32_t pname = a[0];
         unsigned n = gles_query_count(pname);
 #if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
         if (gh.api_version == 2 && pname >= 0x3000 && pname < 0x3008) n = 1;
 #endif
         union { GLint i[16]; GLfloat f[16]; GLboolean b[16]; } v = { 0 };
-        bool floating = slot == GLES_SLOT_GET_FLOATV;
-        bool boolean = slot == GLES_SLOT_GET_BOOLEANV;
+        bool floating = slot == GLES_ID_glGetFloatv;
+        bool boolean = slot == GLES_ID_glGetBooleanv;
         bool emulated = true;
 
         if (!a[1] || pname == 0x8DF8) {         /* SHADER_BINARY_FORMATS: none, nothing to write */
@@ -7925,7 +7925,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_GET_POINTERV: {
+    case GLES_ID_glGetPointerv: {
         uint32_t ptr;
         switch (a[0]) {
         case GL_VERTEX_ARRAY_POINTER: ptr = gh.vertex.ptr; break;
@@ -7945,7 +7945,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_MATRIX_MODE:
+    case GLES_ID_glMatrixMode:
         gles_trace_matrix_op("glMatrixMode", a[0]);
         if (a[0] == GL_MATRIX_PALETTE_OES && gh.api_version != 2) {
             gh.palette_mode = true;             /* the host keeps the mode before it */
@@ -7957,18 +7957,18 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         }
         return 0;
 
-    case GLES_SLOT_LOAD_IDENTITY:
+    case GLES_ID_glLoadIdentity:
         gles_trace_matrix_op("glLoadIdentity", 0);
         glLoadIdentity();
         return 0;
 
-    case GLES_SLOT_ORTHOF:                      /* l,r,b,t,n,f -- spilled */
+    case GLES_ID_glOrthof:                      /* l,r,b,t,n,f -- spilled */
         gles_trace_matrix_op("glOrthof", 0);
         glOrtho(gles_f(a[0]), gles_f(a[1]), gles_f(a[2]),
                 gles_f(a[3]), gles_f(a[4]), gles_f(a[5]));
         return 0;
 
-    case GLES_SLOT_FRUSTUMF:                    /* l,r,b,t,n,f -- spilled */
+    case GLES_ID_glFrustumf:                    /* l,r,b,t,n,f -- spilled */
         {
             static bool said;
             if (!said && getenv("IT_GLES_VERBOSE")) {
@@ -7984,31 +7984,31 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
 
     /* ---- matrix stack ---- */
-    case GLES_SLOT_PUSH_MATRIX:
+    case GLES_ID_glPushMatrix:
         gles_trace_matrix_op("glPushMatrix", 0);
         glPushMatrix();
         gles_matrix_stack_check("glPushMatrix");
         return 0;
 
-    case GLES_SLOT_POP_MATRIX:
+    case GLES_ID_glPopMatrix:
         gles_trace_matrix_op("glPopMatrix", 0);
         glPopMatrix();
         gles_matrix_stack_check("glPopMatrix");
         return 0;
 
-    case GLES_SLOT_TRANSLATEF:                  /* x,y,z */
+    case GLES_ID_glTranslatef:                  /* x,y,z */
         glTranslatef(gles_f(a[0]), gles_f(a[1]), gles_f(a[2]));
         return 0;
 
-    case GLES_SLOT_SCALEF:                      /* x,y,z */
+    case GLES_ID_glScalef:                      /* x,y,z */
         glScalef(gles_f(a[0]), gles_f(a[1]), gles_f(a[2]));
         return 0;
 
-    case GLES_SLOT_ROTATEF:                     /* angle,x,y,z */
+    case GLES_ID_glRotatef:                     /* angle,x,y,z */
         glRotatef(gles_f(a[0]), gles_f(a[1]), gles_f(a[2]), gles_f(a[3]));
         return 0;
 
-    case GLES_SLOT_MULT_MATRIXF: {              /* const GLfloat m[16] */
+    case GLES_ID_glMultMatrixf: {              /* const GLfloat m[16] */
         float m[16];
         if (!gles_fetch_params(cpu, a[0], 16, m)) {
             return -1;
@@ -8017,7 +8017,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_LOAD_MATRIXF: {              /* const GLfloat m[16] */
+    case GLES_ID_glLoadMatrixf: {              /* const GLfloat m[16] */
         float m[16];
         GLint mm = 0;
         if (!gles_fetch_params(cpu, a[0], 16, m)) {
@@ -8040,31 +8040,31 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_SCALEX:                      /* x,y,z in 16.16 fixed */
+    case GLES_ID_glScalex:                      /* x,y,z in 16.16 fixed */
         glScalef((int32_t)a[0] / 65536.0f,
                  (int32_t)a[1] / 65536.0f,
                  (int32_t)a[2] / 65536.0f);
         return 0;
 
     /* ---- per-fragment state ---- */
-    case GLES_SLOT_BLEND_FUNC:                  /* sfactor, dfactor */
+    case GLES_ID_glBlendFunc:                  /* sfactor, dfactor */
         glBlendFunc(a[0], a[1]);
         return 0;
 
-    case GLES_SLOT_DEPTH_MASK:
+    case GLES_ID_glDepthMask:
         glDepthMask(a[0] ? GL_TRUE : GL_FALSE);
         return 0;
 
-    case GLES_SLOT_CLEAR_DEPTHF:
+    case GLES_ID_glClearDepthf:
         /* ES takes a float in [0,1]; desktop GL takes a double. */
         glClearDepth(gles_f(a[0]));
         return 0;
 
-    case GLES_SLOT_SHADE_MODEL:
+    case GLES_ID_glShadeModel:
         glShadeModel(a[0]);
         return 0;
 
-    case GLES_SLOT_PIXEL_STOREI:                /* pname, param */
+    case GLES_ID_glPixelStorei:                /* pname, param */
         /* Recorded, not forwarded: it describes the guest's pixels, and is applied at each upload. */
         if (a[0] == 0x85B2) {           /* UNPACK_CLIENT_STORAGE_APPLE: a hint */
             return 0;
@@ -8088,19 +8088,19 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         }
         return 0;
 
-    case GLES_SLOT_SCISSOR:                     /* x, y, width, height */
+    case GLES_ID_glScissor:                     /* x, y, width, height */
         glScissor(a[0], a[1], a[2], a[3]);
         return 0;
 
-    case GLES_SLOT_DEPTH_FUNC:                  /* func */
+    case GLES_ID_glDepthFunc:                  /* func */
         glDepthFunc(a[0]);
         return 0;
 
-    case GLES_SLOT_FRONT_FACE:                  /* mode */
+    case GLES_ID_glFrontFace:                  /* mode */
         glFrontFace(a[0]);
         return 0;
 
-    case GLES_SLOT_TEX_ENVI:                    /* target, pname, param */
+    case GLES_ID_glTexEnvi:                    /* target, pname, param */
         /* Desktop GL has no glTexEnvi -- the integer entry point is spelled
          * glTexEnvf there, and every ES 1.1 pname (GL_TEXTURE_ENV_MODE and the
          * combiner selectors) is an enum that survives the float round trip
@@ -8108,11 +8108,11 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         glTexEnvf(a[0], a[1], (GLfloat)(GLint)a[2]);
         return 0;
 
-    case GLES_SLOT_ACTIVE_TEXTURE:              /* texture */
+    case GLES_ID_glActiveTexture:              /* texture */
         glActiveTexture(a[0]);
         return 0;
 
-    case GLES_SLOT_CLIENT_ACTIVE_TEXTURE: {     /* texture */
+    case GLES_ID_glClientActiveTexture: {     /* texture */
         /* Remembered, because it decides which unit's array the NEXT
          * glTexCoordPointer / glEnableClientState applies to. Out-of-range is
          * clamped rather than dropped: losing the call would silently steer
@@ -8128,20 +8128,20 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_LINE_WIDTH:
+    case GLES_ID_glLineWidth:
         glLineWidth(gles_f(a[0]));
         return 0;
 
-    case GLES_SLOT_HINT:                        /* target, mode */
+    case GLES_ID_glHint:                        /* target, mode */
         /* Dropped: a hint may do nothing, and an ES target the desktop lacks would raise an error. */
         return 0;
 
     /* ---- one-to-one forwards (2026-09-27) ---- */
-    case GLES_SLOT_COPY_TEX_SUB_IMAGE_2D:       /* target,level,xoff,yoff,x,y,w,h */
+    case GLES_ID_glCopyTexSubImage2D:       /* target,level,xoff,yoff,x,y,w,h */
         glCopyTexSubImage2D(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
         gles_surface_forget(a[0]);
         return 0;
-    case GLES_SLOT_IS_ENABLED:
+    case GLES_ID_glIsEnabled:
 #if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
         if (gh.api_version == 2 && a[0] >= 0x3000 && a[0] < 0x3008)
             return !!(gh.clip_enabled & (1u << (a[0]-0x3000)));
@@ -8150,12 +8150,12 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
             return gh.palette_on;
         }
         return glIsEnabled(a[0]);
-    case GLES_SLOT_IS_TEXTURE:
+    case GLES_ID_glIsTexture:
         return gles_guest_name_ok(a[0]) && glIsTexture(a[0]);
-    case GLES_SLOT_LIGHT_MODELF:                /* pname, param */
+    case GLES_ID_glLightModelf:                /* pname, param */
         glLightModelf(a[0], gles_f(a[1]));
         return 0;
-    case GLES_SLOT_LIGHT_MODELFV: {             /* pname, params */
+    case GLES_ID_glLightModelfv: {             /* pname, params */
         float p[4];
         unsigned n = a[0] == GL_LIGHT_MODEL_AMBIENT ? 4 :
                      a[0] == GL_LIGHT_MODEL_TWO_SIDE ? 1 : 0;
@@ -8167,32 +8167,32 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         glLightModelfv(a[0], p);
         return 0;
     }
-    case GLES_SLOT_LIGHTF:                      /* light, pname, param */
+    case GLES_ID_glLightf:                      /* light, pname, param */
         glLightf(a[0], a[1], gles_f(a[2]));
         return 0;
-    case GLES_SLOT_LOGIC_OP:
+    case GLES_ID_glLogicOp:
         glLogicOp(a[0]);
         return 0;
-    case GLES_SLOT_BLEND_FUNC_SEPARATE:         /* srcRGB,dstRGB,srcA,dstA */
+    case GLES_ID_glBlendFuncSeparate:         /* srcRGB,dstRGB,srcA,dstA */
         glBlendFuncSeparate(a[0], a[1], a[2], a[3]);
         return 0;
-    case GLES_SLOT_BLEND_EQUATION:
+    case GLES_ID_glBlendEquation:
         glBlendEquation(a[0]);
         return 0;
-    case GLES_SLOT_BLEND_EQUATION_SEPARATE:     /* modeRGB, modeAlpha */
+    case GLES_ID_glBlendEquationSeparate:     /* modeRGB, modeAlpha */
         glBlendEquationSeparate(a[0], a[1]);
         return 0;
-    case GLES_SLOT_POINT_PARAMETERF:            /* pname, param */
+    case GLES_ID_glPointParameterf:            /* pname, param */
         glPointParameterf(a[0], gles_f(a[1]));
         return 0;
-    case GLES_SLOT_POINT_PARAMETERFV: {         /* pname, params */
+    case GLES_ID_glPointParameterfv: {         /* pname, params */
         float p[3];
         unsigned n = a[0] == GL_POINT_DISTANCE_ATTENUATION ? 3 : 1;
         if (!gles_fetch_params(cpu, a[1], n, p)) return -1;
         glPointParameterfv(a[0], p);
         return 0;
     }
-    case GLES_SLOT_CLIP_PLANEF: {               /* plane, equation[4] */
+    case GLES_ID_glClipPlanef: {               /* plane, equation[4] */
         float p[4];
         double d[4];
         if (!gles_fetch_params(cpu, a[1], 4, p)) return -1;
@@ -8201,26 +8201,26 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_DRAW_TEXS_OES:               /* x,y,z,w,h as short/int/fixed/float */
-    case GLES_SLOT_DRAW_TEXI_OES:
-    case GLES_SLOT_DRAW_TEXX_OES:
-    case GLES_SLOT_DRAW_TEXF_OES: {
+    case GLES_ID_glDrawTexsOES:               /* x,y,z,w,h as short/int/fixed/float */
+    case GLES_ID_glDrawTexiOES:
+    case GLES_ID_glDrawTexxOES:
+    case GLES_ID_glDrawTexfOES: {
         float v[5];
         for (unsigned i = 0; i < 5; i++) {
-            v[i] = slot == GLES_SLOT_DRAW_TEXF_OES ? gles_f(a[i]) :
-                   slot == GLES_SLOT_DRAW_TEXX_OES ? gles_x(a[i]) :
-                   slot == GLES_SLOT_DRAW_TEXS_OES ? (float)(int16_t)a[i] :
+            v[i] = slot == GLES_ID_glDrawTexfOES ? gles_f(a[i]) :
+                   slot == GLES_ID_glDrawTexxOES ? gles_x(a[i]) :
+                   slot == GLES_ID_glDrawTexsOES ? (float)(int16_t)a[i] :
                                                      (float)(int32_t)a[i];
         }
         gles_draw_tex(v[0], v[1], v[2], v[3], v[4]);
         return 0;
     }
-    case GLES_SLOT_DRAW_TEXSV_OES:              /* pointer to 5 values */
-    case GLES_SLOT_DRAW_TEXIV_OES:
-    case GLES_SLOT_DRAW_TEXXV_OES:
-    case GLES_SLOT_DRAW_TEXFV_OES: {
+    case GLES_ID_glDrawTexsvOES:              /* pointer to 5 values */
+    case GLES_ID_glDrawTexivOES:
+    case GLES_ID_glDrawTexxvOES:
+    case GLES_ID_glDrawTexfvOES: {
         float v[5];
-        if (slot == GLES_SLOT_DRAW_TEXSV_OES) {
+        if (slot == GLES_ID_glDrawTexsvOES) {
             int16_t sv[5];
             if (!a[0] || gles_guest_rw(cpu, a[0], (uint8_t *)sv, sizeof sv, 0)) return -1;
             for (unsigned i = 0; i < 5; i++) v[i] = sv[i];
@@ -8228,8 +8228,8 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
             uint32_t raw[5];
             if (!a[0] || gles_guest_rw(cpu, a[0], (uint8_t *)raw, sizeof raw, 0)) return -1;
             for (unsigned i = 0; i < 5; i++) {
-                v[i] = slot == GLES_SLOT_DRAW_TEXFV_OES ? gles_f(raw[i]) :
-                       slot == GLES_SLOT_DRAW_TEXXV_OES ? gles_x(raw[i]) :
+                v[i] = slot == GLES_ID_glDrawTexfvOES ? gles_f(raw[i]) :
+                       slot == GLES_ID_glDrawTexxvOES ? gles_x(raw[i]) :
                                                           (float)(int32_t)raw[i];
             }
         }
@@ -8384,7 +8384,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
 #endif
 
     /* ---- lighting and fog ---- */
-    case GLES_SLOT_LIGHTFV: {                   /* light, pname, params */
+    case GLES_ID_glLightfv: {                   /* light, pname, params */
         float p[4];
         unsigned n = gles_light_nparams(a[1]);
         if (!n) {
@@ -8398,7 +8398,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_MATERIALFV: {                /* face, pname, params */
+    case GLES_ID_glMaterialfv: {                /* face, pname, params */
         float p[4];
         unsigned n = gles_material_nparams(a[1]);
         if (!n) {
@@ -8412,11 +8412,11 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_MATERIALF:                   /* face, pname, param */
+    case GLES_ID_glMaterialf:                   /* face, pname, param */
         glMaterialf(a[0], a[1], gles_f(a[2]));
         return 0;
 
-    case GLES_SLOT_COPY_TEX_IMAGE_2D:
+    case GLES_ID_glCopyTexImage2D:
         if (a[0] == GL_TEXTURE_2D) {
             GLESPVRTC *storage = gles_pvrtc_texture(false);
             if (storage && storage->immutable_levels) return gles_reject(GL_INVALID_OPERATION);
@@ -8436,11 +8436,11 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         glCopyTexImage2D(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
         return gles_texture_end(a[0], a[1], (GLESPVRTCLevel){0});
 
-    case GLES_SLOT_TEX_ENVF:                    /* target, pname, param */
+    case GLES_ID_glTexEnvf:                    /* target, pname, param */
         glTexEnvf(a[0], a[1], gles_f(a[2]));
         return 0;
 
-    case GLES_SLOT_TEX_ENVFV: {                 /* target, pname, params */
+    case GLES_ID_glTexEnvfv: {                 /* target, pname, params */
         float p[4];
         /* GL_TEXTURE_ENV_COLOR is the only vector parameter here; every other
          * pname takes one float, and reading four for those would fault on a
@@ -8458,12 +8458,12 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_TEX_PARAMETERX:              /* target, pname, param */
+    case GLES_ID_glTexParameterx:              /* target, pname, param */
         /* Raw, not shifted: every pname ES 1.1 takes here is an enum or an integer, which is passed as itself. */
         glTexParameteri(a[0], a[1], (int32_t)a[2]);
         return 0;
 
-    case GLES_SLOT_READ_PIXELS: {
+    case GLES_ID_glReadPixels: {
         /* x, y, w, h, format, type, guest void* */
         uint32_t x = a[0], y = a[1], w = a[2], h = a[3];
         uint32_t fmt = a[4], type = a[5], dst = a[6];
@@ -8504,11 +8504,11 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return written ? -1 : 0;
     }
 
-    case GLES_SLOT_FOGF:                        /* pname, param */
+    case GLES_ID_glFogf:                        /* pname, param */
         glFogf(a[0], gles_f(a[1]));
         return 0;
 
-    case GLES_SLOT_FOGFV: {                     /* pname, params */
+    case GLES_ID_glFogfv: {                     /* pname, params */
         float p[4];
         unsigned n = (a[0] == GL_FOG_COLOR) ? 4 : 1;
         if (!gles_fetch_params(cpu, a[1], n, p)) {
@@ -8518,19 +8518,19 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_FINISH:
+    case GLES_ID_glFinish:
         glFinish();
         return gles_sync_surface(cpu) ? -1 : gles_surface_flush(cpu, 0);
 
-    case GLES_SLOT_FLUSH:
+    case GLES_ID_glFlush:
         glFlush();
         return gles_sync_surface(cpu) ? -1 : gles_surface_flush(cpu, 0);
 
-    case GLES_SLOT_GET_ERROR:
+    case GLES_ID_glGetError:
         return gles_take_error();
 
-    case GLES_SLOT_LOAD_MATRIXX:
-    case GLES_SLOT_MULT_MATRIXX: {
+    case GLES_ID_glLoadMatrixx:
+    case GLES_ID_glMultMatrixx: {
         int32_t fixed[16];
         GLfloat matrix[16];
         if (!a[0] || gles_guest_rw(cpu, a[0], (uint8_t *)fixed,
@@ -8540,7 +8540,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         for (unsigned i = 0; i < 16; i++) {
             matrix[i] = gles_x(fixed[i]);
         }
-        if (slot == GLES_SLOT_LOAD_MATRIXX) {
+        if (slot == GLES_ID_glLoadMatrixx) {
             glLoadMatrixf(matrix);
         } else {
             glMultMatrixf(matrix);
@@ -8549,103 +8549,103 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
     }
 
     /* Scalar ES1.1 state, including signed 16.16 entry points. */
-    case GLES_SLOT_CLEAR_STENCIL:
+    case GLES_ID_glClearStencil:
         glClearStencil(a[0]);
         return 0;
-    case GLES_SLOT_COLOR4UB:
+    case GLES_ID_glColor4ub:
         glColor4ub(a[0], a[1], a[2], a[3]);
         return 0;
-    case GLES_SLOT_CULL_FACE:
+    case GLES_ID_glCullFace:
         glCullFace(a[0]);
         return 0;
-    case GLES_SLOT_NORMAL3F:
+    case GLES_ID_glNormal3f:
         glNormal3f(gles_f(a[0]), gles_f(a[1]), gles_f(a[2]));
         return 0;
-    case GLES_SLOT_POINT_SIZE:
+    case GLES_ID_glPointSize:
         glPointSize(gles_f(a[0]));
         return 0;
-    case GLES_SLOT_POLYGON_OFFSET:
+    case GLES_ID_glPolygonOffset:
         glPolygonOffset(gles_f(a[0]), gles_f(a[1]));
         return 0;
-    case GLES_SLOT_STENCIL_FUNC:
+    case GLES_ID_glStencilFunc:
         glStencilFunc(a[0], a[1], a[2]);
         return 0;
-    case GLES_SLOT_STENCIL_OP:
+    case GLES_ID_glStencilOp:
         glStencilOp(a[0], a[1], a[2]);
         return 0;
-    case GLES_SLOT_MULTI_TEX_COORD4F:
+    case GLES_ID_glMultiTexCoord4f:
         glMultiTexCoord4f(a[0], gles_f(a[1]), gles_f(a[2]), gles_f(a[3]), gles_f(a[4]));
         return 0;
-    case GLES_SLOT_SAMPLE_COVERAGE:
+    case GLES_ID_glSampleCoverage:
         glSampleCoverage(gles_f(a[0]), a[1]);
         return 0;
-    case GLES_SLOT_ALPHA_FUNCX:
+    case GLES_ID_glAlphaFuncx:
         glAlphaFunc(a[0], gles_x(a[1]));
         return 0;
-    case GLES_SLOT_CLEAR_COLORX:
+    case GLES_ID_glClearColorx:
         glClearColor(gles_x(a[0]), gles_x(a[1]), gles_x(a[2]), gles_x(a[3]));
         return 0;
-    case GLES_SLOT_CLEAR_DEPTHX:
+    case GLES_ID_glClearDepthx:
         glClearDepth(gles_x(a[0]));
         return 0;
-    case GLES_SLOT_COLOR4X:
+    case GLES_ID_glColor4x:
         glColor4f(gles_x(a[0]), gles_x(a[1]), gles_x(a[2]), gles_x(a[3]));
         return 0;
-    case GLES_SLOT_DEPTH_RANGEF:
+    case GLES_ID_glDepthRangef:
         glDepthRange(gles_f(a[0]), gles_f(a[1]));
         return 0;
-    case GLES_SLOT_DEPTH_RANGEX:
+    case GLES_ID_glDepthRangex:
         glDepthRange(gles_x(a[0]), gles_x(a[1]));
         return 0;
-    case GLES_SLOT_FRUSTUMX:
+    case GLES_ID_glFrustumx:
         glFrustum(gles_x(a[0]), gles_x(a[1]), gles_x(a[2]), gles_x(a[3]), gles_x(a[4]), gles_x(a[5]));
         return 0;
-    case GLES_SLOT_LINE_WIDTHX:
+    case GLES_ID_glLineWidthx:
         glLineWidth(gles_x(a[0]));
         return 0;
-    case GLES_SLOT_NORMAL3X:
+    case GLES_ID_glNormal3x:
         glNormal3f(gles_x(a[0]), gles_x(a[1]), gles_x(a[2]));
         return 0;
-    case GLES_SLOT_ORTHOX:
+    case GLES_ID_glOrthox:
         glOrtho(gles_x(a[0]), gles_x(a[1]), gles_x(a[2]), gles_x(a[3]), gles_x(a[4]), gles_x(a[5]));
         return 0;
-    case GLES_SLOT_POINT_SIZEX:
+    case GLES_ID_glPointSizex:
         glPointSize(gles_x(a[0]));
         return 0;
-    case GLES_SLOT_POLYGON_OFFSETX:
+    case GLES_ID_glPolygonOffsetx:
         glPolygonOffset(gles_x(a[0]), gles_x(a[1]));
         return 0;
-    case GLES_SLOT_ROTATEX:
+    case GLES_ID_glRotatex:
         glRotatef(gles_x(a[0]), gles_x(a[1]), gles_x(a[2]), gles_x(a[3]));
         return 0;
-    case GLES_SLOT_TRANSLATEX:
+    case GLES_ID_glTranslatex:
         glTranslatef(gles_x(a[0]), gles_x(a[1]), gles_x(a[2]));
         return 0;
-    case GLES_SLOT_MULTI_TEX_COORD4X:
+    case GLES_ID_glMultiTexCoord4x:
         glMultiTexCoord4f(a[0], gles_x(a[1]), gles_x(a[2]), gles_x(a[3]), gles_x(a[4]));
         return 0;
-    case GLES_SLOT_SAMPLE_COVERAGEX:
+    case GLES_ID_glSampleCoveragex:
         glSampleCoverage(gles_x(a[0]), a[1]);
         return 0;
 
     /* Object predicates must distinguish generated names from bound objects. */
-    case GLES_SLOT_IS_RENDERBUFFER:
+    case GLES_ID_glIsRenderbuffer:
         return gles_guest_name_ok(a[0]) && glIsRenderbufferEXT(a[0]);
-    case GLES_SLOT_IS_FRAMEBUFFER:
+    case GLES_ID_glIsFramebuffer:
         /* Zero is the default drawable, not a framebuffer object. */
         return a[0] && gles_guest_name_ok(a[0]) &&
                (gles_is_drawable(a[0]) || glIsFramebufferEXT(a[0]));
-    case GLES_SLOT_GENERATE_MIPMAP:
+    case GLES_ID_glGenerateMipmap:
         return gles_generate_mipmap(a[0]);
-    case GLES_SLOT_COLOR_MASK:
+    case GLES_ID_glColorMask:
         glColorMask(a[0] != 0, a[1] != 0, a[2] != 0, a[3] != 0);
         return 0;
-    case GLES_SLOT_STENCIL_MASK:
+    case GLES_ID_glStencilMask:
         glStencilMask(a[0]);
         return 0;
 
-    case GLES_SLOT_GEN_RENDERBUFFERS:
-    case GLES_SLOT_GEN_FRAMEBUFFERS: {   /* n, guest uint* */
+    case GLES_ID_glGenRenderbuffers:
+    case GLES_ID_glGenFramebuffers: {   /* n, guest uint* */
         uint32_t n = a[0];
         g_autofree GLuint *ids = NULL;
         if (n > GLES_MAX_NAMES) {
@@ -8653,7 +8653,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
             return -1;
         }
         ids = g_new0(GLuint, n ? n : 1);
-        if (slot == GLES_SLOT_GEN_RENDERBUFFERS) {
+        if (slot == GLES_ID_glGenRenderbuffers) {
             glGenRenderbuffersEXT(n, ids);
         } else {
             glGenFramebuffersEXT(n, ids);
@@ -8665,7 +8665,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_BIND_RENDERBUFFER:    /* target, renderbuffer */
+    case GLES_ID_glBindRenderbuffer:    /* target, renderbuffer */
         if (!gles_guest_name_ok(a[1])) {
             gles_refuse("name:private:%u", slot);
             return gles_reject(GL_INVALID_OPERATION);
@@ -8674,7 +8674,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         glBindRenderbufferEXT(GL_RENDERBUFFER_EXT, a[1]);
         return 0;
 
-    case GLES_SLOT_BIND_FRAMEBUFFER:     /* target, framebuffer */
+    case GLES_ID_glBindFramebuffer:     /* target, framebuffer */
         if (a[0] != GL_FRAMEBUFFER_EXT && a[0] != 0x8CA8 && a[0] != 0x8CA9) {
             return gles_reject(GL_INVALID_ENUM);
         }
@@ -8757,11 +8757,11 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         gles_drawable_depth_stencil();      /* this framebuffer's depth and stencil, if it is the drawable */
         return 0;
 
-    case GLES_SLOT_RENDERBUFFER_STORAGE: { /* target, internalformat, w, h */
+    case GLES_ID_glRenderbufferStorage: { /* target, internalformat, w, h */
         return gles_renderbuffer_storage(a[0], a[1], a[2], a[3]);
     }
 
-    case GLES_SLOT_FB_RENDERBUFFER: {    /* target, attach, rbtarget, rb */
+    case GLES_ID_glFramebufferRenderbuffer: {    /* target, attach, rbtarget, rb */
         uint32_t attach = a[1], rb = a[3];
 
         if (!gles_guest_name_ok(rb)) {
@@ -8798,7 +8798,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_FB_TEXTURE_2D:        /* target, attach, textarget, tex, lvl */
+    case GLES_ID_glFramebufferTexture2D:        /* target, attach, textarget, tex, lvl */
         /* A texture as color makes this an offscreen target even if this framebuffer was the drawable a moment ago:
          * engines swap attachments on one framebuffer object (Labyrinth). */
         if (!gles_guest_name_ok(a[3])) {
@@ -8824,8 +8824,8 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT, a[1], a[2], a[3], a[4]);
         return 0;
 
-    case GLES_SLOT_DELETE_RENDERBUFFERS:
-    case GLES_SLOT_DELETE_FRAMEBUFFERS: {   /* n, guest const uint* */
+    case GLES_ID_glDeleteRenderbuffers:
+    case GLES_ID_glDeleteFramebuffers: {   /* n, guest const uint* */
         uint32_t n = a[0], i;
         g_autofree GLuint *ids = NULL;
         if (n > GLES_MAX_NAMES) {
@@ -8840,7 +8840,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         if (!gles_guest_names(ids, n)) {
             gles_refuse("name:private:%u", slot);
         }
-        if (slot == GLES_SLOT_DELETE_RENDERBUFFERS) {
+        if (slot == GLES_ID_glDeleteRenderbuffers) {
             for (i = 0; i < n; i++) {
                 g_hash_table_remove(gh.rb_sized, GUINT_TO_POINTER(ids[i]));
                 if (gh.drawable_renderbuffer == ids[i]) gh.drawable_renderbuffer = 0;
@@ -8875,7 +8875,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_CHECK_FB_STATUS: {
+    case GLES_ID_glCheckFramebufferStatus: {
         /* Report what the host actually thinks. Claiming COMPLETE
          * unconditionally is how an app gets told its render target is fine
          * when nothing was ever attached to it. */
@@ -8921,7 +8921,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_GET_RB_PARAMETERIV: { /* target, pname, guest int* */
+    case GLES_ID_glGetRenderbufferParameteriv: { /* target, pname, guest int* */
         GLint v = 0;
         if (a[1] == 0x8CAB) {            /* GL_RENDERBUFFER_SAMPLES_APPLE: 1x fallback */
             v = 0;
@@ -8944,7 +8944,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    case GLES_SLOT_GET_FB_ATTACH_PARAM: { /* target, attach, pname, int* */
+    case GLES_ID_glGetFramebufferAttachmentParameteriv: { /* target, attach, pname, int* */
         GLint v = 0;
 
         if (!gles_a6) {

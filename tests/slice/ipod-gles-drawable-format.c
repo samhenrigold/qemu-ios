@@ -48,7 +48,7 @@ static GLint bits(GLenum pname)
     return v;
 }
 
-/* glFramebufferRenderbuffer on the bound drawable framebuffer, as GLES_SLOT_FB_RENDERBUFFER takes it there. */
+/* glFramebufferRenderbuffer on the bound drawable framebuffer, as GLES_ID_glFramebufferRenderbuffer takes it there. */
 static void attach(GLenum point, GLuint rb)
 {
     uint32_t a[] = { GL_FRAMEBUFFER_EXT, point, GL_RENDERBUFFER_EXT, rb };

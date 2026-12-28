@@ -12,7 +12,7 @@
  * SLICE hw/arm/gles-host.c range static const uint8_t *gles_zeroed( | /* Texturing is on but no unit has
  * SLICE hw/arm/gles-host.c range static GLESPVRTC *gles_pvrtc_texture( | static int64_t gles_pvrtc_upload(
  * SLICE hw/arm/gles-host.c fn gles_texture_object gles_texparam_nparams
- * SLICE:cases hw/arm/gles-host.c range case GLES_SLOT_TEX_IMAGE_2D: { | case GLES_SLOT_TEX_SUB_IMAGE_2D: {
+ * SLICE:cases hw/arm/gles-host.c range case GLES_ID_glTexImage2D: { | case GLES_ID_glTexSubImage2D: {
  * CFLAGS -I$ROOT/include -Wno-pointer-to-int-cast -Wno-pointer-bool-conversion -framework OpenGL -framework VideoToolbox -framework CoreVideo -framework CoreMedia -framework CoreFoundation
  * PKG glib-2.0
  */
@@ -41,7 +41,7 @@ int main(void) {
  static const GLenum faces[] = {0x8516, 0x8518, 0x851a, 0x8515, 0x8517, 0x8519};
  for (unsigned i = 0; i < 6; i++) {
   uint32_t a[9] = {faces[i], 0, GL_RGBA, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0x1000};
-  assert(dispatch(GLES_SLOT_TEX_IMAGE_2D, a) == 0);
+  assert(dispatch(GLES_ID_glTexImage2D, a) == 0);
   assert(glGetError() == GL_NO_ERROR && !gh.error);
  }
  assert(gles_generate_mipmap(GL_TEXTURE_CUBE_MAP) == 0 && !gh.error);
