@@ -513,7 +513,7 @@ static void n45_stage_boot_chain(IPodTouch1GMachineState *s)
 
 /*
  * Guest services on the QEMU_CALL register (mcr p15, 3, rX, c15, c15, 0), as the 2G and iPad 1 have
- * it: the GL bridge the OpenGLES front ends (contrib/it-gles/gles2x.c, OpenGLES-1x; contrib/gles-public from 2.x)
+ * it: the GL bridge the OpenGLES front ends (contrib/it-gles, OpenGLES-1x; contrib/gles-public from 2.x)
  * call, guest-package delivery, and from 2.x the pasteboard and the guest agent (it_agent); 1.x runs neither.
  */
 static void n45_qemu_call(CPUARMState *env, const ARMCPRegInfo *ri, uint64_t value)
