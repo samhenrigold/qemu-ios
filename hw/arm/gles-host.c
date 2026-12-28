@@ -1,26 +1,10 @@
 /*
- * OpenGL ES 1.1 high-level emulation -- host-side renderer.
+ * OpenGL ES high-level emulation: the host-side renderer.
  *
- * QC_GLES requests arrive here from the guest's MBXGLEngine replacement and are
- * executed against a real OpenGL context on the host. The MBX is not involved
- * at any point: the stock engine's only use of IOKit is inside
- * GLESCreateSharegroup, and once the engine is ours there is no reason to keep
- * that rendezvous alive.
- *
- * The host context is legacy-profile CGL on macOS and an EAGL ES 1.1 context
- * on iOS (see the include block below, and gles-host-eagl.c). CGL on modern
- * macOS is still a
- * genuine fixed-function GL 2.1 implementation (measured: "2.1 Metal - 91.7",
- * glMatrixMode/glOrtho/glColor4f/glVertexPointer/glDrawArrays all real). ES 1.1
- * is close enough to that subset that most entry points forward one-to-one,
- * which is the whole reason this approach is viable -- there is no shader
- * translation anywhere in this file.
- *
- * Coverage includes fixed-function drawing, textures (including decoded PVRTC
- * and palettes), framebuffer/buffer objects, lighting, material and state
- * queries. Guest memory transfers are bounded by each operation's data shape.
- * Unsupported dispatch slots report their use and return without guessing at
- * hardware behavior; this is not a claim of complete OpenGL ES coverage.
+ * QC_GLES requests (guest-gles.c) are executed on a real host GL context: legacy-profile CGL on macOS, still a
+ * fixed-function GL 2.1, an EAGL ES 1.1 context on iOS (gles-host-eagl.c), or ANGLE (gles-host-angle.c). ES 1.1 is
+ * close enough to the fixed-function subset that most entry points forward one-to-one; ES 2.0 shaders are rewritten
+ * to the host's GLSL. A slot this file does not handle is counted and returns 0.
  *
  * Copyright (c) 2026 the qemu-ios contributors.
  */
@@ -45,27 +29,9 @@
 #include "trace.h"
 #include "hw/trace-printf.h"
 
-/*
- * TWO HOSTS, ONE RENDERER.
- *
- * Everything below the include block is platform-neutral: it speaks
- * fixed-function GL and reads the finished frame back into guest memory, and
- * that is all it ever needs the host for. The only parts that differ between
- * macOS and iOS are (a) which header spells the API and (b) who creates the
- * context, so those are the only parts that are conditional:
- *
- *   macOS   OpenGL.framework, a legacy CGL context (created here).
- *   iOS     OpenGLES.framework ES 1.1, an EAGLContext (created in
- *           gles-host-eagl.m -- context creation is the one piece that has to
- *           be Objective-C).
- *
- * iOS is the easier of the two targets, not the harder one: the guest API IS
- * the host API there, so the desktop-vs-ES differences run the other way. What
- * has to be bridged is the handful of places where this file was written
- * against desktop GL -- the *EXT framebuffer-object names are *OES in ES, and
- * glOrtho/glFrustum/glClearDepth take doubles on the desktop and floats in ES.
- * Nothing here is a reimplementation; each shim below is a rename.
- */
+/* One renderer for every host. Below the include block the code is platform-neutral; the header that spells the API
+ * and the context's creation differ. iOS needs the *EXT framebuffer-object names as *OES, and glOrtho, glFrustum and
+ * glClearDepth in floats: each shim below is a rename. */
 /* TargetConditionals.h is Apple-only; non-Apple builds are never iOS. */
 #ifdef __APPLE__
 #include <TargetConditionals.h>
@@ -152,11 +118,7 @@
 #define glDepthRange(n, f)            glDepthRangef(n, f)
 #define glClearDepth(d)               glClearDepthf(d)
 
-/*
- * Enums that exist only as values on ES: the guest can name a client-array
- * type this host cannot serve, and gles_pointer_ok has to be able to recognize
- * it in order to reject it. Defining them is not claiming support.
- */
+/* Enums ES lacks: the guest can still name such an array type, and gles_pointer_ok has to recognize it to reject it. */
 #ifndef GL_INT
 #define GL_INT                        0x1404
 #endif
@@ -167,15 +129,8 @@
 #define GL_DOUBLE                     0x140A
 #endif
 
-/*
- * Readback format for a BGRA destination.
- *
- * The desktop asks for GL_BGRA + UNSIGNED_INT_8_8_8_8_REV, which lands as
- * B,G,R,A bytes on a little-endian host. ES has no packed-int pixel types, but
- * GL_EXT_read_format_bgra (present on every iOS GL stack, verified on the
- * runtime) gives the same byte order from GL_BGRA + GL_UNSIGNED_BYTE. Measured
- * against a red triangle: RGBA reads ff0000ff, BGRA reads 0000ffff.
- */
+/* The readback type for a BGRA destination: B,G,R,A bytes. The desktop takes UNSIGNED_INT_8_8_8_8_REV; ES has no
+ * packed-int types, but GL_EXT_read_format_bgra gives the same order from UNSIGNED_BYTE. */
 #define GLES_BGRA_READ_TYPE           GL_UNSIGNED_BYTE
 
 /* GL_BGRA is GL_BGRA_EXT in ES's headers -- same token, and the extension that
@@ -270,11 +225,7 @@ static inline bool gles_array_range(uint64_t ptr, uint64_t stride, uint64_t esz,
            gles_range_ok(*off, *len, limit);
 }
 
-/*
- * Texture units modeled. ES 1.1 requires at least 2 and the MBX has exactly 2;
- * 8 costs four pointers apiece and means a guest that asks for more than the
- * hardware had still gets coherent state rather than a silently dropped array.
- */
+/* Texture units modeled: more than the MBX's 2, so a guest that asks for more still gets coherent state. */
 #define GLES_MAX_TEXUNITS  8u
 #define GLES_MAX_ATTRIBS   16u     /* ES 2.0 generic vertex attributes */
 
@@ -366,19 +317,11 @@ static inline void gles_unpack_tight(void)
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 }
 
-
 /* Guest vertex/texcoord array state. The guest hands us a pointer into its own
  * address space; nothing is read from it until a draw call, exactly as GL
  * specifies, so the guest is free to refill the buffer between calls. */
-/*
- * A buffer object's bytes, held here rather than on the host GL.
- *
- * The host never sees a VBO: the draw path already has to marshal client arrays
- * out of guest memory into scratch and hand GL a host pointer, and a buffer's
- * contents are just that same scratch with a longer lifetime. Keeping them here
- * means the two sources meet at one place (gles_bind_array) instead of forking
- * the whole draw path.
- */
+/* A buffer object's bytes. The host GL never sees a VBO: the draw path marshals client arrays into host memory
+ * anyway, and a buffer is the same with a longer life, so the two meet in gles_array_bytes. */
 typedef struct {
     uint8_t *data;
     size_t size;
@@ -395,12 +338,7 @@ typedef struct {
     uint32_t size;      /* components per element */
     uint32_t type;      /* GL_FLOAT etc, in ES enum values (same as desktop) */
     uint32_t stride;
-    /*
-     * Guest VA, OR a byte offset into `vbo` when one is set. GL decides which
-     * at the moment gl*Pointer is called -- the binding in force then is
-     * captured with the pointer -- so the resolution happens there and not at
-     * draw time, and the draw path pays a null check rather than a lookup.
-     */
+    /* Guest VA, or a byte offset into `vbo` when one is set: the ARRAY_BUFFER binding at gl*Pointer decides. */
     uint32_t ptr;
     GLESBuffer *vbo;
 
@@ -516,26 +454,11 @@ typedef struct {
     unsigned diagnostic_draw_count; /* opt-in draw capture, independently bounded per context */
     unsigned diagnostic_call_count;
 
-    /*
-     * True when the color attachment is an IOSurface and the present can read
-     * the frame straight out of it. False means the readback path below, which
-     * is both the macOS behavior and the iOS fallback.
-     */
+    /* The color attachment is an IOSurface the present reads the frame straight out of; else it is read back. */
     bool iosurface;
 
     GLESArray vertex;
-    /*
-     * ONE TEXCOORD ARRAY PER TEXTURE UNIT. There used to be a single one, which
-     * silently modeled a single-texturing GL: an app that set unit 0's coords,
-     * switched to unit 1 and set those overwrote the only slot, so at draw time
-     * unit 0 had no array bound at all and every fragment sampled the same
-     * texel. That renders as flat untextured color with the lighting and
-     * geometry still perfectly correct -- which is what Temple Run looked like,
-     * and it is not a subtle-looking bug, so it hid as "textures are broken".
-     *
-     * Multitexturing is how this era did lightmaps, detail maps and decals, so
-     * this is a whole family of titles rather than one.
-     */
+    /* One texcoord array per texture unit: with a single one, a multitexturing app's unit 0 lost its array. */
     GLESArray texcoord[GLES_MAX_TEXUNITS];
     unsigned client_active_unit;    /* glClientActiveTexture, as an index */
     GLESArray color;
@@ -557,9 +480,7 @@ typedef struct {
     uint8_t *ibuf;
     size_t ibuf_size;
 
-    /* Grow-never-shrink staging buffer for texture uploads. A streaming
-     * glTexSubImage2D runs per frame, so malloc/free'ing it each call (as the
-     * texture slots used to) allocates megabyte buffers 60x/s for no reason. */
+    /* Staging for texture uploads, grown and kept: a streaming upload runs every frame. */
     uint8_t *txbuf;
     size_t txbuf_size;
     uint8_t *zerobuf;           /* cleared storage for contentless textures */
@@ -584,50 +505,29 @@ typedef struct {
     uint8_t *readback;  /* drawable_width * drawable_height * 4 */
     size_t readback_size;
 
-    /*
-     * Framebuffer objects, wired to real host FBOs -- with ONE exception.
-     *
-     * Exactly one of the guest's framebuffers is the drawable: CoreAnimation
-     * owns its color renderbuffer and we present out of gh.fbo, so that one
-     * has to keep resolving to gh.fbo. Every OTHER framebuffer the guest
-     * creates is a genuine offscreen target and gets a genuine host FBO.
-     *
-     * Telling them apart needs no guesswork. EAGL gives the drawable its
-     * storage through -renderbufferStorage:fromDrawable:, which is not a GL
-     * call at all, so the drawable renderbuffer is precisely the one the guest
-     * never passes to glRenderbufferStorage. rb_sized records the ones it
-     * does; a color attachment missing from that set marks its framebuffer
-     * as the drawable, in fbo_drawable.
-     */
+    /* Guest framebuffers are real host FBOs, but for the one that is the drawable: its color renderbuffer is
+     * CoreAnimation's, and it resolves to gh.fbo, which is presented. EAGL gives that renderbuffer its storage
+     * through -renderbufferStorage:fromDrawable:, not a GL call, so it is the one glRenderbufferStorage was never
+     * called on: rb_sized records the others, and a framebuffer whose color attachment is missing from it is in
+     * fbo_drawable. */
     GHashTable *rb_sized;       /* renderbuffer name -> given explicit storage */
     GHashTable *fbo_drawable;   /* framebuffer name -> guest drawable renderbuffer */
     uint32_t bound_renderbuffer;
     uint32_t bound_framebuffer;
     uint32_t bound_read_framebuffer;
-    /* Set whenever the render target or its attachments change; the draw path
-     * revalidates completeness only when it is set, which is what makes the
-     * check cheap enough to leave on permanently. */
+    /* The render target or its attachments changed: the next draw checks completeness. */
     bool fb_dirty;
 
-    uint64_t draws;
-    /* Draws split by WHERE they landed. "The screen is blank but the app is
-     * drawing" has two completely different causes -- geometry going to an
-     * offscreen target that is never sampled back, or no geometry at all --
-     * and the frame counter alone cannot tell them apart. */
+    /* Draws by target, for the log: a blank screen is geometry sent offscreen, or none at all. */
     uint64_t draws_drawable, draws_offscreen;
     bool depth_cleared_this_frame;
-    /* Visibility state captured at the FIRST draw of the frame, not at present.
-     * Sampling at present catches whatever was drawn last -- typically a 2D
-     * overlay with its own ortho -- and hides the state of the scene draws.
-     * This exact mistake is on record from Super Monkey Ball. */
+    /* GL state at the frame's first draw, for the log: at present it would be the last draw's, often a 2D overlay. */
     bool vis_captured;
     float vis_proj[16], vis_mv[16];
     GLint vis_depth, vis_func, vis_blend, vis_src, vis_dst;
     GLint vis_tex2d, vis_cull, vis_units;
     uint32_t vis_fb;
-    /* The surface the guest last asked us to present into. CoreAnimation hands
-     * out a different one per layer, so a change here is the app switching
-     * which CAEAGLLayer is on screen. */
+    /* The surface last presented into: a change is the app putting another layer on screen. */
     uint32_t last_surface_base, last_surface_w, last_surface_h, last_surface_fmt;
     unsigned surface_changes;
     /* Draws made into the currently bound offscreen target, so its result can
@@ -636,10 +536,6 @@ typedef struct {
     uint64_t last_report_drawable, last_report_offscreen;
     uint64_t presents;
 
-    /* Split by call, and reported per burst of frames. "The scene is empty"
-     * has two very different causes -- the app issued no geometry, or it
-     * issued plenty and none of it landed on screen -- and a single number
-     * cannot tell them apart. */
     uint64_t draw_arrays;
     uint64_t draw_elements;
     uint64_t last_report_present;
@@ -649,72 +545,11 @@ typedef struct {
     /* When nonzero, log every draw for one frame. See gles_trace_draw. */
     int trace_draws;
 
-    /*
-     * Where the frame time goes, behind IT_GLES_PROF. Sampling the clock is
-     * itself measurable at this call rate -- tens of thousands of requests a
-     * second -- so it is off unless asked for, and the totals are reported
-     * alongside the frame rate they explain.
-     *
-     *   t_call    everything between entering and leaving gles_host_call
-     *   t_fetch   pulling guest memory across (vertex/color/normal arrays,
-     *             index lists)
-     *   t_err     glGetError, which is the one call in the draw path that
-     *             cannot be pipelined -- it drains the driver's queue
-     *   t_present waiting for the GPU and writing the frame into guest memory
-     */
-    uint64_t calls;
-    uint64_t t_call, t_fetch, t_err, t_present;
-    uint64_t last_report_calls;
-    uint64_t last_report_t_call, last_report_t_fetch;
-    uint64_t last_report_t_err, last_report_t_present;
-
-    /*
-     * Frame-to-frame interval over the reporting burst. A mean of 60 fps is
-     * exactly what a stutter looks like when it is averaged: sixty frames
-     * containing one 300 ms stall and fifty-nine 3 ms frames still average out
-     * near 60. "Starts and stops" is a claim about the tail, so the tail is
-     * what gets recorded -- the worst interval and how many were over 33 ms
-     * (two panel refreshes) and 100 ms (visible as a hitch).
-     */
-    uint64_t last_present_ns;
-    uint64_t frame_gap_max;
-    uint32_t frames_over_33ms;
-    uint32_t frames_over_100ms;
-
-    /*
-     * What this frame actually drew, by primitive, reset at every present.
-     *
-     * This exists because a run of draws got attributed to the wrong screen
-     * twice: once by reading the tail of a back-to-front sorted list and
-     * describing the whole frame from it, and once by using the fog COLOR as
-     * a proxy for which scene was on screen. Both were guesses about scene
-     * identity dressed as measurements, and both survived review because the
-     * numbers they produced looked plausible.
-     *
-     * A frame's primitive mix is not a proxy for the scene -- it IS the frame.
-     * Printing it whenever the mix CHANGES marks every transition
-     * structurally, at one line per transition rather than one per frame, and
-     * leaves nothing for the next reader to infer.
-     */
+    /* What this frame drew, by primitive; the log says when the mix changes (gles_note_scene). */
     uint32_t f_tris, f_linestrips, f_tristrips, f_other;
     uint32_t last_sig;
 
-    /*
-     * Set when a per-draw trace burst is armed, cleared when the frame it
-     * covers has been presented and written out. Without this the draw list
-     * and the picture come from different instants, which is exactly the gap
-     * that let "the obstacles are submitted but never drawn" go unverified
-     * through three sessions: a handful of stills from one moment were
-     * compared against a draw list from another.
-     */
-    bool dump_pending;
-
-    /*
-     * GL_UNPACK_ALIGNMENT as the guest last set it. Zero means "never set",
-     * which is treated as ES 1.1's default of 4 -- not 1. Getting that default
-     * backwards is silent: it only shows up as sheared rows on the non-4-byte
-     * formats, and only at widths that are not already aligned.
-     */
+    /* GL_UNPACK_ALIGNMENT as the guest last set it. 0: never set, so GL's default of 4. */
     uint32_t unpack_alignment;
     uint32_t unpack_row_bytes;      /* GL_UNPACK_ROW_BYTES_APPLE, 0 = packed */
     uint32_t pack_alignment;
@@ -746,7 +581,6 @@ typedef struct {
 static bool gles_on_angle;
 int64_t gles_angle_host_call(CPUState *cpu, uint32_t slot, uint32_t ctx, uint32_t argc, const uint32_t *args);
 void gles_angle_host_leave(void);
-void gles_angle_host_stats(uint64_t *draws, uint64_t *presents);
 void gles_angle_host_set_allowed(bool allowed);
 void gles_angle_host_reset(void);
 int gles_angle_host_context_count(void);
@@ -819,7 +653,6 @@ extern bool gles_host_a6;
 #endif
 #define gles_a6 gles_host_a6
 #define gh (*gh_current)
-
 
 /* ---------------------------------------------------------- GPU memory ----
  *
@@ -953,85 +786,10 @@ static bool gles_charge_texture(uint32_t target, uint32_t level, uint64_t bytes)
     return true;
 }
 
-/*
- * Profiling and strictness switches, read once.
- *
- *   IT_GLES_PROF    account for the frame time (see the t_* fields above)
- *   IT_GLES_STRICT  check glGetError after every pointer call and every draw
- *
- * IT_GLES_STRICT defaults ON, and that is a measurement talking, not caution.
- * glGetError is a synchronization point -- it drains the driver's command
- * queue, so it cannot be pipelined -- and the draw path calls it up to nine
- * times per draw (twice per bound array, once after the draw). That reads like
- * an obvious bottleneck and it is not: profiled through Cube Runner's title
- * screen, its menus and its gameplay, at 400-500 requests a frame, glGetError
- * accounts for 0.1% of wall time. Removing it would buy nothing, so it stays,
- * and the switch exists only to take it out of the way when profiling
- * something else.
- *
- * The checks earn their keep: a pointer the host had refused left a null array
- * armed and the next draw took QEMU down inside the driver. gles_pointer_ok is
- * now the primary guard -- it rejects the type/size combinations desktop GL
- * does not accept, from tables rather than from the driver's verdict, so the
- * bad call never reaches it -- and these are the backstop for a combination we
- * have not thought of.
- */
-static int gles_prof = -1;
-static int gles_strict = -1;
-/*
- * IT_GLES_SWIZZLE=1 restores the old readback -- RGBA plus a per-pixel byte
- * swap -- and =2 alternates between old and new every 300 frames. Alternating
- * is the only honest way to measure this here: the machine runs several
- * emulators at once and its load moves by a factor of five within a minute, so
- * two boots minutes apart cannot be compared. Interleaved, both paths see the
- * same conditions.
- */
-static int gles_swizzle;
-static int gles_swizzle_mode;
-/*
- * IT_GLES_NO_IOSURFACE=1 forces the readback present even where the IOSurface
- * attachment would work. The two paths produce identical pixels by design, so
- * the only way to tell them apart is to time them against each other on the
- * same device in the same run -- and the same argument as IT_GLES_SWIZZLE
- * applies: a comparison across two boots measures the phone's mood.
- */
-static int gles_no_iosurface;
-
-static void gles_read_switches(void)
-{
-    const char *v;
-
-    if (gles_prof >= 0) {
-        return;
-    }
-    v = getenv("IT_GLES_NO_IOSURFACE");
-    gles_no_iosurface = v ? atoi(v) : 0;
-    v = getenv("IT_GLES_PROF");
-    gles_prof = v ? atoi(v) : 0;
-    v = getenv("IT_GLES_STRICT");
-    gles_strict = v ? atoi(v) : 1;
-    v = getenv("IT_GLES_SWIZZLE");
-    gles_swizzle_mode = v ? atoi(v) : 0;
-    gles_swizzle = (gles_swizzle_mode == 1);
-}
-
-/* Nanoseconds, or 0 when profiling is off -- so the caller pays nothing. */
-static inline uint64_t gles_t(void)
-{
-    return gles_prof ? qemu_clock_get_ns(QEMU_CLOCK_REALTIME) : 0;
-}
-
 /* ---------------------------------------------------------------- context */
 
-/*
- * Create the host context and make it current, or say why not.
- *
- * The contract both backends satisfy: on success a fixed-function context is
- * current on THIS thread and the shared FBO setup below can run against it. On
- * failure gles_host_init marks the host failed and every request from then on
- * returns -1, which is the guest's cue to fall back to its software renderer.
- * A missing context is therefore never fatal to the emulator.
- */
+/* Create the host context and make it current on this thread. On failure gles_host_init marks the host failed and
+ * every request returns -1, the guest's cue to use its software renderer. */
 #if defined(GLES_HOST_ANGLE)
 
 static bool gles_platform_context_create(void)
@@ -1060,11 +818,7 @@ static inline void gles_platform_make_current(void)
     gles_eagl_make_current();
 }
 
-/*
- * Make the frame buffer's color attachment an IOSurface, if this OS still
- * allows it. The caller has the texture bound; on success this has taken the
- * place of its glTexImage2D.
- */
+/* Make the bound texture, the frame buffer's color attachment, an IOSurface in place of a glTexImage2D. */
 static bool gles_platform_attach_iosurface(void)
 {
     return gles_eagl_iosurface_bind(GLES_FB_WIDTH, GLES_FB_HEIGHT,
@@ -1115,12 +869,7 @@ static bool gles_platform_context_create(void)
     return true;
 }
 
-/*
- * Every request used to call CGLSetCurrentContext unconditionally. All of them
- * arrive on the one vCPU thread and nothing else on this process's threads
- * touches CGL, so after the first it is always already current -- and the
- * check is a thread-local read against a call into the GL stack.
- */
+/* A thread-local read, against a call into the GL stack on every request. */
 static inline void gles_platform_make_current(void)
 {
     if (CGLGetCurrentContext() != gh.cgl) {
@@ -1128,17 +877,7 @@ static inline void gles_platform_make_current(void)
     }
 }
 
-/*
- * macOS keeps the readback present, on purpose.
- *
- * CGLTexImageIOSurface2D exists and the same attachment could be built here,
- * but the problem it solves is a tiler's: an on-demand tile resolve into
- * driver staging, which is what makes glReadPixels pathological on a phone and
- * merely unremarkable on an immediate-mode desktop GPU. The macOS path is the
- * one that is measured, boots and renders today, so it keeps the code that was
- * measured. Half-converting it would buy an unmeasured maybe and put the
- * working host at risk.
- */
+/* macOS reads the frame back: an IOSurface attachment saves a tile resolve, which only a tiler pays for. */
 static bool gles_platform_attach_iosurface(void)
 {
     return false;
@@ -1155,22 +894,9 @@ static inline void gles_platform_frame_unlock(void)
 
 #endif /* GLES_HOST_EAGL */
 
-/*
- * The host framebuffer a guest framebuffer name means. Everything resolves to
- * itself except the drawable -- and framebuffer 0, which on iOS is never the
- * render target (EAGL always renders into an FBO) but is what an app binds to
- * mean "back to the screen".
- */
-/*
- * Host-private GL objects (the drawable's FBO, color texture and depth
- * buffer) take names from a range no guest glGen* reaches, so the guest's
- * first glGenTextures still returns 1, as on the device. Bobby Carrot binds
- * its textures by load order from 1 without reading the generated names; with
- * our color texture holding name 1 every sprite drew with its neighbor's
- * texture and the backdrop sampled the render target itself (issue 12).
- * Legacy GL, and ES, create an object on first bind, so a probed name is as
- * good as a generated one; the snapshot scan covers this range too.
- */
+/* Host-private GL objects take names no guest glGen* reaches, so the guest's first glGenTextures returns 1, as on
+ * the device: Bobby Carrot binds its textures by load order from 1 without reading the generated names (issue 12).
+ * Legacy GL and ES create an object on first bind, so a probed name is as good as a generated one. */
 #define GLES_PRIVATE_NAME 0x40000000u
 
 static GLuint gles_private_name(GLboolean (*in_use)(GLuint))
@@ -1215,15 +941,9 @@ static GLuint gles_host_fbo(uint32_t name)
     return gles_is_drawable(name) ? gh.fbo : name;
 }
 
-/*
- * Make a framebuffer name mean the drawable, or stop meaning it.
- *
- * This is a property of the framebuffer's CURRENT COLOR ATTACHMENT, not of the
- * name, because an engine may reuse one framebuffer object and swap what is
- * attached to it. The role therefore flips while the framebuffer is bound, and
- * the live binding has to follow it -- otherwise the calls between here and the
- * next glBindFramebuffer land on the wrong target.
- */
+/* Make a framebuffer name mean the drawable, or stop meaning it. The role follows the current color attachment, not
+ * the name (engines swap attachments on one framebuffer), so it can flip while the framebuffer is bound, and the
+ * live binding follows. */
 static void gles_drawable_depth_stencil(void);
 
 static void gles_set_drawable(uint32_t name, uint32_t renderbuffer)
@@ -1258,12 +978,8 @@ static void gles_trace_attach(const char *what, uint32_t attach, uint32_t obj)
             gles_host_fbo(gh.bound_framebuffer));
 }
 
-
-/*
- * ES renderbuffer formats in desktop GL terms. Most are spelled the same, but
- * GL_RGB565 is ES-only and desktop GL rejects it -- which would leave the
- * framebuffer INCOMPLETE and the app staring at an empty target.
- */
+/* ES renderbuffer formats in desktop GL terms: GL_RGB565 is ES-only, and refused it leaves the framebuffer
+ * incomplete. */
 static GLenum gles_rb_format(uint32_t fmt)
 {
     switch (fmt) {
@@ -1322,14 +1038,8 @@ static bool gles_host_init(void)
 
     gh.tex = gles_private_name(glIsTexture);
     glBindTexture(GL_TEXTURE_2D, gh.tex);
-    /*
-     * Storage for the color attachment, from one of two places. An IOSurface
-     * gives the CPU a mapped view of the very memory the GPU renders into, so
-     * the present becomes a copy out of it instead of a glReadPixels; ordinary
-     * texture storage is the fallback and stays the readback path. Either way
-     * this is the same attachment to the same FBO and the guest cannot tell.
-     */
-    gh.iosurface = !gles_no_iosurface && gles_platform_attach_iosurface();
+    /* The color attachment's storage: an IOSurface the present copies from, or else ordinary texture storage. */
+    gh.iosurface = gles_platform_attach_iosurface();
     if (!gh.iosurface) {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, GLES_FB_WIDTH, GLES_FB_HEIGHT,
                      0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
@@ -1342,13 +1052,7 @@ static bool gles_host_init(void)
     /* No depth or stencil of its own: the drawable takes what the guest attaches
      * to its framebuffer (gles_drawable_depth_stencil). */
 
-    /*
-     * An IOSurface attachment that the driver accepts and then cannot render to
-     * is the one failure that must not be fatal: it would take the whole HLE
-     * down over a fast path. Rebuild the attachment out of ordinary texture
-     * storage and check again -- that configuration is the one that has been
-     * running all along.
-     */
+    /* A driver can accept an IOSurface attachment and then not render to it: fall back to texture storage. */
     if (gh.iosurface
         && glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT)
            != GL_FRAMEBUFFER_COMPLETE_EXT) {
@@ -1370,30 +1074,8 @@ static bool gles_host_init(void)
         return false;
     }
 
-    /*
-     * Both matrices start as IDENTITY, because that is what ES 1.1 specifies
-     * and therefore what every app was written against.
-     *
-     * This used to pre-load a viewport-sized ortho "so that a guest which never
-     * touches the matrix stack still draws in framebuffer pixel coordinates".
-     * That convenience was a trap. glFrustumf/glOrthof MULTIPLY into the
-     * current matrix, and an app is entitled to skip glLoadIdentity for its
-     * very first projection because the spec promises identity is already
-     * there. Super Monkey Ball does exactly that:
-     *
-     *     glMatrixMode(GL_PROJECTION);
-     *     glFrustumf(-0.0866, 0.0866, -0.1299, 0.1299, 0.15, 1000);
-     *
-     * so its perspective matrix came out as ortho(320x480) x frustum -- every
-     * world coordinate scaled down by 160 in x and 240 in y, which collapsed
-     * the entire 3D scene into a few slivers radiating from one corner while
-     * the 2D HUD (which sets its own ortho each frame) drew perfectly. The
-     * measured projection was diag=(0.0108 0.0048 1.0003) against the
-     * (1.732 1.1547 -1.0003) the app asked for: off by exactly 2/320 and 2/480.
-     *
-     * A guest that truly never sets a projection now gets clip coordinates,
-     * which is what it would get on the device.
-     */
+    /* Both matrices start as identity, as ES 1.1 specifies: glFrustumf and glOrthof multiply into the current
+     * matrix, and an app may skip glLoadIdentity before its first projection (Super Monkey Ball does). */
     /* A new context has texture and renderbuffer 0 bound, as ES gives one: the
      * guest never reads back (and binds again) the drawable's private names. */
     glBindTexture(GL_TEXTURE_2D, 0);
@@ -1424,7 +1106,6 @@ static bool gles_host_init(void)
     gh.inited = true;
     if (trace_event_get_state_backends(TRACE_GLES_CONTEXT_LOG)) TRACE_PRINTF(trace_gles_context_log, "[gles-context] initialized %p legacy=%d\n", (void *)gh_current, gh_current == &gh_legacy);
 
-
     fprintf(stderr, "[gles] host GL up: %s / %s, present by %s\n",
             glGetString(GL_VERSION), glGetString(GL_RENDERER),
             gh.iosurface ? "IOSurface" : "readback");
@@ -1441,9 +1122,7 @@ static uint32_t gles_type_size(uint32_t type)
     case GL_SHORT:
     case GL_UNSIGNED_SHORT: return 2;
     case GL_FLOAT:          return 4;
-    /* GL_FIXED is an ES 1.1 type with no desktop equivalent, so the enum is
-     * spelled out. Its 16.16 data would still need converting before a desktop
-     * draw could use it; nothing we render yet uses fixed-point arrays. */
+    /* GL_FIXED, which the desktop lacks: 16.16, widened to float (gles_needs_widen). */
     case 0x140C:            return 4;
     default:                return 0;
     }
@@ -1452,37 +1131,15 @@ static uint32_t gles_type_size(uint32_t type)
 /* GL_FIXED is an ES 1.1 type with no desktop equivalent. */
 #define GLES_FIXED 0x140C
 
-/*
- * Does this array's type have to be widened to float before the host will take
- * it?
- *
- * ES 1.1 and desktop GL do NOT accept the same array types, and the difference
- * is not symmetric across the four pointer calls:
+/* Whether this array's type has to be widened to float for the host:
  *
  *   glVertexPointer     ES: BYTE SHORT FIXED FLOAT   desktop: SHORT INT FLOAT DOUBLE
  *   glTexCoordPointer   ES: BYTE SHORT FIXED FLOAT   desktop: SHORT INT FLOAT DOUBLE
  *   glNormalPointer     ES: BYTE SHORT FIXED FLOAT   desktop: BYTE SHORT INT FLOAT DOUBLE
  *   glColorPointer      ES: UBYTE FIXED FLOAT        desktop: BYTE UBYTE SHORT ... FLOAT
  *
- * So GL_BYTE positions and texture coordinates are legal ES and illegal
- * desktop, while GL_BYTE normals and UNSIGNED_BYTE colors are legal in both.
- *
- * THIS IS WHY IT MATTERS, and it cost a QEMU crash to find: a rejected
- * glVertexPointer does not fail loudly. It sets GL_INVALID_ENUM and leaves the
- * array's pointer at NULL -- while glEnableClientState(GL_VERTEX_ARRAY) has
- * already succeeded. The next glDrawArrays then walks a null pointer inside the
- * driver and takes the whole emulator down with SIGSEGV in
- * gleRunVertexSubmitImmediate. Cube Runner stores its cube geometry as bytes,
- * which was an entirely sensible thing to do in 2009, and it hit this on its
- * very first draw call.
- *
- * Widening is only correct because these are the types whose values are used
- * unscaled. Normals and colors are NOT widened here: GL_BYTE normals and
- * GL_UNSIGNED_BYTE colors are normalized to [-1,1] and [0,1] by both ES and
- * desktop GL, so passing them through keeps that conversion in the driver where
- * it belongs -- converting them by hand would mean reimplementing the scaling
- * and getting it subtly wrong.
- */
+ * A rejected pointer call leaves the enabled array's pointer NULL, and the next draw crashes in the driver. GL_BYTE
+ * normals and GL_UNSIGNED_BYTE colors are not widened: both APIs normalize them. */
 static bool gles_needs_widen(GLenum client_state, uint32_t type)
 {
     if (type == GLES_FIXED) {
@@ -1495,16 +1152,6 @@ static bool gles_needs_widen(GLenum client_state, uint32_t type)
     return false;
 }
 
-/*
- * Pull `count` elements of a client array out of guest memory and point the
- * host GL at the copy.
- *
- * A stride of 0 means tightly packed, per GL. Anything else and we still have
- * to copy the whole span including the gaps, because the host GL will walk it
- * with the same stride.
- *
- * Returns true if the array was bound and the caller must disable it again.
- */
 static const char *gles_array_name(GLenum client_state)
 {
     switch (client_state) {
@@ -1516,19 +1163,8 @@ static const char *gles_array_name(GLenum client_state)
     }
 }
 
-/*
- * Would desktop GL accept this pointer call?
- *
- * These are GL 2.1's tables for the four gl*Pointer entry points, and they are
- * spelled out rather than inferred because the four do NOT agree: GL_BYTE is
- * legal for colors and normals and illegal for positions and texture
- * coordinates, and sizes differ per call. The types ES allows and desktop does
- * not are widened before we get here (gles_needs_widen), so anything this
- * rejects is a genuine combination neither API accepts.
- *
- * Asking the driver instead -- call, then glGetError -- is what this replaces;
- * that answer costs a queue drain per array per draw.
- */
+/* Whether desktop GL accepts this pointer call: GL 2.1's tables, which differ per entry point. The types only ES
+ * allows are widened before (gles_needs_widen). */
 static bool gles_pointer_ok(GLenum client_state, uint32_t size, GLenum type)
 {
     bool float_like = (type == GL_FLOAT || type == GL_DOUBLE);
@@ -1608,12 +1244,7 @@ static const uint8_t *gles_array_bytes(CPUState *cpu, GLESArray *a, uint32_t fir
     stride = a->stride ? a->stride : esz;
 
     if (a->vbo) {
-        /*
-         * The pointer was an offset into the buffer bound when gl*Pointer was
-         * called, and the bytes are already here -- no guest read at all. This
-         * is the only branch in the draw path that VBO support adds; the
-         * guest-VA case below is untouched.
-         */
+        /* The bytes are already here. */
         if (!gles_array_range(a->ptr, stride, esz, first, count, a->vbo->size, &off, &need)) {
             if (gles_refuse("vbo-overrun:%s", gles_array_name(a->client_state))) {
                 fprintf(stderr, "[gles] %s array reads past its buffer "
@@ -1630,18 +1261,13 @@ static const uint8_t *gles_array_bytes(CPUState *cpu, GLESArray *a, uint32_t fir
             gles_debug_mark();
             return NULL;
         }
-        {
-            uint64_t t0 = gles_t();
-            int rc = gles_guest_rw(cpu, off, a->buf, need, 0);
-            gh.t_fetch += gles_t() - t0;
-            if (rc != 0) {
-                if (!gles_guest_fault_pending() &&  /* else it is reissued */
-                    gles_refuse("guest-read:array")) {
-                    fprintf(stderr, "[gles] failed to read %" PRIu64 " bytes of array data "
-                            "at guest 0x%08x\n", need, a->ptr);
-                }
-                return NULL;
+        if (gles_guest_rw(cpu, off, a->buf, need, 0) != 0) {
+            if (!gles_guest_fault_pending() &&  /* else it is reissued */
+                gles_refuse("guest-read:array")) {
+                fprintf(stderr, "[gles] failed to read %" PRIu64 " bytes of array data "
+                        "at guest 0x%08x\n", need, a->ptr);
             }
+            return NULL;
         }
         base = a->buf;
     }
@@ -1688,11 +1314,7 @@ static bool gles_bind_array(CPUState *cpu, GLESArray *a, uint32_t first,
         stride = 0;   /* the converted copy is tightly packed */
     }
 
-    /*
-     * Decide up front whether the host will take this pointer, instead of
-     * asking it afterwards. Same protection, no synchronization: see the note
-     * on IT_GLES_STRICT.
-     */
+    /* A pointer the host refused leaves a null array armed, and the next draw crashes inside the driver. */
     if (!gles_pointer_ok(a->client_state, a->size, type)) {
         if (gles_refuse("pointer:%s:%u:0x%x", gles_array_name(a->client_state), a->size, type)) {
             fprintf(stderr, "[gles] refusing %s pointer (size=%u type=0x%x) -- "
@@ -1705,12 +1327,8 @@ static bool gles_bind_array(CPUState *cpu, GLESArray *a, uint32_t first,
     }
 
     glEnableClientState(a->client_state);
-    if (gles_strict) {
-        uint64_t t0 = gles_t();
-        while (glGetError() != GL_NO_ERROR) {
-            /* Drain, so the check below sees only this call's error. */
-        }
-        gh.t_err += gles_t() - t0;
+    while (glGetError() != GL_NO_ERROR) {
+        /* Drain, so the check below sees only this call's error. */
     }
     switch (a->client_state) {
     case GL_VERTEX_ARRAY:
@@ -1731,42 +1349,23 @@ static bool gles_bind_array(CPUState *cpu, GLESArray *a, uint32_t first,
         return false;
     }
 
-    /*
-     * An array that is enabled but whose pointer the host refused is a loaded
-     * gun: the driver dereferences NULL inside the next draw and takes QEMU
-     * down with it, with no diagnostic naming the array. gles_pointer_ok above
-     * is what now prevents that; this is the belt-and-braces version, kept for
-     * bring-up because a combination we have not thought of would otherwise
-     * reach the driver.
-     */
-    if (gles_strict) {
-        uint64_t t0 = gles_t();
-        GLenum e = glGetError();
-
-        gh.t_err += gles_t() - t0;
-        if (e != GL_NO_ERROR) {
-            if (gles_refuse("pointer-host:%s:%u:0x%x", gles_array_name(a->client_state), a->size, type)) {
-                fprintf(stderr, "[gles] host refused %s pointer "
-                        "(size=%u type=0x%x stride=%u): GL error 0x%x -- "
-                        "array disabled for this draw\n",
-                        gles_array_name(a->client_state),
-                        a->size, type, stride, e);
-            }
-            glDisableClientState(a->client_state);
-            gles_debug_mark();
-            return false;
+    /* The same check by the host's verdict, for a combination gles_pointer_ok does not know. */
+    GLenum e = glGetError();
+    if (e != GL_NO_ERROR) {
+        if (gles_refuse("pointer-host:%s:%u:0x%x", gles_array_name(a->client_state), a->size, type)) {
+            fprintf(stderr, "[gles] host refused %s pointer "
+                    "(size=%u type=0x%x stride=%u): GL error 0x%x -- "
+                    "array disabled for this draw\n",
+                    gles_array_name(a->client_state),
+                    a->size, type, stride, e);
         }
+        glDisableClientState(a->client_state);
+        gles_debug_mark();
+        return false;
     }
     return true;
 }
 
-/*
- * Bind every enabled client array for a draw covering elements [first, first+count).
- *
- * Returns a mask of which arrays were bound so the caller can unbind exactly
- * those. Leaving an array enabled across draws would make the next draw walk a
- * scratch buffer that has since been reallocated for a different array.
- */
 /* Which texture units have a coordinate array enabled, as a bitmask. A draw
  * with texturing on but 0x00 here samples one texel for every fragment, which
  * looks like flat untextured color rather than like a missing array. */
@@ -1782,14 +1381,9 @@ static unsigned gles_texcoord_mask(void)
     return m;
 }
 
-/*
- * GL_POINT_SIZE_ARRAY_OES has no desktop counterpart, so a GL_POINTS draw with
- * it enabled becomes one glPointSize + one-point glDrawArrays per point. The
- * other arrays are already bound from element 0 for this draw, so the host
- * index is i, not first + i. Particle systems are the only users and they are
- * a few hundred points at most.
- * ponytail: per-point draws; batch runs of equal size if a profile says so.
- */
+/* GL_POINT_SIZE_ARRAY_OES has no desktop counterpart, so each point is drawn on its own after a glPointSize. The
+ * other arrays are bound from element 0, so the host index is i, not first + i.
+ * shortcut: per-point draws; batch runs of equal size if a profile says so. */
 static void gles_draw_sized_points(CPUState *cpu, uint32_t first,
                                    uint32_t count)
 {
@@ -1839,16 +1433,10 @@ static void gles_draw_sized_points(CPUState *cpu, uint32_t first,
     glPointSize(saved);
 }
 
-/*
- * OES_draw_texture: a screen-aligned rectangle at window coords (x, y), size
- * (w, h), depth z in [0, 1], textured from each enabled unit's crop rect with
- * no vertex transform at all. Desktop GL has nothing like it, so it is drawn
- * as an immediate-mode quad under a temporary window-space ortho, with the
- * guest's matrices, matrix mode, enables and active unit put back afterwards.
- * A texture with no crop rect set uses its whole level 0.
- * ponytail: immediate mode; a VBO path only matters if a game DrawTex-es
- * thousands of sprites a frame.
- */
+/* OES_draw_texture: a screen-aligned rectangle at window coords (x, y), size (w, h), depth z in [0, 1], textured
+ * from each enabled unit's crop rect (none set: its whole level 0) with no vertex transform. Desktop GL has nothing
+ * like it, so it is an immediate-mode quad under a window-space ortho, and the guest's state is put back afterwards.
+ * shortcut: immediate mode; a VBO if a game draws thousands of these a frame. */
 static void gles_draw_tex(float x, float y, float z, float w, float h)
 {
 #ifndef GLES_HOST_EAGL
@@ -2042,13 +1630,7 @@ static uint32_t gles_bind_all_arrays(CPUState *cpu, uint32_t first,
         }
     }
 
-    /*
-     * Texture coordinates are per-unit, and glTexCoordPointer applies to
-     * whichever unit is CLIENT-active -- so each one has to be selected before
-     * its array is bound. The guest's own client-active unit is restored
-     * afterwards, because it is state the guest can observe and did not ask us
-     * to change.
-     */
+    /* glTexCoordPointer applies to the client-active unit; the guest's own is restored after. */
     for (i = 0; i < GLES_MAX_TEXUNITS; i++) {
         if (!gh.texcoord[i].enabled) {
             continue;
@@ -2065,11 +1647,6 @@ static uint32_t gles_bind_all_arrays(CPUState *cpu, uint32_t first,
     return bound;
 }
 
-/*
- * Bytes per texel for the ES 1.1 format/type pairs. The packed 16-bit types
- * override the format's component count -- 5_6_5 is GL_RGB but two bytes, not
- * three -- so type is checked second and wins.
- */
 /* The ES half-float type, which the desktop spells GL_HALF_FLOAT (0x140B). */
 #define GLES_HALF_FLOAT_OES 0x8D61
 /* OES_packed_depth_stencil's format and type, the desktop's (EXT_packed_depth_stencil) values. */
@@ -2147,28 +1724,14 @@ static uint32_t gles_unpack(void)
     return gh.unpack_alignment ? gh.unpack_alignment : 4;
 }
 
-/*
- * How many bytes a w*h image of `bpp` texels occupies in guest memory under the
- * current GL_UNPACK_ALIGNMENT.
- *
- * The last row is deliberately NOT padded. GL only pads *between* rows, and the
- * guest is entitled to allocate exactly this much -- so fetching a padded final
- * row can run off the end of the allocation and into an unmapped page, which
- * fails the read and drops the whole texture. Under-reading shears the image;
- * over-reading loses it entirely.
- */
+/* Bytes of a w*h image of `bpp` texels under GL_UNPACK_ALIGNMENT. The last row is not padded, as in GL: the guest
+ * may have allocated no more, and a read past it can hit an unmapped page and lose the texture. */
 static size_t gles_image_bytes(uint32_t w, uint32_t h, size_t bpp,
                                size_t align);
 
-/*
- * A w*h upload as the guest's unpack state lays it out: the guest bytes it
- * covers, and the host unpack state that reads exactly those bytes. Staging --
- * guest texels or, for NULL pixels, zeros -- is sized from `bytes`, and the
- * host is given this alignment and row length right before the upload, so the
- * two can never disagree about how much the host reads. CoreAnimation uploads
- * CGImage backing stores with the Apple row-bytes extension; ignoring it
- * rejected the upload and left the texture black.
- */
+/* A w*h upload as the guest's unpack state lays it out: the guest bytes it covers, and the host unpack state that
+ * reads exactly those bytes, set right before the upload, so staging sized from `bytes` always suffices.
+ * CoreAnimation uploads CGImage backing stores with the Apple row-bytes extension. */
 typedef struct {
     size_t bytes;
     GLint alignment, row_length;    /* row_length 0: alignment rules */
@@ -2219,12 +1782,8 @@ static int64_t gles_reject(GLenum error)
 
 /* ---------------------------------------------------------------- refusals
  *
- * The A008 popover shadow rendered as a black box for days because the bridge's
- * refusals were one log line each in a stream nobody reads. Every path that
- * refuses, drops or degrades what the guest asked for now counts itself here
- * by name (the machine's gles-rejects property), so a test fails on the first
- * one, and under gles-debug=on paints what it would have left black magenta,
- * so a screenshot shows it too.
+ * Every path that refuses, drops or degrades what the guest asked for counts itself here by name (the machine's
+ * gles-rejects property); under gles-debug=on it also paints magenta what would be left black.
  */
 typedef struct GLESReject {
     uint64_t count;
@@ -2384,13 +1943,9 @@ bool gles_host_debug(void)
     return gles_debug;
 }
 
-/*
- * The guest shims' log text (GLES_OP_LOG), which arrives a fragment at a time. Lines
- * are assembled and a line already printed 3 times is dropped after that, with a
- * count at each power of ten: mbxshim reports the same surface on every frame (two
- * lines a frame, ~55K a session and most of a 5 MB engine log on Android).
- * IT_GLES_VERBOSE prints everything.
- */
+/* The guest shims' log text (GLES_OP_LOG), which arrives a fragment at a time. A line printed 3 times is dropped
+ * after that, with a count at each power of ten: mbxshim reports the same surface on every frame. IT_GLES_VERBOSE
+ * prints everything. */
 static void gles_guest_log(const char *text)
 {
     static GString *line;
@@ -2654,22 +2209,8 @@ static unsigned gles_query_count(uint32_t pname)
 
 /* ------------------------------------------------- compressed textures ---- */
 
-/*
- * PVRTC and the paletted formats, decoded on the CPU.
- *
- * PVRTC was THE texture format on the PowerVR MBX, so a large share of the
- * 2008-2010 catalog uploads nothing else -- and desktop CGL has no PVRTC at
- * all, nor does any GL this ever runs on outside iOS. So the choice is decode
- * it here or render those titles untextured.
- *
- * A WARNING ABOUT `.pvr` FILES, because it cost a wrong assumption once
- * already: a .pvr is a CONTAINER, not a format. Decoding the 52-byte PVR v2
- * headers in one shipping title's bundle found only four of its nine .pvr
- * assets were actually PVRTC; the other five were uncompressed RGBA4444 merely
- * stored in a .pvr. Nothing here may key off a file extension or an asset
- * pipeline's habits -- the only trustworthy signal is the `internalformat`
- * enum the guest passes, and that is what is switched on below.
- */
+/* PVRTC and the paletted formats, decoded on the CPU: desktop GL has neither. The internalformat the guest passes is
+ * the only signal; a .pvr file is a container, and may hold plain RGBA4444. */
 #define PVRTC_RGB_4BPP    0x8C00
 #define PVRTC_RGB_2BPP    0x8C01
 #define PVRTC_RGBA_4BPP   0x8C02
@@ -2711,12 +2252,7 @@ static size_t pvrtc_size(uint32_t w, uint32_t h, int bpp)
     return (size_t)bw * bh * 8;
 }
 
-/*
- * The paletted formats: a palette of 16 or 256 entries followed by the index
- * data for EVERY mip level, back to back. Cheap next to PVRTC -- a lookup and a
- * channel widening -- and worth having in the same pass because a title that
- * ships one usually ships no uncompressed fallback.
- */
+/* The paletted formats: a palette of 16 or 256 entries, then the index data of every mip level, back to back. */
 static bool gles_palette_info(uint32_t fmt, unsigned *idx_bits,
                               unsigned *entry_bytes, uint32_t *type)
 {
@@ -2791,16 +2327,7 @@ static size_t gles_palette_level(const uint8_t *pal, uint32_t type,
     return (idx_bits == 8) ? n : (n + 1) / 2;
 }
 
-/*
- * Say what a decode actually produced, once per distinct format and size.
- *
- * "The texture is wrong" and "the texture never arrived" look identical from
- * the panel -- both render as a flat fill -- and this layer can produce either.
- * The mean channel values separate them at a glance: real art is never flat,
- * and a decoder that has silently degenerated reports 255,255,255 here while
- * the app looks like it is drawing nothing. Bounded to one line per format and
- * size, so a mip chain costs a handful of lines at load time and nothing after.
- */
+/* Say what a decode produced, once per format and size: a flat mean is a decoder gone wrong, not art. */
 static void gles_report_decode(uint32_t fmt, uint32_t w, uint32_t h,
                                const uint8_t *rgba)
 {
@@ -2845,35 +2372,13 @@ static uint8_t *gles_decode_buf(size_t n)
 }
 
 /*
- * Decode a known image and check the pixels, once, at startup.
- *
- * This exists because every failure mode of this decoder is a picture: a
- * transposed twiddle, a swapped endpoint, an off-by-one modulation table all
- * produce something that renders, and none of them produce an error. Without a
- * check that names the expected bytes, a refactor can break the format
- * silently and the only symptom is that one game's art looks wrong -- which is
- * exactly the report nobody can act on.
- *
- * The fixture is a 2x2 block grid (8x8 texels) whose four blocks are flat
- * white, green, red and black. Reading the four block centers back therefore
- * tests the endpoint unpack, the interpolation weights (a center must land on
- * its own block's color exactly, with zero bleed) and the twiddle order --
- * green and red are placed so that a row-major block order swaps them.
- */
-
-/*
  * Fetch `n` bytes of guest pixel data into the reusable texture staging buffer.
  * Returns the buffer, or NULL on an out-of-range size or a failed read (the
  * caller skips the upload). Grows the buffer and keeps it, so a per-frame
  * streaming upload does not allocate.
  */
-/*
- * `n` zero bytes, for a texture the guest allocated without contents.
- *
- * Grow-and-keep like the other staging buffers, but this one has to be cleared
- * every time: it is handed to GL as image data, and a previous, larger upload
- * would otherwise show through as the tail of the new one.
- */
+/* `n` zero bytes, for a texture the guest allocated without contents. Cleared every time: a larger upload before it
+ * would show through. */
 static const uint8_t *gles_zeroed(size_t n)
 {
     if (n > GLES_MAX_TEX_BYTES) {
@@ -2911,22 +2416,7 @@ static const uint8_t *gles_fetch_texels(CPUState *cpu, uint32_t pixels,
     return gh.txbuf;
 }
 
-/*
- * Report a draw the host rejected, once per distinct error.
- *
- * A rejected draw is silent: the frame simply comes out missing whatever that
- * call would have contributed, which is indistinguishable from the app not
- * having drawn it. Cube Runner renders its obstacles with one glDrawElements
- * each, so "no cubes on screen" and "every cube draw returned GL_INVALID_ENUM"
- * look exactly the same from outside.
- */
-/*
- * Texturing is on but no unit has a coordinate array. Every fragment then
- * samples the same texel, which draws as FLAT UNTEXTURED COLOR with the
- * geometry and lighting still perfectly correct -- so it reads as "textures are
- * broken" rather than as a client-array problem, and it is exactly what a
- * single-texcoord-slot bug produces once an app touches unit 1. Warned once.
- */
+/* Texturing is on but no unit has a coordinate array: every fragment samples one texel, a flat color. Warned once. */
 static void gles_check_texcoords(void)
 {
     static bool warned;
@@ -2940,30 +2430,13 @@ static void gles_check_texcoords(void)
             "which looks like flat untextured color\n");
 }
 
-/*
- * Is the framebuffer we are about to draw into actually complete?
- *
- * Checking only inside glCheckFramebufferStatus is not enough, because that
- * reports what the GUEST asked about, whenever it happened to ask. An app that
- * checks once at startup and later swaps in a different color attachment gets
- * no second opinion -- and a draw into an incomplete framebuffer produces
- * nothing at all, silently, which is indistinguishable from a dozen other
- * causes of a blank screen. Warned once per framebuffer name.
- */
+/* Whether the framebuffer about to be drawn into is complete: a draw into an incomplete one produces nothing,
+ * silently. Warned once per name. */
 static void gles_check_fb_complete(void)
 {
     GLenum st;
 
-    /*
-     * NOT gated behind IT_GLES_STRICT. This one has to be on by default: an
-     * incomplete framebuffer draws nothing, and the resulting blank screen is
-     * indistinguishable from every other cause of a blank screen. A diagnostic
-     * you only get by knowing a flag exists is not a diagnostic -- this stayed
-     * silent through two rounds of debugging Labyrinth for exactly that reason.
-     *
-     * The cost is one glCheckFramebufferStatus per render-target change rather
-     * than per draw, which is nothing.
-     */
+    /* One check per render-target change, not per draw, so it is always on. */
     if (!gh.fb_dirty) {
         return;
     }
@@ -2979,26 +2452,10 @@ static void gles_check_fb_complete(void)
     }
 }
 
-/*
- * End of frame on a TILE-BASED DEFERRED renderer.
- *
- * The MBX is a PowerVR: it renders into tile memory and resolves only the
- * color buffer out to the framebuffer. Depth and stencil live and die inside
- * the tile, so every frame begins with them fresh whether or not the app asked
- * -- and omitting glClear(GL_DEPTH_BUFFER_BIT) was normal practice on that
- * hardware because the clear bought nothing.
- *
- * Our host GL has an ordinary persistent depth renderbuffer, so those apps got
- * frame 1 correct and then a depth buffer full of near values that z-failed
- * every fragment afterwards. The screen goes to whatever the color clear is
- * and stays there, with the app still submitting geometry at full rate --
- * Labyrinth's white level, which enables GL_DEPTH_TEST, writes depth, and
- * clears color only.
- *
- * glClear honors depth/stencil write masks and the scissor box. Override
- * them for the clear and restore them afterwards, so guest masks cannot
- * preserve stale depth or stencil into the next frame.
- */
+/* End of frame on a tile-based deferred renderer. The MBX resolves only the color buffer; depth and stencil start
+ * fresh every frame, so apps omit glClear(GL_DEPTH_BUFFER_BIT) (Labyrinth). The host's depth buffer persists and
+ * would fail every later fragment, so it is cleared here. glClear honors the write masks and the scissor box, which
+ * are overridden for it and restored. */
 static void gles_frame_end(void)
 {
     GLboolean depth_mask = GL_TRUE;
@@ -3042,20 +2499,13 @@ static void gles_frame_end(void)
 static void gles_check_draw(const char *what, uint32_t mode, uint32_t count)
 {
     GLenum e;
-    uint64_t t0;
 
     if (gles_is_drawable(gh.bound_framebuffer)) {
         gh.draws_drawable++;
     } else {
         gh.draws_offscreen++;
         gh.offscreen_draws_here++;
-        /*
-         * Offscreen draws are few and decide a whole texture, so each one is
-         * worth a line. A render-to-texture that comes back flat is either not
-         * sampling what it thinks (texture 0 / an incomplete texture), or
-         * multiplying itself away (color or blend), and only the per-draw
-         * state says which.
-         */
+        /* A line each: only the per-draw state says why a render-to-texture comes back flat. */
         if (gh.draws_offscreen <= 16 && gles_fixed_host()) {
             GLint tex = 0, sb = 0, db = 0;
             GLfloat col[4] = { 0, 0, 0, 0 };
@@ -3087,18 +2537,10 @@ static void gles_check_draw(const char *what, uint32_t mode, uint32_t count)
         gh.vis_fb = gh.bound_framebuffer;
     }
 
-    /* Both of these are ALWAYS on -- see the note in gles_check_fb_complete. */
     gles_check_fb_complete();
     gles_check_texcoords();
 
-    /* See IT_GLES_STRICT: this is a queue drain, once per draw. */
-    if (!gles_strict) {
-        return;
-    }
-    t0 = gles_t();
     e = glGetError();
-    gh.t_err += gles_t() - t0;
-
     if (e == GL_NO_ERROR) {
         return;
     }
@@ -3109,30 +2551,7 @@ static void gles_check_draw(const char *what, uint32_t mode, uint32_t count)
     gles_debug_mark();
 }
 
-/*
- * Log one frame's worth of draws, in order, with the state that decides
- * whether each one is visible.
- *
- * Order is the thing a state dump cannot show. Cube Runner's gameplay and its
- * title flythrough have byte-identical GL state at end of frame and submit
- * about the same number of cube draws, yet only the title screen shows any --
- * so the difference has to be in what is drawn when, and against what depth
- * state. The gameplay screen is two flat color bands, which is what two
- * full-screen quads drawn last would look like.
- */
-
-/*
- * The first few POSITIONS this draw will actually use, decoded out of the
- * buffer we fetched from guest memory.
- *
- * Every previous trace printed the modelview translation, which is where the
- * cube was PUT -- not what it is made of. A cube whose fetched vertices are
- * degenerate collapses to nothing while its translation still reads as a
- * perfectly sensible position, so the placement always looked innocent.
- * Fetching these arrays correctly is our job, and a wrong stride, offset, type
- * or pointer on one code path is exactly the defect this layer can produce and
- * then report success for.
- */
+/* The first few positions this draw uses, as fetched: degenerate vertices hide behind a sensible modelview. */
 static void gles_trace_vertices(void)
 {
     const GLESArray *a = &gh.vertex;
@@ -3143,13 +2562,7 @@ static void gles_trace_vertices(void)
         fprintf(stderr, "[gles]     positions: NO VERTEX ARRAY BOUND\n");
         return;
     }
-    /*
-     * A VBO-sourced array never fills the guest-VA scratch -- its bytes come
-     * straight from the stored buffer -- so printing a->buf here would show
-     * whatever the last client-array draw left behind. That is a trace that
-     * lies, and this trace exists precisely to settle "did the geometry arrive
-     * correctly", so it has to read the source the draw actually used.
-     */
+    /* A VBO's bytes come from the stored buffer, not from a->buf. */
     if (a->vbo) {
         if (a->ptr >= a->vbo->size) {
             fprintf(stderr, "[gles]     positions: VBO offset %u past a "
@@ -3219,16 +2632,7 @@ static void gles_trace_draw(const char *what, uint32_t mode, uint32_t count)
     gh.trace_draws--;
     glGetBooleanv(GL_DEPTH_WRITEMASK, &depth_mask);
     glGetFloatv(GL_MODELVIEW_MATRIX, mv);
-    /*
-     * The state that decides whether a LINE is visible is not the set that
-     * decides it for a triangle, and this app splits cleanly along that line:
-     * its title flythrough is 100% GL_TRIANGLES and renders, its gameplay
-     * obstacles are 100% GL_LINE_STRIP and do not. A zero line width, a zero
-     * alpha under an enabled blend, or a color array that is off for these
-     * draws would each produce exactly nothing, and none of the three is
-     * visible in the geometry -- which is why the geometry looked innocent for
-     * so long.
-     */
+    /* What decides whether a line shows: its width, its alpha, its color array. */
     glGetFloatv(GL_LINE_WIDTH, &line_width);
     glGetFloatv(GL_CURRENT_COLOR, cur_col);
     glGetMaterialfv(GL_FRONT, GL_DIFFUSE, mat_dif);
@@ -3246,14 +2650,7 @@ static void gles_trace_draw(const char *what, uint32_t mode, uint32_t count)
             mat_dif[0], mat_dif[1], mat_dif[2], mat_dif[3],
             gh.vertex.enabled, gh.color.enabled, gh.normal.enabled,
             gles_texcoord_mask(), glIsEnabled(GL_LIGHTING));
-    /*
-     * The PROJECTION in force for THIS draw, not the one left at end of frame.
-     * The end-of-frame state dump always caught the 2D HUD's ortho, so a broken
-     * perspective matrix for the 3D pass could never be seen -- and geometry
-     * that is transformed to nothing looks exactly like geometry that was never
-     * submitted. m[11] tells the two projections apart at a glance: -1 for a
-     * frustum, 0 for an ortho.
-     */
+    /* This draw's projection: at the frame's end it is the HUD's. m[11] is -1 for a frustum, 0 for an ortho. */
     {
         float pr[16];
         glGetFloatv(GL_PROJECTION_MATRIX, pr);
@@ -3290,13 +2687,8 @@ static void gles_unbind_arrays(uint32_t bound)
     }
 }
 
-/*
- * Read a small run of floats out of guest memory -- the argument of the *fv
- * setters and of glMultMatrixf; integer vectors have the same word size.
- *
- * Returns false if the guest pointer is unreadable, and the caller drops the
- * call rather than applying whatever was left in the buffer.
- */
+/* Read a small run of floats (or integers, the same size) out of guest memory: the argument of the *fv setters and
+ * of glMultMatrixf. False if the guest pointer is unreadable, and the caller drops the call. */
 static bool gles_fetch_params(CPUState *cpu, uint32_t ptr, unsigned n,
                                       void *out)
 {
@@ -3315,11 +2707,7 @@ static bool gles_fetch_params(CPUState *cpu, uint32_t ptr, unsigned n,
     return true;
 }
 
-/*
- * How many floats a *fv parameter carries. GL says the count depends on the
- * pname, and reading four where the guest allocated one walks off the end of
- * its buffer, so this is not a detail that can be rounded up to 4.
- */
+/* How many floats a *fv parameter carries, by pname: the guest's buffer may be no longer. */
 static unsigned gles_light_nparams(uint32_t pname)
 {
     switch (pname) {
@@ -3507,46 +2895,9 @@ static int64_t gles_write_xparams(CPUState *cpu, uint32_t ptr, uint32_t pname, u
 
 /* ------------------------------------------------------------------ present */
 
-/*
- * Read the rendered frame back and put it where the panel will scan it out.
- *
- * This is the debug present path, not the shipping one: the real engine renders
- * into a CoreAnimation-allocated IOSurface and CA composites it. Writing
- * straight to w1_framebuffer_base bypasses CA entirely, so whatever CA draws
- * next will overwrite it. It exists because it makes the pixel path verifiable
- * on its own -- guest issues GL, host renders, pixels appear on the panel --
- * without first having to get the whole MBXGLEngine bundle ABI right.
- *
- * GL's origin is bottom-left and the framebuffer's is top-left, hence the row
- * flip. The panel is BGRA (see lcd_refresh_rotated), GL gives us RGBA.
- */
-/*
- * Make this frame's pixels readable by the CPU, or say the fast path is not
- * available. Rows run bottom-up and are BGRA, which is what both destinations
- * want; `stride` is the surface's, not the frame's, so callers must use it.
- *
- * THE SYNCHRONIZATION, in one place because it is the only part of this that
- * can be silently wrong. Two things stand between the guest and a half-drawn
- * frame:
- *
- *   glFlush   submits the frame's commands. It does not wait -- that is the
- *             whole point -- but a lock can only wait for work the driver has
- *             been handed, so without this there is a window where the GPU has
- *             nothing queued and the lock has nothing to wait for.
- *   the lock  IOSurfaceLock, without kIOSurfaceLockAvoidSync, is defined to
- *             perform "a potentially expensive paging operation (such as
- *             readback from a GPU to system memory)" -- that flag exists to
- *             let a caller REFUSE that wait. Taking the lock is therefore
- *             taking the wait, scoped to this surface rather than to every
- *             queue in the context the way glFinish is.
- *
- * What is gone is the DOUBLE wait the old path took: a glFinish that drained
- * the pipeline, followed by a glReadPixels that resolved the tiles a second
- * time into driver staging. What remains is one wait for one surface's GPU
- * work, which is not negotiable while the guest's present is synchronous --
- * CoreAnimation composites the buffer as soon as the request returns, so
- * handing it pixels the GPU has not finished writing would be a torn frame.
- */
+/* This frame's pixels for the CPU, or NULL if there is no fast path. Rows run bottom-up and are BGRA; `stride` is
+ * the surface's. The lock, taken without kIOSurfaceLockAvoidSync, waits for the GPU's work on this surface, but only
+ * for work the driver has been given, hence the glFlush first. */
 static const uint8_t *gles_frame_lock(size_t *stride)
 {
     if (!gh.iosurface) {
@@ -3620,11 +2971,7 @@ static void gles_present_to_panel(void)
         return;
     }
 
-    /* Read the DRAWABLE, whatever the guest happens to have bound. Now that
-     * offscreen framebuffers are real, "the bound FBO" and "the frame we
-     * present" are no longer the same thing, and a guest that presents with
-     * its render-to-texture target still bound would otherwise have that
-     * texture scanned out to the panel. */
+    /* The drawable, whatever the guest has bound. */
     glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, gh.fbo);
     glFinish();
     bool read = gles_read_pixels(0, 0, GLES_FB_WIDTH, GLES_FB_HEIGHT, GL_RGBA,
@@ -3654,114 +3001,8 @@ static void gles_present_to_panel(void)
     gles_frame_end();
 }
 
-
-/*
- * Write the frame we just read back as a PPM, when its draws were traced.
- *
- * The picture and the draw list then come from the same instant, which is the
- * only way to answer "was this geometry actually invisible" rather than
- * inferring it from a screenshot taken at some other moment.
- */
-static void gles_dump_frame(const uint8_t *frame, size_t stride,
-                            uint32_t rw, uint32_t rh, bool bgra)
-{
-    const char *dir = getenv("IT_GLES_DUMP_DIR");
-    char path[1024];
-    FILE *f;
-    uint32_t x, y;
-
-    if (!dir || !gh.dump_pending) {
-        return;
-    }
-    gh.dump_pending = false;
-    snprintf(path, sizeof(path), "%s/frame-%06" PRIu64 ".ppm", dir, gh.presents);
-    f = fopen(path, "wb");
-    if (!f) {
-        return;
-    }
-    fprintf(f, "P6\n%u %u\n255\n", rw, rh);
-    for (y = 0; y < rh; y++) {
-        /* GL's origin is bottom-left; PPM's is top-left. */
-        const uint8_t *src = frame + (size_t)(rh - 1 - y) * stride;
-
-        for (x = 0; x < rw; x++) {
-            uint8_t rgb[3];
-
-            if (bgra) {
-                rgb[0] = src[x * 4 + 2];
-                rgb[1] = src[x * 4 + 1];
-                rgb[2] = src[x * 4 + 0];
-            } else {
-                rgb[0] = src[x * 4 + 0];
-                rgb[1] = src[x * 4 + 1];
-                rgb[2] = src[x * 4 + 2];
-            }
-            fwrite(rgb, 1, 3, f);
-        }
-    }
-    fclose(f);
-    fprintf(stderr, "[gles] wrote traced frame %" PRIu64 " to %s\n",
-            gh.presents, path);
-
-    /*
-     * And the PANEL, at the same instant.
-     *
-     * Everything above is what this layer PRODUCED. What the user sees is what
-     * CoreAnimation composited into the scanout buffer, and the two have never
-     * been compared at the same moment -- the closest anyone got was a GL frame
-     * and a screendump seconds apart, which is how "the obstacles are never
-     * drawn" survived three sessions. Reading the panel here makes the pair
-     * simultaneous by construction.
-     */
-    {
-        IPodTouchMachineState *nms = (IPodTouchMachineState *)object_dynamic_cast(OBJECT(qdev_get_machine()), TYPE_IPOD_TOUCH_MACHINE);
-        hwaddr fb;
-        g_autofree uint8_t *panel = NULL;
-
-        if (!nms || !nms->lcd_state) {
-            return;
-        }
-        fb = nms->lcd_state->scanout_base ? nms->lcd_state->scanout_base
-                                          : nms->lcd_state->w1_framebuffer_base;
-        if (!fb) {
-            return;
-        }
-        panel = g_malloc((size_t)GLES_FB_WIDTH * GLES_FB_HEIGHT * 4);
-        cpu_physical_memory_read(fb, panel,
-                                 (size_t)GLES_FB_WIDTH * GLES_FB_HEIGHT * 4);
-        snprintf(path, sizeof(path), "%s/panel-%06" PRIu64 ".ppm",
-                 dir, gh.presents);
-        f = fopen(path, "wb");
-        if (!f) {
-            return;
-        }
-        fprintf(f, "P6\n%u %u\n255\n", GLES_FB_WIDTH, GLES_FB_HEIGHT);
-        for (y = 0; y < GLES_FB_HEIGHT; y++) {
-            const uint8_t *src = panel + (size_t)y * GLES_FB_WIDTH * 4;
-
-            for (x = 0; x < GLES_FB_WIDTH; x++) {
-                /* The panel is BGRA (see lcd_refresh_rotated). */
-                uint8_t rgb[3] = { src[x * 4 + 2], src[x * 4 + 1],
-                                   src[x * 4 + 0] };
-                fwrite(rgb, 1, 3, f);
-            }
-        }
-        fclose(f);
-        fprintf(stderr, "[gles]   panel scanout 0x%08x written alongside\n",
-                (unsigned)fb);
-    }
-}
-
-/*
- * WHICH GC DREW WHAT, and how each one gets its frame to the screen.
- *
- * The app runs several GCs through this one host context, and only a GC that
- * bound a CA drawable can present into a surface -- the rest fall through to
- * the panel blit, which CoreAnimation then paints over. So "the obstacles are
- * drawn by a context that cannot be seen" is a claim about which ctx issues
- * which primitive, and every request already carries its ctx. Counting it is
- * the whole measurement.
- */
+/* What each GC drew and how it presented, for the log: only a GC with a CA drawable presents into a surface; the
+ * others' panel blit is painted over by CoreAnimation. */
 #define GLES_MAX_CTX 8
 static struct {
     uint32_t ctx;
@@ -3820,11 +3061,7 @@ static void gles_note_primitive(uint32_t mode)
     }
 }
 
-/*
- * Report the frame's primitive mix when the SHAPE of it changes -- which
- * primitives appear, not how many -- and reset the counters for the next
- * frame. This is the scene marker; see the fields it reads.
- */
+/* Say when the set of primitives a frame uses changes, and reset the counters. */
 static void gles_note_scene(void)
 {
     uint32_t sig = (gh.f_tris       ? 1u : 0) | (gh.f_linestrips ? 2u : 0) |
@@ -3840,46 +3077,7 @@ static void gles_note_scene(void)
     gh.f_tris = gh.f_linestrips = gh.f_tristrips = gh.f_other = 0;
 }
 
-/* Fold this frame's interval into the tail statistics. See the fields. */
-static void gles_note_frame_gap(void)
-{
-    uint64_t now, gap;
-
-    if (!gles_prof) {
-        return;
-    }
-    now = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
-    if (gh.last_present_ns) {
-        gap = now - gh.last_present_ns;
-        if (gap > gh.frame_gap_max) {
-            gh.frame_gap_max = gap;
-        }
-        if (gap > 33 * 1000000ull) {
-            gh.frames_over_33ms++;
-        }
-        if (gap > 100 * 1000000ull) {
-            gh.frames_over_100ms++;
-        }
-    }
-    gh.last_present_ns = now;
-}
-
-/*
- * Every 60 presented frames, say how many frames and how much geometry went by
- * and how fast. Both halves matter: the frame rate is the number to report for
- * a port, and the draw split is what distinguishes "the app drew nothing this
- * scene" from "the app drew plenty and none of it was visible".
- */
-/*
- * The state that decides whether submitted geometry is actually visible.
- *
- * Printed alongside the frame counter so the same scene can be compared
- * against itself over time, and one scene against another. Cube Runner draws
- * tens of cubes per frame in both its title flythrough and its gameplay, but
- * they only appear in one of them -- so the question is not "is it drawing"
- * but "which piece of state differs", and this prints every candidate at once
- * rather than testing them one reboot at a time.
- */
+/* The state that decides whether submitted geometry shows (IT_GLES_VERBOSE). */
 static void gles_dump_state(void)
 {
     GLfloat fog_col[4], mv[16], pr[16], depth_range[2];
@@ -3916,18 +3114,7 @@ static void gles_dump_state(void)
             pr[0], pr[5], pr[10], pr[14]);
 }
 
-/*
- * The GL state that decides whether a draw is VISIBLE, sampled once per
- * progress line rather than per draw so it can be on permanently.
- *
- * "Geometry is submitted to the right target and the screen stays blank" has a
- * small number of causes and they are all here: a projection that puts the
- * geometry outside the frustum, a depth func that rejects it, a blend that
- * multiplies it away, or texturing that samples nothing. Chasing that set one
- * hypothesis per round -- each needing a fresh capture from the user -- is what
- * made Labyrinth expensive; printing all of it at once costs four GL queries a
- * second.
- */
+/* The same at the frame's first draw, on the progress line. */
 static void gles_report_visibility(void)
 {
     if (!gh.vis_captured) {
@@ -3954,7 +3141,7 @@ static void gles_report_progress(void)
         const char *v = getenv("IT_GLES_VERBOSE");
         verbose = v ? atoi(v) : 0;
     }
-    if ((!verbose && !gles_prof && gles_swizzle_mode != 2) || gh.presents % 60 != 0) {
+    if (!verbose || gh.presents % 60 != 0) {
         return;
     }
     now_ms = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
@@ -3972,10 +3159,7 @@ static void gles_report_progress(void)
     gh.last_report_offscreen = gh.draws_offscreen;
     gles_report_visibility();
     {
-        /* What the DRAWABLE actually contains, read from the same buffer the
-         * present just wrote out. Distinguishes "the app drew nothing / drew
-         * the clear color" from "we drew a scene and lost it on the way to
-         * the panel" -- which no counter can. */
+        /* What the drawable held at this present: the app's clear color, or a scene lost on the way to the panel. */
         uint64_t r = 0, g = 0, b = 0;
         unsigned i, n = gh.drawable_width * gh.drawable_height;
 
@@ -3992,82 +3176,12 @@ static void gles_report_progress(void)
         }
     }
 
-    /*
-     * The accounting line. Percentages are of WALL time over the same 60
-     * frames, not of each other, so what is left over is the guest: if the
-     * host side adds up to 20% of the interval then the other 80% is the ARM
-     * executing the game, and no amount of work here will help.
-     */
-    if (gles_swizzle_mode == 2) {
-        gles_swizzle = (gh.presents / 300) % 2;
-    }
-    if (gles_prof && dt) {
-        double wall = (double)dt * 1e6;      /* ms -> ns */
-        fprintf(stderr, "[gles]   readback path: %s\n",
-                gles_swizzle ? "RGBA + per-pixel swizzle (old)"
-                             : "BGRA direct (new)");
-        fprintf(stderr, "[gles]   frame gaps: worst %.1f ms, %u over 33 ms, "
-                "%u over 100 ms\n",
-                gh.frame_gap_max / 1e6, gh.frames_over_33ms,
-                gh.frames_over_100ms);
-        gh.frame_gap_max = 0;
-        gh.frames_over_33ms = 0;
-        gh.frames_over_100ms = 0;
-    }
-    if (gles_prof && dt) {
-        double wall = (double)dt * 1e6;      /* ms -> ns */
-        uint64_t calls = gh.calls - gh.last_report_calls;
-        uint64_t tc = gh.t_call - gh.last_report_t_call;
-        uint64_t tf = gh.t_fetch - gh.last_report_t_fetch;
-        uint64_t te = gh.t_err - gh.last_report_t_err;
-        uint64_t tp = gh.t_present - gh.last_report_t_present;
-
-        fprintf(stderr, "[gles]   %" PRIu64 " calls (%.0f/frame, %.1f us each);"
-                " host %.1f%% of wall  [fetch %.1f%%  glGetError %.1f%%  "
-                "present %.1f%%]\n",
-                calls, calls / 60.0,
-                calls ? (double)tc / calls / 1000.0 : 0.0,
-                100.0 * tc / wall, 100.0 * tf / wall,
-                100.0 * te / wall, 100.0 * tp / wall);
-
-        gh.last_report_calls = gh.calls;
-        gh.last_report_t_call = gh.t_call;
-        gh.last_report_t_fetch = gh.t_fetch;
-        gh.last_report_t_err = gh.t_err;
-        gh.last_report_t_present = gh.t_present;
-    }
-    /*
-     * The state dump and the per-draw trace are the two tools that answer
-     * "the app is drawing and nothing appears". They are off unless asked for,
-     * because a per-draw log at 60 fps changes the timing it is reporting on.
-     *   IT_GLES_VERBOSE=1  state dump every 60 frames
-     *   IT_GLES_VERBOSE=2  and one frame of per-draw trace every 300
-     */
+    /* IT_GLES_VERBOSE=1: the state every 60 frames; 2: also one frame of per-draw trace in 300. */
     if (verbose >= 1) {
         gles_dump_state();
-        /*
-         * IT_GLES_TRACE_EVERY: frames between per-draw trace bursts. The
-         * default of 300 (5 s) is fine for a scene that persists; a round of
-         * Cube Runner can be over inside that, which is how a capture came
-         * back with no gameplay in it at all.
-         */
-        if (verbose >= 2) {
-            static int every = -1;
-
-            if (every < 0) {
-                const char *e = getenv("IT_GLES_TRACE_EVERY");
-                every = e ? atoi(e) : 300;
-                if (every < 1) {
-                    every = 1;
-                }
-            }
-            if (gh.presents % every == 0) {
-                gh.trace_draws = 80;
-                gh.dump_pending = true;
-            }
+        if (verbose >= 2 && gh.presents % 300 == 0) {
+            gh.trace_draws = 80;
         }
-    }
-    if (verbose >= 1) {
         gles_report_ctx();
     }
     gh.last_report_present = now_ms;
@@ -4075,20 +3189,7 @@ static void gles_report_progress(void)
     gh.last_report_elements = gh.draw_elements;
 }
 
-/*
- * Present into a caller-supplied CPU-addressable buffer -- the shipping path.
- *
- * CoreAnimation allocates an IOSurface, hands it to the engine, and composites
- * it; the engine only ever reads its geometry and writes pixels into it. So all
- * the host needs is the address, the stride and the format. No IOSurface
- * knowledge crosses into QEMU, and nothing here has to stay in step with how CA
- * chose to allocate.
- *
- * Returns 0 on success, -1 if the surface is unusable. Unlike most of this
- * file, that error is real and propagates: a bad surface means the frame went
- * nowhere, and silently returning 0 would make a black screen look like a
- * successful present.
- */
+/* Present into the guest's CoreAnimation surface: an address, a stride and a format. -1 when the frame went nowhere. */
 static int gles_present_to_surface(CPUState *cpu, uint32_t base, uint32_t stride,
                                    uint32_t width, uint32_t height,
                                    uint32_t format)
@@ -4133,19 +3234,9 @@ static int gles_present_to_surface(CPUState *cpu, uint32_t base, uint32_t stride
         return -1;
     }
 
-    /* 'BGRA' is what CA uses on this device; accept RGBA too rather than
-     * silently producing color-swapped output for it. */
     bgra = (format != GLES_SURFACE_RGBA32);
 
-    /*
-     * Which surface CA gave us for THIS frame.
-     *
-     * nextBuffer hands out a different surface every frame -- the measured pair
-     * alternates forever -- so a renderer that writes one buffer while the
-     * compositor scans another produces a picture that is correct but stale,
-     * which is indistinguishable from a frozen renderer unless you are
-     * watching the addresses. Report the rotation and every new base once.
-     */
+    /* CA hands out a different surface each frame; report each new base, and a repeat. */
     if (trace_event_get_state_backends(TRACE_GLES_SURFACE_LOG)) {
         static uint32_t seen[8];
         static unsigned n_seen;
@@ -4178,18 +3269,8 @@ static int gles_present_to_surface(CPUState *cpu, uint32_t base, uint32_t stride
         const uint8_t *frame = NULL;
         size_t fstride = 0;
 
-        /*
-         * The frame, from the render target itself where the host allows it.
-         *
-         * The IOSurface is BGRA because that is what CoreAnimation wants, so a
-         * guest that asked for RGBA has no fast path -- and neither does a run
-         * that asked for the old readback in order to time it. Both fall
-         * through, and so does any host that never got a surface at all.
-         */
-        /* The zero-copy path hands back the render target's own BGRA rows, so
-         * it can only serve a 32-bit destination; 565 goes via the readback,
-         * where GL does the packing. */
-        if (bpp == 4 && bgra && !gles_swizzle) {
+        /* The render target's own rows are BGRA, so only a 32-bit BGRA destination can take them. */
+        if (bpp == 4 && bgra) {
             frame = gles_frame_lock(&fstride);
         }
         if (frame) {
@@ -4208,47 +3289,12 @@ static int gles_present_to_surface(CPUState *cpu, uint32_t base, uint32_t stride
                     return -1;
                 }
             }
-            gles_dump_frame(frame, fstride, rw, rh, bgra);
             gles_platform_frame_unlock();
             gh.presents++;
             gles_frame_end();
             gles_note_scene();
-            gles_note_frame_gap();
             gles_report_progress();
             return 0;
-        }
-
-        /*
-         * IT_GLES_PRESENT_TEST: overwrite the frame with flat red just before
-         * it goes to the guest surface. If the panel does NOT turn red, then
-         * whatever we hand CoreAnimation for this layer is not what reaches
-         * the screen -- which separates "we rendered nothing" from "we
-         * rendered and it was discarded downstream". No amount of GL-side
-         * instrumentation can tell those apart.
-         */
-        {
-            static int t = -1;
-
-            if (t < 0) {
-                const char *e = getenv("IT_GLES_PRESENT_TEST");
-                t = e ? atoi(e) : 0;
-            }
-            if (t && (size_t)rw * rh * 2 <= gh.readback_size) {
-                size_t i, n = (size_t)rw * rh;
-                uint16_t *p16 = (uint16_t *)gh.readback;
-
-                for (i = 0; i < n; i++) {
-                    p16[i] = 0xF800;              /* RGB565 red */
-                }
-                for (y = 0; y < rh; y++) {
-                    gles_guest_rw(cpu, base + (hwaddr)y * stride,
-                                        (uint8_t *)p16 + (size_t)y * rw * 2,
-                                        rw * 2, 1);
-                }
-                gh.presents++;
-                gles_frame_end();
-                return 0;
-            }
         }
 
         /* Same as the panel present above: read the drawable, not whichever
@@ -4256,21 +3302,13 @@ static int gles_present_to_surface(CPUState *cpu, uint32_t base, uint32_t stride
         glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, gh.fbo);
         glFinish();
 
-        /*
-         * Ask GL for the byte order the destination wants instead of reading
-         * RGBA and swapping 150k pixels by hand every frame. GL_BGRA with
-         * UNSIGNED_INT_8_8_8_8_REV lands as B,G,R,A in memory on a
-         * little-endian host, which is exactly CoreAnimation's layout, so the
-         * row copy below becomes a memcpy. The swizzle loop was the largest
-         * single item in the frame's host time.
-         */
         bool read;
         if (bpp == 2) {
             /* GL packs 565 itself, so there is no conversion loop here: the
              * result already matches CA's little-endian 'L565' layout. */
             read = gles_read_pixels(0, 0, rw, rh, GL_RGB, GL_UNSIGNED_SHORT_5_6_5,
                                     2, 1, gh.readback, gh.readback_size);
-        } else if (bgra && !gles_swizzle) {
+        } else if (bgra) {
             read = gles_read_pixels(0, 0, rw, rh, GL_BGRA, GLES_BGRA_READ_TYPE,
                                     4, 1, gh.readback, gh.readback_size);
         } else {
@@ -4281,29 +3319,8 @@ static int gles_present_to_surface(CPUState *cpu, uint32_t base, uint32_t stride
             glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, gles_host_fbo(gh.bound_framebuffer));
             return -1;
         }
-        /*
-         * The old path, kept switchable so the two can be compared inside one
-         * run. This machine never goes quiet -- eight emulators at once while
-         * this was measured -- and a before/after taken from two boots minutes
-         * apart measures the host's mood, not the change.
-         */
-        if (bpp == 4 && bgra && gles_swizzle) {
-            uint32_t i, n = rw * rh;
-
-            for (i = 0; i < n; i++) {
-                uint8_t *p = gh.readback + (size_t)i * 4;
-                uint8_t r = p[0];
-
-                p[0] = p[2];
-                p[2] = r;
-            }
-        }
-
         for (y = 0; y < rh; y++) {
-            /* GL's origin is bottom-left, the surface's is top-left. Only the
-             * rw*4 bytes the row actually covers are written, so the staging
-             * buffer the swizzle needed is gone with it -- the readback is
-             * already in the destination's layout. */
+            /* GL's origin is bottom-left, the surface's is top-left. */
             uint8_t *src = gh.readback + (size_t)(rh - 1 - y) * rw * bpp;
 
             if (gles_guest_rw(cpu, base + (hwaddr)y * stride,
@@ -4315,10 +3332,6 @@ static int gles_present_to_surface(CPUState *cpu, uint32_t base, uint32_t stride
                 return -1;
             }
         }
-        /* The dump writes 32-bit pixels; a 565 frame is not its format. */
-        if (bpp == 4) {
-            gles_dump_frame(gh.readback, (size_t)rw * 4, rw, rh, bgra);
-        }
     }
     /* Hand the guest's own render target back; the present borrowed it. */
     glBindFramebufferEXT(GL_FRAMEBUFFER_EXT,
@@ -4326,7 +3339,6 @@ static int gles_present_to_surface(CPUState *cpu, uint32_t base, uint32_t stride
     gh.presents++;
     gles_frame_end();
     gles_note_scene();
-    gles_note_frame_gap();
     gles_report_progress();
     return 0;
 }
@@ -4477,12 +3489,7 @@ static int64_t gles_vao_call(CPUState *cpu, uint32_t slot, const uint32_t *a)
     return 0;
 }
 
-/*
- * The buffer with this name, created empty if the guest has not seen it before.
- *
- * ES 1.1 lets an app bind a name it never generated, so "unknown name" is not
- * an error to report -- it is a buffer coming into existence.
- */
+/* The buffer with this name, created empty if new: ES 1.1 lets an app bind a name it never generated. */
 static GLESBuffer *gles_buffer_intern(uint32_t name)
 {
     GLESBuffer *b;
@@ -4518,14 +3525,7 @@ static GLESBuffer *gles_buffer_bound(uint32_t target)
     return (GLESBuffer *)gh.array_buffer;
 }
 
-/*
- * Forget every reference to a buffer that is about to be freed.
- *
- * The arrays hold resolved pointers, not names -- that is what keeps the draw
- * path free of lookups -- so a delete has to reach in and clear them, or the
- * next draw walks freed memory. Deleting a bound buffer is legal GL and an
- * engine tearing down a level does exactly this.
- */
+/* Forget every reference to a buffer about to be freed: the arrays hold resolved pointers, not names. */
 static void gles_buffer_forget(const GLESBuffer *b)
 {
     GLESArray *arrays[] = { &gh.vertex, &gh.color, &gh.normal, &gh.weight, &gh.matrix_index };
@@ -4557,25 +3557,7 @@ static void gles_buffer_forget(const GLESBuffer *b)
     }
 }
 
-
-/*
- * The first N matrix-stack operations, with the mode each ran against.
- *
- * A projection that is wrong by a FACTOR rather than by garbage means some
- * earlier matrix survived into it, and only the order of these calls can show
- * which one -- the final matrix cannot.
- */
-
-/*
- * Did that push/pop actually take?
- *
- * Desktop GL only guarantees a PROJECTION stack two deep, and ES guarantees the
- * same -- but an implementation that refuses the push leaves the matrix the app
- * believed it had saved sitting in the live slot. The matching pop then
- * underflows, the app carries on, and every later matrix is silently composed
- * onto the wrong base. Nothing else reports it: the error is raised here and
- * drained by the next draw check long before anyone looks.
- */
+/* Whether that push or pop took: a refused push leaves the app composing onto the wrong base. */
 static void gles_matrix_stack_check(const char *op)
 {
     GLenum e = glGetError();
@@ -4860,15 +3842,11 @@ static void gles_attachment(GLenum point, GLint out[3])
     }
 }
 
-/*
- * The drawable's depth and stencil are the ones the guest attached to the framebuffer it has bound, as on the
+/* The drawable's depth and stencil are the ones the guest attached to the framebuffer it has bound, as on the
  * device, where a framebuffer with no depth attachment passes every depth test and one with no stencil attachment
  * every stencil test: gh.fbo takes the named framebuffer's own DEPTH and STENCIL attachments (which
- * GLES_SLOT_FB_RENDERBUFFER and GLES_SLOT_FB_TEXTURE_2D record there), or none, framebuffer 0 (an EGL surface, whose
- * configs have neither) none. It used to keep a private D24S8 whatever the app attached, so a 2D engine that left
- * GL_DEPTH_TEST on with no depth buffer lost every sprite drawn at the depth of the one before, and a stencil test
- * ran against a buffer the app never made. Called with a drawable bound, which it leaves bound (gh.fbo).
- */
+ * GLES_SLOT_FB_RENDERBUFFER and GLES_SLOT_FB_TEXTURE_2D record there), or none; framebuffer 0 is an EGL surface,
+ * whose configs have neither. Called with a drawable bound, which it leaves bound (gh.fbo). */
 static void gles_drawable_depth_stencil(void)
 {
     static const GLenum points[2] = { GL_DEPTH_ATTACHMENT_EXT, GL_STENCIL_ATTACHMENT_EXT };
@@ -5280,19 +4258,11 @@ static unsigned gles_surface_host_bpp(uint32_t fmt)
     return gles_surface_internal_format(fmt) == GL_RGBA ? 4 : 8;
 }
 
-/*
- * Knowing when a surface's memory changed.
- *
- * A GPU samples a surface where it lies in memory, so whatever wrote it last
- * (CoreGraphics in any process, the scaler's DMA, our own writeback) is what
- * the next draw sees. The host keeps a texture copy instead, and re-read every
- * sampled surface at every draw. QEMU's VGA dirty log says which RAM pages were
- * written since they were last looked at, by any CPU store or DMA. Its bits are
- * cleared by whoever looks first, so each clear is recorded as a generation per
- * page and every texture on that page compares against it: a surface is
- * re-read only when one of its pages moved past the generation of its last
- * upload.
- */
+/* Knowing when a surface's memory changed. A GPU samples a surface where it lies, so it sees any write
+ * (CoreGraphics, the scaler's DMA, our own writeback); the host keeps a texture copy. QEMU's VGA dirty log says
+ * which RAM pages were written since they were last looked at. Whoever looks clears the bits, so each clear is
+ * recorded as a generation per page, and a surface is re-read only when one of its pages moved past the generation
+ * of its last upload. */
 static uint64_t *gles_page_gen, gles_gen;
 static size_t gles_page_gen_len;
 
@@ -5354,27 +4324,12 @@ static unsigned gles_surface_map(CPUState *cpu, uint32_t base, unsigned n, ram_a
     return n;
 }
 
-/*
- * An IOSurface's pages, by its kernel ID (the shim's ninth bind argument).
- *
- * The SGX reaches a surface through its own MMU, which the driver loads with
- * the surface's wired pages once; it never uses a CPU mapping. The bridge
- * found them through the binding process's page tables, and 4.x's kernel
- * keeps a user mapping of CoreAnimation's surfaces only for the page touched
- * last (measured: after the shim touched all 1024 pages of a 1024x1024 layer,
- * only the last was mapped), so every attach faulted a 4 MiB surface in page
- * by page, one trapped call per page: ~900 calls, most of 4.2.1's app-close
- * delay. So the pages are found once per surface, carried across those
- * faults, and kept: a surface's memory does not move while it lives. An ID
- * names a live surface only: 1.x's CoreSurface IDs are kernel addresses, used
- * again as soon as a buffer is freed, and the next buffer under one can share
- * none, some or all of the old one's pages. So every page the process maps at
- * an attach is checked against the kept one (4.x's unmapped pages are left as
- * kept), and any other memory starts over. Checking only the last page kept a
- * 1.x label's three pages when that page was not mapped: its texture showed
- * whatever had taken the other two (a bar of noise in place of a table row's
- * text, issue 109).
- */
+/* An IOSurface's pages, by its kernel ID (the shim's ninth bind argument), found once and kept while it lives, as
+ * the SGX's MMU does. The binding process's page tables cannot serve: 4.x keeps a user mapping of CoreAnimation's
+ * surfaces only for the page touched last, so each attach faulted in a whole surface a page at a time. An ID names a
+ * live surface only: 1.x's CoreSurface IDs are kernel addresses, used again as soon as a buffer is freed. So every
+ * page the process maps at an attach is checked against the kept one, and any other memory starts over (issue 109: a
+ * 1.x label's texture showed the next owner of its pages). */
 typedef struct {
     uint32_t offset, npages, resolved;
     ram_addr_t pages[];
@@ -5656,20 +4611,11 @@ static void gles_surface_fetch(GLESSurface *s, uint8_t *pixels)
     }
 }
 
-/*
- * Whether the calling process still maps `s`'s memory where it was bound. A refresh
- * re-reads a surface's pages when they are written, but the pages were found at the
- * bind: once the guest frees the surface's memory or gives it back (6.x CoreAnimation
- * leaves the texture of an icon or label bound, and the binding process no longer maps
- * it), the next owner's writes mark them changed, and reading them put that memory in
- * the texture: noise in place of the icons, labels and wallpaper, spreading the longer
- * the device ran (issue 47). So is a written page the process stopped mapping while it
- * still maps the rest: under memory pressure 6.x drops single pages of a bound surface (the
- * wallpaper lost one 4 KiB page in every hundred, and their next owners' writes made noise
- * lines across Home, issue 48). The last page and every page written since the upload are
- * checked; the others are left alone, as at the bind (4.x keeps only the page touched last
- * mapped).
- */
+/* Whether the calling process still maps `s`'s memory where it was bound. Once the guest frees a bound surface's
+ * memory (6.x CoreAnimation leaves an icon's or label's texture bound; under memory pressure it drops single pages),
+ * the next owner's writes mark the pages changed, and reading them puts that memory in the texture: noise for icons
+ * and wallpaper (issues 47 and 48). The last page and every page written since the upload are checked; the others
+ * are left alone, as 4.x keeps only the page touched last mapped. */
 static bool gles_surface_mapped(CPUState *cpu, const GLESSurface *s)
 {
     unsigned last = s->npages - 1;
@@ -5739,15 +4685,10 @@ static bool gles_surface_same(const GLESSurface *a, const GLESSurface *b)
         !memcmp(a->pages, b->pages, a->npages * sizeof(ram_addr_t));
 }
 
-/*
- * 4.x's CoreAnimation attaches a layer's surface to a texture for the draws
- * that use it and detaches it after (GLEngine's gliSetInteger 0x38E/0x39B),
- * rotating a few texture names among many surfaces, so every frame of an
- * animation re-attached megabytes that had not changed. A detached texture
- * keeps the surface's pixels: it is the cache for the next attach of that
- * surface, to any name, until something else writes the texture
- * (gles_surface_forget) or the surface's memory changes.
- */
+/* 4.x's CoreAnimation attaches a layer's surface to a texture for the draws that use it and detaches it after
+ * (gliSetInteger 0x38E/0x39B), rotating a few names among many surfaces. A detached texture keeps the pixels: it is
+ * the cache for that surface's next attach, to any name, until something else writes the texture
+ * (gles_surface_forget) or the surface's memory changes. */
 static void gles_surface_forget(GLenum target)
 {
     GLint name = 0;
@@ -5969,13 +4910,10 @@ static bool gles_refresh_surfaces(CPUState *cpu)
     return r;
 }
 
-/* The surface the bound framebuffer renders into, if it is one: the host texture is
- * now the newer copy. Its guest memory is written by gles_surface_flush at the frame's
- * glFlush/glFinish or its return to the default framebuffer (or when something
- * re-reads that memory), never at a switch between two FBOs: CA's
- * display surface is scanned out from that memory, and a partial frame written at a
- * framebuffer switch was latched as a black (dimmed wallpaper only) frame on 4.2.1's
- * app-close zoom. */
+/* The surface the bound framebuffer renders into, if it is one: the host texture is now the newer copy. Its guest
+ * memory is written at the frame's glFlush or glFinish, its return to the default framebuffer, or when something
+ * re-reads it (gles_surface_flush), never at a switch between two FBOs: CA's display surface is scanned out from
+ * that memory, and 4.2.1's app-close zoom latched the partial frame. */
 static int64_t gles_sync_surface_1(CPUState *cpu)
 {
     GLint kind = 0, texture = 0;
@@ -6139,12 +5077,8 @@ static int gles_surface_writeback(CPUState *cpu, GLuint texture, GLESSurface *s)
         if (traced++ < 40) TRACE_PRINTF(trace_gles_surface_log, "[gles] sync surface tex %d -> %08x %ux%u sample-sum %" PRIu64 "\n",
                                    texture, s->base, s->width, s->height, sum);
     }
-    /*
-     * Where its pages are known (by the surface's kernel ID), the frame goes to them as
-     * the SGX writes a surface, through its own MMU: the binding process may map a
-     * surface read-only (5.x SpringBoard's layer surfaces: every store faulted, the
-     * kernel returned without making the page writable, and the frame was dropped).
-     */
+    /* Where its pages are known the frame goes to them, as the SGX writes through its own MMU: the binding process
+     * may map the surface read-only (5.x SpringBoard's layers), and every store through it faults. */
     for (unsigned row = 0; row < s->height; row++) {
         unsigned from = s->window ? s->height - 1 - row : row;
         const uint8_t *src = pixels + (size_t)from * s->width * bpp;
@@ -6248,14 +5182,9 @@ static bool gles_refresh_surfaces_1(CPUState *cpu)
 
 /* ------------------------------------------------------------ ES 2.0 -------
  *
- * The iPad's GLI shim (contrib/ipad1-gles) forwards ES 2.0 calls under the
- * same wire numbers: 3.2 dispatch slots, which equal the 3.1.3 ones below 761
- * (the ES tail is sent as slot - 3, hence 819..821 below). The host context is
- * legacy desktop GL 2.1, so most of this is a passthrough. The exceptions:
- * strings and arrays live in guest memory; vertex attribute arrays are fetched
- * at draw time exactly like the ES1 client arrays (buffer objects are emulated
- * host-side, so a real GL buffer is never bound); and ES GLSL 1.00 is fed to
- * GLSL 1.20 with its precision qualifiers removed.
+ * Mostly a passthrough on legacy desktop GL 2.1. The exceptions: strings and arrays live in guest memory; attribute
+ * arrays are fetched at draw time like the ES 1.1 client arrays, so a real GL buffer is never bound; and ES GLSL
+ * 1.00 becomes GLSL 1.20 without its precision qualifiers. Ids 819 to 821 are the 3.2 slots less 3 (gles-names.h).
  */
 
 #define GLES_MAX_STRING (256 * 1024)
@@ -6364,14 +5293,9 @@ static void gles_link_program(GLuint program)
 }
 #endif
 
-/* ES GLSL 1.00 -> desktop GLSL 1.20: drop #version and precision statements,
- * and define the precision qualifiers away.
- *
- * An ES shader sees GL_ES defined as 1 (GLSL ES 1.00, 3.4). Desktop GLSL has no
- * such macro, refuses `#define GL_ES` (GL_ is reserved) and fails `#if GL_ES`
- * on the undefined name, so GL_ES is spelled ES_GL_ES, which is defined. The
- * Glitch engine's shaders (N.O.V.A. 3) open with `#if GL_ES && ...`; without
- * this they failed to compile and the game's menu buttons never drew. */
+/* ES GLSL 1.00 -> desktop GLSL 1.20: drop #version and precision statements, and define the precision qualifiers
+ * away. An ES shader sees GL_ES defined as 1. Desktop GLSL refuses `#define GL_ES` (GL_ is reserved) and fails `#if
+ * GL_ES` on the undefined name, so GL_ES is spelled ES_GL_ES, which is defined (N.O.V.A. 3's shaders open with it). */
 static char *gles_es2_glsl(const char *src)
 {
     /* The extension permits redeclaring the built-in for precision. Some
@@ -6457,9 +5381,8 @@ static char *gles_es2_glsl(const char *src)
     return g_string_free(out, false);
 }
 
-/* APPLE_shader_framebuffer_fetch, which 6.x's WebKit tiles use whatever GL_EXTENSIONS says (its text drew as solid
- * boxes, with the program in use before): neither host GLSL has gl_LastFragData, so it reads a copy of the framebuffer
- * (gles_es2_fetch_refresh), which is what it holds when the draw starts.
+/* APPLE_shader_framebuffer_fetch, which 6.x's WebKit tiles use whatever GL_EXTENSIONS says: neither host GLSL has
+ * gl_LastFragData, so it reads a copy of the framebuffer as it is when the draw starts (gles_es2_fetch_refresh).
  * shortcut: the declarations stand where the #extension stood, so an #extension after it fails the compile; none
  * seen, move them below the last one if one comes. */
 static char *gles_es2_fetch_glsl(const char *src)
@@ -6598,12 +5521,10 @@ static bool gles_es2_bind_attr(CPUState *cpu, unsigned i, uint32_t first,
     /* The pointer first, and the array on only once the host has taken it: an
      * enabled array the host refused keeps its previous pointer, which may be
      * scratch this very call reallocated. */
-    if (gles_strict) {
-        while (glGetError() != GL_NO_ERROR) {
-        }
+    while (glGetError() != GL_NO_ERROR) {
     }
     glVertexAttribPointer(i, a->size, type, gh.attr_normalized[i], stride, base);
-    if (gles_strict && glGetError() != GL_NO_ERROR) {
+    if (glGetError() != GL_NO_ERROR) {
         gles_refuse("pointer-host:attrib:%u:0x%x", a->size, type);
         gles_debug_mark();
         return false;
@@ -6612,18 +5533,10 @@ static bool gles_es2_bind_attr(CPUState *cpu, unsigned i, uint32_t first,
     return true;
 }
 
-/*
- * The vertices a glDrawElements index list needs, as `first` and `nverts`, and
- * the index list to draw with. Indices are absolute, so only the vertices
- * between the smallest and the largest one have to come across; fetching a
- * fixed amount would either truncate the mesh or read guest memory the app
- * never allocated. Games keep a whole level in one array and draw small pieces
- * of it (Asphalt 5: ~70 vertices per draw out of ~15000), so the indices are
- * rebased to the smallest and the arrays are fetched from there, the way
- * glDrawArrays' `first` works. The copy is gh.ibuf -- in place when the indices
- * are already there, never into a guest buffer object the guest may draw from
- * again.
- */
+/* The vertices a glDrawElements index list needs, as `first` and `nverts`, and the index list to draw with. Indices
+ * are absolute, and games keep a whole level in one array and draw pieces of it, so they are rebased to the smallest
+ * and the arrays fetched from there. The copy is gh.ibuf: in place when the indices are already there, never into a
+ * guest buffer object the guest may draw from again. */
 static const uint8_t *gles_rebase_indices(const uint8_t *idx, uint32_t count,
                                           uint32_t isz, uint32_t *first,
                                           uint32_t *nverts)
@@ -7092,7 +6005,6 @@ static int64_t gles_es2_draw(CPUState *cpu, bool elements, const uint32_t *a)
             glDisableVertexAttribArray(i);
         }
     }
-    gh.draws++;
     gles_note_primitive(mode);
     return 0;
 }
@@ -7139,12 +6051,8 @@ static int64_t gles_es2_info_log(CPUState *cpu, bool program, const uint32_t *a)
     return 0;
 }
 
-/*
- * Shader and program names. Desktop GL picks these itself (glCreateShader /
- * glCreateProgram take no name), so a restored snapshot could not recreate
- * them under the numbers the guest holds. The guest therefore sees its own
- * ids, shared like the objects across the share group, mapped to host ids.
- */
+/* Shader and program names. Desktop GL picks these itself, so a restored snapshot could not recreate them under the
+ * numbers the guest holds: the guest sees its own ids, mapped to host ids per share group. */
 static GHashTable **gles_glsl_table(uint32_t **next)
 {
     if (gh.group) {
@@ -7191,12 +6099,8 @@ static uint32_t gles_glsl_guest(GLuint host)
     return 0;
 }
 
-/*
- * Uniform locations. The guest caches them, and a program relinked on
- * restore may number its uniforms differently, so a restore records, per
- * program, guest location -> host location wherever they differ. Empty (the
- * identity) for a program that was never restored.
- */
+/* Uniform locations. The guest caches them, and a program relinked on restore may number its uniforms differently:
+ * per program, guest location -> host location where they differ. Empty for a program that was never restored. */
 static GHashTable **gles_uloc_table(void)
 {
     return gh.group ? &gh.group->uloc : &gh.uloc;
@@ -7371,17 +6275,13 @@ static int64_t gles_renderbuffer_storage(uint32_t target, uint32_t internalforma
         gles_charge(table, key, old, NULL);
         return gles_reject(error);
     }
-    /* Storage through GL means this is NOT the drawable; the drawable gets
-     * its own from -renderbufferStorage:fromDrawable:, outside GL. */
+    /* Storage through GL: not the drawable, whose storage comes from -renderbufferStorage:fromDrawable:. */
     g_hash_table_add(gh.rb_sized, GUINT_TO_POINTER(gh.bound_renderbuffer));
     return 0;
 }
 
-/* APPLE_framebuffer_multisample (slot 756): apps frequently call
- * glRenderbufferStorageMultisampleAPPLE without checking GL_EXTENSIONS or
- * GL_MAX_SAMPLES_APPLE (which is 0). Fall back to 1x glRenderbufferStorage
- * so the renderbuffer gets valid storage and the FBO stays complete instead
- * of failing every subsequent glClear/draw with GL_INVALID_FRAMEBUFFER_OPERATION. */
+/* APPLE_framebuffer_multisample (slot 756): apps call it without checking GL_EXTENSIONS or GL_MAX_SAMPLES_APPLE (0),
+ * so the renderbuffer gets 1x storage rather than leave the framebuffer incomplete. */
 static int64_t gles_renderbuffer_storage_multisample(uint32_t argc, const uint32_t *a)
 {
     if (argc < 5 || (int32_t)a[1] < 0) {
@@ -7876,12 +6776,9 @@ static GLenum gles_take_error(void)
     return gles_es_error(error ? error : glGetError());
 }
 
-/*
- * The host's error after the guest's call `slot` (strict mode drained it before the call): logged and counted as
- * before, and kept as the context's error, the first since the guest last asked, which its next glGetError returns.
- * The strict drain used to swallow it, so a call the host refused looked to the app like one that worked. Engine
- * operations (GLES_OP_*) are not GL calls the app made: their errors are only counted.
- */
+/* The host's error after the guest's call `slot` (drained before the call): logged, counted, and kept as the
+ * context's error for its next glGetError. Engine operations (GLES_OP_*) are not GL calls the app made: only
+ * counted. */
 static void gles_host_error(uint32_t slot, uint32_t argc, const uint32_t *a)
 {
     GLenum e = glGetError();
@@ -7971,27 +6868,12 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return (gles_a6 ? gles_layer_storage : gles_drawable_storage)(a[0], a[1], rgb);
     }
 
-    case GLES_OP_PRESENT: {
-        uint64_t t0 = gles_t();
-
+    case GLES_OP_PRESENT:
         gles_present_to_panel();
-        gh.t_present += gles_t() - t0;
         gles_ctx_stats[gles_ctx_slot(ctx)].present_panel++;
-        /*
-         * Report from HERE too.
-         *
-         * gles_report_progress was only reachable from the present-to-surface
-         * path, so the moment a GC lost its drawable and fell back to this
-         * blit the frame counter went silent -- and it went silent in exactly
-         * the situation being debugged, which reads as the app slowing down
-         * when nothing of the sort has happened. A counter that stops counting
-         * when the interesting thing starts is worse than no counter.
-         */
         gles_note_scene();
-        gles_note_frame_gap();
         gles_report_progress();
         return 0;
-    }
 
     case GLES_OP_LOG: {              /* guest bytes, length */
         char buf[512];
@@ -8014,38 +6896,9 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
     }
 
     case GLES_OP_PRESENT_SURFACE: {  /* base, stride, w, h, format */
-        uint64_t t0 = gles_t();
         if (!gles_resolve_drawable()) return -1;
 
-        /*
-         * IT_GLES_PANEL_ALSO: blit the same frame straight to where the LCD
-         * scans out, in ADDITION to writing CoreAnimation's surface. Anything
-         * CA composites afterwards overwrites it, so if the frame becomes
-         * visible with this on and not without, the pixels are reaching the
-         * surface and CA is discarding them -- which separates our present
-         * from CA's compositing. Nothing guest-side can distinguish those:
-         * the shim reports the surface accepted and every present accepted in
-         * both cases.
-         */
-        {
-            static int also = -1;
-
-            if (also < 0) {
-                const char *e = getenv("IT_GLES_PANEL_ALSO");
-                also = e ? atoi(e) : 0;
-            }
-            if (also) {
-                gles_present_to_panel();
-            }
-        }
-
-        /*
-         * Which SURFACE we are presenting into, reported when it changes.
-         * CoreAnimation gives each CAEAGLLayer its own, so a change is the app
-         * putting a different layer on screen -- and an app whose new view
-         * renders nothing while the old one keeps drawing looks exactly like a
-         * render bug. There is no way to tell those apart from draw counts.
-         */
+        /* Say when the surface presented into changes: the app put another layer on screen. */
         if (a[0] != gh.last_surface_base || a[2] != gh.last_surface_w
             || a[3] != gh.last_surface_h || a[4] != gh.last_surface_fmt) {
             gh.last_surface_base = a[0];
@@ -8060,12 +6913,11 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
             }
         }
         int64_t r = gles_present_to_surface(cpu, a[0], a[1], a[2], a[3], a[4]);
-        gh.t_present += gles_t() - t0;
         gles_ctx_stats[gles_ctx_slot(ctx)].present_surface++;
         return r;
     }
 
-    /* ---- framework dispatch slots, numbering from GATE1_slotmap.txt ---- */
+    /* ---- GL calls, by wire id (gles.h) ---- */
     case GLES_SLOT_CLEAR_COLOR:                 /* glClearColor(r,g,b,a) */
         glClearColor(gles_f(a[0]), gles_f(a[1]), gles_f(a[2]), gles_f(a[3]));
         return 0;
@@ -8133,13 +6985,6 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    /*
-     * The four client-array pointers. Each captures the ARRAY_BUFFER binding in
-     * force right now, because that is when GL decides what the pointer means:
-     * with a buffer bound it is an offset into that buffer, without one it is a
-     * guest virtual address. Resolving it here rather than at draw time also
-     * keeps the draw path's cost at a single null check.
-     */
     case GLES_SLOT_VERTEX_POINTER:              /* size,type,stride,ptr */
         return gles_set_pointer(&gh.vertex, a[0], a[1], a[2], a[3]);
 
@@ -8192,11 +7037,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         if (!gles_refresh_surfaces(cpu)) return -1;
         bound = gles_bind_all_arrays(cpu, first, count);
         if (!(bound & 1u)) {                    /* no positions -> no draw */
-            /* Unbind the arrays that DID bind: leaving e.g. GL_COLOR_ARRAY
-             * enabled on the host, pointing into scratch that a later draw
-             * reallocs, is the stale-pointer host crash this file warns about
-             * (gles_bind_array's "loaded gun" note) -- reintroduced on the
-             * error path if we return without unbinding. */
+            /* A bound array left on points into scratch a later draw reallocates. */
             gles_unbind_arrays(bound);
             return -1;
         }
@@ -8209,7 +7050,6 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         gles_check_draw("glDrawArrays", mode, count);
         gles_trace_draw("glDrawArrays", mode, count);
         gles_unbind_arrays(bound);
-        gh.draws++;
         gh.draw_arrays++;
         gles_note_primitive(mode);
         return 0;
@@ -8281,7 +7121,6 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         gles_check_draw("glDrawElements", mode, count);
         gles_trace_draw("glDrawElements", mode, count);
         gles_unbind_arrays(bound);
-        gh.draws++;
         gh.draw_elements++;
         gles_note_primitive(mode);
         return 0;
@@ -8424,19 +7263,8 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
                 return -1;
             }
         } else if (n) {
-            /* A NULL pixel pointer is the "allocate now, fill later" half of
-             * the alloc-then-upload idiom, and GL says the contents are
-             * UNDEFINED. Undefined is not the same thing on both sides of this
-             * shim: the MBX driver handed back cleared pages, while desktop GL
-             * hands back whatever was already in that VRAM.
-             *
-             * So an app that allocates a texture and then fills only the part
-             * it actually uses looked perfect on the device and rendered the
-             * untouched remainder as STATIC NOISE here. That is precisely what
-             * Super Monkey Ball's backgrounds and message panels showed. Zero
-             * the storage to match the hardware the guest was written against;
-             * it also turns any upload we drop into a visible black region
-             * instead of convincing-looking garbage. */
+            /* No pixels: contents are undefined in GL, but the MBX driver handed back cleared pages and desktop GL
+             * whatever was in that VRAM, which apps that fill only part show as noise (Super Monkey Ball). */
             px = gles_zeroed(n);
             if (!px) {
                 return -1;
@@ -8457,29 +7285,11 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
             gles_debug_texture(target);
             return -1;
         }
-        /*
-         * Keep the texture COMPLETE for whatever filter it ends up with.
-         *
-         * ES 1.1 and desktop GL disagree about an incomplete texture in the
-         * way that matters most: ES says texturing is treated as DISABLED, so
-         * the fragment keeps its own color, while desktop GL samples
-         * (0,0,0,1) -- BLACK. An app that uploads only level 0 and leaves a
-         * mipmapping min filter therefore looks fine on the device and paints
-         * black here. Labyrinth's board is exactly that: the wood renders into
-         * a 512x512 texture correctly (measured), and the floor that samples it
-         * comes out black.
-         *
-         * Capping MAX_LEVEL at the highest level actually supplied makes the
-         * texture complete by definition, whatever the filter asks for, without
-         * inventing mip data the guest never uploaded. Levels arrive in
-         * increasing order, so raising the cap as they come is enough.
-         *
-         * A cube face is not a texture object: the cap goes on the cube map,
-         * or desktop GL raises GL_INVALID_ENUM and the cube stays incomplete
-         * (SpinningiPhoneApp's reflection map sampled as zero). Six faces
-         * share that cap, so only a face's level 0 on a fresh cube (still at
-         * GL's default of 1000) resets it; face-major mip uploads keep theirs.
-         */
+        /* Keep the texture complete whatever filter it ends up with: ES treats an incomplete one as texturing
+         * disabled, desktop GL samples black (Labyrinth's board: level 0 only, with a mipmapping filter). MAX_LEVEL
+         * is capped at the highest level supplied, which rises as levels arrive in order. The cap goes on the cube
+         * map, not a face; the six faces share it, so only a face's level 0 on a fresh cube (still at GL's default
+         * of 1000) resets it. */
         {
             GLenum object = gles_texture_object(target);
             GLint cap = 0;
@@ -8490,12 +7300,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
                 glTexParameteri(object, GL_TEXTURE_MAX_LEVEL, (GLint)level);
             }
         }
-        /*
-         * What actually went INTO each texture, and whether it has the mip
-         * chain its filter needs. A texture that samples black takes an entire
-         * pass with it when the draw multiplies by it, and nothing else in the
-         * log distinguishes "sampled black" from "drew nothing".
-         */
+        /* What went into each texture, and whether it has the mip chain its filter needs. */
         if (level == 0 && target == GL_TEXTURE_2D) {
             GLint name = 0, minf = 0;
 
@@ -8530,12 +7335,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
     }
 
     case GLES_SLOT_TEX_SUB_IMAGE_2D: {
-        /* target, level, xoffset, yoffset, width, height, format, type,
-         * pixels -- nine arguments, spilled, same shape as glTexImage2D.
-         * This is the streaming half of the alloc-then-upload idiom
-         * (glTexImage2D with NULL, then glTexSubImage2D per frame or per
-         * asset); dropping it leaves every such texture incomplete, which
-         * fixed-function GL renders as solid white. */
+        /* target, level, xoffset, yoffset, width, height, format, type, pixels */
         uint32_t target = a[0], level = a[1], xoff = a[2], yoff = a[3];
         uint32_t w = a[4], h = a[5], fmt = a[6], type = a[7], pixels = a[8];
         size_t bpp = gles_texel_bytes(fmt, type), n;
@@ -8654,10 +7454,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
             return 0;
         }
 
-        /* Anything else: ETC1, S3TC, a vendor format. Guessing at a layout
-         * we have not decoded produces a plausible-looking wrong texture,
-         * which is the hardest failure to attribute -- so say so once and
-         * leave the texture alone. */
+        /* Anything else (ETC1, S3TC, a vendor format): refused rather than guessed at. */
         if (gles_refuse("compressed:0x%x", ifmt)) {
             fprintf(stderr, "[gles] glCompressedTexImage2D: unhandled "
                     "compressed format 0x%x (%ux%u, %u bytes); dropped\n",
@@ -8844,14 +7641,10 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
     }
 
-    /*
-     * OES_mapbuffer. A buffer's bytes live here (b->data), and the host cannot allocate guest memory, so the guest
-     * shim (contrib/it-gles/mbxshim.c) passes memory of its own as a third argument, at least the buffer's size
-     * (from glGetBufferParameteriv). The map copies the buffer into it, whatever the access, so a write mapping
-     * that fills only part of the buffer keeps the rest; the unmap copies it back unless the mapping was read-only.
-     * Asphalt 8 maps its index buffers and memcpy's into the result without checking it: answered 0, as before
-     * this, it crashed in libsystem_c.
-     */
+    /* OES_mapbuffer. The host cannot allocate guest memory, so the guest shim (contrib/it-gles/mbxshim.c) passes
+     * memory of its own as a third argument, at least the buffer's size. The map copies the buffer into it, whatever
+     * the access, so a write mapping that fills only part keeps the rest; the unmap copies it back unless the
+     * mapping was read-only. */
     case GLES_SLOT_MAP_BUFFER: {                /* target, access, the shim's storage */
         GLESBuffer *b = gles_buffer_bound(a[0]);
         uint32_t storage = argc >= 3 ? a[2] : 0;
@@ -9259,15 +8052,6 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
 
     case GLES_SLOT_DEPTH_MASK:
-        /*
-         * Measured on Cube Runner: it calls this exactly once, with 0, at
-         * startup, and never clears GL_DEPTH_BUFFER_BIT at all -- every one of
-         * its glClear calls is GL_COLOR_BUFFER_BIT alone. So the depth buffer
-         * keeps its initial value forever and GL_LESS always passes: the game
-         * is a pure painter's-order renderer that sorts its own geometry back
-         * to front. Worth knowing before blaming the depth attachment for
-         * anything: depth is enabled here but carries no information.
-         */
         glDepthMask(a[0] ? GL_TRUE : GL_FALSE);
         return 0;
 
@@ -9281,13 +8065,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
 
     case GLES_SLOT_PIXEL_STOREI:                /* pname, param */
-        /*
-         * Recorded rather than forwarded. The value describes how the GUEST's
-         * pixels are laid out, and it has to be applied at each upload against
-         * the staging buffer -- forwarding it here would set it on a host
-         * context whose alignment the intervening calls are free to change.
-         * PACK and UNPACK are independent guest state.
-         */
+        /* Recorded, not forwarded: it describes the guest's pixels, and is applied at each upload. */
         if (a[0] == 0x85B2) {           /* UNPACK_CLIENT_STORAGE_APPLE: a hint */
             return 0;
         }
@@ -9355,13 +8133,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
 
     case GLES_SLOT_HINT:                        /* target, mode */
-        /*
-         * Dropped rather than forwarded. Every hint is by definition allowed to
-         * do nothing, but the ES hint targets are not all desktop enums, and a
-         * bad one sets GL_INVALID_ENUM -- which the guest can read back through
-         * glGetError and interpret as a failure of whatever it called next.
-         * Trading a no-op hint for a spurious error is a bad bargain.
-         */
+        /* Dropped: a hint may do nothing, and an ES target the desktop lacks would raise an error. */
         return 0;
 
     /* ---- one-to-one forwards (2026-09-27) ---- */
@@ -9441,7 +8213,6 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
                                                      (float)(int32_t)a[i];
         }
         gles_draw_tex(v[0], v[1], v[2], v[3], v[4]);
-        gh.draws++;
         return 0;
     }
     case GLES_SLOT_DRAW_TEXSV_OES:              /* pointer to 5 values */
@@ -9463,7 +8234,6 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
             }
         }
         gles_draw_tex(v[0], v[1], v[2], v[3], v[4]);
-        gh.draws++;
         return 0;
     }
 
@@ -9689,22 +8459,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
     }
 
     case GLES_SLOT_TEX_PARAMETERX:              /* target, pname, param */
-        /*
-         * The value is passed RAW, not shifted.
-         *
-         * glTexParameterx's parameter is typed GLfixed, but every pname ES 1.1
-         * accepts here is enum- or integer-valued -- the filters, the wrap
-         * modes, GL_GENERATE_MIPMAP -- and those are passed as themselves. Only
-         * a genuinely numeric parameter would be 16.16, and this entry point
-         * has none.
-         *
-         * Treating it as fixed-point turned GL_LINEAR (0x2601) into 0, which is
-         * GL_INVALID_ENUM, so the filter was never set and the texture kept the
-         * default GL_NEAREST_MIPMAP_LINEAR -- incomplete for anything without a
-         * mip chain. It showed up as SpringBoard's icons losing their
-         * rounded-corner mask and gloss, both of which are composite-time
-         * decoration sampled from exactly such a texture.
-         */
+        /* Raw, not shifted: every pname ES 1.1 takes here is an enum or an integer, which is passed as itself. */
         glTexParameteri(a[0], a[1], (int32_t)a[2]);
         return 0;
 
@@ -9774,24 +8529,6 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
     case GLES_SLOT_GET_ERROR:
         return gles_take_error();
 
-    /*
-     * OES framebuffer objects, executed rather than answered.
-     *
-     * These used to be a facade: every call returned 0, glCheckFramebufferStatus
-     * always claimed COMPLETE, and every draw landed in gh.fbo no matter what
-     * the guest had bound. That is accidentally correct for an app with a
-     * single render target -- which is most of them, and why it survived --
-     * but it silently destroys any app that renders to more than one. Binding
-     * a second framebuffer did nothing, so a scene meant for an offscreen
-     * texture was drawn over the drawable instead and the texture stayed
-     * empty. Labyrinth's 3D level came out WHITE for exactly this reason: it
-     * renders the world to a texture via glFramebufferTexture2DOES, then draws
-     * that texture to the screen, and the texture it sampled was never
-     * written. Its menus are UIKit, which is why only the game looked broken.
-     *
-     * So the names are real host names and the calls are real host calls. Only
-     * the drawable framebuffer is special-cased -- see gh.fbo_drawable.
-     */
     case GLES_SLOT_LOAD_MATRIXX:
     case GLES_SLOT_MULT_MATRIXX: {
         int32_t fixed[16];
@@ -9953,31 +8690,16 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
             return 0;
         }
         if (gles_sync_surface(cpu)) return -1;
-        /* Back to the default framebuffer: the offscreen passes are done. 3.1.3's
-         * CoreAnimation never flushes (it double-buffers its display surfaces and
-         * signals IOMobileFramebuffer itself), so this is its frame end; 4.2.1's
-         * mid-frame switches are between two FBOs and stay deferred. A failed
-         * write keeps the surface marked for the next flush; a batched bind has
-         * no fault to raise. */
+        /* Back to the default framebuffer: 3.1.3's CoreAnimation never flushes, so this is its frame end; 4.2.1's
+         * mid-frame switches are between two FBOs and stay deferred. A failed write keeps the surface marked for the
+         * next flush. */
         if (!a[1]) gles_surface_flush(cpu, 0);
-        /*
-         * Leaving an offscreen target that was drawn into: say what it
-         * actually CONTAINS. A render-to-texture pass that runs, reports no
-         * error and produces a blank result is invisible otherwise -- the only
-         * symptom is whatever samples it later looking wrong, arbitrarily far
-         * away. The mean is enough to tell "the scene" from "the clear color".
-         */
-        /* Diagnostic readback stalls the GPU; never do it during normal play. */
+        /* Leaving an offscreen target that was drawn into: say what it holds. */
+        /* IT_GLES_VERBOSE only: the readback stalls the GPU. */
         if (gh.offscreen_draws_here && getenv("IT_GLES_VERBOSE") &&
             atoi(getenv("IT_GLES_VERBOSE")) > 0 &&
             !gles_is_drawable(gh.bound_framebuffer)) {
-            /*
-             * Sample the WHOLE target, not a corner of it. A 64x64 patch at
-             * (0,0) reported pure black for a 512x512 render-to-texture whose
-             * content simply did not reach the corner -- the measurement said
-             * "this pass drew nothing" when the truth was "this pass drew
-             * somewhere else".
-             */
+            /* The whole target: its content may miss a corner. */
             GLint fw = 0, fh = 0;
             g_autofree uint8_t *px = NULL;
             uint64_t r = 0, g = 0, b = 0, al = 0;
@@ -10010,15 +8732,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
                 tw = surface->width;
                 th = surface->height;
             }
-            /*
-             * The geometry as well as the color. A render-to-texture that
-             * comes back flat has three ordinary causes and they are told
-             * apart here: an attachment that is not what the guest thinks, a
-             * target with no storage (0x0), or a viewport that does not cover
-             * it -- the last is easy to hit because the viewport is global
-             * state and an app that forgets to set it for the offscreen pass
-             * inherits the screen's.
-             */
+            /* A flat result is the wrong attachment, one with no storage, or the screen's viewport. */
             fprintf(stderr, "[gles] offscreen fb %u after %u draws -> mean rgba "
                     "%llu,%llu,%llu,%llu  attach=type0x%x obj%d %dx%d "
                     "viewport=(%d,%d %dx%d)\n", gh.bound_framebuffer,
@@ -10085,15 +8799,8 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
     }
 
     case GLES_SLOT_FB_TEXTURE_2D:        /* target, attach, textarget, tex, lvl */
-        /* Attaching a texture as color makes this a real offscreen target,
-         * even if the very same framebuffer was the drawable a moment ago.
-         * Engines reuse ONE framebuffer object and swap its attachments --
-         * save the binding, attach a texture, render, attach the drawable
-         * renderbuffer back -- and Labyrinth does exactly that. Treating
-         * "drawable" as a permanent property of the NAME rather than of the
-         * current color attachment sent its render-to-texture pass to the
-         * screen and left the texture empty, which composited as a white
-         * level while the menus (UIKit) looked perfect. */
+        /* A texture as color makes this an offscreen target even if this framebuffer was the drawable a moment ago:
+         * engines swap attachments on one framebuffer object (Labyrinth). */
         if (!gles_guest_name_ok(a[3])) {
             gles_refuse("name:private:%u", slot);
             return gles_reject(GL_INVALID_OPERATION);
@@ -10181,12 +8888,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
 #endif
         GLenum st = glCheckFramebufferStatusEXT(target);
 
-        /*
-         * SAY SO. An app that is handed a non-COMPLETE status usually gives up
-         * quietly and draws nothing, so the visible result is a white or black
-         * screen with no other symptom -- indistinguishable from a dozen
-         * unrelated causes. Naming the status turns that into one line.
-         */
+        /* An app told this gives up quietly and draws nothing. */
         if (st != GL_FRAMEBUFFER_COMPLETE_EXT && gles_refuse("fb-status:0x%x", st)) {
             fprintf(stderr, "[gles] framebuffer %u is INCOMPLETE: status "
                     "0x%x -- the guest will most likely render nothing "
@@ -10289,16 +8991,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
                 return r;
             }
         }
-        /* Unimplemented on purpose -- see SCOPE at the top. Returning 0 rather
-         * than failing the trap keeps a guest that touches an unhandled state
-         * setter running, so the call stream can still be observed end to end.
-         *
-         * But say so, and count it. Silence here cost real debugging time:
-         * Super Monkey Ball's 3D world came through as static noise, and the
-         * cause was an entry point the guest called happily and we dropped on
-         * the floor without a word. A missing slot must never again be
-         * invisible -- an app that renders wrong looks identical to an app
-         * that renders right until something says which call went nowhere. */
+        /* A slot with no handler returns 0, so the guest keeps running, but is always reported. */
         if (gles_refuse("slot:%u", slot)) {
             fprintf(stderr, "[gles] UNHANDLED %s (id %u) argc=%u -- "
                     "returning 0; the guest will render wrong\n",
@@ -10311,15 +9004,8 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
     }
 }
 
-/*
- * Whether the host will accept GL right now.
- *
- * iOS terminates a process that issues GL commands while it is not foreground,
- * and the vCPU thread has no idea the app was backgrounded -- it will keep
- * servicing guest GL calls into a context the system has already disowned. The
- * app clears this on the way out and sets it on the way back in; the guest sees
- * the same -1 it gets from any other host refusal and falls back to software.
- */
+/* Whether the host takes GL now. iOS terminates a process that issues GL while it is not in the foreground, so the
+ * app clears this on the way out and sets it on the way back; meanwhile the guest gets -1. */
 static bool gles_allowed = true;
 
 void gles_host_set_allowed(bool allowed)
@@ -10508,7 +9194,6 @@ int64_t gles_host_call(CPUState *cpu, uint32_t slot, uint32_t ctx,
                        uint32_t argc, const uint32_t *a)
 {
     GLES_ON_ANGLE(gles_angle_host_call(cpu, slot, ctx, argc, a));
-    uint64_t t0;
     int64_t r;
 
     if (!gles_allowed) {
@@ -10532,7 +9217,6 @@ int64_t gles_host_call(CPUState *cpu, uint32_t slot, uint32_t ctx,
     }
     gh_current = state ? state : &gh_legacy;
 #endif
-    gles_read_switches();
     if (!gles_host_init()) {
         gles_refuse("host:no-context");
         return -1;
@@ -10543,49 +9227,16 @@ int64_t gles_host_call(CPUState *cpu, uint32_t slot, uint32_t ctx,
         gles_refresh_drawable_binding();
     }
 
-    gh.calls++;
     gles_cur_ctx = ctx;
-    t0 = gles_t();
     int64_t st0 = gles_obj_stats > 0 ? g_get_monotonic_time() : 0;
-    if (gles_strict) {
-        /*
-         * Attribute GL errors to the call that RAISED them.
-         *
-         * glGetError reports the first error since it was last called, so a
-         * check placed anywhere else blames whichever call happened to look
-         * next -- which is how a real GL_INVALID_OPERATION first showed up
-         * pinned on an innocent glPushMatrix. Draining immediately before and
-         * reading immediately after is the only attribution that holds, and it
-         * is what turns "something in this frame is wrong" into a slot number.
-         */
-        while (glGetError() != GL_NO_ERROR) {
-            /* drain whatever was pending from before this call */
-        }
-        r = gles_host_call_1(cpu, slot, ctx, argc, a);
-        gles_host_error(slot, argc, a);
-    } else {
-        r = gles_host_call_1(cpu, slot, ctx, argc, a);
+    /* Drained before and read right after: glGetError answers the first error since the last read, so a check
+     * anywhere else blames another call. */
+    while (glGetError() != GL_NO_ERROR) {
     }
+    r = gles_host_call_1(cpu, slot, ctx, argc, a);
+    gles_host_error(slot, argc, a);
     {
-        /* IT_GLES_CALL_TRACE=N: the first N calls, with arguments and result. */
-        static long budget = -1;
-        if (budget < 0) {
-            const char *e = getenv("IT_GLES_CALL_TRACE");
-            budget = e ? atol(e) : 0;
-        }
-        if (budget > 0) {
-            budget--;
-            fprintf(stderr, "[gles-call] %08x %4u(%u)", ctx, slot, argc);
-            for (uint32_t i = 0; i < MAX(argc, 4) && i < 10; i++) {
-                fprintf(stderr, " %x", i < argc ? a[i] : 0);
-            }
-            fprintf(stderr, " -> %" PRId64 "\n", r);
-        }
-    }
-    {
-        /* A runtime capture also includes clears, copies and attachment
-         * changes, which draw-only diagnostics miss. Bounded and opt-in; no
-         * GL queries or GPU readbacks are added to the normal call path. */
+        /* -trace gles_call_log: a context's first 256 calls. */
         if (!trace_event_get_state_backends(TRACE_GLES_CALL_LOG)) {
             gh.diagnostic_call_count = 0;
         } else if (gh.diagnostic_call_count < 256) {
@@ -10611,12 +9262,8 @@ int64_t gles_host_call(CPUState *cpu, uint32_t slot, uint32_t ctx,
         }
     }
     {
-        /*
-         * -trace gles_obj_log: every 10 s of host time, the live counts of the
-         * GL objects the guest created (gen minus delete, all contexts) and the
-         * calls/draws/flushes since the last line. For soak tests: a count that
-         * only grows is a leak, a flush rate that stalls is a stuck compositor.
-         */
+        /* -trace gles_obj_log: every 10 s, the live GL objects the guest created (all contexts) and the calls, draws
+         * and flushes since the last line. For soak tests: a count that only grows is a leak. */
         static int64_t tex, fbo, rb, buf, prog, next;
         static uint64_t calls, draws, flushes;
         gles_obj_stats = trace_event_get_state_backends(TRACE_GLES_OBJ_LOG);
@@ -10671,7 +9318,6 @@ int64_t gles_host_call(CPUState *cpu, uint32_t slot, uint32_t ctx,
             }
         }
     }
-    gh.t_call += gles_t() - t0;
     return r;
 }
 
@@ -10683,13 +9329,6 @@ void gles_host_leave(void)
         CGLSetCurrentContext(NULL);
     }
 #endif
-}
-
-void gles_host_stats(uint64_t *draws, uint64_t *presents)
-{
-    GLES_ON_ANGLE_VOID(gles_angle_host_stats(draws, presents));
-    *draws = gh.draws;
-    *presents = gh.presents;
 }
 
 #if !defined(GLES_HOST_ANGLE) || defined(GLES_HOST_ANGLE_ONLY)

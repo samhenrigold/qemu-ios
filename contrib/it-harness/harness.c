@@ -1,6 +1,4 @@
-/* Reuse the working ARMv6 runtime dispatch and GLES fixture, without changing
- * GLTest's independent regression app. Frameworks cannot be linked by modern ld
- * against this SDK; see ../it-gles/glapp.c. */
+/* The test app, on ../it-gles/glapp.c's runtime dispatch: modern ld cannot link this SDK's frameworks. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,9 +8,7 @@
 #include <math.h>
 #include <sys/stat.h>
 #include <sys/time.h>
-#define main gltest_reference_main
 #include "../it-gles/glapp.c"
-#undef main
 
 extern int dlclose(void *handle);
 #ifdef HARNESS_IOS2_PCM

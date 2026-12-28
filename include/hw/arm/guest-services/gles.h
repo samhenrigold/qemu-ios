@@ -1,33 +1,13 @@
 /*
- * OpenGL ES 1.1 high-level emulation -- guest/host request format.
+ * OpenGL ES high-level emulation -- guest/host request format.
  *
- * The guest side of this is a drop-in replacement for
- * /System/Library/Frameworks/OpenGLES.framework/MBXGLEngine.bundle. The stock
- * bundle talks to the AppleMBX kext through IOKit; ours talks to QEMU instead,
- * so the whole IOKit/MBX rendezvous is bypassed and the host renders with real
- * OpenGL.
+ * The guest's OpenGLES framework is replaced whole (contrib/gles-public for 2.x on, contrib/it-gles/gles1x.c for
+ * 1.x): its gl* calls trap to QEMU, and the host renders them with real OpenGL. One request shape covers every call:
+ * which one it is, by wire id, and its arguments.
  *
- * Every gl* entry point in OpenGLES.framework is the same six-instruction
- * trampoline: it loads the per-thread GC out of TSD key 30, indexes a
- * framework-owned dispatch table with a fixed slot, and tail-calls through it
- * with the GC as arg0. So a single request shape covers all 178 of them: the
- * slot says which call it was, and the arguments follow. Slot numbers are the
- * table's byte offset / 4 -- a numbering the framework already owns, so there
- * is no table of ours that has to be kept in sync with it.
- *
- * WHY THIS STRUCT IS EXACTLY 32 BYTES
- *
- * It sits in qemu_call_t's args union, and that union's size decides where
- * retval lands. contrib/it-kbd-agent hardcodes the layout as
- * "call_number(4) + args(32) + retval(8) + error(8)", and -- worse -- it is
- * *compiled into NAND images that already exist*. Widening the union would
- * shift retval out from under every agent binary already injected into every
- * image, with no build error anywhere to catch it. So this struct is capped at
- * 32 bytes, and general.h static-asserts the total.
- *
- * That cap is why arguments are split: four inline, and anything longer spilled
- * to a guest buffer. glTexImage2D and glCompressedTexSubImage2D take nine
- * scalars, which was never going to fit inline.
+ * The request is exactly 32 bytes. It sits in qemu_call_t's args union, whose size decides where retval lands, and
+ * guest binaries with that layout are in device images that already exist (general.h static-asserts the total). So
+ * four arguments ride inline and a longer list is spilled to a guest buffer.
  *
  * Copyright (c) 2026 the qemu-ios contributors.
  */
@@ -40,13 +20,10 @@
 #define QC_GLES_INLINE_ARGS 4
 
 typedef struct __attribute__((packed)) {
-    /* Dispatch-table slot, i.e. the framework's table offset / 4. */
+    /* The wire id (gles-names.h), or a GLES_OP_* operation. */
     uint32_t slot;
-    /* The engine's GC handle -- arg0 of every trampoline. Opaque to the guest.
-     * The host does NOT switch context on it: there is one host GL context and
-     * its state is global, shared by every guest GC (see the note on the `gh`
-     * global in gles-host.c). This is carried only so the host can attribute
-     * per-GC statistics -- which GC drew what, and which one presented. */
+    /* The context: a handle GLES_OP_NEW_CONTEXT returned, or an older front end's own pointer, which keys nothing
+     * (all of those share one host context). */
     uint32_t ctx;
     /* How many 32-bit arguments this call carries, GC excluded. */
     uint32_t argc;
@@ -62,13 +39,10 @@ typedef struct __attribute__((packed)) {
 /*
  * Wire ids.
  *
- * Each call names its function with an id from gles-names.h, the table the guest
- * shims are built from too (GLES_ID_glClear and friends). An id below 822 is the
- * 3.1.3 dispatch slot the host has always decoded (the byte offset of the entry
- * point in that firmware's OpenGLES table, divided by four); later firmwares
- * moved the slots and the shim maps its firmware's slot to the id at load, so
- * the wire never carries a firmware's own numbering. The GLES_SLOT_* names below
- * are the ids the host handles, kept for the switch in gles-host.c.
+ * Each call names its function with an id from gles-names.h, the table the guest front ends are built from too
+ * (GLES_ID_glClear and friends). An id below 822 is the 3.1.3 dispatch slot (the entry point's byte offset in that
+ * firmware's OpenGLES table, divided by four). Later firmwares moved the slots; the guest maps them to ids, so the
+ * wire never carries a firmware's own numbering. The GLES_SLOT_* names below are the ids the host handles.
  */
 #define GLES_FN(n, f, id, argc, fl) GLES_ID_##n = id,
 enum {
@@ -111,7 +85,6 @@ static inline const char *gles_id_name(uint32_t id)
 #define GLES_SLOT_TRANSLATEX                   GLES_ID_glTranslatex
 #define GLES_SLOT_MULTI_TEX_COORD4X            GLES_ID_glMultiTexCoord4x
 #define GLES_SLOT_POINT_SIZE_POINTER_OES       GLES_ID_glPointSizePointerOES
-/* One-to-one forwards added 2026-09-27; each was a silent stub before. */
 #define GLES_SLOT_COPY_TEX_SUB_IMAGE_2D        GLES_ID_glCopyTexSubImage2D
 #define GLES_SLOT_IS_ENABLED                   GLES_ID_glIsEnabled
 #define GLES_SLOT_IS_TEXTURE                   GLES_ID_glIsTexture
@@ -176,18 +149,6 @@ static inline const char *gles_id_name(uint32_t id)
 #define GLES_SLOT_VIEWPORT                     GLES_ID_glViewport  /* 0x054c */
 #define GLES_SLOT_ORTHOF                       GLES_ID_glOrthof  /* 0x0c6c */
 
-/*
- * The fixed-function set a real ES 1.1 game needs on top of the bring-up subset
- * above: matrix stack, lighting, fog, blending, depth, and the remaining client
- * arrays. Every one of these was recovered the same way as the slots above --
- * by disassembling the armv6 slice of the 3.1.3 SDK's OpenGLES and reading the
- * `ldr pc, [ctx, #off]` out of each trampoline -- and the extractor was
- * validated by reproducing all 23 of the already-known slots above exactly
- * before any new number was trusted.
- *
- * The set is not a guess at what games use: it is `nm -u` on Cube Runner,
- * which imports exactly 41 gl* symbols and no others.
- */
 #define GLES_SLOT_BLEND_FUNC                   GLES_ID_glBlendFunc    /* 0x002c */
 #define GLES_SLOT_COLOR_POINTER                GLES_ID_glColorPointer   /* 0x00dc */
 #define GLES_SLOT_DEPTH_MASK                   GLES_ID_glDepthMask   /* 0x0104 */
@@ -200,18 +161,6 @@ static inline const char *gles_id_name(uint32_t id)
 #define GLES_SLOT_MATERIALFV                   GLES_ID_glMaterialfv  /* 0x02bc */
 #define GLES_SLOT_MATERIALF                    GLES_ID_glMaterialf  /* 0x02b8 */
 
-/*
- * Calls the shim used to drop on the floor. Each one was silently unimplemented
- * on BOTH sides, which is worse than it sounds: the host's unhandled-slot
- * warning cannot fire for a call the shim never forwards, so these were
- * invisible from the QEMU log no matter how verbose it was set.
- *
- * glCopyTexImage2D is the one that mattered. Labyrinth builds its render target
- * by copying the framebuffer into a texture, so dropping it left that texture
- * with NO storage -- and once framebuffer objects became real, an FBO with a
- * storage-less texture attached reports INCOMPLETE, which the app treats as
- * fatal. It is the reason Labyrinth went from a white level to a crash on Play.
- */
 #define GLES_SLOT_COPY_TEX_IMAGE_2D            GLES_ID_glCopyTexImage2D  /* 0x00d8 */
 #define GLES_SLOT_GET_FLOATV                   GLES_ID_glGetFloatv  /* 0x019c */
 #define GLES_SLOT_READ_PIXELS                  GLES_ID_glReadPixels  /* 0x03b4 */
@@ -229,15 +178,6 @@ static inline const char *gles_id_name(uint32_t id)
 #define GLES_SLOT_CLEAR_DEPTHF                 GLES_ID_glClearDepthf  /* 0x0bfc */
 #define GLES_SLOT_FRUSTUMF                     GLES_ID_glFrustumf  /* 0x0c20 */
 
-/*
- * The remainder of Super Monkey Ball's import set (`nm -u` lists 49 gl*
- * symbols; these seven were the only ones missing). Same provenance as above:
- * read out of the 3.1.3 SDK trampolines, extractor re-validated against the
- * known slots first. glLoadMatrixf and glTexSubImage2D are the load-bearing
- * two -- a console-engine port sets matrices wholesale and streams textures
- * into pre-allocated storage, and with both silently dropped every draw lands
- * off-screen or samples an incomplete (white) texture.
- */
 #define GLES_SLOT_ALPHA_FUNC                   GLES_ID_glAlphaFunc    /* 0x0014 */
 #define GLES_SLOT_DELETE_TEXTURES              GLES_ID_glDeleteTextures   /* 0x00fc */
 #define GLES_SLOT_GET_INTEGERV                 GLES_ID_glGetIntegerv  /* 0x01b0 */
@@ -246,20 +186,6 @@ static inline const char *gles_id_name(uint32_t id)
 #define GLES_SLOT_BIND_BUFFER                  GLES_ID_glBindBuffer  /* 0x0a18 */
 #define GLES_SLOT_SCALEX                       GLES_ID_glScalex  /* 0x0c80 */
 
-/*
- * Cheap state setters a survey of 20 real App Store apps found imported but
- * unimplemented. Same provenance as everything above -- read out of the 3.1.3
- * SDK trampolines, with the extractor re-validated against seven already-known
- * slots (7, 1, 61, 253, 301, 307, 335) before any new number was trusted.
- *
- * glPixelStorei is the one with teeth. ES 1.1's GL_UNPACK_ALIGNMENT defaults to
- * 4, so a guest uploading GL_RGB, GL_LUMINANCE, GL_ALPHA or GL_LUMINANCE_ALPHA
- * at a width whose row is not a multiple of four bytes pads every row -- and
- * the upload path here used to size the fetch as w*h*bpp, with no padding at
- * all. That under-reads, and each row after the first is sheared by a
- * progressively larger offset. Honoring the alignment is not about supporting
- * the call; it is a correctness fix to uploads that were already wrong.
- */
 #define GLES_SLOT_DEPTH_FUNC                   GLES_ID_glDepthFunc   /* 0x0100 */
 #define GLES_SLOT_FRONT_FACE                   GLES_ID_glFrontFace   /* 0x018c */
 #define GLES_SLOT_PIXEL_STOREI                 GLES_ID_glPixelStorei  /* 0x031c */
@@ -268,23 +194,6 @@ static inline const char *gles_id_name(uint32_t id)
 #define GLES_SLOT_CLIENT_ACTIVE_TEXTURE        GLES_ID_glClientActiveTexture  /* 0x0558 */
 #define GLES_SLOT_ACTIVE_TEXTURE               GLES_ID_glActiveTexture  /* 0x055c */
 
-/*
- * Compressed textures and buffer objects.
- *
- * Read out of the 3.1.3 SDK trampolines like everything above, and
- * cross-checked against contrib/it-gles/slotmap.txt; the extractor was
- * re-validated here by re-deriving GLES_SLOT_BIND_BUFFER (642, `ldr r12,
- * [r3, #0xa18]`) before any neighboring number was trusted.
- *
- * glCompressedTexImage2D is what a PowerVR-era title uploads its art with --
- * PVRTC was THE texture format on the MBX -- and it takes eight scalars, so it
- * spills exactly like glTexImage2D. The host has no PVRTC, so it decodes to
- * RGBA8 on the CPU; see gles-host.c.
- *
- * The buffer-object four close the asymmetry glBindBuffer was left in: the bind
- * was accepted with no way to ever put data behind it, so any engine keeping
- * geometry in a VBO drew from memory the host never received.
- */
 #define GLES_SLOT_COMPRESSED_TEX_IMAGE_2D      GLES_ID_glCompressedTexImage2D  /* 0x0600 */
 #define GLES_SLOT_COMPRESSED_TEX_SUB_IMAGE_2D  GLES_ID_glCompressedTexSubImage2D  /* 0x060c */
 #define GLES_SLOT_DELETE_BUFFERS               GLES_ID_glDeleteBuffers  /* 0x0a1c */
@@ -296,10 +205,7 @@ static inline const char *gles_id_name(uint32_t id)
 #define GLES_SLOT_UNMAP_BUFFER                 GLES_ID_glUnmapBuffer
 #define GLES_SLOT_GET_BUFFER_PARAMETERIV       GLES_ID_glGetBufferParameteriv
 
-/* OES framebuffer-object entry points. EAGL uses these itself inside
- * -renderbufferStorage:fromDrawable:, so a real CAEAGLLayer client cannot get
- * off the ground without them -- they are not optional coverage. The non-OES
- * and OES spellings share a slot (the framework aliases them). */
+/* OES framebuffer objects: the OES and plain spellings share an id. */
 #define GLES_SLOT_BIND_RENDERBUFFER            GLES_ID_glBindRenderbuffer  /* 0x0a78 */
 #define GLES_SLOT_DELETE_RENDERBUFFERS         GLES_ID_glDeleteRenderbuffers  /* 0x0a7c */
 #define GLES_SLOT_GEN_RENDERBUFFERS            GLES_ID_glGenRenderbuffers  /* 0x0a80 */
@@ -316,33 +222,14 @@ static inline const char *gles_id_name(uint32_t id)
 /* Ids stop at GLES_ID_MAX (< 0x1000). Engine-level operations that are not
  * GL functions at all live above them. */
 #define GLES_OP_BASE                    0x1000
-/* Debug present: blit straight to where the LCD scans out. Bypasses
- * CoreAnimation, so whatever CA draws next overwrites it. */
+/* A context with no CoreAnimation layer: blit straight to where the LCD scans out. CA draws over it. */
 #define GLES_OP_PRESENT                 (GLES_OP_BASE + 0)
-/*
- * Real present: write the frame into a caller-supplied CPU-addressable buffer.
- *
- * args: base (guest VA), stride in bytes, width, height, format
- *
- * This is the shape CoreAnimation's IOSurface has. The engine is a pure
- * consumer of that surface -- all ten of the stock bundle's IOSurface imports
- * are read-side (Get*, Lock/Unlock; there is no IOSurfaceCreate anywhere in
- * it) -- so the host never needs to know what an IOSurface is. It is handed an
- * address, a stride and a format, and it writes pixels.
- */
+/* Present: write the frame into a CPU-addressable guest buffer, CoreAnimation's surface. args: base (guest VA),
+ * stride in bytes, width, height, format */
 #define GLES_OP_PRESENT_SURFACE         (GLES_OP_BASE + 1)
 
-/*
- * The shim's own log, forwarded to the host.
- *
- * args: guest pointer to bytes, length
- *
- * The shim writes to fd 2, which for an app launched by SpringBoard goes
- * nowhere anybody can read. That invisibility has cost real debugging time more
- * than once: whether CoreAnimation ACCEPTED a surface, and whether it accepted
- * the frames presented into it, are both decided guest-side and were only ever
- * reported there. The host cannot infer either.
- */
+/* The front end's own log, forwarded to the host: its fd 2 goes nowhere readable, and only the guest side knows
+ * whether CoreAnimation took a surface or a frame. args: guest pointer to bytes, length */
 #define GLES_OP_LOG                     (GLES_OP_BASE + 2)
 /* target, base, stride, width, height, FourCC, UV base, UV stride[, IOSurface ID].
  * A zero base detaches the currently bound texture from guest memory.
@@ -367,12 +254,9 @@ static inline const char *gles_id_name(uint32_t id)
  * Old shims retain the panel-sized default. The request ABI is unchanged. */
 #define GLES_OP_DRAWABLE_STORAGE        (GLES_OP_BASE + 8)
 
-/*
- * A command buffer of calls the guest queued (contrib/ipad1-gles/glishim.c):
- * args[0] = its guest VA, args[1] = its length in 32-bit words. Each record is
- * [slot | argc << 16, argc args], run in order as if it had trapped alone.
- * Only calls that return nothing and pass no guest pointer are queued.
- */
+/* A command buffer of calls the guest queued: args[0] = its guest VA, args[1] = its length in 32-bit words. Each
+ * record is [slot | argc << 16, argc args], run in order as if it had trapped alone. Only calls that return nothing
+ * and pass no guest pointer are queued. */
 #define GLES_OP_BATCH                   (GLES_OP_BASE + 9)
 /* Optional implemented renderer features. Unknown on older cores => no bits. */
 #define GLES_OP_CAPABILITIES            (GLES_OP_BASE + 10)
@@ -441,11 +325,9 @@ bool gles_guest_fault_pending(void);
  * BQL is released. Pair begin/end on the same vCPU thread. */
 bool gles_native_begin(void);
 void gles_native_end(bool unlocked);
-void qc_gles_dump_stats(void);
 int64_t gles_host_call(CPUState *cpu, uint32_t slot, uint32_t ctx,
                        uint32_t argc, const uint32_t *args);
 void gles_host_leave(void);
-void gles_host_stats(uint64_t *draws, uint64_t *presents);
 void gles_host_reset(void);
 int gles_host_context_count(void);
 /* Every refusal the bridge makes, by name ("surface:A008", "teximage:0x1906/0x8033",

@@ -1,26 +1,18 @@
 /*
- * The dispatch table, discovered at load. Included by mbxshim.c (so by glishim.c too) after
- * qc(), w(), refused() and the hand-written thunks are declared.
+ * The generated forwarders, one per row of include/hw/arm/guest-services/gles-names.h (the table the host is built
+ * from too), and the firmware's dispatch layout. Included by mbxshim.c.
  *
- * OpenGLES's gl* trampolines index a table of function pointers by a slot number fixed by the
- * firmware's __GLIFunctionDispatchRec: 822 slots on 3.1.3, 826 on 3.2 (three inserted at 761),
- * 841 on 4.2.1. The shim used to be built once per layout from a table derived offline; now one
- * binary per architecture reads the layout out of the running firmware:
+ * Callers that go straight to the engine index a table of function pointers by the slot the firmware's
+ * __GLIFunctionDispatchRec gives each name: 822 slots on 3.1.3, 826 on 3.2, 841 on 4.2.1, 914 on 6.x, 1035 on 7.x.
+ * opengles.c finds the stock OpenGLES in the shared cache, and the layout is read out of it:
  *
- *   (a) the ObjC @encode of _EAGLContextPrivate that OpenGLES carries names every field of the
- *       dispatch record, in slot order, e.g. {__GLIFunctionDispatchRec="accum"^?"alpha_func"^?...}.
- *       It sits in OpenGLES's __TEXT (__cstring on 3.x, __objc_methtype on 4.x), so it is read
- *       straight out of the image dyld already mapped. Present in every 3.x and 4.x firmware seen;
- *       2.x has no such string (and no shim).
- *   (b) failing that, OpenGLES's own exported trampolines: each _gl* export loads its target with
- *       one `ldr rX, [ctx, #0x10 + 4*slot]`, which contrib/gles-public/glitsv.py decodes offline and
- *       this file decodes in place for every name the table marks GLES_F_EXPORT.
+ *   (a) the ObjC @encode of the dispatch record names every field in slot order,
+ *       {__GLIFunctionDispatchRec="accum"^?"alpha_func"^?...} (3.x to 5.x);
+ *   (b) without names (6.x, 7.x), each exported _gl* trampoline loads its target with one `ldr rX, [ctx, #off]`,
+ *       which gives that name's slot.
  *
- * Either way each slot is matched by name to a row of include/hw/arm/guest-services/gles-names.h,
- * the table the host is built from too, and takes that row's wire id: a hand-written thunk if
- * mbxshim has one for the id, else the generated forwarder, else a by-name stub. A field the table
- * does not know gets a by-slot stub. So a firmware with a different layout needs no new build, and
- * the wire carries function ids, never a firmware's slot numbers.
+ * Each slot is matched by name to a row, and gets the hand thunk for the row's wire id if mbxshim.c has one, else
+ * the row's forwarder, else a by-name stub; a field the table does not know gets a by-slot stub.
  */
 
 #define NA -1
@@ -43,9 +35,7 @@ enum {
 /* A by-name stub: the table knows the function but cannot forward it (no argc). */
 static int gles_stub(void *gc, const char *name);
 
-/* The forwarders: one per row, sending argc 32-bit words under the row's id. Arguments are
- * declared `unsigned` even where GL says `float`: soft-float AAPCS delivers floats as bit
- * patterns in the core registers, which is what the host wants. */
+/* The forwarders: one per row, sending argc 32-bit words under the row's id. */
 #define GLES_FWD_NA(n, id) static int fn_##n(void *gc) { return gles_stub(gc, #n); }
 #define GLES_FWD_0(n, id) static int fn_##n(void *gc) { return (int)qc(id, gc, 0, A(0)); }
 #define GLES_FWD_1(n, id) static int fn_##n(void *gc, unsigned a0) { return (int)qc(id, gc, 1, A(a0)); }
@@ -69,7 +59,7 @@ static void *const gles_fn_ptr[] = {        /* by row, as gles_fns */
 };
 #undef GLES_FN
 
-/* By wire id: calls glishim may queue (see gles_batch). */
+/* By wire id: calls opengles.c may queue (see gles_batch). */
 #define GLES_FN(n, f, id, argc, fl) [id] = ((fl) & GLES_F_BATCH) != 0,
 static const unsigned char gles_batchable[GLES_ID_MAX + 1] = {
 #include "../../include/hw/arm/guest-services/gles-names.h"
@@ -172,56 +162,15 @@ static unsigned gles_layout_from_encode(const char *enc)
     return i;
 }
 
-extern unsigned _dyld_image_count(void);
-extern const char *_dyld_get_image_name(unsigned);
-extern const void *_dyld_get_image_header(unsigned);
-extern long _dyld_get_image_vmaddr_slide(unsigned);
-
-static const char *gles_encode_override;    /* the front end: the stock OpenGLES's, read from the shared cache */
-
-/* OpenGLES's mapped __TEXT: the @encode is a C string in it. */
-static const char *gles_find_encode(void)
-{
-    static const char tag[] = "{__GLIFunctionDispatchRec=";
-    unsigned i, n = _dyld_image_count();
-    if (gles_encode_override) return gles_encode_override;
-    for (i = 0; i < n; i++) {
-        const char *name = _dyld_get_image_name(i);
-        const unsigned *mh;
-        const unsigned char *lc;
-        unsigned c, ncmds;
-        if (!name) continue;
-        {   /* ends with "/OpenGLES.framework/OpenGLES" */
-            static const char want[] = "/OpenGLES.framework/OpenGLES";
-            unsigned l = slen(name), wl = sizeof want - 1;
-            if (l < wl || !gles_streq(name + l - wl, want)) continue;
-        }
-        mh = _dyld_get_image_header(i);
-        if (!mh || mh[0] != 0xfeedface) continue;
-        ncmds = mh[4];
-        lc = (const unsigned char *)mh + 28;
-        for (c = 0; c < ncmds; c++) {
-            const unsigned *w = (const unsigned *)lc;
-            if (w[0] == 1 && gles_streq((const char *)lc + 8, "__TEXT")) {   /* LC_SEGMENT */
-                const char *base = (const char *)(unsigned long)(w[6] + _dyld_get_image_vmaddr_slide(i));
-                unsigned long size = w[7], off;
-                for (off = 0; off + sizeof tag - 1 <= size; off++) {
-                    unsigned k = 0;
-                    while (tag[k] && base[off + k] == tag[k]) k++;
-                    if (!tag[k]) return base + off;
-                }
-            }
-            lc += w[1];
-        }
-    }
-    return 0;
-}
+/* The stock OpenGLES's @encode and its export lookup, which opengles.c sets before gles_discover. */
+static const char *gles_stock_encode;
+static void *(*gles_export_lookup)(const char *name);
 
 /* ---- (b) the exported trampolines ------------------------------------------------------ */
 
 /* The one dispatch-table offset the trampoline at p loads its target from, else -1: the
- * `ldr` immediates a register call or a load into pc goes through (contrib/gles-public/glitsv.py
- * and FirmwareKit's GLIDispatch.callLoads read the same forms), up to the unconditional
+ * `ldr` immediates a register call or a load into pc goes through (FirmwareKit's
+ * GLIDispatch.callLoads reads the same forms), up to the unconditional
  * bx / pop {pc} / tail-call `ldr pc` that ends it. armv6 3.x calls with `mov lr, pc; ldr pc,
  * [ip, #off]`; 4.x armv7 is Thumb-2 with IT blocks (blxne in the glIs* trampolines). The table
  * starts right after the GC the trampoline loads into r0 from the same context: +0xc on 3.x/4.x
@@ -347,10 +296,6 @@ done:
     }
 }
 
-/* Where an export's code is: dlsym, unless the front end (which replaces OpenGLES whole, so dlsym
- * finds its own exports) points this at the stock image in the shared cache. */
-static void *(*gles_export_lookup)(const char *name);
-
 /* Every exported row's trampoline, decoded; slots named. With `check` set the layout is only
  * compared against what is already there (the @encode's), and disagreements are logged. */
 static unsigned gles_layout_from_exports(unsigned nslots, int check)
@@ -363,10 +308,10 @@ static unsigned gles_layout_from_exports(unsigned nslots, int check)
         char alias[64];
         unsigned k = 0;
         if (!(f->flags & GLES_F_EXPORT)) continue;
-        if (!(p = gles_export_lookup ? gles_export_lookup(f->name) : dlsym(RTLD_DEFAULT, f->name))) {
+        if (!(p = gles_export_lookup(f->name))) {
             while (f->name[k] && k < sizeof alias - 4) { alias[k] = f->name[k]; k++; }   /* 3.x: the OES spelling */
             alias[k] = 'O'; alias[k + 1] = 'E'; alias[k + 2] = 'S'; alias[k + 3] = 0;
-            p = gles_export_lookup ? gles_export_lookup(alias) : dlsym(RTLD_DEFAULT, alias);
+            p = gles_export_lookup(alias);
         }
         if (!p) continue;
         slot = gles_trampoline_slot((const void *)((unsigned long)p & ~1UL), (unsigned long)p & 1, nslots);
@@ -413,24 +358,22 @@ static long long gles_hello(void)
     return q.retval;
 }
 
-/* Discover the layout once. nslots: what the framework allotted (the MBX path's X+end), 0 if
- * unknown (the GLI path). Returns the number of slots known. */
-static unsigned gles_discover(unsigned nslots)
+/* Discover the layout once. Returns the number of slots known. */
+static unsigned gles_discover(void)
 {
-    const char *enc;
     long long hello;
     unsigned i, named = 0, unknown = 0;
 
     if (gli.n) return gli.n;
     gles_layout_reset();
     hello = gles_hello();
-    if ((enc = gles_find_encode()) && gles_layout_from_encode(enc)) {
+    if (gles_layout_from_encode(gles_stock_encode)) {
         gli.how = "encode";
     } else {
-        if (!nslots) nslots = gles_encode_unnamed;  /* a name-less @encode still counts the slots */
+        unsigned nslots = gles_encode_unnamed;      /* a name-less @encode still counts the slots */
         if (gles_layout_from_exports(nslots ? nslots : GLES_MAX_SLOTS, 0)) {
-            gli.how = gles_encode_unnamed ? "the @encode's count, named by the exports" : "exports";
-            if (nslots) gli.n = nslots;
+            gli.how = nslots ? "the @encode's count, named by the exports" : "exports";
+            if (nslots) gli.n = nslots < GLES_MAX_SLOTS ? nslots : GLES_MAX_SLOTS;
         }
     }
     for (i = 0; i < gli.n; i++) {
@@ -439,7 +382,6 @@ static unsigned gles_discover(unsigned nslots)
     w("[gles] dispatch layout from "); w(gli.how); w(": "); wd(gli.n); w(" slots, "); wd(named);
     w(" named, "); wd(unknown); w(" unknown to the name table (version "); wx(GLES_NAMES_VERSION);
     w("), host protocol "); wd((unsigned)(hello & 0xff));
-    if (nslots && nslots != gli.n) { w("; the framework allotted "); wd(nslots); }
     w("\n");
     if (hello < 0 || (hello & 0xff) != GLES_HELLO_PROTO) {
         w("[gles] the host speaks another wire protocol: GL calls may go astray\n");
@@ -450,9 +392,8 @@ static unsigned gles_discover(unsigned nslots)
             w("[gles] unknown dispatch field "); w(gli.field[i]); w(" at slot "); wd(i); w("\n");
         }
     }
-    /* The table dump is thousands of log traps inside the first context's creation, which is
-     * enough to make 4.x CoreAnimation decline the first buffers of a layer bound right after;
-     * so it is asked for by IT_GLES_VERBOSE alone, and gles-debug gets the one-line cross-check. */
+    /* Thousands of log traps, enough to make 4.x CoreAnimation decline the first buffers of a layer bound right
+     * after: IT_GLES_VERBOSE only. gles-debug gets the one-line cross-check. */
     if (hello > 0 && (hello & GLES_HELLO_VERBOSE)) {
         for (i = 0; i < gli.n; i++) {
             w("[gli] slot "); wd(i); w(" "); w(gli.field[i] ? gli.field[i] : "?");
@@ -471,25 +412,20 @@ static int gles_slot_of(unsigned id)
     return id <= GLES_ID_MAX ? gli.slot[id] : -1;
 }
 
-/* Fill the framework's table of n slots (0: as many as discovered): a hand thunk (hand[id],
- * indexed by wire id, 0 = none) wins, then the row's forwarder or by-name stub, and a slot whose
- * field the table lacks gets its by-slot stub. Every entry is filled: the trampolines never
- * null-check. */
-static unsigned gles_fill(void **fw, unsigned n, void *const *hand)
+/* Fill a dispatch table of gli.n slots: a hand thunk (hand[id], by wire id, 0 = none) wins, then the row's forwarder
+ * or by-name stub, then the by-slot stub. Every entry is filled: the trampolines never null-check. */
+static void gles_fill(void **fw, void *const *hand)
 {
-    unsigned i, have = gles_discover(n);
-    if (!n) n = have;
-    if (n > GLES_MAX_SLOTS) n = GLES_MAX_SLOTS;
-    for (i = 0; i < n; i++) {
-        int k = i < have ? gli.fn[i] : -1;
+    unsigned i;
+    for (i = 0; i < gli.n; i++) {
+        int k = gli.fn[i];
         void *f = gles_unknown_table[i];
         if (k >= 0) {
             unsigned id = gles_fns[k].id;
-            f = hand && id < GLES_N_HAND && hand[id] ? hand[id] : gles_fn_ptr[k];
+            f = id < GLES_N_HAND && hand[id] ? hand[id] : gles_fn_ptr[k];
         }
         fw[i] = f;
     }
-    return n;
 }
 
 /* What the device answers a call it does not support: INVALID_OPERATION, for the app's next glGetError. */

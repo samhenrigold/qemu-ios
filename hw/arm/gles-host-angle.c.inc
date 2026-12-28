@@ -32,12 +32,6 @@
 #ifndef EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE
 #define EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE 0x3489
 #endif
-#ifndef EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE
-#define EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE 0x3209
-#endif
-#ifndef EGL_PLATFORM_ANGLE_DEVICE_TYPE_SWIFTSHADER_ANGLE
-#define EGL_PLATFORM_ANGLE_DEVICE_TYPE_SWIFTSHADER_ANGLE 0x3487
-#endif
 #define CGLContextObj GLESAngleContextRef
 #define CGLSetCurrentContext gles_angle_set_current
 #define CGLRetainContext gles_angle_retain
@@ -144,23 +138,6 @@ static bool gles_angle_load(void)
 
 static EGLDisplay gles_angle_open_display(PFNEGLGETPLATFORMDISPLAYEXTPROC get)
 {
-    const char *env = getenv("IT_GLES_ANGLE_BACKEND");
-    if (env && env[0]) {
-        EGLint attrs[6] = { EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_DEFAULT_ANGLE, EGL_NONE };
-        if (!strcmp(env, "metal")) attrs[1] = EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE;
-        else if (!strcmp(env, "d3d11")) attrs[1] = EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE;
-        else if (!strcmp(env, "vulkan")) attrs[1] = EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE;
-        else if (!strcmp(env, "gl") || !strcmp(env, "opengl")) attrs[1] = EGL_PLATFORM_ANGLE_TYPE_OPENGL_ANGLE;
-        else if (!strcmp(env, "swiftshader")) {
-            attrs[1] = EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE;
-            attrs[2] = EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE;
-            attrs[3] = EGL_PLATFORM_ANGLE_DEVICE_TYPE_SWIFTSHADER_ANGLE;
-            attrs[4] = EGL_NONE;
-        }
-        EGLDisplay d = get(EGL_PLATFORM_ANGLE_ANGLE, NULL, attrs);
-        if (d != EGL_NO_DISPLAY && eglInitialize(d, NULL, NULL)) return d;
-        return EGL_NO_DISPLAY;
-    }
     static const EGLint backends[] = {
 #if defined(__APPLE__)
         EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE,
@@ -254,13 +231,10 @@ static void gles_angle_clip_plane(GLenum plane, const double *value)
 /* ES stores an unsized image in its own format (and BGRA texels only in BGRA storage,
  * EXT_texture_format_BGRA8888), where the executor names the desktop's RGBA storage for any of
  * them. Each samples as it did from RGBA storage: RGB and luminance with alpha 1, alpha as (0, 0, 0, a). */
-/*
- * ES 1.1 has no GL_UNPACK_ROW_LENGTH, and ANGLE refuses it in an ES1 context (GL_INVALID_ENUM), where the bridge
- * sets it around every upload (gles_unpack_apply, gles_unpack_tight): the error was blamed on the guest's upload,
- * which the bridge then reported failed and uncharged though the host had made it. An ES1 context keeps the row
- * length itself, and an upload with one longer than the image is repacked into tight rows first (the bridge sets
- * GL_UNPACK_ALIGNMENT 1 with a row length, gles_unpack_layout).
- */
+/* ES 1.1 has no GL_UNPACK_ROW_LENGTH, and ANGLE refuses it in an ES1 context, where the bridge sets it around every
+ * upload (gles_unpack_apply, gles_unpack_tight). An ES1 context keeps the row length itself, and an upload with one
+ * longer than the image is repacked into tight rows first (the bridge sets GL_UNPACK_ALIGNMENT 1 with a row length,
+ * gles_unpack_layout). */
 static void gles_angle_PixelStorei(GLenum pname, GLint value)
 {
     if (pname == GL_UNPACK_ROW_LENGTH && angle_current && !angle_current->es2) {
@@ -565,11 +539,10 @@ static void gles_angle_CopyTexSubImage2D(GLenum target, GLint level, GLint xo, G
 {
     GLES_ANGLE_ON_RECT(target, glCopyTexSubImage2D(t_, level, xo, yo, x, y, w, h));
 }
-/* GL_TEXTURE_MAX_LEVEL, which gles-host.c caps at the highest level uploaded so that desktop GL, which samples an
- * incomplete texture as black, treats it as complete. ES 1.1 has none (ANGLE: GL_INVALID_ENUM, blamed on the upload
- * or glGenerateMipmap that set it), and needs none: an ES1 context disables an incomplete texture's unit, as the
- * devices did. There it is dropped and reads as GL's default, 1000 (a guest's own APPLE_texture_max_level in an ES1
- * context with it: kept per texture would be the next step, should an app need it). */
+/* GL_TEXTURE_MAX_LEVEL, which gles-host.c caps for desktop GL. ES 1.1 has none and needs none: an ES1 context
+ * disables an incomplete texture's unit, as the devices did. There it is dropped and reads as GL's default, 1000.
+ * shortcut: a guest's own APPLE_texture_max_level in an ES1 context is lost, keep it per texture should an app need
+ * it. */
 static bool gles_angle_es1_max_level(GLenum p) { return p == GL_TEXTURE_MAX_LEVEL && angle_current && !angle_current->es2; }
 static void gles_angle_TexParameteri(GLenum target, GLenum p, GLint v)
 {

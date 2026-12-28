@@ -1,16 +1,9 @@
 /*
- * OpenGL ES 1.1 high-level emulation -- host-side dispatch.
+ * OpenGL ES high-level emulation: where the guest's QC_GLES requests land.
  *
- * The guest's replacement for MBXGLEngine.bundle turns every gl* call into a
- * QC_GLES request and traps to the host with the cp15 QEMU_CALL register. This
- * file is where those requests land.
- *
- * Right now it only accounts for what arrives: each slot is counted and the
- * first few are traced, so the guest shim can be brought up and verified one
- * entry point at a time before any host GL context exists. Slots are the
- * OpenGLES framework's own dispatch-table offsets divided by four -- an
- * engine-independent numbering that we did not choose, so there is no table of
- * ours to keep in sync with the framework's.
+ * The guest's OpenGLES front end turns every gl* call into a request and traps with the cp15 QEMU_CALL
+ * register. This file checks the request, gathers its arguments and guest memory, and hands it to the
+ * renderer (gles-host.c). The request format is in guest-services/gles.h.
  *
  * Copyright (c) 2026 the qemu-ios contributors.
  */
@@ -75,26 +68,18 @@ void gles_native_end(bool unlocked)
 }
 
 /*
- * Guest memory behind the pointers a GL call hands the host (client arrays,
- * indices, texels, parameter and output arrays).
+ * Guest memory behind the pointers a GL call hands the host (client arrays, indices, texels, parameter and output
+ * arrays).
  *
- * A debug access walks the page tables and nothing more: a page the guest
- * never touched (a static const vertex table in __TEXT, fresh zero-fill heap,
- * an untouched __DATA or __bss page) is not mapped yet and cannot be read, and
- * a debug write ignores protection, so it would land in a copy-on-write page
- * shared with other processes, or behind the kernel's modified-bit tracking.
- * Real GL reads these pointers with ordinary loads and stores, which fault.
+ * A debug access only walks the page tables: a page the guest never touched cannot be read, and a debug write
+ * ignores protection, so it could land in a shared copy-on-write page. Real GL's loads and stores would fault.
  *
- * So inside a single GL call each access is first probed page by page through
- * the caller's MMU, at the caller's privilege. A page that would fault fails
- * the access and every later one in the call; when the call returns,
- * gles_guest_fault_in raises that fault as a data abort on the trapping mcr.
- * The kernel pages it in (or signals the app, as a bad pointer does on the
- * device) and returns to the mcr, which reissues the call. A call is only
- * armed when it is restartable: batches carry no guest pointers (glishim
- * queues only pointer-free calls) and are never armed. The draw paths check
- * gles_guest_fault_pending so a draw is never issued with an array missing.
- * Needs ARM_CP_RAISES_EXC on the trap register, so the PC is synced first.
+ * So each access is first probed page by page through the caller's MMU, at its privilege. A page that would fault
+ * fails the access and every later one in the call; when the call returns, gles_guest_fault_in raises that fault as
+ * a data abort on the trapping mcr. The kernel pages it in (or signals the app) and returns to the mcr, which
+ * reissues the call. Only a restartable call is armed: a batch carries no guest pointers and never is. The draw
+ * paths check gles_guest_fault_pending, so a draw is never issued with an array missing. Needs ARM_CP_RAISES_EXC on
+ * the trap register, so the PC is synced first.
  */
 static struct {
     bool armed, pending;
@@ -108,14 +93,9 @@ bool gles_guest_fault_pending(void)
     return gf.pending;
 }
 
-/*
- * The common case: every page is in the caller's TLB as plain RAM (no MMIO,
- * dirty tracking or watchpoint flags), so the bytes are copied through the
- * host pointers the probe returns, as a guest load or store would. A debug
- * access walks the page tables again for each page: a draw's three client
- * arrays cost ~1 us of walks before. Returns false, having possibly copied
- * part, when any page needs the full path; that path redoes the whole access.
- */
+/* The common case: every page is in the caller's TLB as plain RAM (no MMIO, dirty tracking or watchpoint flags), so
+ * the bytes are copied through the host pointers the probe returns, with no page walk. Returns false, having
+ * possibly copied part, when any page needs the full path; that path redoes the whole access. */
 bool guest_rw_ram(CPUState *cpu, vaddr va, uint8_t *buf, size_t len, bool write)
 {
     CPUArchState *env = cpu_env(cpu);
@@ -209,28 +189,13 @@ static void gles_guest_fault_in(CPUState *cpu)
     probe_access(cpu_env(cpu), gf.va, 1, gf.type, cpu_mmu_index(cpu, false), 0);
 }
 
-static bool gles_null_render(void)
-{
-    static int on = -1;
-    if (on < 0) {
-        on = getenv("IT_GLES_NULL") != NULL;
-    }
-    return on;
-}
-
-/* One counter per slot. The framework's table tops out at slot 820 and our
- * engine-level ops start at GLES_OP_BASE (0x1000), so this covers both. A slot
- * the guest invents must never index outside it -- the guest is not trusted to
- * stay in range. */
+/* The wire ids end below GLES_OP_BASE and the engine-level operations start there. Both come from the guest. */
 #define GLES_MAX_SLOTS (GLES_OP_BASE + 16)
 
-/* Widest ES 1.1 entry point is nine scalars (glTexImage2D,
- * glCompressedTexSubImage2D). */
+/* The widest call. */
 #define GLES_MAX_ARGS 12
 
-static uint64_t gles_slot_calls[GLES_MAX_SLOTS];
-static uint64_t gles_total_calls;
-static uint64_t gles_bad_slots;
+static bool gles_slot_seen[GLES_MAX_SLOTS];
 
 /* GLES_OP_BATCH: run a guest command buffer, one record per queued call. */
 static int64_t gles_run_batch(CPUState *cpu, qc_gles_args_t *a)
@@ -240,7 +205,6 @@ static int64_t gles_run_batch(CPUState *cpu, qc_gles_args_t *a)
 
     if (a->argc != 2 || n > GLES_BATCH_MAX_WORDS ||
         gles_guest_rw(cpu, a->args[0], (uint8_t *)buf, n * 4, 0) != 0) {
-        gles_bad_slots++;
         gles_host_refuse("bad-call:batch");
         return -1;
     }
@@ -249,16 +213,12 @@ static int64_t gles_run_batch(CPUState *cpu, qc_gles_args_t *a)
         uint32_t args[GLES_MAX_ARGS] = { 0 };
 
         if (argc > GLES_MAX_ARGS || argc > n - i - 1 || slot >= GLES_OP_BASE) {
-            gles_bad_slots++;
             gles_host_refuse("bad-call:batch-record");
             return -1;
         }
         memcpy(args, &buf[i + 1], argc * sizeof(uint32_t));
-        gles_slot_calls[slot]++;
-        gles_total_calls++;
-        if (!gles_null_render()) {
-            gles_host_call(cpu, slot, a->ctx, argc, args);
-        }
+        gles_slot_seen[slot] = true;
+        gles_host_call(cpu, slot, a->ctx, argc, args);
         i += 1 + argc;
     }
     return 0;
@@ -270,18 +230,14 @@ static int64_t gles_handle_call(CPUState *cpu, qc_gles_args_t *a)
         return gles_run_batch(cpu, a);
     }
     if (a->slot >= GLES_MAX_SLOTS) {
-        gles_bad_slots++;
         gles_host_refuse("bad-call:slot");
         return -1;
     }
 
-    gles_slot_calls[a->slot]++;
-    gles_total_calls++;
-
-    /* Trace only the first sighting of each slot. A GL stream is tens of
-     * thousands of calls a second; anything per-call would drown the log and
-     * slow the guest enough to change what we are trying to measure. */
-    if (gles_slot_calls[a->slot] == 1 && getenv("IT_GLES_VERBOSE")) {
+    /* Only the first sighting of each slot: a GL stream is tens of thousands of calls a second. */
+    bool first = !gles_slot_seen[a->slot];
+    gles_slot_seen[a->slot] = true;
+    if (first && getenv("IT_GLES_VERBOSE")) {
         fprintf(stderr, "[gles] slot %u first call: ctx=0x%08x argc=%u "
                 "spill=0x%08x args %08x %08x %08x %08x\n",
                 a->slot, a->ctx, a->argc, a->spill,
@@ -295,7 +251,6 @@ static int64_t gles_handle_call(CPUState *cpu, qc_gles_args_t *a)
     uint32_t argc = a->argc;
 
     if (argc > GLES_MAX_ARGS) {
-        gles_bad_slots++;
         gles_host_refuse("bad-call:argc:%u", a->slot);
         return -1;
     }
@@ -319,27 +274,7 @@ static int64_t gles_handle_call(CPUState *cpu, qc_gles_args_t *a)
         }
     }
 
-    /*
-     * IT_GLES_NULL: accept every GL call and do nothing.
-     *
-     * This separates the two halves of a 3D workload's cost. The guest keeps
-     * doing all its CPU work -- game logic, scene traversal, matrix math,
-     * issuing calls -- while the rendering underneath costs nothing, so what
-     * remains is the CPU-only frame rate. If that already clears the guest's
-     * intended cadence, then offloading rendering to the host GPU is the whole
-     * problem and the CPU emulation is fast enough as it stands.
-     *
-     * Reports success rather than the -1 that means "host refused", because a
-     * refusal sends the guest down its SOFTWARE renderer -- which is more CPU
-     * work, not less, and would measure the opposite of what is wanted.
-     */
-    if (gles_null_render()) {
-        gf.armed = false;
-        return 0;
-    }
-
-    int64_t r = gles_host_call(cpu, a->slot, a->ctx, argc, args);
-    return r;
+    return gles_host_call(cpu, a->slot, a->ctx, argc, args);
 }
 
 int64_t qc_handle_gles(CPUState *cpu, qc_gles_args_t *a)
@@ -353,17 +288,4 @@ int64_t qc_handle_gles(CPUState *cpu, qc_gles_args_t *a)
      * strand the gate or let another caller overwrite the pending fault. */
     gles_guest_fault_in(cpu);
     return result;
-}
-
-void qc_gles_dump_stats(void)
-{
-    unsigned i;
-    fprintf(stderr, "[gles] %" PRIu64 " calls total, %" PRIu64 " bad slots\n",
-            gles_total_calls, gles_bad_slots);
-    for (i = 0; i < GLES_MAX_SLOTS; i++) {
-        if (gles_slot_calls[i]) {
-            fprintf(stderr, "[gles]   slot %4u: %" PRIu64 "\n",
-                    i, gles_slot_calls[i]);
-        }
-    }
 }

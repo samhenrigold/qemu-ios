@@ -8,7 +8,6 @@
 #define GLES_HOST_ANGLE 1
 #define gles_host_call gles_angle_host_call
 #define gles_host_leave gles_angle_host_leave
-#define gles_host_stats gles_angle_host_stats
 #define gles_host_set_allowed gles_angle_host_set_allowed
 #define gles_host_reset gles_angle_host_reset
 #define gles_host_context_count gles_angle_host_context_count

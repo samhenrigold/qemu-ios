@@ -20,8 +20,6 @@
  * PKG glib-2.0
  */
 #include "ipod-gles.h"
-static int gles_strict;
-static uint64_t gles_t(void) { return 0; }
 static const GLint gles_compressed_formats[] = { 0 };
 static uint8_t guest[0x1000];
 int gles_guest_rw(CPUState *cpu, vaddr addr, void *data, size_t n, bool write)

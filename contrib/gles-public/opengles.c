@@ -10,7 +10,7 @@
  *   gl*       one forwarder per name any firmware's OpenGLES exports (opengles.exports, the union of 2.2.1 to
  *             5.1.1), each routed to the core by its gles-names.h row: the hand thunk for the row's wire id if the
  *             core has one, else the generated forwarder. No current context: a no-op returning 0.
- *   egl*      2.x QuartzCore's compositor API (unchanged from gles2x.c): pixmap surfaces over CoreSurface
+ *   egl*      2.x QuartzCore's compositor API: pixmap surfaces over CoreSurface
  *             buffers, window surfaces over a native window.
  *   EAGL      EAGLContext / EAGLSharegroup with every method any firmware's classes have, public and private:
  *             renderbufferStorage:fromDrawable: binds the layer's -nativeWindow (the closure's `version` word says
@@ -33,9 +33,6 @@
  *
  * Nothing runs at load: QuartzCore links this framework into every UIKit process. The first context says hello.
  */
-#ifndef RTLD_DEFAULT
-#define RTLD_DEFAULT ((void *)-2)
-#endif
 #define GLES_BATCH
 #include "../it-gles/mbxshim.c"
 
@@ -520,12 +517,10 @@ static GuestGC *fe_new_gc(void *share_sg, void **sg_out, unsigned api)
     void *sg = share_sg, *gc = 0;
     fe_hello();
     if (!sg && !GLESCreateSharegroup(&sg)) return 0;
-    if (!GLESCreateGCWithAPI(sg, 0, 0, &gc, api)) {
+    if (!GLESCreateGCWithAPI(sg, &gc, api)) {
         if (!share_sg) GLESDestroySharegroup(sg);
         return 0;
     }
-    ((GuestGC *)gc)->api = api;
-    ((GuestGC *)gc)->sg = sg;
     if (sg_out) *sg_out = sg;
     return gc;
 }
@@ -917,8 +912,8 @@ static int fe_bind_layer(GuestGC *gc, void *drawable, unsigned format)
 }
 
 /* The frame goes into this GC's layer surface (or, for the CA compositor, the surface it attached as the
- * renderbuffer). The host writes it with a debug write, which cannot fault pages in, and a buffer CA has just
- * allocated may have none mapped: take the frame's buffer now and touch every page of it. */
+ * renderbuffer). A buffer CA has just allocated may have no page mapped: take the frame's buffer now and touch every
+ * page of it. */
 static int fe_present(GuestGC *gc)
 {
     ca_view_t *v = ca_view_for_gc(gc, 0);
@@ -1449,19 +1444,19 @@ static void **fe_macro(GuestGC *gc, void ***cache)
     void **m;
     if (*cache) return *cache;
     if (layout < 0) {
-        gles_encode_override = fe_stock_encode();
+        gles_stock_encode = fe_stock_encode();
         gles_export_lookup = fe_stock_symbol;
-        layout = gles_encode_override != 0;
+        layout = gles_stock_encode != 0;
         if (!layout) w("[gles] no __GLIFunctionDispatchRec @encode in the shared cache's OpenGLES: no macro context\n");
     }
     if (!layout) {
         refused("eagl:", "macro-context", ~0u);
         return 0;
     }
-    n = gles_discover(0);
+    n = gles_discover();
     if (!n || !(m = calloc(1 + n, sizeof *m))) return 0;
     m[0] = gc;
-    gles_fill(m + 1, n, fe_hand);
+    gles_fill(m + 1, fe_hand);
     *cache = m;
     fe_ca_path("macro context");
     return m;
@@ -1500,21 +1495,19 @@ static int fe_native_dispatch(const unsigned char *p, unsigned slot,
 
 static void fe_native_layout(void)
 {
-    {
-        const unsigned char *p;
-        gles_encode_override = fe_stock_encode();
-        if (!gles_encode_override) return;
-        gles_export_lookup = fe_stock_symbol;
-        if (!gles_discover(0)) return;
-        void *symbol = fe_stock_symbol("glGetIntegerv");
-        if (!symbol || !((unsigned long)symbol & 1)) return;
-        p = (const unsigned char *)((unsigned long)symbol & ~1UL);
-        int slot = gles_slot_of(GLES_ID_glGetIntegerv);
-        unsigned key, gc_word;
-        if (slot < 0 || !fe_native_dispatch(p, (unsigned)slot, &key, &gc_word)) return;
-        fe_native_gc_word = gc_word;
-        fe_native_key = key;
-    }
+    const unsigned char *p;
+    gles_stock_encode = fe_stock_encode();
+    if (!gles_stock_encode) return;
+    gles_export_lookup = fe_stock_symbol;
+    if (!gles_discover()) return;
+    void *symbol = fe_stock_symbol("glGetIntegerv");
+    if (!symbol || !((unsigned long)symbol & 1)) return;
+    p = (const unsigned char *)((unsigned long)symbol & ~1UL);
+    int slot = gles_slot_of(GLES_ID_glGetIntegerv);
+    unsigned key, gc_word;
+    if (slot < 0 || !fe_native_dispatch(p, (unsigned)slot, &key, &gc_word)) return;
+    fe_native_gc_word = gc_word;
+    fe_native_key = key;
 }
 
 static void fe_native_current(fe_cur_t *c, GuestGC *gc)
@@ -1533,7 +1526,7 @@ static void fe_native_current(fe_cur_t *c, GuestGC *gc)
     if (!c->native) {
         c->native = calloc(fe_native_gc_word + 1 + gli.n, sizeof(void *));
         if (!c->native) return;
-        gles_fill(c->native + fe_native_gc_word + 1, gli.n, fe_hand);
+        gles_fill(c->native + fe_native_gc_word + 1, fe_hand);
     }
     c->native[fe_native_gc_word] = gc;
     if (pthread_setspecific(fe_native_key, c->native)) {

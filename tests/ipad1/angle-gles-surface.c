@@ -7,7 +7,7 @@
  *
  * SLICE:gles-prelude hw/arm/gles-host.c range #include <TargetConditionals.h> | /* Old guest engines retain
  * SLICE:gles-refusals hw/arm/gles-host.c range /* ---------------------------------------------------------------- refusals | /* Only expose formats our decoder accepts
- * SLICE hw/arm/gles-host.c range /* ---------------------------------------------------------- GPU memory | /*\n * Profiling and strictness
+ * SLICE hw/arm/gles-host.c range /* ---------------------------------------------------------- GPU memory | /* ---------------------------------------------------------------- context
  * SLICE hw/arm/gles-host.c fn gles_reject
  * SLICE hw/arm/gles-host.c range #define GLES_PRIVATE_NAME | static bool gles_is_drawable(
  * SLICE hw/arm/gles-host.c range static GLESPVRTC *gles_pvrtc_texture( | static int64_t gles_generate_mipmap(
@@ -72,8 +72,6 @@ static void physical_memory_clear_dirty_pages(const ram_addr_t *pages, unsigned 
     }
 }
 #include "helpers.h"
-static int gles_strict = 1, gles_prof;
-static uint64_t gles_t(void) { return 0; }
 #include "draw.h"
 /* The decoder is C++ (tests/slice/ipod-pvrtc-upload.c builds it); uploads here have no data to decode. */
 static bool ltm_pvrtc_decode(const uint8_t *s, uint32_t w, uint32_t h, int bpp, bool a, bool p, uint8_t *d) { return false; }
