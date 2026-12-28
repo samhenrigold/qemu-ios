@@ -873,9 +873,6 @@ static void s5l8920_init(MachineState *machine)
     /* AP side of the IOP; NAND pages come from its page store. */
     dev = qdev_new(TYPE_S5L8930_IOP);
     iop = dev;
-    if (sdio) {
-        object_property_set_link(OBJECT(dev), "sdio", OBJECT(sdio), &error_fatal);
-    }
     if (s->nand_path) {
         qdev_prop_set_string(dev, "nand", s->nand_path);
     }

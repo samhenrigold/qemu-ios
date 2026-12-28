@@ -385,8 +385,7 @@ struct IPad1MachineState {
     uint8_t wifi_mac[6];                 /* BCM4329 CIS MAC (wifi-mac) */
     bool wifi_mac_explicit;
     char *wifi_country;                  /* the access point's 802.11d country (wifi-country), NULL = the card's */
-    bool iop_core;                       /* run the IOP firmware on a second core (default; off: the HLE) */
-    DeviceState *iopcore;
+    DeviceState *iopcore;                /* runs the IOP firmware */
     bool resume_boot;                    /* the next reset is the AP's power-on out of hibernate */
     bool resumed;                        /* this reset resumed the kernel */
     DeviceState *pmgr;                   /* its timebase runs on across a hibernate */
@@ -443,9 +442,6 @@ static qemu_irq ipad1_irq(IPad1MachineState *s, int irq)
     qemu_irq ap = qdev_get_gpio_in(s->vic[irq / 32], irq % 32);
     DeviceState *split;
 
-    if (!s->iopcore) {
-        return ap;
-    }
     /* The IOP's VICs see the same sources under the same numbers. */
     split = qdev_new(TYPE_SPLIT_IRQ);
     qdev_prop_set_uint16(split, "num-lines", 2);
@@ -1412,12 +1408,10 @@ static void ipad1_init(MachineState *machine)
                                     &PL192(s->vic[i])->iomem);
         PL192(s->vic[i])->daisy = PL192(s->vic[i - 1]);
     }
-    if (s->iop_core) {
-        s->iopcore = qdev_new("s5l8930.iop-core");
-        object_property_set_link(OBJECT(s->iopcore), "dram", OBJECT(&s->dram), &error_abort);
-        object_property_set_link(OBJECT(s->iopcore), "sysmem", OBJECT(sysmem), &error_abort);
-        qdev_realize_and_unref(s->iopcore, NULL, &error_fatal);
-    }
+    s->iopcore = qdev_new("s5l8930.iop-core");
+    object_property_set_link(OBJECT(s->iopcore), "dram", OBJECT(&s->dram), &error_abort);
+    object_property_set_link(OBJECT(s->iopcore), "sysmem", OBJECT(sysmem), &error_abort);
+    qdev_realize_and_unref(s->iopcore, NULL, &error_fatal);
 
     sysbus_create_simple("s5l8930.dmc", 0xbf800000, NULL);
 
@@ -1569,30 +1563,19 @@ static void ipad1_init(MachineState *machine)
         sysbus_connect_irq(SYS_BUS_DEVICE(card), 0, qdev_get_gpio_in(sdio, 0));
     }
 
-    /*
-     * IOP: high-level emulation of the second core. No IRQ line: like the real
-     * firmware, the model raises the AP by writing VIC0's SOFTINT register.
-     */
+    /* AP side of the IOP; NAND pages come from its page store. */
     dev = qdev_new(TYPE_S5L8930_IOP);
     iop = dev;
-    if (sdio) {
-        object_property_set_link(OBJECT(dev), "sdio", OBJECT(sdio), &error_fatal);
-    }
     if (s->nand_path) {
         qdev_prop_set_string(dev, "nand", s->nand_path);
     }
     if (s->nand_overlay_path) {
         qdev_prop_set_string(dev, "nand-overlay", s->nand_overlay_path);
     }
-    if (s->iopcore) {
-        object_property_set_link(OBJECT(dev), "core", OBJECT(s->iopcore), &error_fatal);
-    }
+    object_property_set_link(OBJECT(dev), "core", OBJECT(s->iopcore), &error_fatal);
     sbd = SYS_BUS_DEVICE(dev);
     sysbus_realize_and_unref(sbd, &error_fatal);
     sysbus_mmio_map(sbd, 0, S5L8930_IOP_BASE);
-    if (!s->iopcore) {   /* with the core, real VICs sit at 0xbf300000 */
-        sysbus_mmio_map(sbd, 1, S5L8930_IOP_VIC_BASE);
-    }
 
     /* SHA-1 engine; CDMA channel 4 streams the data into its FIFO. */
     dev = qdev_new(TYPE_S5L8930_SHA1);
@@ -2327,16 +2310,6 @@ static void ipad1_set_development_fuses(Object *obj, bool value, Error **errp)
     IPAD1_MACHINE(obj)->development_fuses = value;
 }
 
-static bool ipad1_get_iop_core(Object *obj, Error **errp)
-{
-    return IPAD1_MACHINE(obj)->iop_core;
-}
-
-static void ipad1_set_iop_core(Object *obj, bool value, Error **errp)
-{
-    IPAD1_MACHINE(obj)->iop_core = value;
-}
-
 static bool ipad1_get_baseband(Object *obj, Error **errp)
 {
     return IPAD1_MACHINE(obj)->baseband;
@@ -2446,7 +2419,6 @@ static void ipad1_instance_init(Object *obj)
     object_property_add_bool(obj, "quiet-boot", ipad1_get_quiet_boot,
                              ipad1_set_quiet_boot);
     IPAD1_MACHINE(obj)->usb_cable = true;
-    IPAD1_MACHINE(obj)->iop_core = true;
     IPAD1_MACHINE(obj)->wifi = true;
     /* -M ...,rtc-epoch=N: the PMU clock starts at N (a beta before its expiry) rather than the host's */
     object_property_add_uint64_ptr(obj, "rtc-epoch", &IPAD1_MACHINE(obj)->rtc_epoch, OBJ_PROP_FLAG_READWRITE);
@@ -2525,7 +2497,7 @@ static void ipad1_class_init(ObjectClass *klass, const void *data)
     mc->init = ipad1_init;
     mc->reset = ipad1_machine_reset;
     /* The AP plus the IOP core: TCG sizes its contexts from smp, and the board creates
-     * both CPUs itself, so 2 costs nothing with iop-core=off. */
+     * both CPUs itself. */
     mc->max_cpus = 2;
     mc->default_cpus = 2;
     mc->default_cpu_type = ARM_CPU_TYPE_NAME("cortex-a8");
@@ -2585,9 +2557,6 @@ static void ipad1_class_init(ObjectClass *klass, const void *data)
                                   ipad1_set_development_fuses);
     object_class_property_set_description(klass, "development-fuses",
         "engineering production/ECID fuse policy for unpersonalized IPSW images (default off)");
-    object_class_property_add_bool(klass, "iop-core", ipad1_get_iop_core, ipad1_set_iop_core);
-    object_class_property_set_description(klass, "iop-core",
-        "Run the kernel's EmbeddedIOP firmware on a second core (arm946) (default on); off = the IOP HLE");
     object_class_property_add_bool(klass, "baseband", ipad1_get_baseband, ipad1_set_baseband);
     object_class_property_set_description(klass, "baseband",
         "kboot= on a radio board: leave the DT's baseband node matched (a modem model is attached); "

@@ -157,6 +157,8 @@ images, and the small drivers used here (`boot9.py` headless boot + QMP register
 
 ## The IOP core as the default (branch `iop-core-2`, 2026-09-29)
 
+The high-level emulation described here (`iop-core=off`) and the ring trace are retired: every board runs the firmware on the core.
+
 `iop-core=on` is now the machine's default: the firmware the kernel uploads runs on the arm946 second core
 (`hw/arm/s5l8930_iop_core.c`). The v3 table instrument above is deleted; the HLE serves only the iBoot-817/931
 firmware (iOS 3.2-4.2) with `iop-core=off` and refuses an EmbeddedIOP-20+ layout with a warning. What each

@@ -79,14 +79,11 @@
 qemu_irq s5l8930_iop_core_irq(DeviceState *dev, int irq);
 void s5l8930_iop_core_run(DeviceState *dev, uint32_t fw_base, uint32_t fw_size);
 void s5l8930_iop_core_stop(DeviceState *dev);
-void s5l8930_iop_core_set_iop(DeviceState *dev, DeviceState *iop);
-void s5l8930_iop_trace_rings(DeviceState *iop);
 
 static inline hwaddr s5l8930_iop_pa(hwaddr a)
 {
     return (a & 0xf0000000) == 0xc0000000 ? a - 0xc0000000 + S5L8930_DRAM_BASE : a;
 }
-#define S5L8930_IOP_VIC_SIZE     0x40000
 
 /* Interrupt numbers: VIC n owns 32n..32n+31 */
 #define S5L8930_IRQ_IOP          0x03          /* IOP -> AP doorbell */
@@ -137,11 +134,8 @@ void s5l8930_gpio_set_rest_level(DeviceState *dev, unsigned pin, bool level);
 #define S5L8930_GPIO_MT_ATN      0x205         /* == pin 0x15 */
 
 /*
- * IOP (hw/arm/s5l8930_iop.c): high-level emulation of the second core's
- * host-visible surface. MMIO 0 = control block (S5L8930_IOP_SIZE at
- * S5L8930_IOP_BASE), MMIO 1 = the IOP-side VIC window (S5L8930_IOP_VIC_SIZE at
- * S5L8930_IOP_VIC_BASE). sysbus IRQ 0 = S5L8930_IRQ_IOP. Reads and writes the
- * message rings in guest DRAM through address_space_memory.
+ * IOP (hw/arm/s5l8930_iop.c): the second core's AP-side control block (MMIO 0, S5L8930_IOP_SIZE at S5L8930_IOP_BASE)
+ * and the NAND page store.
  */
 #define TYPE_S5L8930_IOP "s5l8930.iop"
 /*
@@ -182,14 +176,10 @@ void s5l8930_iop_nand_info(DeviceState *dev, uint32_t *id, uint8_t *ce_mask,
 #define TYPE_S5L8930_H2FMI "s5l8930.h2fmi"
 
 /*
- * SDIO (hw/arm/s5l8930_sdio.c): the SDHC interrupt registers (MMIO 0 at
- * S5L8930_SDIO_BASE, sysbus IRQ 0 = S5L8930_IRQ_SDIO) and the IOP ring-3
- * commands, run against the "card" link (an ipodtouch.sdio dongle). GPIO in 0
- * is the card's interrupt output. The IOP's "sdio" link forwards ring 3 here.
+ * SDIO (hw/arm/s5l8930_sdio.c): the SDHC (MMIO 0 at S5L8930_SDIO_BASE, sysbus IRQ 0 = S5L8930_IRQ_SDIO) in front of
+ * the "card" link (an ipodtouch.sdio dongle). GPIO in 0 is the card's interrupt output.
  */
 #define TYPE_S5L8930_SDIO "s5l8930.sdio"
-#define S5L8930_SDIO_CMD_SIZE 0x200
-void s5l8930_sdio_iop_command(DeviceState *dev, uint8_t *cmd);
 
 /*
  * I2C controller (hw/arm/s5l8930_i2c.c): the newer FIFO-style block the
