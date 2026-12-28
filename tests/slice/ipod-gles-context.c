@@ -6,7 +6,7 @@
  * SLICE:gles-prelude hw/arm/gles-host.c range /* TargetConditionals.h is Apple-only | /* Old guest engines retain
  * SLICE:gles-refusals hw/arm/gles-host.c range /* ---------------------------------------------------------------- refusals | /* Only expose formats our decoder accepts
  * SLICE:policy hw/arm/gles-host.c range static int gles_live_contexts; | static GLESHost gh_legacy;
- * SLICE:ops hw/arm/gles-host.c range /* ---------------------------------------------------------- GPU memory | /*\n * Profiling and strictness
+ * SLICE:ops hw/arm/gles-host.c range /* ---------------------------------------------------------- GPU memory | /* ---------------------------------------------------------------- context
  * SLICE:ops hw/arm/gles-host.c define GLES_BUFFER_OBJECT_BYTES
  * SLICE:ops hw/arm/gles-host.c fn gles_buffer_destroy gles_buffer_bind gles_buffer_intern gles_buffer_forget
  * SLICE:ops hw/arm/gles-host.c range static GHashTable *gles_contexts, *gles_groups; | #include "gles-host-snapshot.c.inc"

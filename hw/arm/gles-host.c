@@ -609,7 +609,6 @@ typedef struct {
      * check cheap enough to leave on permanently. */
     bool fb_dirty;
 
-    uint64_t draws;
     /* Draws split by WHERE they landed. "The screen is blank but the app is
      * drawing" has two completely different causes -- geometry going to an
      * offscreen target that is never sampled back, or no geometry at all --
@@ -650,38 +649,6 @@ typedef struct {
     int trace_draws;
 
     /*
-     * Where the frame time goes, behind IT_GLES_PROF. Sampling the clock is
-     * itself measurable at this call rate -- tens of thousands of requests a
-     * second -- so it is off unless asked for, and the totals are reported
-     * alongside the frame rate they explain.
-     *
-     *   t_call    everything between entering and leaving gles_host_call
-     *   t_fetch   pulling guest memory across (vertex/color/normal arrays,
-     *             index lists)
-     *   t_err     glGetError, which is the one call in the draw path that
-     *             cannot be pipelined -- it drains the driver's queue
-     *   t_present waiting for the GPU and writing the frame into guest memory
-     */
-    uint64_t calls;
-    uint64_t t_call, t_fetch, t_err, t_present;
-    uint64_t last_report_calls;
-    uint64_t last_report_t_call, last_report_t_fetch;
-    uint64_t last_report_t_err, last_report_t_present;
-
-    /*
-     * Frame-to-frame interval over the reporting burst. A mean of 60 fps is
-     * exactly what a stutter looks like when it is averaged: sixty frames
-     * containing one 300 ms stall and fifty-nine 3 ms frames still average out
-     * near 60. "Starts and stops" is a claim about the tail, so the tail is
-     * what gets recorded -- the worst interval and how many were over 33 ms
-     * (two panel refreshes) and 100 ms (visible as a hitch).
-     */
-    uint64_t last_present_ns;
-    uint64_t frame_gap_max;
-    uint32_t frames_over_33ms;
-    uint32_t frames_over_100ms;
-
-    /*
      * What this frame actually drew, by primitive, reset at every present.
      *
      * This exists because a run of draws got attributed to the wrong screen
@@ -698,16 +665,6 @@ typedef struct {
      */
     uint32_t f_tris, f_linestrips, f_tristrips, f_other;
     uint32_t last_sig;
-
-    /*
-     * Set when a per-draw trace burst is armed, cleared when the frame it
-     * covers has been presented and written out. Without this the draw list
-     * and the picture come from different instants, which is exactly the gap
-     * that let "the obstacles are submitted but never drawn" go unverified
-     * through three sessions: a handful of stills from one moment were
-     * compared against a draw list from another.
-     */
-    bool dump_pending;
 
     /*
      * GL_UNPACK_ALIGNMENT as the guest last set it. Zero means "never set",
@@ -746,7 +703,6 @@ typedef struct {
 static bool gles_on_angle;
 int64_t gles_angle_host_call(CPUState *cpu, uint32_t slot, uint32_t ctx, uint32_t argc, const uint32_t *args);
 void gles_angle_host_leave(void);
-void gles_angle_host_stats(uint64_t *draws, uint64_t *presents);
 void gles_angle_host_set_allowed(bool allowed);
 void gles_angle_host_reset(void);
 int gles_angle_host_context_count(void);
@@ -951,74 +907,6 @@ static bool gles_charge_texture(uint32_t target, uint32_t level, uint64_t bytes)
         return false;
     }
     return true;
-}
-
-/*
- * Profiling and strictness switches, read once.
- *
- *   IT_GLES_PROF    account for the frame time (see the t_* fields above)
- *   IT_GLES_STRICT  check glGetError after every pointer call and every draw
- *
- * IT_GLES_STRICT defaults ON, and that is a measurement talking, not caution.
- * glGetError is a synchronization point -- it drains the driver's command
- * queue, so it cannot be pipelined -- and the draw path calls it up to nine
- * times per draw (twice per bound array, once after the draw). That reads like
- * an obvious bottleneck and it is not: profiled through Cube Runner's title
- * screen, its menus and its gameplay, at 400-500 requests a frame, glGetError
- * accounts for 0.1% of wall time. Removing it would buy nothing, so it stays,
- * and the switch exists only to take it out of the way when profiling
- * something else.
- *
- * The checks earn their keep: a pointer the host had refused left a null array
- * armed and the next draw took QEMU down inside the driver. gles_pointer_ok is
- * now the primary guard -- it rejects the type/size combinations desktop GL
- * does not accept, from tables rather than from the driver's verdict, so the
- * bad call never reaches it -- and these are the backstop for a combination we
- * have not thought of.
- */
-static int gles_prof = -1;
-static int gles_strict = -1;
-/*
- * IT_GLES_SWIZZLE=1 restores the old readback -- RGBA plus a per-pixel byte
- * swap -- and =2 alternates between old and new every 300 frames. Alternating
- * is the only honest way to measure this here: the machine runs several
- * emulators at once and its load moves by a factor of five within a minute, so
- * two boots minutes apart cannot be compared. Interleaved, both paths see the
- * same conditions.
- */
-static int gles_swizzle;
-static int gles_swizzle_mode;
-/*
- * IT_GLES_NO_IOSURFACE=1 forces the readback present even where the IOSurface
- * attachment would work. The two paths produce identical pixels by design, so
- * the only way to tell them apart is to time them against each other on the
- * same device in the same run -- and the same argument as IT_GLES_SWIZZLE
- * applies: a comparison across two boots measures the phone's mood.
- */
-static int gles_no_iosurface;
-
-static void gles_read_switches(void)
-{
-    const char *v;
-
-    if (gles_prof >= 0) {
-        return;
-    }
-    v = getenv("IT_GLES_NO_IOSURFACE");
-    gles_no_iosurface = v ? atoi(v) : 0;
-    v = getenv("IT_GLES_PROF");
-    gles_prof = v ? atoi(v) : 0;
-    v = getenv("IT_GLES_STRICT");
-    gles_strict = v ? atoi(v) : 1;
-    v = getenv("IT_GLES_SWIZZLE");
-    gles_swizzle_mode = v ? atoi(v) : 0;
-    gles_swizzle = (gles_swizzle_mode == 1);
-}
-
-/* Nanoseconds, or 0 when profiling is off -- so the caller pays nothing. */
-static inline uint64_t gles_t(void)
-{
-    return gles_prof ? qemu_clock_get_ns(QEMU_CLOCK_REALTIME) : 0;
 }
 
 /* ---------------------------------------------------------------- context */
@@ -1329,7 +1217,7 @@ static bool gles_host_init(void)
      * texture storage is the fallback and stays the readback path. Either way
      * this is the same attachment to the same FBO and the guest cannot tell.
      */
-    gh.iosurface = !gles_no_iosurface && gles_platform_attach_iosurface();
+    gh.iosurface = gles_platform_attach_iosurface();
     if (!gh.iosurface) {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, GLES_FB_WIDTH, GLES_FB_HEIGHT,
                      0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
@@ -1630,18 +1518,13 @@ static const uint8_t *gles_array_bytes(CPUState *cpu, GLESArray *a, uint32_t fir
             gles_debug_mark();
             return NULL;
         }
-        {
-            uint64_t t0 = gles_t();
-            int rc = gles_guest_rw(cpu, off, a->buf, need, 0);
-            gh.t_fetch += gles_t() - t0;
-            if (rc != 0) {
-                if (!gles_guest_fault_pending() &&  /* else it is reissued */
-                    gles_refuse("guest-read:array")) {
-                    fprintf(stderr, "[gles] failed to read %" PRIu64 " bytes of array data "
-                            "at guest 0x%08x\n", need, a->ptr);
-                }
-                return NULL;
+        if (gles_guest_rw(cpu, off, a->buf, need, 0) != 0) {
+            if (!gles_guest_fault_pending() &&  /* else it is reissued */
+                gles_refuse("guest-read:array")) {
+                fprintf(stderr, "[gles] failed to read %" PRIu64 " bytes of array data "
+                        "at guest 0x%08x\n", need, a->ptr);
             }
+            return NULL;
         }
         base = a->buf;
     }
@@ -1688,11 +1571,7 @@ static bool gles_bind_array(CPUState *cpu, GLESArray *a, uint32_t first,
         stride = 0;   /* the converted copy is tightly packed */
     }
 
-    /*
-     * Decide up front whether the host will take this pointer, instead of
-     * asking it afterwards. Same protection, no synchronization: see the note
-     * on IT_GLES_STRICT.
-     */
+    /* A pointer the host refused leaves a null array armed, and the next draw crashes inside the driver. */
     if (!gles_pointer_ok(a->client_state, a->size, type)) {
         if (gles_refuse("pointer:%s:%u:0x%x", gles_array_name(a->client_state), a->size, type)) {
             fprintf(stderr, "[gles] refusing %s pointer (size=%u type=0x%x) -- "
@@ -1705,12 +1584,8 @@ static bool gles_bind_array(CPUState *cpu, GLESArray *a, uint32_t first,
     }
 
     glEnableClientState(a->client_state);
-    if (gles_strict) {
-        uint64_t t0 = gles_t();
-        while (glGetError() != GL_NO_ERROR) {
-            /* Drain, so the check below sees only this call's error. */
-        }
-        gh.t_err += gles_t() - t0;
+    while (glGetError() != GL_NO_ERROR) {
+        /* Drain, so the check below sees only this call's error. */
     }
     switch (a->client_state) {
     case GL_VERTEX_ARRAY:
@@ -1731,31 +1606,19 @@ static bool gles_bind_array(CPUState *cpu, GLESArray *a, uint32_t first,
         return false;
     }
 
-    /*
-     * An array that is enabled but whose pointer the host refused is a loaded
-     * gun: the driver dereferences NULL inside the next draw and takes QEMU
-     * down with it, with no diagnostic naming the array. gles_pointer_ok above
-     * is what now prevents that; this is the belt-and-braces version, kept for
-     * bring-up because a combination we have not thought of would otherwise
-     * reach the driver.
-     */
-    if (gles_strict) {
-        uint64_t t0 = gles_t();
-        GLenum e = glGetError();
-
-        gh.t_err += gles_t() - t0;
-        if (e != GL_NO_ERROR) {
-            if (gles_refuse("pointer-host:%s:%u:0x%x", gles_array_name(a->client_state), a->size, type)) {
-                fprintf(stderr, "[gles] host refused %s pointer "
-                        "(size=%u type=0x%x stride=%u): GL error 0x%x -- "
-                        "array disabled for this draw\n",
-                        gles_array_name(a->client_state),
-                        a->size, type, stride, e);
-            }
-            glDisableClientState(a->client_state);
-            gles_debug_mark();
-            return false;
+    /* The same check by the host's verdict, for a combination gles_pointer_ok does not know. */
+    GLenum e = glGetError();
+    if (e != GL_NO_ERROR) {
+        if (gles_refuse("pointer-host:%s:%u:0x%x", gles_array_name(a->client_state), a->size, type)) {
+            fprintf(stderr, "[gles] host refused %s pointer "
+                    "(size=%u type=0x%x stride=%u): GL error 0x%x -- "
+                    "array disabled for this draw\n",
+                    gles_array_name(a->client_state),
+                    a->size, type, stride, e);
         }
+        glDisableClientState(a->client_state);
+        gles_debug_mark();
+        return false;
     }
     return true;
 }
@@ -3042,7 +2905,6 @@ static void gles_frame_end(void)
 static void gles_check_draw(const char *what, uint32_t mode, uint32_t count)
 {
     GLenum e;
-    uint64_t t0;
 
     if (gles_is_drawable(gh.bound_framebuffer)) {
         gh.draws_drawable++;
@@ -3091,14 +2953,7 @@ static void gles_check_draw(const char *what, uint32_t mode, uint32_t count)
     gles_check_fb_complete();
     gles_check_texcoords();
 
-    /* See IT_GLES_STRICT: this is a queue drain, once per draw. */
-    if (!gles_strict) {
-        return;
-    }
-    t0 = gles_t();
     e = glGetError();
-    gh.t_err += gles_t() - t0;
-
     if (e == GL_NO_ERROR) {
         return;
     }
@@ -3656,103 +3511,6 @@ static void gles_present_to_panel(void)
 
 
 /*
- * Write the frame we just read back as a PPM, when its draws were traced.
- *
- * The picture and the draw list then come from the same instant, which is the
- * only way to answer "was this geometry actually invisible" rather than
- * inferring it from a screenshot taken at some other moment.
- */
-static void gles_dump_frame(const uint8_t *frame, size_t stride,
-                            uint32_t rw, uint32_t rh, bool bgra)
-{
-    const char *dir = getenv("IT_GLES_DUMP_DIR");
-    char path[1024];
-    FILE *f;
-    uint32_t x, y;
-
-    if (!dir || !gh.dump_pending) {
-        return;
-    }
-    gh.dump_pending = false;
-    snprintf(path, sizeof(path), "%s/frame-%06" PRIu64 ".ppm", dir, gh.presents);
-    f = fopen(path, "wb");
-    if (!f) {
-        return;
-    }
-    fprintf(f, "P6\n%u %u\n255\n", rw, rh);
-    for (y = 0; y < rh; y++) {
-        /* GL's origin is bottom-left; PPM's is top-left. */
-        const uint8_t *src = frame + (size_t)(rh - 1 - y) * stride;
-
-        for (x = 0; x < rw; x++) {
-            uint8_t rgb[3];
-
-            if (bgra) {
-                rgb[0] = src[x * 4 + 2];
-                rgb[1] = src[x * 4 + 1];
-                rgb[2] = src[x * 4 + 0];
-            } else {
-                rgb[0] = src[x * 4 + 0];
-                rgb[1] = src[x * 4 + 1];
-                rgb[2] = src[x * 4 + 2];
-            }
-            fwrite(rgb, 1, 3, f);
-        }
-    }
-    fclose(f);
-    fprintf(stderr, "[gles] wrote traced frame %" PRIu64 " to %s\n",
-            gh.presents, path);
-
-    /*
-     * And the PANEL, at the same instant.
-     *
-     * Everything above is what this layer PRODUCED. What the user sees is what
-     * CoreAnimation composited into the scanout buffer, and the two have never
-     * been compared at the same moment -- the closest anyone got was a GL frame
-     * and a screendump seconds apart, which is how "the obstacles are never
-     * drawn" survived three sessions. Reading the panel here makes the pair
-     * simultaneous by construction.
-     */
-    {
-        IPodTouchMachineState *nms = (IPodTouchMachineState *)object_dynamic_cast(OBJECT(qdev_get_machine()), TYPE_IPOD_TOUCH_MACHINE);
-        hwaddr fb;
-        g_autofree uint8_t *panel = NULL;
-
-        if (!nms || !nms->lcd_state) {
-            return;
-        }
-        fb = nms->lcd_state->scanout_base ? nms->lcd_state->scanout_base
-                                          : nms->lcd_state->w1_framebuffer_base;
-        if (!fb) {
-            return;
-        }
-        panel = g_malloc((size_t)GLES_FB_WIDTH * GLES_FB_HEIGHT * 4);
-        cpu_physical_memory_read(fb, panel,
-                                 (size_t)GLES_FB_WIDTH * GLES_FB_HEIGHT * 4);
-        snprintf(path, sizeof(path), "%s/panel-%06" PRIu64 ".ppm",
-                 dir, gh.presents);
-        f = fopen(path, "wb");
-        if (!f) {
-            return;
-        }
-        fprintf(f, "P6\n%u %u\n255\n", GLES_FB_WIDTH, GLES_FB_HEIGHT);
-        for (y = 0; y < GLES_FB_HEIGHT; y++) {
-            const uint8_t *src = panel + (size_t)y * GLES_FB_WIDTH * 4;
-
-            for (x = 0; x < GLES_FB_WIDTH; x++) {
-                /* The panel is BGRA (see lcd_refresh_rotated). */
-                uint8_t rgb[3] = { src[x * 4 + 2], src[x * 4 + 1],
-                                   src[x * 4 + 0] };
-                fwrite(rgb, 1, 3, f);
-            }
-        }
-        fclose(f);
-        fprintf(stderr, "[gles]   panel scanout 0x%08x written alongside\n",
-                (unsigned)fb);
-    }
-}
-
-/*
  * WHICH GC DREW WHAT, and how each one gets its frame to the screen.
  *
  * The app runs several GCs through this one host context, and only a GC that
@@ -3838,30 +3596,6 @@ static void gles_note_scene(void)
         gh.last_sig = sig;
     }
     gh.f_tris = gh.f_linestrips = gh.f_tristrips = gh.f_other = 0;
-}
-
-/* Fold this frame's interval into the tail statistics. See the fields. */
-static void gles_note_frame_gap(void)
-{
-    uint64_t now, gap;
-
-    if (!gles_prof) {
-        return;
-    }
-    now = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
-    if (gh.last_present_ns) {
-        gap = now - gh.last_present_ns;
-        if (gap > gh.frame_gap_max) {
-            gh.frame_gap_max = gap;
-        }
-        if (gap > 33 * 1000000ull) {
-            gh.frames_over_33ms++;
-        }
-        if (gap > 100 * 1000000ull) {
-            gh.frames_over_100ms++;
-        }
-    }
-    gh.last_present_ns = now;
 }
 
 /*
@@ -3954,7 +3688,7 @@ static void gles_report_progress(void)
         const char *v = getenv("IT_GLES_VERBOSE");
         verbose = v ? atoi(v) : 0;
     }
-    if ((!verbose && !gles_prof && gles_swizzle_mode != 2) || gh.presents % 60 != 0) {
+    if (!verbose || gh.presents % 60 != 0) {
         return;
     }
     now_ms = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
@@ -3993,50 +3727,6 @@ static void gles_report_progress(void)
     }
 
     /*
-     * The accounting line. Percentages are of WALL time over the same 60
-     * frames, not of each other, so what is left over is the guest: if the
-     * host side adds up to 20% of the interval then the other 80% is the ARM
-     * executing the game, and no amount of work here will help.
-     */
-    if (gles_swizzle_mode == 2) {
-        gles_swizzle = (gh.presents / 300) % 2;
-    }
-    if (gles_prof && dt) {
-        double wall = (double)dt * 1e6;      /* ms -> ns */
-        fprintf(stderr, "[gles]   readback path: %s\n",
-                gles_swizzle ? "RGBA + per-pixel swizzle (old)"
-                             : "BGRA direct (new)");
-        fprintf(stderr, "[gles]   frame gaps: worst %.1f ms, %u over 33 ms, "
-                "%u over 100 ms\n",
-                gh.frame_gap_max / 1e6, gh.frames_over_33ms,
-                gh.frames_over_100ms);
-        gh.frame_gap_max = 0;
-        gh.frames_over_33ms = 0;
-        gh.frames_over_100ms = 0;
-    }
-    if (gles_prof && dt) {
-        double wall = (double)dt * 1e6;      /* ms -> ns */
-        uint64_t calls = gh.calls - gh.last_report_calls;
-        uint64_t tc = gh.t_call - gh.last_report_t_call;
-        uint64_t tf = gh.t_fetch - gh.last_report_t_fetch;
-        uint64_t te = gh.t_err - gh.last_report_t_err;
-        uint64_t tp = gh.t_present - gh.last_report_t_present;
-
-        fprintf(stderr, "[gles]   %" PRIu64 " calls (%.0f/frame, %.1f us each);"
-                " host %.1f%% of wall  [fetch %.1f%%  glGetError %.1f%%  "
-                "present %.1f%%]\n",
-                calls, calls / 60.0,
-                calls ? (double)tc / calls / 1000.0 : 0.0,
-                100.0 * tc / wall, 100.0 * tf / wall,
-                100.0 * te / wall, 100.0 * tp / wall);
-
-        gh.last_report_calls = gh.calls;
-        gh.last_report_t_call = gh.t_call;
-        gh.last_report_t_fetch = gh.t_fetch;
-        gh.last_report_t_err = gh.t_err;
-        gh.last_report_t_present = gh.t_present;
-    }
-    /*
      * The state dump and the per-draw trace are the two tools that answer
      * "the app is drawing and nothing appears". They are off unless asked for,
      * because a per-draw log at 60 fps changes the timing it is reporting on.
@@ -4045,26 +3735,8 @@ static void gles_report_progress(void)
      */
     if (verbose >= 1) {
         gles_dump_state();
-        /*
-         * IT_GLES_TRACE_EVERY: frames between per-draw trace bursts. The
-         * default of 300 (5 s) is fine for a scene that persists; a round of
-         * Cube Runner can be over inside that, which is how a capture came
-         * back with no gameplay in it at all.
-         */
-        if (verbose >= 2) {
-            static int every = -1;
-
-            if (every < 0) {
-                const char *e = getenv("IT_GLES_TRACE_EVERY");
-                every = e ? atoi(e) : 300;
-                if (every < 1) {
-                    every = 1;
-                }
-            }
-            if (gh.presents % every == 0) {
-                gh.trace_draws = 80;
-                gh.dump_pending = true;
-            }
+        if (verbose >= 2 && gh.presents % 300 == 0) {
+            gh.trace_draws = 80;
         }
     }
     if (verbose >= 1) {
@@ -4182,14 +3854,13 @@ static int gles_present_to_surface(CPUState *cpu, uint32_t base, uint32_t stride
          * The frame, from the render target itself where the host allows it.
          *
          * The IOSurface is BGRA because that is what CoreAnimation wants, so a
-         * guest that asked for RGBA has no fast path -- and neither does a run
-         * that asked for the old readback in order to time it. Both fall
-         * through, and so does any host that never got a surface at all.
+         * guest that asked for RGBA has no fast path, and neither has a host
+         * that never got a surface at all.
          */
         /* The zero-copy path hands back the render target's own BGRA rows, so
          * it can only serve a 32-bit destination; 565 goes via the readback,
          * where GL does the packing. */
-        if (bpp == 4 && bgra && !gles_swizzle) {
+        if (bpp == 4 && bgra) {
             frame = gles_frame_lock(&fstride);
         }
         if (frame) {
@@ -4208,47 +3879,12 @@ static int gles_present_to_surface(CPUState *cpu, uint32_t base, uint32_t stride
                     return -1;
                 }
             }
-            gles_dump_frame(frame, fstride, rw, rh, bgra);
             gles_platform_frame_unlock();
             gh.presents++;
             gles_frame_end();
             gles_note_scene();
-            gles_note_frame_gap();
             gles_report_progress();
             return 0;
-        }
-
-        /*
-         * IT_GLES_PRESENT_TEST: overwrite the frame with flat red just before
-         * it goes to the guest surface. If the panel does NOT turn red, then
-         * whatever we hand CoreAnimation for this layer is not what reaches
-         * the screen -- which separates "we rendered nothing" from "we
-         * rendered and it was discarded downstream". No amount of GL-side
-         * instrumentation can tell those apart.
-         */
-        {
-            static int t = -1;
-
-            if (t < 0) {
-                const char *e = getenv("IT_GLES_PRESENT_TEST");
-                t = e ? atoi(e) : 0;
-            }
-            if (t && (size_t)rw * rh * 2 <= gh.readback_size) {
-                size_t i, n = (size_t)rw * rh;
-                uint16_t *p16 = (uint16_t *)gh.readback;
-
-                for (i = 0; i < n; i++) {
-                    p16[i] = 0xF800;              /* RGB565 red */
-                }
-                for (y = 0; y < rh; y++) {
-                    gles_guest_rw(cpu, base + (hwaddr)y * stride,
-                                        (uint8_t *)p16 + (size_t)y * rw * 2,
-                                        rw * 2, 1);
-                }
-                gh.presents++;
-                gles_frame_end();
-                return 0;
-            }
         }
 
         /* Same as the panel present above: read the drawable, not whichever
@@ -4270,7 +3906,7 @@ static int gles_present_to_surface(CPUState *cpu, uint32_t base, uint32_t stride
              * result already matches CA's little-endian 'L565' layout. */
             read = gles_read_pixels(0, 0, rw, rh, GL_RGB, GL_UNSIGNED_SHORT_5_6_5,
                                     2, 1, gh.readback, gh.readback_size);
-        } else if (bgra && !gles_swizzle) {
+        } else if (bgra) {
             read = gles_read_pixels(0, 0, rw, rh, GL_BGRA, GLES_BGRA_READ_TYPE,
                                     4, 1, gh.readback, gh.readback_size);
         } else {
@@ -4281,24 +3917,6 @@ static int gles_present_to_surface(CPUState *cpu, uint32_t base, uint32_t stride
             glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, gles_host_fbo(gh.bound_framebuffer));
             return -1;
         }
-        /*
-         * The old path, kept switchable so the two can be compared inside one
-         * run. This machine never goes quiet -- eight emulators at once while
-         * this was measured -- and a before/after taken from two boots minutes
-         * apart measures the host's mood, not the change.
-         */
-        if (bpp == 4 && bgra && gles_swizzle) {
-            uint32_t i, n = rw * rh;
-
-            for (i = 0; i < n; i++) {
-                uint8_t *p = gh.readback + (size_t)i * 4;
-                uint8_t r = p[0];
-
-                p[0] = p[2];
-                p[2] = r;
-            }
-        }
-
         for (y = 0; y < rh; y++) {
             /* GL's origin is bottom-left, the surface's is top-left. Only the
              * rw*4 bytes the row actually covers are written, so the staging
@@ -4315,10 +3933,6 @@ static int gles_present_to_surface(CPUState *cpu, uint32_t base, uint32_t stride
                 return -1;
             }
         }
-        /* The dump writes 32-bit pixels; a 565 frame is not its format. */
-        if (bpp == 4) {
-            gles_dump_frame(gh.readback, (size_t)rw * 4, rw, rh, bgra);
-        }
     }
     /* Hand the guest's own render target back; the present borrowed it. */
     glBindFramebufferEXT(GL_FRAMEBUFFER_EXT,
@@ -4326,7 +3940,6 @@ static int gles_present_to_surface(CPUState *cpu, uint32_t base, uint32_t stride
     gh.presents++;
     gles_frame_end();
     gles_note_scene();
-    gles_note_frame_gap();
     gles_report_progress();
     return 0;
 }
@@ -6598,12 +6211,10 @@ static bool gles_es2_bind_attr(CPUState *cpu, unsigned i, uint32_t first,
     /* The pointer first, and the array on only once the host has taken it: an
      * enabled array the host refused keeps its previous pointer, which may be
      * scratch this very call reallocated. */
-    if (gles_strict) {
-        while (glGetError() != GL_NO_ERROR) {
-        }
+    while (glGetError() != GL_NO_ERROR) {
     }
     glVertexAttribPointer(i, a->size, type, gh.attr_normalized[i], stride, base);
-    if (gles_strict && glGetError() != GL_NO_ERROR) {
+    if (glGetError() != GL_NO_ERROR) {
         gles_refuse("pointer-host:attrib:%u:0x%x", a->size, type);
         gles_debug_mark();
         return false;
@@ -7092,7 +6703,6 @@ static int64_t gles_es2_draw(CPUState *cpu, bool elements, const uint32_t *a)
             glDisableVertexAttribArray(i);
         }
     }
-    gh.draws++;
     gles_note_primitive(mode);
     return 0;
 }
@@ -7971,11 +7581,8 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return (gles_a6 ? gles_layer_storage : gles_drawable_storage)(a[0], a[1], rgb);
     }
 
-    case GLES_OP_PRESENT: {
-        uint64_t t0 = gles_t();
-
+    case GLES_OP_PRESENT:
         gles_present_to_panel();
-        gh.t_present += gles_t() - t0;
         gles_ctx_stats[gles_ctx_slot(ctx)].present_panel++;
         /*
          * Report from HERE too.
@@ -7988,10 +7595,8 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
          * when the interesting thing starts is worse than no counter.
          */
         gles_note_scene();
-        gles_note_frame_gap();
         gles_report_progress();
         return 0;
-    }
 
     case GLES_OP_LOG: {              /* guest bytes, length */
         char buf[512];
@@ -8014,30 +7619,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
     }
 
     case GLES_OP_PRESENT_SURFACE: {  /* base, stride, w, h, format */
-        uint64_t t0 = gles_t();
         if (!gles_resolve_drawable()) return -1;
-
-        /*
-         * IT_GLES_PANEL_ALSO: blit the same frame straight to where the LCD
-         * scans out, in ADDITION to writing CoreAnimation's surface. Anything
-         * CA composites afterwards overwrites it, so if the frame becomes
-         * visible with this on and not without, the pixels are reaching the
-         * surface and CA is discarding them -- which separates our present
-         * from CA's compositing. Nothing guest-side can distinguish those:
-         * the shim reports the surface accepted and every present accepted in
-         * both cases.
-         */
-        {
-            static int also = -1;
-
-            if (also < 0) {
-                const char *e = getenv("IT_GLES_PANEL_ALSO");
-                also = e ? atoi(e) : 0;
-            }
-            if (also) {
-                gles_present_to_panel();
-            }
-        }
 
         /*
          * Which SURFACE we are presenting into, reported when it changes.
@@ -8060,7 +7642,6 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
             }
         }
         int64_t r = gles_present_to_surface(cpu, a[0], a[1], a[2], a[3], a[4]);
-        gh.t_present += gles_t() - t0;
         gles_ctx_stats[gles_ctx_slot(ctx)].present_surface++;
         return r;
     }
@@ -8209,7 +7790,6 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         gles_check_draw("glDrawArrays", mode, count);
         gles_trace_draw("glDrawArrays", mode, count);
         gles_unbind_arrays(bound);
-        gh.draws++;
         gh.draw_arrays++;
         gles_note_primitive(mode);
         return 0;
@@ -8281,7 +7861,6 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         gles_check_draw("glDrawElements", mode, count);
         gles_trace_draw("glDrawElements", mode, count);
         gles_unbind_arrays(bound);
-        gh.draws++;
         gh.draw_elements++;
         gles_note_primitive(mode);
         return 0;
@@ -9441,7 +9020,6 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
                                                      (float)(int32_t)a[i];
         }
         gles_draw_tex(v[0], v[1], v[2], v[3], v[4]);
-        gh.draws++;
         return 0;
     }
     case GLES_SLOT_DRAW_TEXSV_OES:              /* pointer to 5 values */
@@ -9463,7 +9041,6 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
             }
         }
         gles_draw_tex(v[0], v[1], v[2], v[3], v[4]);
-        gh.draws++;
         return 0;
     }
 
@@ -10508,7 +10085,6 @@ int64_t gles_host_call(CPUState *cpu, uint32_t slot, uint32_t ctx,
                        uint32_t argc, const uint32_t *a)
 {
     GLES_ON_ANGLE(gles_angle_host_call(cpu, slot, ctx, argc, a));
-    uint64_t t0;
     int64_t r;
 
     if (!gles_allowed) {
@@ -10532,7 +10108,6 @@ int64_t gles_host_call(CPUState *cpu, uint32_t slot, uint32_t ctx,
     }
     gh_current = state ? state : &gh_legacy;
 #endif
-    gles_read_switches();
     if (!gles_host_init()) {
         gles_refuse("host:no-context");
         return -1;
@@ -10543,45 +10118,14 @@ int64_t gles_host_call(CPUState *cpu, uint32_t slot, uint32_t ctx,
         gles_refresh_drawable_binding();
     }
 
-    gh.calls++;
     gles_cur_ctx = ctx;
-    t0 = gles_t();
     int64_t st0 = gles_obj_stats > 0 ? g_get_monotonic_time() : 0;
-    if (gles_strict) {
-        /*
-         * Attribute GL errors to the call that RAISED them.
-         *
-         * glGetError reports the first error since it was last called, so a
-         * check placed anywhere else blames whichever call happened to look
-         * next -- which is how a real GL_INVALID_OPERATION first showed up
-         * pinned on an innocent glPushMatrix. Draining immediately before and
-         * reading immediately after is the only attribution that holds, and it
-         * is what turns "something in this frame is wrong" into a slot number.
-         */
-        while (glGetError() != GL_NO_ERROR) {
-            /* drain whatever was pending from before this call */
-        }
-        r = gles_host_call_1(cpu, slot, ctx, argc, a);
-        gles_host_error(slot, argc, a);
-    } else {
-        r = gles_host_call_1(cpu, slot, ctx, argc, a);
+    /* Drained before and read right after: glGetError answers the first error since the last read, so a check
+     * anywhere else blames another call. */
+    while (glGetError() != GL_NO_ERROR) {
     }
-    {
-        /* IT_GLES_CALL_TRACE=N: the first N calls, with arguments and result. */
-        static long budget = -1;
-        if (budget < 0) {
-            const char *e = getenv("IT_GLES_CALL_TRACE");
-            budget = e ? atol(e) : 0;
-        }
-        if (budget > 0) {
-            budget--;
-            fprintf(stderr, "[gles-call] %08x %4u(%u)", ctx, slot, argc);
-            for (uint32_t i = 0; i < MAX(argc, 4) && i < 10; i++) {
-                fprintf(stderr, " %x", i < argc ? a[i] : 0);
-            }
-            fprintf(stderr, " -> %" PRId64 "\n", r);
-        }
-    }
+    r = gles_host_call_1(cpu, slot, ctx, argc, a);
+    gles_host_error(slot, argc, a);
     {
         /* A runtime capture also includes clears, copies and attachment
          * changes, which draw-only diagnostics miss. Bounded and opt-in; no
@@ -10671,7 +10215,6 @@ int64_t gles_host_call(CPUState *cpu, uint32_t slot, uint32_t ctx,
             }
         }
     }
-    gh.t_call += gles_t() - t0;
     return r;
 }
 
@@ -10683,13 +10226,6 @@ void gles_host_leave(void)
         CGLSetCurrentContext(NULL);
     }
 #endif
-}
-
-void gles_host_stats(uint64_t *draws, uint64_t *presents)
-{
-    GLES_ON_ANGLE_VOID(gles_angle_host_stats(draws, presents));
-    *draws = gh.draws;
-    *presents = gh.presents;
 }
 
 #if !defined(GLES_HOST_ANGLE) || defined(GLES_HOST_ANGLE_ONLY)

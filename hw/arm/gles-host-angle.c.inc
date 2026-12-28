@@ -32,12 +32,6 @@
 #ifndef EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE
 #define EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE 0x3489
 #endif
-#ifndef EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE
-#define EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE 0x3209
-#endif
-#ifndef EGL_PLATFORM_ANGLE_DEVICE_TYPE_SWIFTSHADER_ANGLE
-#define EGL_PLATFORM_ANGLE_DEVICE_TYPE_SWIFTSHADER_ANGLE 0x3487
-#endif
 #define CGLContextObj GLESAngleContextRef
 #define CGLSetCurrentContext gles_angle_set_current
 #define CGLRetainContext gles_angle_retain
@@ -144,23 +138,6 @@ static bool gles_angle_load(void)
 
 static EGLDisplay gles_angle_open_display(PFNEGLGETPLATFORMDISPLAYEXTPROC get)
 {
-    const char *env = getenv("IT_GLES_ANGLE_BACKEND");
-    if (env && env[0]) {
-        EGLint attrs[6] = { EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_DEFAULT_ANGLE, EGL_NONE };
-        if (!strcmp(env, "metal")) attrs[1] = EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE;
-        else if (!strcmp(env, "d3d11")) attrs[1] = EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE;
-        else if (!strcmp(env, "vulkan")) attrs[1] = EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE;
-        else if (!strcmp(env, "gl") || !strcmp(env, "opengl")) attrs[1] = EGL_PLATFORM_ANGLE_TYPE_OPENGL_ANGLE;
-        else if (!strcmp(env, "swiftshader")) {
-            attrs[1] = EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE;
-            attrs[2] = EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE;
-            attrs[3] = EGL_PLATFORM_ANGLE_DEVICE_TYPE_SWIFTSHADER_ANGLE;
-            attrs[4] = EGL_NONE;
-        }
-        EGLDisplay d = get(EGL_PLATFORM_ANGLE_ANGLE, NULL, attrs);
-        if (d != EGL_NO_DISPLAY && eglInitialize(d, NULL, NULL)) return d;
-        return EGL_NO_DISPLAY;
-    }
     static const EGLint backends[] = {
 #if defined(__APPLE__)
         EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE,
