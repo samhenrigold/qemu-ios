@@ -110,7 +110,7 @@ Machine properties as the N18's (docs/n18/README.md).
 | UART3 | BCM4325 HCI (`ipod_touch_bt.c`'s chardev); the CDMA receive chain from URXH is paced by the UART's FIFO | board data | H |
 | ISP | none: the DT's `isp` node is unmatched (`no_isp`), as the A4 machines' | board data | S |
 | PWM (0x83500000) | `s5l8920.pwm` (`hw/arm/s5l8920_pwm.c`): channel 0 (DT pwm/vibrator) runs the vibration motor, which the app hears (`qemu_ios_ui_vibrator`, `hw/misc/ios_vibrator.c`); channel 2 is the codec MCLK, unwired | shared | H |
-| VXD (H.264 decoder, 0x85000000, IRQ 0x2a) | `s5l8920.vxd`, the A4's model (docs/n81/README.md); 3.1.3 hands it Annex B slices. Movies show on the CLCD's NV12 video plane (6.1.6 NOVA's intros, n88ap-10B500) | shared | H |
+| VXD (H.264 and MPEG-4 decoder, 0x85000000, IRQ 0x2a) | `s5l8920.vxd`, the A4's model (docs/n81/README.md); 3.1.3 hands it Annex B slices. Movies show on the CLCD's NV12 video plane (6.1.6 NOVA's intros, n88ap-10B500) | shared | H |
 
 `explicit-start`: the s5l8920x firmware leaves FMI control at 3 or 5 between transfers and starts each
 with its own control write. The last page of a multi-page read follows a status poll, not a read command,

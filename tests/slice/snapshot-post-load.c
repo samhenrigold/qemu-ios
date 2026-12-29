@@ -33,7 +33,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "hw/misc/ios_baseband_core.h"
-typedef int SysBusDevice, MemoryRegion, DeviceState, QEMUTimer, QEMUBH, AddressSpace, VXDH264, qemu_irq;
+typedef int SysBusDevice, MemoryRegion, DeviceState, QEMUTimer, QEMUBH, AddressSpace, VXDH264, VXDMPEG4, qemu_irq;
 typedef struct { int unused; } AES_KEY;
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 typedef struct PL192State PL192State;
@@ -63,6 +63,7 @@ static void pl192_update(PL192State *s) {}
 static void aes_custom_load(IPodTouchAESState *s) {}
 static void iosbb_vibrator_update(IosBasebandState *s) {}
 static void vxd_h264_free(VXDH264 *codec) { (void)codec; }
+static void vxd_mpeg4_free(VXDMPEG4 *codec) { (void)codec; }
 #include "slice.h"
 
 /* Load `field = bad` into a copy of a good state: the load must fail. */
