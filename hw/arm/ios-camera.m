@@ -204,16 +204,15 @@ static CVPixelBufferRef camera_render(CIImage *image, const IosCameraView *v)
     }
     image = [image imageByApplyingCGOrientation:camera_orientation(v->front)];
 
-    /* The picture fills the sensor, centered; the frame is the crop of it. Core Image counts rows from the bottom. */
+    /* The picture fills the sensor, and the frame is the middle of it. */
     CGRect e = image.extent;
     double sw = v->sensor_w, sh = v->sensor_h, fill = MAX(sw / e.size.width, sh / e.size.height);
-    double cw = v->crop_w ? v->crop_w : sw, ch = v->crop_w ? v->crop_h : sh;
-    double left = v->crop_w ? v->x : 0, bottom = sh - (v->crop_w ? v->y : 0) - ch;
     CGAffineTransform t = CGAffineTransformMakeTranslation(-CGRectGetMidX(e), -CGRectGetMidY(e));
 
     t = CGAffineTransformConcat(t, CGAffineTransformMakeScale(fill, fill));
-    t = CGAffineTransformConcat(t, CGAffineTransformMakeTranslation(sw / 2 - left, sh / 2 - bottom));
-    t = CGAffineTransformConcat(t, CGAffineTransformMakeScale(v->w / cw, v->h / ch));
+    t = CGAffineTransformConcat(t, CGAffineTransformMakeScale(v->w / (v->crop_w ? v->crop_w : sw),
+                                                              v->h / (v->crop_h ? v->crop_h : sh)));
+    t = CGAffineTransformConcat(t, CGAffineTransformMakeTranslation(v->w / 2.0, v->h / 2.0));
     [context render:[[image imageByClampingToExtent] imageByApplyingTransform:t] toCVPixelBuffer:frame
              bounds:CGRectMake(0, 0, v->w, v->h) colorSpace:NULL];
     return frame;

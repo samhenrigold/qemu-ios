@@ -25,6 +25,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(H4ISPState, H4_ISP)
 #define H4_SLOTS 8
 #define H4_QUEUE_SIZE 0x6000
 #define H4_BUFFERS 64
+#define H4_METADATA 0x1000 /* a frame's statistics */
 
 typedef struct H4Buffer {
     uint8_t descriptor[40];
@@ -218,7 +219,6 @@ static bool h4_camera(H4ISPState *s, unsigned channel, uint32_t yva,
     IosCameraView view = {
         .front = channel, .video_range = sensor->video_range,
         .sensor_w = h4_sensors[channel].w, .sensor_h = h4_sensors[channel].h,
-        .x = sensor->crop_x, .y = sensor->crop_y,
         .crop_w = sensor->crop_w, .crop_h = sensor->crop_h,
         .w = w, .h = h,
     };
@@ -274,7 +274,7 @@ static bool h4_pattern(H4ISPState *s, H4Buffer *buffer)
         return false;
     }
     if (ldl_le_p(buffer->descriptor + 24) == 1) {
-        uint8_t metadata[0x1000] = {0};
+        uint8_t metadata[H4_METADATA] = {0};
         stl_le_p(metadata + 4,
                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) * 24 / 1000);
         stl_le_p(metadata + 8, s->frames);
@@ -559,9 +559,11 @@ static uint16_t h4_io_command(H4ISPState *s, uint16_t op, uint8_t *p,
          * The separate torch capability remains absent. */
         stl_le_p(p + 40, ch ? 0 : 1);
         stl_le_p(p + 88, ch ? 5 : 12); /* Mode count, not sensor count. */
+        stl_le_p(p + 96, H4_METADATA); /* iOS 5 makes its buffers this big. */
+        stl_le_p(p + 108, UINT32_MAX); /* No channel of detected faces. */
         return 0;
     case 0x106: /* Camera configuration get */
-        if (!sensor || request < 8 || response < 72 || value >= (ch ? 5 : 12))
+        if (!sensor || request < 8 || response < 68 || value >= (ch ? 5 : 12))
             return 1;
         memset(p, 0, response);
         stl_le_p(p, ch);

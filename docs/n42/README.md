@@ -24,7 +24,7 @@ joined the virtual Wi-Fi network and loaded web content in Safari.
 
 The shared implementation provides touch, hardware buttons, sleep/wake, a
 full charging battery, speaker audio, simulated calls and SMS, and GPS fixes
-through native CoreLocation. Camera capture uses generated sensor images.
+through native CoreLocation. The cameras show the Mac's, or a generated picture.
 Validation applies to the listed builds; additional builds require their own
 preparation and runtime checks.
 
@@ -191,7 +191,8 @@ Speaker output uses the MCA/CDMA PCM path and the shared host audio backend.
 The guest frame clock and host output sample rate are converted by the audio
 model. Native incoming-call handling also uses the modeled audio ports.
 
-The camera model generates deterministic front/rear patterns and metadata.
+The cameras show the Mac's where the host application allows it (`hw/arm/ios-camera.m`), a picture given as the
+machine's `camera-file`, or else a deterministic front/rear pattern. The iPhone 4S and the iPads take the same model.
 Rear stills are 3264×2448; front stills are 1280×960. The ISP implements channel
 configuration, autofocus/exposure acknowledgement, image/statistics completion
 and rear preflash/main-flash sequencing. Preview uses the video overlay and

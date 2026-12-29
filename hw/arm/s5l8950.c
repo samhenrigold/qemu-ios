@@ -1690,7 +1690,7 @@ static void a6_reset(void *opaque)
      * driver. A silent H4 provider blocks media/flashlight requests and hence
      * SpringBoard input until their RPCs time out. Keep the original node and
      * prepared image intact; describe the hardware this board implements. */
-    if (!s->camera || s->board->a5) {
+    if (!s->camera) {
         a4_dt_edit((uint8_t *)data, length, load, arguments,
                    &(A4DTEdit){"isp", "compatible", "none", 5});
     }
@@ -2312,7 +2312,7 @@ static void a6_init(MachineState *machine)
                          qemu_allocate_irq(a6_irq, s, 48));
     sysbus_create_simple("s5l8920.vxd", 0x38100000,
                          qemu_allocate_irq(a6_irq, s, 50));
-    if (s->camera && !b->a5) {
+    if (s->camera) {
         DeviceState *isp_dart =
             sysbus_create_simple(TYPE_S5L8930_DART, 0x3a400000, NULL);
         DeviceState *isp = qdev_new("apple-h4-isp");

@@ -10,7 +10,7 @@ typedef struct IosCameraView {
     bool front;
     bool video_range;                   /* 16..235, else 0..255 */
     unsigned sensor_w, sensor_h;        /* the whole sensor, on its side in a device held upright */
-    unsigned x, y, crop_w, crop_h;      /* the part of it the frame shows; crop_w 0: all */
+    unsigned crop_w, crop_h;            /* the middle of it, which the frame shows; 0: all */
     unsigned w, h;                      /* the frame, both even */
 } IosCameraView;
 
