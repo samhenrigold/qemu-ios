@@ -574,6 +574,9 @@ static uint16_t h4_io_command(H4ISPState *s, uint16_t op, uint8_t *p,
         stl_le_p(p + 96, H4_METADATA); /* iOS 5 makes its buffers this big. */
         stl_le_p(p + 108, UINT32_MAX); /* No channel of detected faces. */
         return 0;
+    case 0x105: /* The selected camera configuration: iOS 5.1 asks before it starts the front camera. */
+        value = sensor ? sensor->mode : 0;
+        /* fallthrough */
     case 0x106: /* Camera configuration get */
         if (!sensor || request < 8 || response < 68 || value >= (ch ? 5 : 12))
             return 1;
