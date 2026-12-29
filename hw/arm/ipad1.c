@@ -20,6 +20,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "hw/arm/ios-camera.h"
 #include "hw/arm/ios-boot-args.h"
 #include "hw/arm/machines-qom.h"
 #include "qapi/error.h"
@@ -1799,6 +1800,7 @@ static void ipad1_init(MachineState *machine)
     /* The camera ISP (DT isp: reg 0x88300000 and the ISP CPU's 0x88100000, interrupts 8 and 9). */
     if (s->camera) {
         dev = qdev_new(TYPE_S5L8930_ISP);
+        ios_camera_add_file(OBJECT(s));
         s5l8930_isp_set_dart(dev, s->dart1);
         sbd = SYS_BUS_DEVICE(dev);
         sysbus_realize_and_unref(sbd, &error_fatal);
@@ -2511,7 +2513,7 @@ static void ipad1_class_init(ObjectClass *klass, const void *data)
         "default off unmatches it (compatible \"none\") at every reset");
     object_class_property_add_bool(klass, "camera", ipad1_get_camera, ipad1_set_camera);
     object_class_property_set_description(klass, "camera",
-        "kboot= on a camera board: leave the DT's isp node matched (there is no ISP model yet); "
+        "kboot= on a camera board: leave the DT's isp node matched; "
         "default off unmatches it at every reset");
     object_class_property_add_bool(klass, "ring-switch", ipad1_get_ring_switch, ipad1_set_ring_switch);
     object_class_property_set_description(klass, "ring-switch",
