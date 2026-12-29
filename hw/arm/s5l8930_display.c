@@ -108,7 +108,7 @@ struct S5L8930DisplayState {
     uint16_t width, height;  /* properties: the board's panel, as iBoot programs it */
     uint32_t pw, ph;         /* "panel-width"/"panel-height": panel= override (issue #21), 0 = the board's */
     uint32_t refresh_hz;     /* "refresh-hz": the VBL's rate, 60 as on the devices */
-    bool h5p;
+    bool h5p, h4p;           /* properties: the A5 and A6's pipe; of those, the A5's */
 
     DisplayPipe pipe[2];     /* 0 = DisplayPipe0 (scanned out), 1 = RGBOUT */
     uint32_t clcd[2][CLCD_WORDS];
@@ -800,7 +800,8 @@ static bool video_compose(S5L8930DisplayState *s, unsigned w, unsigned h, uint32
     }
     if (s->h5p) {
         /* N42 10A405 AppleH5PDisplayPipe 80ae24d8/80ae4d9e programs
-         * per-plane MMUs at 3d58/3d5c, tables 3d70/3df0. Each table
+         * per-plane MMUs at 3d58/3d5c, tables 3d70/3df0 (the A5's hold 8
+         * pointers, not 32: 3d70/3d90). Each table
          * maps its plane from virtual page zero; the address register's
          * intra-page offset survives this rebasing. */
         if (r[0x3d58 / 4] & 1) {
@@ -808,7 +809,7 @@ static bool video_compose(S5L8930DisplayState *s, unsigned w, unsigned h, uint32
             ybase &= 0xfff;
         }
         if (r[0x3d5c / 4] & 1) {
-            uvtables = r + 0x3df0 / 4;
+            uvtables = r + (s->h4p ? 0x3d90 : 0x3df0) / 4;
             uvbase &= 0xfff;
         }
     }
@@ -1270,6 +1271,7 @@ static const VMStateDescription vmstate_s5l8930_display = {
 
 static const Property s5l8930_display_properties[] = {
     DEFINE_PROP_BOOL("h5p", S5L8930DisplayState, h5p, false),
+    DEFINE_PROP_BOOL("h4p", S5L8930DisplayState, h4p, false),
     DEFINE_PROP_UINT64("fb-base", S5L8930DisplayState, fb_base, 0),
     DEFINE_PROP_UINT16("width", S5L8930DisplayState, width, 1024),     /* K48 */
     DEFINE_PROP_UINT16("height", S5L8930DisplayState, height, 768),
