@@ -330,5 +330,7 @@ typedef struct A4DTEdit {
 } A4DTEdit;
 void a4_dt_edit(uint8_t *image, size_t image_len, uint32_t load_pa,
                 uint32_t bootargs_pa, const A4DTEdit *e);
+/* The gyro's and the accelerometer's sensitivity matrices, as a nominal part's. */
+void a4_dt_calibrate_motion(uint8_t *image, size_t image_len, uint32_t load_pa, uint32_t bootargs_pa);
 
 #endif

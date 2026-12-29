@@ -402,8 +402,6 @@ struct IPad1MachineState {
     /* App controls, same property names as the iPod machine. */
     LIS302DLState *accel;
     DeviceState *compass;                /* AK8973; takes its pose from accel */
-    double accel_pitch, accel_roll;      /* degrees, as the app sends them */
-    bool accel_flat;
     double battery_level;                /* % */
     double battery_drain;                /* accepted for the bridge; unused */
     QEMUTimer *pwroff_timer;             /* system_powerdown gesture */
@@ -599,6 +597,27 @@ void a4_dt_edit(uint8_t *image, size_t image_len, uint32_t load_pa,
     }
 }
 
+/*
+ * iBoot fills the gyro's and the accelerometer's sensitivity matrices (9
+ * words, 16.16) from the unit's syscfg; the IPSW DT reserves them zeroed,
+ * AppleAP3GDL refuses a singular one and AppleLIS331DLH (the A5's 5.x, 6.x on)
+ * fails its start without one ("Expected calibration data but didn't find
+ * any"), leaving the device with no accelerometer. kboot has no syscfg, so
+ * both get a nominal part's identity. Boards without the node walk past.
+ */
+void a4_dt_calibrate_motion(uint8_t *image, size_t image_len, uint32_t load_pa, uint32_t bootargs_pa)
+{
+    uint32_t cal[9] = { 0 };
+
+    for (int i = 0; i < 9; i += 4) {
+        stl_le_p(&cal[i], 0x10000);
+    }
+    a4_dt_edit(image, image_len, load_pa, bootargs_pa,
+               &(A4DTEdit){ "gyro", "gyro-sensitivity-calibration", cal, sizeof(cal) });
+    a4_dt_edit(image, image_len, load_pa, bootargs_pa,
+               &(A4DTEdit){ "accelerometer", "accel-sensitivity-calibration", cal, sizeof(cal) });
+}
+
 /* Unmatch a node: its "compatible" becomes "none", the node stays for whoever turns it back on. */
 static void a4_dt_unmatch(uint8_t *image, size_t image_len, uint32_t load_pa,
                           uint32_t bootargs_pa, const char *name)
@@ -789,26 +808,7 @@ static void ipad1_cpu_reset(void *opaque)
     if (!s->camera) {
         a4_dt_unmatch((uint8_t *)data, image_len, load_pa, bootargs_pa, "isp");
     }
-    /*
-     * iBoot fills the gyro's and the accelerometer's sensitivity matrices (9
-     * words, 16.16) from the unit's syscfg; the IPSW DT reserves them zeroed,
-     * AppleAP3GDL refuses a singular one and 6.x's AppleLIS331DLH fails its
-     * start without one ("Expected calibration data but didn't find any"),
-     * leaving the device with no accelerometer. kboot has no syscfg, so both
-     * get a nominal part's identity. Boards without the node walk past.
-     */
-    {
-        static const uint32_t unit_cal[9] = { 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x10000 };
-        uint32_t cal[9];
-
-        for (int i = 0; i < 9; i++) {
-            stl_le_p(&cal[i], unit_cal[i]);
-        }
-        a4_dt_edit((uint8_t *)data, image_len, load_pa, bootargs_pa,
-                   &(A4DTEdit){ "gyro", "gyro-sensitivity-calibration", cal, sizeof(cal) });
-        a4_dt_edit((uint8_t *)data, image_len, load_pa, bootargs_pa,
-                   &(A4DTEdit){ "accelerometer", "accel-sensitivity-calibration", cal, sizeof(cal) });
-    }
+    a4_dt_calibrate_motion((uint8_t *)data, image_len, load_pa, bootargs_pa);
     /*
      * iBoot fills /product product-id too (6.0 on reserves it zeroed): the
      * device type MobileGestalt's MGIsDeviceOfType compares. Left zero, 7.x
@@ -1264,16 +1264,7 @@ static void ipad1_i2c_create(IPad1MachineState *s, int n)
             if (s->compass) {
                 s5l8930_ak8973_set_accel(s->compass, s->accel);
             }
-            /* Same names as the iPod machine: UIDeviceOrientation 0-6, e.g.
-             * qom-set path=/machine property=accel-orientation value=3; raw
-             * counts; a shake. accel-pitch/-roll/-pose are machine properties. */
-            object_property_add_alias(machine, "accel-orientation", OBJECT(dev), "orientation");
-            object_property_set_description(machine, "accel-orientation",
-                "UIDeviceOrientation 1-6 (1 portrait, 2 upside down, 3 landscape left = Home right, 4 landscape right = Home left)");
-            object_property_add_alias(machine, "accel-x", OBJECT(dev), "x");
-            object_property_add_alias(machine, "accel-y", OBJECT(dev), "y");
-            object_property_add_alias(machine, "accel-z", OBJECT(dev), "z");
-            object_property_add_alias(machine, "accel-shake", OBJECT(dev), "shake");
+            lis302dl_add_controls(s->accel, machine);
         }
     }
 }
@@ -2245,61 +2236,6 @@ static void ipad1_set_battery_drain(Object *obj, Visitor *v, const char *name,
 }
 
 
-/* --- tilt --------------------------------------------------------------- */
-
-/*
- * The app's attitude (see hw/arm/ipod-attitude.h), in the device's frame;
- * the sensor's flipped mounting is applied by the LIS331 model itself.
- * ponytail: pitch and the flat pose are unverified on the iPad.
- */
-static void ipad1_apply_attitude(IPad1MachineState *s)
-{
-    lis302dl_apply_attitude(s->accel, s->accel_pitch, s->accel_roll, s->accel_flat);
-}
-
-static void ipad1_get_accel_angle(Object *obj, Visitor *v, const char *name,
-                                  void *opaque, Error **errp)
-{
-    IPad1MachineState *s = IPAD1_MACHINE(obj);
-    double value = !strcmp(name, "accel-pitch") ? s->accel_pitch : s->accel_roll;
-
-    visit_type_number(v, name, &value, errp);
-}
-
-static void ipad1_set_accel_angle(Object *obj, Visitor *v, const char *name,
-                                  void *opaque, Error **errp)
-{
-    IPad1MachineState *s = IPAD1_MACHINE(obj);
-    double value;
-
-    if (!visit_type_number(v, name, &value, errp)) {
-        return;
-    }
-    if (!isfinite(value) || value < -180 || value > 180) {
-        error_setg(errp, "%s must be finite and between -180 and 180 degrees", name);
-        return;
-    }
-    *(!strcmp(name, "accel-pitch") ? &s->accel_pitch : &s->accel_roll) = value;
-    ipad1_apply_attitude(s);
-}
-
-static char *ipad1_get_accel_pose(Object *obj, Error **errp)
-{
-    return g_strdup(IPAD1_MACHINE(obj)->accel_flat ? "flat" : "upright");
-}
-
-static void ipad1_set_accel_pose(Object *obj, const char *value, Error **errp)
-{
-    IPad1MachineState *s = IPAD1_MACHINE(obj);
-
-    if (strcmp(value, "flat") && strcmp(value, "upright")) {
-        error_setg(errp, "accel-pose must be upright or flat");
-        return;
-    }
-    s->accel_flat = !strcmp(value, "flat");
-    ipad1_apply_attitude(s);
-}
-
 static bool ipad1_get_development_fuses(Object *obj, Error **errp)
 {
     return IPAD1_MACHINE(obj)->development_fuses;
@@ -2591,12 +2527,6 @@ static void ipad1_class_init(ObjectClass *klass, const void *data)
                               ipad1_set_battery_level, NULL, NULL);
     object_class_property_add(klass, "battery-drain", "number", ipad1_get_battery_drain,
                               ipad1_set_battery_drain, NULL, NULL);
-    object_class_property_add(klass, "accel-pitch", "number", ipad1_get_accel_angle,
-                              ipad1_set_accel_angle, NULL, NULL);
-    object_class_property_add(klass, "accel-roll", "number", ipad1_get_accel_angle,
-                              ipad1_set_accel_angle, NULL, NULL);
-    object_class_property_add_str(klass, "accel-pose", ipad1_get_accel_pose,
-                                  ipad1_set_accel_pose);
     object_class_property_add_bool(klass, "button-hold", ipad1_get_button_hold,
                                    ipad1_set_button_hold);
     object_class_property_set_description(klass, "button-hold",

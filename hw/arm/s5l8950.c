@@ -99,6 +99,7 @@ typedef struct S5L8950Board {
     bool edp;                   /* an iPad's panel: no MIPI DSI */
     const char *codec;          /* on the A6's SPI port the touch leaves free */
     const char *accel_dt, *gyro_dt; /* the DT's orientation rows, its bytes in hex */
+    unsigned gyro_irq[2];       /* GPIO: INT1, INT2 */
     uint8_t gyro_address, als_address; /* on i2c2; the ALS on i2c1 on the 4S */
     unsigned speaker_amps;      /* CS35L19s on i2c0, from 0x40 */
     unsigned tristar_irq;       /* GPIO; 0: a 30-pin dock */
@@ -257,6 +258,7 @@ static const S5L8950Board board_n94 = {
     .pmu_irq = 13,
     .accel_dt = "ff00000000ff00000000ff00",
     .gyro_dt = "ff00000000ff000000000100",
+    .gyro_irq = {0x21, 0x20},
     .gyro_address = 0x6a,
     .als_address = 0x49,
     .scaler_base = {0x38300000, 0x38400000},
@@ -298,6 +300,7 @@ static const S5L8950Board board_j1 = {
     .pmu_irq = 40,
     .accel_dt = "0100000000ff000000000100",
     .gyro_dt = "00ff0000ff0000000000ff00",
+    .gyro_irq = {0x45, 0x35},
     .gyro_address = 0x68,
     .als_address = 0x39,
     .scaler_base = {0x38400000, 0x38500000},
@@ -336,6 +339,7 @@ static const S5L8950Board board_p101 = {
     .pmu_irq = 195,
     .accel_dt = "0100000000ff000000000100",
     .gyro_dt = "00ff0000ff0000000000ff00",
+    .gyro_irq = {0xc1, 0x81},
     .gyro_address = 0x68,
     .als_address = 0x39,
     .codec = "cs42l81",
@@ -1665,6 +1669,7 @@ static void a6_reset(void *opaque)
                    &(A4DTEdit){"isp", "compatible", "none", 5});
     }
     a6_dt_identity(s, (uint8_t *)data, length, load, arguments);
+    a4_dt_calibrate_motion((uint8_t *)data, length, load, arguments);
     a6_reset_soc(s);
     for (int i = 0; s->board->a5 && i < 2; i++) {
         timer_del(s->ap_timer[i]);
@@ -1997,6 +2002,7 @@ static void a6_init(MachineState *machine)
                              b->accel_dt);
         i2c_slave_realize_and_unref(accel, s->i2c[2]->bus, &error_fatal);
         lis302dl_apply_orientation(LIS302DL(accel), 1);
+        lis302dl_add_controls(LIS302DL(accel), OBJECT(s));
         LIS302DL(accel)->motion = true;
         I2CSlave *gyro =
             i2c_slave_new(TYPE_S5L8930_L3G4200D, b->gyro_address);
@@ -2004,6 +2010,10 @@ static void a6_init(MachineState *machine)
                              b->gyro_dt);
         i2c_slave_realize_and_unref(gyro, s->i2c[2]->bus, &error_fatal);
         s5l8930_l3g_set_accel(DEVICE(gyro), LIS302DL(accel));
+        for (int i = 0; i < 2; i++) {
+            /* AppleAP3GDL runs from 5.x on: a line left floating reads as an interrupt that never ends */
+            qdev_connect_gpio_out(DEVICE(gyro), i, qdev_get_gpio_in(gpio, b->gyro_irq[i]));
+        }
     }
     if (b == &board_n42) {
         i2c_slave_create_simple(s->i2c[0]->bus, "a6.backlight-registers", 0x63);

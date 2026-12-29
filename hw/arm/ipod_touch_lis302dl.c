@@ -438,6 +438,56 @@ static void lis302dl_set_shake(Object *obj, Visitor *v, const char *name,
     }
 }
 
+static void lis302dl_get_angle(Object *obj, Visitor *v, const char *name,
+                               void *opaque, Error **errp)
+{
+    LIS302DLState *s = LIS302DL(obj);
+    double val = (name[0] == 'p' ? s->pitch_mdeg : s->roll_mdeg) / 1000.0;
+    visit_type_number(v, name, &val, errp);
+}
+
+static void lis302dl_set_angle(Object *obj, Visitor *v, const char *name,
+                               void *opaque, Error **errp)
+{
+    LIS302DLState *s = LIS302DL(obj);
+    double val, pitch = s->pitch_mdeg / 1000.0, roll = s->roll_mdeg / 1000.0;
+    if (!visit_type_number(v, name, &val, errp)) {
+        return;
+    }
+    *(name[0] == 'p' ? &pitch : &roll) = val;
+    if (!isfinite(val) || val < -180 || val > 180 ||
+        !lis302dl_apply_attitude(s, pitch, roll, s->flat_pose)) {
+        error_setg(errp, "%s must be finite and between -180 and 180 degrees", name);
+    }
+}
+
+static char *lis302dl_get_pose(Object *obj, Error **errp)
+{
+    return g_strdup(LIS302DL(obj)->flat_pose ? "flat" : "upright");
+}
+
+static void lis302dl_set_pose(Object *obj, const char *value, Error **errp)
+{
+    LIS302DLState *s = LIS302DL(obj);
+    if (strcmp(value, "flat") && strcmp(value, "upright")) {
+        error_setg(errp, "pose must be upright or flat");
+        return;
+    }
+    lis302dl_apply_attitude(s, s->pitch_mdeg / 1000.0, s->roll_mdeg / 1000.0, !strcmp(value, "flat"));
+}
+
+void lis302dl_add_controls(LIS302DLState *s, Object *machine)
+{
+    static const char *const names[] = { "orientation", "x", "y", "z", "shake", "pitch", "roll", "pose" };
+
+    for (int i = 0; i < ARRAY_SIZE(names); i++) {
+        g_autofree char *name = g_strdup_printf("accel-%s", names[i]);
+        object_property_add_alias(machine, name, OBJECT(s), names[i]);
+    }
+    object_property_set_description(machine, "accel-orientation",
+        "UIDeviceOrientation 1-6 (1 portrait, 2 upside down, 3 landscape left = Home right, 4 landscape right = Home left)");
+}
+
 static void lis302dl_init(Object *obj)
 {
     LIS302DLState *s = LIS302DL(obj);
@@ -455,6 +505,9 @@ static void lis302dl_init(Object *obj)
     object_property_add(obj, "y", "int", lis302dl_get_axis, lis302dl_set_axis, NULL, NULL);
     object_property_add(obj, "z", "int", lis302dl_get_axis, lis302dl_set_axis, NULL, NULL);
     object_property_add(obj, "shake", "bool", NULL, lis302dl_set_shake, NULL, NULL);
+    object_property_add(obj, "pitch", "number", lis302dl_get_angle, lis302dl_set_angle, NULL, NULL);
+    object_property_add(obj, "roll", "number", lis302dl_get_angle, lis302dl_set_angle, NULL, NULL);
+    object_property_add_str(obj, "pose", lis302dl_get_pose, lis302dl_set_pose);
 }
 
 static int lis302dl_post_load(void *opaque, int version)

@@ -604,12 +604,7 @@ static void s5l8920_i2c_create(S5L8920MachineState *s, int n)
         } else if (!strcmp(d->type, TYPE_LIS302DL)) {
             s->accel = LIS302DL(slave);
             lis302dl_apply_orientation(s->accel, 1);   /* init ran before the mount was set */
-            /* the iPod/iPad machines' names, which the app's tilt and shake set */
-            object_property_add_alias(OBJECT(s), "accel-orientation", OBJECT(slave), "orientation");
-            object_property_add_alias(OBJECT(s), "accel-x", OBJECT(slave), "x");
-            object_property_add_alias(OBJECT(s), "accel-y", OBJECT(slave), "y");
-            object_property_add_alias(OBJECT(s), "accel-z", OBJECT(slave), "z");
-            object_property_add_alias(OBJECT(s), "accel-shake", OBJECT(slave), "shake");
+            lis302dl_add_controls(s->accel, OBJECT(s));
         } else if (!strcmp(d->type, TYPE_S5L8930_AK8973)) {
             /* the iPad machine's name, which the app's Compass Heading sets; the pose is the accelerometer's
              * (listed first) */

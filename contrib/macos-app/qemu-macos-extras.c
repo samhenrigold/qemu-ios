@@ -173,41 +173,22 @@ void qemu_ios_ui_key_mac(int mac_keycode, bool down)
 }
 
 /*
- * Rotate is keyboard-only in the guest (Meta+Left / Meta+Right), edge-triggered
- * on the press, so the chord is sent and released in one shot -- no hardware
- * GPIO for it, unlike Home/Lock/Volume.
+ * Steps the accelerometer's UIDeviceOrientation: turning the device clockwise
+ * from portrait puts Home on the left (LandscapeRight, 4), then upside down
+ * (2), then Home right (3).
  */
 static void rotate_bh(void *opaque)
 {
+    static const int cw[] = { [1] = 4, [4] = 2, [2] = 3, [3] = 1 };
+    static const int ccw[] = { [1] = 3, [3] = 2, [2] = 4, [4] = 1 };
     bool clockwise = (bool)(intptr_t)opaque;
-    QemuConsole *con = con0();
-    int arrow = clockwise ? Q_KEY_CODE_RIGHT : Q_KEY_CODE_LEFT;
     Object *machine = OBJECT(qdev_get_machine());
+    int64_t o = object_property_get_int(machine, "accel-orientation", NULL);
 
-    /*
-     * The iPad has no rotate chord (and host keys may belong to its USB
-     * keyboard): step the accelerometer's UIDeviceOrientation instead.
-     * Turning the device clockwise from portrait puts Home on the left
-     * (LandscapeRight, 4), then upside down (2), then Home right (3).
-     */
-    if (object_dynamic_cast(machine, MACHINE_TYPE_NAME("ipad1"))) {
-        static const int cw[] = { [1] = 4, [4] = 2, [2] = 3, [3] = 1 };
-        static const int ccw[] = { [1] = 3, [3] = 2, [2] = 4, [4] = 1 };
-        int64_t o = object_property_get_int(machine, "accel-orientation", NULL);
-
-        if (o < 1 || o > 4) {
-            o = 1;
-        }
-        object_property_set_int(machine, "accel-orientation",
-                                clockwise ? cw[o] : ccw[o], NULL);
-        return;
+    if (o < 1 || o > 4) {
+        o = 1;
     }
-    if (con) {
-        qemu_input_event_send_key_qcode(con, Q_KEY_CODE_META_L, true);
-        qemu_input_event_send_key_qcode(con, arrow, true);
-        qemu_input_event_send_key_qcode(con, arrow, false);
-        qemu_input_event_send_key_qcode(con, Q_KEY_CODE_META_L, false);
-    }
+    object_property_set_int(machine, "accel-orientation", clockwise ? cw[o] : ccw[o], NULL);
 }
 
 void qemu_ios_ui_rotate(bool clockwise)
