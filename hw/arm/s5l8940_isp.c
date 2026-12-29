@@ -59,6 +59,7 @@ struct H4ISPState {
     uint32_t descriptor_size;
     uint32_t completion_base;
     bool memory_requested;
+    bool vga_front;
 };
 
 static const struct {
@@ -111,10 +112,10 @@ static void h4_schedule(H4ISPState *s)
 /* BUF_H2T uses flags in word 2, rather than the IO response byte count.
  * Copy descriptors before acknowledging: the driver immediately reuses the
  * command allocation after seeing ownership return to the host. */
-static bool h4_buffer_layout(const uint8_t *packet, unsigned count,
-                             unsigned stride)
+static bool h4_buffer_layout(const uint8_t *packet, unsigned size,
+                             unsigned count, unsigned stride)
 {
-    if (!count || count > (0x180 - 8) / stride)
+    if (!count || count > (size - 8) / stride)
         return false;
     for (unsigned n = 0; n < count; n++) {
         const uint8_t *d = packet + 8 + n * stride;
@@ -128,7 +129,7 @@ static bool h4_buffer_layout(const uint8_t *packet, unsigned count,
 static bool h4_submit_buffers(H4ISPState *s, uint32_t addr, unsigned size)
 {
     uint8_t packet[0x180];
-    if (size != sizeof(packet) ||
+    if ((size != 0x100 /* iOS 5 */ && size != sizeof(packet)) ||
         !h4_dma(s, s->firmware_base + (addr & ~3u), packet, size, false)) {
         return false;
     }
@@ -141,9 +142,9 @@ static bool h4_submit_buffers(H4ISPState *s, uint32_t addr, unsigned size)
      * layout from a complete, validated list rather than an OS version.
      * Single-descriptor lists have the same meaningful first 36 bytes. */
     unsigned stride = s->descriptor_size ? s->descriptor_size : 36;
-    if (!h4_buffer_layout(packet, count, stride)) {
+    if (!h4_buffer_layout(packet, size, count, stride)) {
         unsigned alternate = stride == 36 ? 40 : 36;
-        if (!h4_buffer_layout(packet, count, alternate))
+        if (!h4_buffer_layout(packet, size, count, alternate))
             return false;
         stride = alternate;
     }
@@ -200,9 +201,19 @@ static int h4_label(unsigned channel, unsigned x, unsigned y, unsigned width,
     return 16;
 }
 
-static const struct {
-    uint16_t w, h;
-} h4_sensors[2] = {{3264, 2448}, {1472, 960}};
+typedef struct H4Sensor {
+    uint16_t id, w, h;
+} H4Sensor;
+
+/* The A5's front camera is a VGA one, the only kind iOS 5 has modes for. */
+static const H4Sensor *h4_sensor(H4ISPState *s, unsigned channel)
+{
+    static const H4Sensor back = {0x0145, 3264, 2448},
+                          front = {0x9760, 1472, 960},
+                          vga_front = {0x7739, 656, 488};
+
+    return !channel ? &back : s->vga_front ? &vga_front : &front;
+}
 
 /* The Mac's camera is open while either sensor streams. */
 static void h4_streaming(H4ISPState *s)
@@ -218,7 +229,8 @@ static bool h4_camera(H4ISPState *s, unsigned channel, uint32_t yva,
     unsigned w = sensor->width, h = sensor->height;
     IosCameraView view = {
         .front = channel, .video_range = sensor->video_range,
-        .sensor_w = h4_sensors[channel].w, .sensor_h = h4_sensors[channel].h,
+        .sensor_w = h4_sensor(s, channel)->w,
+        .sensor_h = h4_sensor(s, channel)->h,
         .crop_w = sensor->crop_w, .crop_h = sensor->crop_h,
         .w = w, .h = h,
     };
@@ -285,7 +297,7 @@ static bool h4_pattern(H4ISPState *s, H4Buffer *buffer)
         stl_le_p(metadata + 16 + 7 * 4, 0x180); /* AE */
         stl_le_p(metadata + 16 + 8 * 4, 0x400); /* AF */
         stl_le_p(metadata + 16 + 9 * 4, 0x600); /* AWB */
-        stl_le_p(metadata + 64, buffer->channel ? 0x9760 : 0x145);
+        stl_le_p(metadata + 64, h4_sensor(s, buffer->channel)->id);
         stl_le_p(metadata + 64 + 8, buffer->channel ? 0 : 1);
         stw_le_p(metadata + 64 + 0x18, w);
         stw_le_p(metadata + 64 + 0x1a, h);
@@ -553,7 +565,7 @@ static uint16_t h4_io_command(H4ISPState *s, uint16_t op, uint8_t *p,
             return 1;
         memset(p, 0, response);
         stl_le_p(p, ch);
-        stl_le_p(p + 24, ch ? 0x9760 : 0x0145);
+        stl_le_p(p + 24, h4_sensor(s, ch)->id);
         /* Native H4 clients gate flash properties on this capability. The
          * rear pattern sensor has a virtual strobe; the front does not.
          * The separate torch capability remains absent. */
@@ -568,7 +580,7 @@ static uint16_t h4_io_command(H4ISPState *s, uint16_t op, uint8_t *p,
         memset(p, 0, response);
         stl_le_p(p, ch);
         stl_le_p(p + 4, value);
-        uint16_t width = h4_sensors[ch].w, height = h4_sensors[ch].h;
+        uint16_t width = h4_sensor(s, ch)->w, height = h4_sensor(s, ch)->h;
         stw_le_p(p + 8, width);
         stw_le_p(p + 10, height);
         /* Native H4ISP computes VideoScaleFactor from the active width.
@@ -658,8 +670,8 @@ static uint16_t h4_io_command(H4ISPState *s, uint16_t op, uint8_t *p,
             return 1;
         uint32_t x = value, y = ldl_le_p(p + 8);
         uint32_t w = ldl_le_p(p + 12), h = ldl_le_p(p + 16);
-        if (!w || !h || (uint64_t)x + w > h4_sensors[ch].w ||
-            (uint64_t)y + h > h4_sensors[ch].h)
+        if (!w || !h || (uint64_t)x + w > h4_sensor(s, ch)->w ||
+            (uint64_t)y + h > h4_sensor(s, ch)->h)
             return 1;
         sensor->crop_x = x;
         sensor->crop_y = y;
@@ -987,11 +999,15 @@ static void h4_finalize(Object *obj)
 {
     timer_free(H4_ISP(obj)->frame_timer);
 }
+static const Property h4_properties[] = {
+    DEFINE_PROP_BOOL("vga-front", H4ISPState, vga_front, false),
+};
 static void h4_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
     dc->desc = "Apple H4 ISP with two virtual camera sensors";
     dc->vmsd = &h4_vmstate;
+    device_class_set_props(dc, h4_properties);
     device_class_set_legacy_reset(dc, h4_reset);
 }
 static const TypeInfo h4_info = {

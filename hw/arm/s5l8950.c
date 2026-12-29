@@ -2317,6 +2317,7 @@ static void a6_init(MachineState *machine)
             sysbus_create_simple(TYPE_S5L8930_DART, 0x3a400000, NULL);
         DeviceState *isp = qdev_new("apple-h4-isp");
         ios_camera_add_file(OBJECT(s));
+        qdev_prop_set_bit(isp, "vga-front", b->a5);
         object_property_set_link(OBJECT(isp), "dart", OBJECT(isp_dart),
                                  &error_fatal);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(isp), &error_fatal);
