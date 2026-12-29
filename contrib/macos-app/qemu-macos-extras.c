@@ -18,6 +18,7 @@
 #include "ui/input.h"
 #include "qapi/error.h"
 #include "qom/object.h"
+#include "hw/arm/ios-camera.h"
 #include "hw/core/boards.h"
 #include "hw/arm/ipod-attitude.h"
 #include "qapi/qapi-commands-qom.h"
@@ -590,6 +591,11 @@ void qemu_ios_ui_microphone(bool allowed)
     if (qemu_ios_ui_ready() && object_property_find(qdev_get_machine(), "headset")) {
         aio_bh_schedule_oneshot(qemu_get_aio_context(), headset_bh, (void *)(uintptr_t)allowed);
     }
+}
+
+void qemu_ios_ui_camera(bool allowed)
+{
+    ios_camera_set_allowed(allowed);
 }
 
 /* --- network restrict flip ----------------------------------------------- */

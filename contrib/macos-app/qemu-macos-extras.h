@@ -94,6 +94,12 @@ void qemu_ios_audio_capture_stop(uint64_t generation);
  * plugs in a headset that has one (the machine's "headset"), or pulls it out. Any thread. API 2.7. */
 void qemu_ios_ui_microphone(bool allowed);
 
+/* Whether the guest's cameras show the Mac's (the one picked in its camera menu, else the built-in); off until this is
+ * called, and then they show a test pattern. It is open only while the guest uses one and runs; macOS asks the user the
+ * first time it would be, so the process needs NSCameraUsageDescription and com.apple.security.device.camera. Any
+ * thread. API 2.9. */
+void qemu_ios_ui_camera(bool allowed);
+
 /* Decode the Speex that Siri on iOS 5 to 7 sends (macOS has no decoder for it): packets, each its size in two
  * big-endian bytes and then the bytes, at rate (8000 or 16000 Hz, mono), into at most capacity samples. Returns how
  * many; a packet that doesn't decode is left out. -1 where libavcodec has no Speex decoder. Any thread. API 2.8. */
@@ -148,7 +154,7 @@ const char *qemu_ios_build_id(void);
  * a major bump removes or changes one, and a host built for another major refuses
  * the dylib. */
 /* 2.6: qemu_ios_ui_frame's pixels are opaque (alpha 255), so a host need not force it. */
-#define QEMU_IOS_API_VERSION ((2u << 16) | 8u)
+#define QEMU_IOS_API_VERSION ((2u << 16) | 9u)
 uint32_t qemu_ios_api_version(void);
 
 /* Machine controls. */

@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "qemu/osdep.h"
+#include "hw/arm/ios-camera.h"
 #include "hw/arm/ios-boot-args.h"
 #include "qapi/error.h"
 #include "qemu/error-report.h"
@@ -2315,6 +2316,7 @@ static void a6_init(MachineState *machine)
         DeviceState *isp_dart =
             sysbus_create_simple(TYPE_S5L8930_DART, 0x3a400000, NULL);
         DeviceState *isp = qdev_new("apple-h4-isp");
+        ios_camera_add_file(OBJECT(s));
         object_property_set_link(OBJECT(isp), "dart", OBJECT(isp_dart),
                                  &error_fatal);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(isp), &error_fatal);

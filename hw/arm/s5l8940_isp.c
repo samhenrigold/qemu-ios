@@ -11,6 +11,7 @@
 #include "hw/core/sysbus.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/arm/ios-camera.h"
 #include "hw/arm/s5l8930.h"
 #include "qemu/bswap.h"
 #include "qemu/cutils.h"
@@ -198,6 +199,59 @@ static int h4_label(unsigned channel, unsigned x, unsigned y, unsigned width,
     return 16;
 }
 
+static const struct {
+    uint16_t w, h;
+} h4_sensors[2] = {{3264, 2448}, {1472, 960}};
+
+/* The Mac's camera is open while either sensor streams. */
+static void h4_streaming(H4ISPState *s)
+{
+    ios_camera_stream(s->sensor[0].started || s->sensor[1].started);
+}
+
+/* The Mac's camera in the buffer: false where it has nothing to show. */
+static bool h4_camera(H4ISPState *s, unsigned channel, uint32_t yva,
+                      uint32_t uvva, bool *written)
+{
+    const H4SensorState *sensor = &s->sensor[channel];
+    unsigned w = sensor->width, h = sensor->height;
+    IosCameraView view = {
+        .front = channel, .video_range = sensor->video_range,
+        .sensor_w = h4_sensors[channel].w, .sensor_h = h4_sensors[channel].h,
+        .x = sensor->crop_x, .y = sensor->crop_y,
+        .crop_w = sensor->crop_w, .crop_h = sensor->crop_h,
+        .w = w, .h = h,
+    };
+    if ((w | h) & 1) {
+        return false;
+    }
+    g_autofree uint8_t *luma = g_malloc((size_t)w * h * 3 / 2);
+    uint8_t *chroma = luma + (size_t)w * h;
+    if (!ios_camera_frame(&view, luma, chroma)) {
+        return false;
+    }
+    *written = true;
+    for (unsigned y = 0; y < h; y++) {
+        uint8_t *line = luma + (size_t)y * w, packed[8192];
+        const uint8_t *uv = chroma + (size_t)(y / 2) * w;
+        if (sensor->format) {
+            /* bounded: w <= 4096, two bytes a pixel. */
+            for (unsigned x = 0; x < w; x++) {
+                packed[x * 2] = line[x];
+                packed[x * 2 + 1] = uv[sensor->format == 2 ? x ^ 1 : x];
+            }
+            line = packed;
+        }
+        *written &= h4_dma(s, yva + y * sensor->stride_y, line,
+                           w * (sensor->format ? 2 : 1), true);
+        if (!sensor->format && !(y & 1)) {
+            *written &= h4_dma(s, uvva + y / 2 * sensor->stride_uv,
+                               (void *)uv, w, true);
+        }
+    }
+    return true;
+}
+
 static bool h4_pattern(H4ISPState *s, H4Buffer *buffer)
 {
     static const uint8_t bars[8][3] = {
@@ -277,6 +331,10 @@ static bool h4_pattern(H4ISPState *s, H4Buffer *buffer)
         (uint64_t)yva + (uint64_t)sensor->stride_y * h > UINT32_MAX ||
         (uint64_t)uvva + (uint64_t)sensor->stride_uv * (h / 2) > UINT32_MAX) {
         return false;
+    }
+    bool written;
+    if (h4_camera(s, buffer->channel, yva, uvva, &written)) {
+        return written;
     }
     uint8_t baseline[16384];
     memset(baseline, 16, sensor->stride_y);
@@ -476,6 +534,7 @@ static uint16_t h4_io_command(H4ISPState *s, uint16_t op, uint8_t *p,
     case 1:   /* ISP stop */
     case 0xa: /* ISP power down */
         s->sensor[0].started = s->sensor[1].started = false;
+        h4_streaming(s);
         return 0;
     case 4: /* Print enable: no embedded firmware console in this model. */
         return request >= 4 ? 0 : 1;
@@ -507,8 +566,7 @@ static uint16_t h4_io_command(H4ISPState *s, uint16_t op, uint8_t *p,
         memset(p, 0, response);
         stl_le_p(p, ch);
         stl_le_p(p + 4, value);
-        uint16_t width = ch ? 1472 : 3264;
-        uint16_t height = ch ? 960 : 2448;
+        uint16_t width = h4_sensors[ch].w, height = h4_sensors[ch].h;
         stw_le_p(p + 8, width);
         stw_le_p(p + 10, height);
         /* Native H4ISP computes VideoScaleFactor from the active width.
@@ -531,10 +589,12 @@ static uint16_t h4_io_command(H4ISPState *s, uint16_t op, uint8_t *p,
         s->active_channel = ch;
         sensor->returning = false;
         sensor->started = true;
+        h4_streaming(s);
         h4_schedule(s);
         return 0;
     case 0x101: /* Channel stop */
         sensor->started = false;
+        h4_streaming(s);
         return 0;
     case 0x104: /* Buffer return */
         sensor->returning = true;
@@ -596,8 +656,8 @@ static uint16_t h4_io_command(H4ISPState *s, uint16_t op, uint8_t *p,
             return 1;
         uint32_t x = value, y = ldl_le_p(p + 8);
         uint32_t w = ldl_le_p(p + 12), h = ldl_le_p(p + 16);
-        if (!w || !h || (uint64_t)x + w > (ch ? 1472 : 3264) ||
-            (uint64_t)y + h > (ch ? 960 : 2448))
+        if (!w || !h || (uint64_t)x + w > h4_sensors[ch].w ||
+            (uint64_t)y + h > h4_sensors[ch].h)
             return 1;
         sensor->crop_x = x;
         sensor->crop_y = y;
@@ -772,6 +832,7 @@ static void h4_write(void *opaque, hwaddr off, uint64_t value, unsigned size)
             s->memory_requested = false;
             s->stage = 0;
             s->regs[0x41000 / 4] = 0;
+            ios_camera_stream(false);
         }
         h4_irq(s);
     } else if (off == 0xc3000 && s->stage == 1) {
@@ -803,6 +864,7 @@ static void h4_reset(DeviceState *dev)
     timer_del(s->frame_timer);
     memset(s->regs, 0, sizeof(s->regs));
     memset(s->sensor, 0, sizeof(s->sensor));
+    h4_streaming(s);
     memset(s->exposure_tag, 0, sizeof(s->exposure_tag));
     memset(s->exposure_bias, 0, sizeof(s->exposure_bias));
     memset(s->buffers, 0, sizeof(s->buffers));
@@ -840,6 +902,7 @@ static int h4_post_load(void *opaque, int version_id)
             return -EINVAL;
         }
     }
+    h4_streaming(s);
     h4_irq(s);
     return 0;
 }
