@@ -1045,7 +1045,9 @@ static bool h2fmi_seq_task(H2FMIBus *b)
         b->fmi[FMI_STATUS / 4] |= FMI_ST_DONE;
         if (b->s->cdma) {
             hwaddr base = b->s->mmio_base + b->n * H2FMI_WINDOW;
-            if (!b->wdata_len) s5l8930_cdma_sink_done(b->s->cdma, base + FMI_DATA, 4);
+            /* Less than a task's data left is a chain that ended inside a page: 128 scattered 4 KiB pieces take two
+             * chains of the firmware's 127 descriptors, and it starts the second when the first is done. */
+            if (b->wdata_len < bytes) s5l8930_cdma_sink_done(b->s->cdma, base + FMI_DATA, 4);
             if (!b->wmeta_len) s5l8930_cdma_sink_done(b->s->cdma, base + FMI_META, 4);
             s5l8930_cdma_kick(b->s->cdma);
         }
