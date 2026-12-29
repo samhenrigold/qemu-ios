@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <unistd.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include "mobilegestalt.h"
@@ -20,6 +21,7 @@ extern mach_port_t mach_task_self_;
 extern int reboot(int);
 extern int unmount(const char *, int);
 
+#define DKIOCGETBLOCKSIZE _IOR('d', 24, uint32_t) /* as in restore.c */
 #define RB_HALT 0x08
 #define RB_QUICK 0x400 /* skip proc_shutdown; caches are still synced */
 /* The iPad's data volume is disk0s2; the iPod's generated NAND is one volume, disk0s1, with the data
@@ -276,10 +278,18 @@ int it_prepare_data(void)
 
     fprintf(con, "A6NATIVEFORMAT START\n");
     fflush(con);
+    /* The iPad 2's disk has 8 KiB sectors, and 9.3.5's newfs_hfs writes 4 KiB blocks to it unless told. */
+    uint32_t sector = 0;
+    int disk = open("/dev/rdisk0s2", O_RDONLY);
+    if (disk < 0 || ioctl(disk, DKIOCGETBLOCKSIZE, &sector) || close(disk)) {
+        halt("FAILED: Data block size");
+        return 1;
+    }
+    const char *block = sector > 4096 ? "8192" : "4096";
     pid_t pid = vfork();
     if (!pid) {
-        execl("/sbin/newfs_hfs", "newfs_hfs", "-s", "-J", "8m", "-P", "-v",
-              "Data", "/dev/rdisk0s2", (char *)0);
+        execl("/sbin/newfs_hfs", "newfs_hfs", "-s", "-J", "8m", "-P", "-b",
+              block, "-v", "Data", "/dev/rdisk0s2", (char *)0);
         _exit(127);
     }
     if (pid < 0 || waitpid(pid, &status, 0) != pid || status) {

@@ -53,6 +53,8 @@
 #include "target/arm/cpregs.h"
 #include "target/arm/arm-powerctl.h"
 #include "chardev/char.h"
+#include "net/net.h"
+#include "net/util.h"
 #include "ui/console.h"
 #include "ui/input.h"
 #include "trace.h"
@@ -60,6 +62,7 @@
 #define TYPE_S5L8950_MACHINE MACHINE_TYPE_NAME("iPhone-5")
 OBJECT_DECLARE_SIMPLE_TYPE(S5L8950State, S5L8950_MACHINE)
 #define TYPE_S5L8940_MACHINE MACHINE_TYPE_NAME("iPhone-4S")
+#define TYPE_K93_MACHINE MACHINE_TYPE_NAME("iPad-2")
 #define TYPE_S5L8945_MACHINE MACHINE_TYPE_NAME("iPad-3")
 #define TYPE_S5L8955_MACHINE MACHINE_TYPE_NAME("iPad-4")
 #define A6_RAM_BASE 0x80000000ULL
@@ -93,7 +96,7 @@ typedef struct S5L8950Board {
     uint32_t ae2_sram_base, ae2_sram_size;
     uint32_t usb_sram;          /* 64 KiB, the EHCI's; 0: none in the DT */
     unsigned buttons[4];        /* GPIO of Home, Hold, volume up, volume down */
-    unsigned wlan_port;         /* EHCI root port, 1-based */
+    unsigned wlan_port;         /* EHCI root port, 1-based; 0: on SDIO (a6_init_sdio_wifi) */
     unsigned wlan_ready, wlan_host_ready, modem_ready, modem_host_ready; /* GPIO */
     bool hsic_modem;            /* the MDM9615, on the EHCI beside the Wi-Fi */
     bool edp;                   /* an iPad's panel: no MIPI DSI */
@@ -101,7 +104,7 @@ typedef struct S5L8950Board {
     const char *accel_dt, *gyro_dt; /* the DT's orientation rows, its bytes in hex */
     bool accel_ap3dsh;          /* the iPhone 5's, on i2c1, with its gyro on i2c0; else a LIS331DLH and both on i2c2 */
     unsigned gyro_irq[2];       /* GPIO: INT1, INT2 */
-    uint8_t gyro_address, als_address; /* the ALS on i2c1 on the 4S, i2c2 on the iPads */
+    uint8_t gyro_address, als_i2c, als_address, compass_address;
     unsigned speaker_amps;      /* CS35L19s on i2c0, from 0x40 */
     unsigned tristar_irq;       /* GPIO; 0: a 30-pin dock */
     uint32_t scaler_base[2], jpeg_base[2];
@@ -196,6 +199,10 @@ static const uint8_t a5_n94_product_id[20] = {
     0xc0, 0x79, 0xcf, 0x0f, 0x89, 0x3f, 0xe5, 0x1f, 0x5f, 0xe7,
     0xe1, 0x9c, 0xe5, 0xa2, 0x4f, 0x81, 0xcd, 0x85, 0x4a, 0xeb,
 };
+static const uint8_t a5_k93_product_id[20] = {
+    0x83, 0x26, 0x39, 0x82, 0x0b, 0x5d, 0x5d, 0x92, 0xa6, 0x84,
+    0xbd, 0xc1, 0x5a, 0x97, 0x25, 0xc3, 0xe2, 0x9c, 0xc1, 0x3c,
+};
 static const uint8_t a5_j1_product_id[20] = {
     0x24, 0x29, 0xe6, 0x98, 0x20, 0xaf, 0xff, 0xe9, 0x52, 0x3f,
     0x8c, 0xfc, 0x60, 0x8c, 0x9a, 0x9b, 0x89, 0x2e, 0x20, 0x31,
@@ -266,7 +273,9 @@ static const S5L8950Board board_n94 = {
     .gyro_dt = "ff00000000ff000000000100",
     .gyro_irq = {0x21, 0x20},
     .gyro_address = 0x6a,
+    .als_i2c = 1,
     .als_address = 0x49,
+    .compass_address = 0x0d,
     .scaler_base = {0x38300000, 0x38400000},
     .jpeg_base = {0x38200000},
     .jpeg_irq = {118},
@@ -289,6 +298,45 @@ static const S5L8950Board board_n94 = {
     .product_id = a5_n94_product_id,
 };
 
+/* The Wi-Fi iPad 2: the iPhone 4S's chip and display pipe under an iPad's board. Its Wi-Fi is on SDIO. */
+static const S5L8950Board board_k93 = {
+    .desc = "iPad 2 (K93AP, S5L8940/A5)",
+    .cpu_type = ARM_CPU_TYPE_NAME("cortex-a9"),
+    .a5 = true,
+    .ram_size = 512 * MiB,
+    .width = 1024,
+    .height = 768,
+    .panel_id = 0x00a1d13c,
+    .touch = &retina_ipad_mt_profile,
+    .touch_atn = 0x15,
+    .touch_spi = 1,
+    .pmu = 0x1946,
+    .pmu_address = 0x3c,
+    .pmu_irq = 13,
+    .accel_dt = "00010000ff0000000000ff00",
+    .gyro_dt = "ff00000000ff000000000100",
+    .gyro_irq = {0x21, 0x11},
+    .gyro_address = 0x68,
+    .als_i2c = 2,
+    .als_address = 0x39,
+    .compass_address = 0x0e,
+    .scaler_base = {0x38300000, 0x38400000},
+    .jpeg_base = {0x38200000},
+    .jpeg_irq = {118},
+    .jpeg_version = 0x1000e,
+    .gpio_ports = 28,
+    .console_uart = 0,
+    .battery_mah = 6930,
+    .cdma_channels = 0x2d,
+    .cdma_version = 3,
+    .ae2_sram_base = 0x34000000,
+    .ae2_sram_size = 0x30000,
+    .usb_sram = 0x34030000,
+    .buttons = {0, 1, 57, 59},
+    .i2s_nco = 0x114,
+    .product_id = a5_k93_product_id,
+};
+
 /* The Wi-Fi iPads (3rd and 4th generation): J1AP is the A5's kind of board, P101AP the A6's. */
 static const S5L8950Board board_j1 = {
     .desc = "iPad 3 (J1AP, S5L8945/A5X)",
@@ -308,7 +356,9 @@ static const S5L8950Board board_j1 = {
     .gyro_dt = "00ff0000ff0000000000ff00",
     .gyro_irq = {0x45, 0x35},
     .gyro_address = 0x68,
+    .als_i2c = 2,
     .als_address = 0x39,
+    .compass_address = 0x0d,
     .scaler_base = {0x38400000, 0x38500000},
     .jpeg_base = {0x38200000, 0x38300000},
     .jpeg_irq = {118, 166},
@@ -347,7 +397,9 @@ static const S5L8950Board board_p101 = {
     .gyro_dt = "00ff0000ff0000000000ff00",
     .gyro_irq = {0xc1, 0x81},
     .gyro_address = 0x68,
+    .als_i2c = 2,
     .als_address = 0x39,
+    .compass_address = 0x0d,
     .codec = "cs42l81",
     .speaker_amps = 2,
     .tristar_irq = 39,
@@ -430,6 +482,8 @@ struct S5L8950State {
     int restore_fd;
     uint64_t restore_size;
     bool ppn;
+    bool wifi;                  /* the iPad 2's: "wifi", "wifi-mac" */
+    MACAddr wifi_mac;
     bool camera;
     bool quiet_boot; /* omit -v in the RAM boot handoff */
     bool baseband;
@@ -1821,6 +1875,38 @@ static void a6_uart_rxdma(void *opaque, int pin, int level)
     }
 }
 
+/*
+ * The iPad 2's Wi-Fi: the original iPad's BCM4329, a revision on (9B206's "K94 Second - 4329c0"), behind the same SDHC
+ * and IOP firmware task (ipad1.c, docs/ipad1/wifi.md). DT sdio: +0, IRQ 0x27.
+ */
+static void a6_init_sdio_wifi(S5L8950State *s)
+{
+    BCMSDIOChip chip = {
+        .manfid = 0x02d0, .prodid = 0x4329,
+        .chipid = 0x00044329,                   /* rev 4 = C0 */
+        .sdiod_base = 0x18011000,
+        .vers1 = { "", "", "s=C0", "P=K94" },
+        .no_common_funce = true,
+        .fw_version = "wl0: Mar 12 2012 20:39:39 version 4.221.90.5",
+    };
+    IPodTouchSDIOState *card = IPOD_TOUCH_SDIO(qdev_new(TYPE_IPOD_TOUCH_SDIO));
+    DeviceState *sdio = qdev_new(TYPE_S5L8930_SDIO);
+
+    memcpy(chip.mac, s->wifi_mac.a, sizeof(chip.mac));
+    ipod_touch_sdio_set_chip(card, &chip);
+    object_property_add_alias(OBJECT(s), "wifi-bssid", OBJECT(card), "bssid");
+    card->card_present = true;
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(card), &error_fatal);
+    if (s->wifi) {
+        ipod_touch_sdio_setup_net(card);
+    }
+    object_property_set_link(OBJECT(sdio), "card", OBJECT(card), &error_fatal);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(sdio), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(sdio), 0, 0x30000000);
+    sysbus_connect_irq(SYS_BUS_DEVICE(sdio), 0, qemu_allocate_irq(a6_irq, s, 0x27));
+    sysbus_connect_irq(SYS_BUS_DEVICE(card), 0, qdev_get_gpio_in(sdio, 0));
+}
+
 static void a6_init(MachineState *machine)
 {
     S5L8950State *s = S5L8950_MACHINE(machine);
@@ -2019,9 +2105,9 @@ static void a6_init(MachineState *machine)
         if (b->a5) {
             i2c_slave_create_simple(s->i2c[0]->bus, TYPE_CS42L63, 0x4a);
         }
-        i2c_slave_create_simple(s->i2c[b->edp ? 2 : 1]->bus,
+        i2c_slave_create_simple(s->i2c[b->als_i2c]->bus,
                                 TYPE_S5L8930_TSL2581, b->als_address);
-        i2c_slave_create_simple(s->i2c[1]->bus, TYPE_S5L8930_AK8975, 0x0d);
+        i2c_slave_create_simple(s->i2c[1]->bus, TYPE_S5L8930_AK8975, b->compass_address);
     }
     /*
      * The accelerometer and the AP3GDL, mounted as the DT's orientation rows say. The iPhone 5's AP3DSH reads through
@@ -2111,19 +2197,21 @@ static void a6_init(MachineState *machine)
     }
     s->hsic_bus = &SYS_BUS_EHCI(host)->ehci.bus;
     qemu_add_machine_init_done_notifier(&a6_remote_wake_notifier);
-    if (!b->edp) {
+    if (b->modem_ready) {
         s5l8930_gpio_set_rest_level(gpio, b->modem_ready, false);
-    }
-    s5l8930_gpio_set_rest_level(gpio, b->wlan_ready, false);
-    if (!b->edp) {
         qdev_connect_gpio_out(gpio, b->modem_host_ready,
                               qemu_allocate_irq(a6_hsic_ready, s, 0));
     }
-    qdev_connect_gpio_out(gpio, b->wlan_host_ready,
-                          qemu_allocate_irq(a6_hsic_ready, s, 1));
-    qdev_connect_gpio_out_named(
-        s->pmu, "gpio", b->edp ? 3 : 10,
-        qemu_allocate_irq(a6_wlan_reset, s, 0));
+    if (!b->wlan_port) {
+        a6_init_sdio_wifi(s);
+    } else {
+        s5l8930_gpio_set_rest_level(gpio, b->wlan_ready, false);
+        qdev_connect_gpio_out(gpio, b->wlan_host_ready,
+                              qemu_allocate_irq(a6_hsic_ready, s, 1));
+        qdev_connect_gpio_out_named(
+            s->pmu, "gpio", b->edp ? 3 : 10,
+            qemu_allocate_irq(a6_wlan_reset, s, 0));
+    }
     /* The 4S's modem is an MDM6610, which nothing here models. */
     if (s->baseband && b->hsic_modem) {
         DeviceState *bb = qdev_new(TYPE_IOS_BASEBAND);
@@ -2632,6 +2720,45 @@ static void a5_instance_init(Object *obj)
     S5L8950_MACHINE(obj)->board = &board_n94;
 }
 
+static bool k93_get_wifi(Object *obj, Error **errp)
+{
+    return S5L8950_MACHINE(obj)->wifi;
+}
+
+static void k93_set_wifi(Object *obj, bool value, Error **errp)
+{
+    S5L8950_MACHINE(obj)->wifi = value;
+}
+
+static char *k93_get_wifi_mac(Object *obj, Error **errp)
+{
+    return g_strdup_printf(MAC_FMT, MAC_ARG(S5L8950_MACHINE(obj)->wifi_mac.a));
+}
+
+static void k93_set_wifi_mac(Object *obj, const char *value, Error **errp)
+{
+    if (net_parse_macaddr(S5L8950_MACHINE(obj)->wifi_mac.a, value) < 0) {
+        error_setg(errp, "wifi-mac must be a MAC address");
+    }
+}
+
+static void k93_class_init(ObjectClass *klass, const void *data)
+{
+    a5_class_init(klass, data);     /* a class's compat_props aren't its parent's */
+    MACHINE_CLASS(klass)->desc = board_k93.desc;
+    object_class_property_add_bool(klass, "wifi", k93_get_wifi, k93_set_wifi);
+    object_class_property_add_str(klass, "wifi-mac", k93_get_wifi_mac, k93_set_wifi_mac);
+}
+
+static void k93_instance_init(Object *obj)
+{
+    S5L8950State *s = S5L8950_MACHINE(obj);
+
+    s->board = &board_k93;
+    s->wifi = true;
+    s->wifi_mac = (MACAddr){ { 0x02, 0x00, 0x00, 0x93, 0x00, 0x01 } };  /* synthetic, locally administered */
+}
+
 static void a5x_class_init(ObjectClass *klass, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(klass);
@@ -2695,6 +2822,13 @@ static const TypeInfo a5_machine = {
     .instance_init = a5_instance_init,
 };
 
+static const TypeInfo k93_machine = {
+    .name = TYPE_K93_MACHINE,
+    .parent = TYPE_S5L8940_MACHINE,
+    .class_init = k93_class_init,
+    .instance_init = k93_instance_init,
+};
+
 static const TypeInfo a6_machine = {
     .name = TYPE_S5L8950_MACHINE,
     .parent = TYPE_MACHINE,
@@ -2708,6 +2842,7 @@ static void a6_register_types(void)
 {
     type_register_static(&a6_machine);
     type_register_static(&a5_machine);
+    type_register_static(&k93_machine);
     type_register_static(&a5x_machine);
     type_register_static(&a6x_machine);
 }

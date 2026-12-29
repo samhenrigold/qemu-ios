@@ -759,7 +759,10 @@ static void h2fmi_transfer(H2FMIBus *b, int ce, bool queued)
         uint32_t bytes = MIN((h2fmi_format(b) >> 8) & 0xffff, sizeof(payload));
         if (b->ppn_opcode == 0x92) {
             memcpy(payload, "PPN Device Info", 15);
-            const uint32_t info[] = {2, 4, 1064, 11, 256, 128, 8, 1, 2, 16448};
+            /* CAUs, CAU bits, blocks a CAU, block bits, pages, SLC pages, page bits, .., a page with its spare.
+             * The store says which chip: two CAUs of 16 KiB pages, or the iPad 2's four of 8 KiB. */
+            const uint32_t info[] = {32768 / page_bytes, 4, 1064, 11, 256, 128, 8, 1, 2,
+                                     page_bytes == 8192 ? 8192 + 32 : 16384 + 64};
             for (unsigned i = 0; i < ARRAY_SIZE(info); i++) stl_le_p(payload + 0x10 + 4 * i, info[i]);
             const uint8_t timings[] = {50, 20, 10, 15, 60, 15, 25, 0, 50, 15, 25};
             memcpy(payload + 0xa0, timings, sizeof(timings));
