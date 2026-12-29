@@ -557,6 +557,8 @@ static void hardware_keyboard_bh(void *opaque)
         if (dev) {
             /* As the app's -device line: 4.x's dock port grants a 50 mA budget, so 100 mA is refused. */
             qdev_prop_set_uint32(dev, "max-power", 20);
+            /* The dock's port. Left to choose, a replug takes the next free one, which from iOS 6 on isn't looked at. */
+            qdev_prop_set_string(dev, "port", "1");
             qdev_realize_and_unref(dev, bus, &err);
         }
     }
