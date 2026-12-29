@@ -2283,6 +2283,7 @@ static void a6_init(MachineState *machine)
     /* H5P shares the pipe's UI address/stride, packet FIFO and basic CLCD ENVID/size registers with H3. */
     DeviceState *display = qdev_new(TYPE_S5L8930_DISPLAY);
     qdev_prop_set_bit(display, "h5p", true);
+    qdev_prop_set_bit(display, "h4p", b->a5 && !b->edp);   /* the A5's, not the A5X's */
     /* the last 9 MiB of DRAM but the PRAM's, where iBoot puts it */
     qdev_prop_set_uint64(display, "fb-base",
                          A6_RAM_BASE + b->ram_size -
