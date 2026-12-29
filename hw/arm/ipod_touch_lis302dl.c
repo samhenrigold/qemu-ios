@@ -218,6 +218,12 @@ static void lis302dl_sample(LIS302DLState *s, int64_t now)
     s->out_z = CLAMP(values[2], -128, 127);
 }
 
+void lis302dl_read(LIS302DLState *s, int64_t now, int8_t v[3])
+{
+    lis302dl_sample(s, now);
+    v[0] = s->out_x, v[1] = s->out_y, v[2] = s->out_z;
+}
+
 static void lis302dl_trace_poll(LIS302DLState *s, int64_t now)
 {
     if (!trace_event_get_state_backends(TRACE_LIS302DL_POLL_LOG)) {

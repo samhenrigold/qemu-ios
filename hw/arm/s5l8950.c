@@ -99,8 +99,9 @@ typedef struct S5L8950Board {
     bool edp;                   /* an iPad's panel: no MIPI DSI */
     const char *codec;          /* on the A6's SPI port the touch leaves free */
     const char *accel_dt, *gyro_dt; /* the DT's orientation rows, its bytes in hex */
+    bool accel_ap3dsh;          /* the iPhone 5's, on i2c1, with its gyro on i2c0; else a LIS331DLH and both on i2c2 */
     unsigned gyro_irq[2];       /* GPIO: INT1, INT2 */
-    uint8_t gyro_address, als_address; /* on i2c2; the ALS on i2c1 on the 4S */
+    uint8_t gyro_address, als_address; /* the ALS on i2c1 on the 4S, i2c2 on the iPads */
     unsigned speaker_amps;      /* CS35L19s on i2c0, from 0x40 */
     unsigned tristar_irq;       /* GPIO; 0: a 30-pin dock */
     uint32_t scaler_base[2], jpeg_base[2];
@@ -238,6 +239,11 @@ static const S5L8950Board board_n42 = {
     .wlan_host_ready = 54,
     .modem_ready = 211,
     .modem_host_ready = 17,
+    .accel_dt = "01000000000100000000ff00",
+    .accel_ap3dsh = true,
+    .gyro_dt = "ff000000000100000000ff00",
+    .gyro_irq = {0xe1, 0x43},
+    .gyro_address = 0x6a,
     .i2s_nco = 0x2b4,
     .product_id = a6_n42_product_id,
 };
@@ -1995,25 +2001,33 @@ static void a6_init(MachineState *machine)
         i2c_slave_create_simple(s->i2c[b->edp ? 2 : 1]->bus,
                                 TYPE_S5L8930_TSL2581, b->als_address);
         i2c_slave_create_simple(s->i2c[1]->bus, TYPE_S5L8930_AK8975, 0x0d);
-        /* LIS331DLH and AP3GDL, mounted as the DT's orientation rows say */
-        I2CSlave *accel = i2c_slave_new(TYPE_LIS302DL, 0x19);
-        qdev_prop_set_uint8(DEVICE(accel), "whoami", 0x32);
-        qdev_prop_set_string(DEVICE(accel), "dt-orientation",
-                             b->accel_dt);
-        i2c_slave_realize_and_unref(accel, s->i2c[2]->bus, &error_fatal);
-        lis302dl_apply_orientation(LIS302DL(accel), 1);
-        lis302dl_add_controls(LIS302DL(accel), OBJECT(s));
-        LIS302DL(accel)->motion = true;
-        I2CSlave *gyro =
-            i2c_slave_new(TYPE_S5L8930_L3G4200D, b->gyro_address);
-        qdev_prop_set_string(DEVICE(gyro), "dt-orientation",
-                             b->gyro_dt);
-        i2c_slave_realize_and_unref(gyro, s->i2c[2]->bus, &error_fatal);
-        s5l8930_l3g_set_accel(DEVICE(gyro), LIS302DL(accel));
-        for (int i = 0; i < 2; i++) {
-            /* AppleAP3GDL runs from 5.x on: a line left floating reads as an interrupt that never ends */
-            qdev_connect_gpio_out(DEVICE(gyro), i, qdev_get_gpio_in(gpio, b->gyro_irq[i]));
-        }
+    }
+    /*
+     * The accelerometer and the AP3GDL, mounted as the DT's orientation rows say. The iPhone 5's AP3DSH reads through
+     * the LIS331DLH, which keeps the pose; its own address is one no driver looks at.
+     */
+    I2CSlave *accel = i2c_slave_new(TYPE_LIS302DL, 0x19);
+    qdev_prop_set_uint8(DEVICE(accel), "whoami", 0x32);
+    qdev_prop_set_string(DEVICE(accel), "dt-orientation", b->accel_dt);
+    i2c_slave_realize_and_unref(accel, s->i2c[2]->bus, &error_fatal);
+    lis302dl_apply_orientation(LIS302DL(accel), 1);
+    lis302dl_add_controls(LIS302DL(accel), OBJECT(s));
+    LIS302DL(accel)->motion = true;
+    if (b->accel_ap3dsh) {
+        I2CSlave *ap3dsh = i2c_slave_new(TYPE_S5L8930_L3G4200D, 0x1d);
+        qdev_prop_set_uint8(DEVICE(ap3dsh), "whoami", 0x3f);
+        i2c_slave_realize_and_unref(ap3dsh, s->i2c[1]->bus, &error_fatal);
+        s5l8930_l3g_set_accel(DEVICE(ap3dsh), LIS302DL(accel));
+        qdev_connect_gpio_out(DEVICE(ap3dsh), 0, qdev_get_gpio_in(gpio, 0x1e));
+        qdev_connect_gpio_out(DEVICE(ap3dsh), 1, qdev_get_gpio_in(gpio, 0xe4));
+    }
+    I2CSlave *gyro = i2c_slave_new(TYPE_S5L8930_L3G4200D, b->gyro_address);
+    qdev_prop_set_string(DEVICE(gyro), "dt-orientation", b->gyro_dt);
+    i2c_slave_realize_and_unref(gyro, s->i2c[b->accel_ap3dsh ? 0 : 2]->bus, &error_fatal);
+    s5l8930_l3g_set_accel(DEVICE(gyro), LIS302DL(accel));
+    for (int i = 0; i < 2; i++) {
+        /* AppleAP3GDL runs from 5.x on: a line left floating reads as an interrupt that never ends */
+        qdev_connect_gpio_out(DEVICE(gyro), i, qdev_get_gpio_in(gpio, b->gyro_irq[i]));
     }
     if (b == &board_n42) {
         i2c_slave_create_simple(s->i2c[0]->bus, "a6.backlight-registers", 0x63);

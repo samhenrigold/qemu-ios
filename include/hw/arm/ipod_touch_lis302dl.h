@@ -75,6 +75,8 @@ void lis302dl_shake(LIS302DLState *s);
 void lis302dl_add_controls(LIS302DLState *s, Object *machine);
 /* The device's rotation rate (rad/s, device axes) at `now` while an attitude change turns it; false at rest. */
 bool lis302dl_motion_rate(LIS302DLState *s, int64_t now, double w[3]);
+/* What the part reads at `now`, in its own counts: a LIS331DLH's, 64 to the g. */
+void lis302dl_read(LIS302DLState *s, int64_t now, int8_t v[3]);
 void lis302dl_set_axis_value(LIS302DLState *s, char axis, int v);
 
 #endif
