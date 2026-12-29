@@ -86,7 +86,7 @@ typedef struct {
 #define IOS30_BUILDS L("7A259g", "7A280f", "7A300g", "7A312g", "7A341", "7A400")
 #define ARMV6_BOARDS L("n72ap", "n45ap", "m68ap")
 #define ARMV7_BOARDS L("k48ap", "n81ap", "n90ap", "n18ap", "n88ap")
-#define K48_IOS3_BUILDS L("7B367", "7B405", "7B500", "7C144", "7C145", "7C146", "7D11", "7E18")
+#define K48_IOS3_BUILDS L("7B367", "7B405", "7B500", "7C97d", "7C106c", "7C116a", "7C144", "7C145", "7C146", "7D11", "7E18")
 
 /* hooks: (source, stock target, respring). The GL shims are one binary per arch: they read the
  * firmware's dispatch layout at load (contrib/it-gles/gles_dispatch.c), so no hook is per build.
@@ -857,9 +857,10 @@ static void selfcheck(const char *root)
                 CHECK(gl++ == 0 && !strcmp(h->src, "contrib/gles-public/OpenGLES") && !strcmp(h->target, OPENGLES));
         CHECK(gl == 1);
     }
-    /* the 3GS's 3.0 is the legacy-linked armv7 family; 3.1+ stay modern */
-    const char *n88[][2] = {{"7A341", "k48-ios30"}, {"7A400", "k48-ios30"}, {"7C144", "k48-ios3"}, {"7E18", "k48-ios3"}};
-    for (int i = 0; i < 4; i++)
+    /* the 3GS's 3.0 is the legacy-linked armv7 family; 3.1+ stay modern, betas included */
+    const char *n88[][2] = {{"7A341", "k48-ios30"}, {"7A400", "k48-ios30"}, {"7C97d", "k48-ios3"},
+                            {"7C144", "k48-ios3"}, {"7E18", "k48-ios3"}};
+    for (int i = 0; i < 5; i++)
         CHECK(!strcmp(one_family("n88ap", n88[i][0]), n88[i][1]));
     /* every iPod touch 3G 3.x build (both 3.1.1s: 7C145 and the iPod-only 7C146) */
     const char *n18[] = {"7C145", "7C146", "7D11", "7E18"};
