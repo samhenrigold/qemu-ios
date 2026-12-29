@@ -1731,6 +1731,11 @@ static void a6_reset(void *opaque)
         error_report("quiet-boot: invalid ARM32 boot command line");
         exit(1);
     }
+    /* XNU panics when a core waits a quarter of a second for the other's spin lock ("wait queue deadlock", "Spinlock
+     * timeout"). The host can keep a core's thread off its CPU longer than that. */
+    if (!ios_boot_args_add((uint8_t *)data, length, load, arguments, "slto_us=10000000")) {
+        warn_report("no room for slto_us in the boot arguments");
+    }
     /* iBoot supplies fresh entropy in the IPSW DT's reserved random-seed
      * slot. XNU rejects an all-zero seed; regenerate it on every reset,
      * without storing host entropy in the prepared firmware artifact. */
