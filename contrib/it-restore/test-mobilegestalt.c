@@ -36,8 +36,27 @@ static CFDictionaryRef synthetic(const char *xml)
     return result;
 }
 
+/* The answer's place in CacheData: the table entry whose hash, kind and index agree, not a pointer to the hash elsewhere;
+ * a yes that MobileGestalt reads from the first of its eight bytes; nothing past the table. */
+static void test_in_table(void)
+{
+    const unsigned char text[] = "xx\0hash\0hashes";
+    unsigned char data[0x100] = {0}, table[27] = {0};
+    uint32_t at = 0x1000 + 3, kind = 11;
+    int16_t index = 2;
+    memcpy(data + 8, &at, 4);                        /* a pointer to it that is no question */
+    memcpy(data + 0x40, &at, 4);
+    memcpy(data + 0x40 + 0x5a, &index, 2);
+    memcpy(data + 0x40 + 0x5c, &kind, 4);
+    assert(question_index("hash", text, sizeof text, 0x1000, data, sizeof data) == 2);
+    assert(question_index("none", text, sizeof text, 0x1000, data, sizeof data) == -1);
+    assert(set_in_table(table, sizeof table, 2, 1) == 0 && table[16] == 1 && table[26] == 1);
+    assert(set_in_table(table, sizeof table, 3, 1) == -1 && set_in_table(table, 26, 0, 1) == -1);
+}
+
 int main(void)
 {
+    test_in_table();
     assert(load_cf() == 0);
     plan = synthetic(
         "<plist version=\"1.0\"><dict><key>Build</key><string>test-build</string>"

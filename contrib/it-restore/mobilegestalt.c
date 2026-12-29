@@ -4,6 +4,8 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <mach-o/loader.h>
+#include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -169,6 +171,8 @@ static int prepare_container_bootstrap(FILE *log)
 
 static CFDictionaryRef plan;
 static CFDataRef original_data;
+/* In a cache whose answers apply_plan_at put in CacheData: none of them is in CacheExtra. */
+#define IN_TABLE "LightTouchInCacheData"
 static CFStringRef original_uuid;
 static int system_group_cache(void)
 {
@@ -253,7 +257,9 @@ static int valid_cache(CFDictionaryRef cache, int verify_overrides)
         const void *keys[count], *values[count];
         CFDictionaryGetKeysAndValues(overrides, keys, values);
         for (CFIndex i = 0; i < count; i++) {
-            CFTypeRef actual = CFDictionaryGetValue(extra, keys[i]);
+            CFTypeRef actual = CFDictionaryGetValue(
+                CFDictionaryGetValue(cache, CFSTR(IN_TABLE)) ? CFDictionaryGetValue(cache, CFSTR(IN_TABLE)) : extra,
+                keys[i]);
             if (!actual || !CFEqual(actual, values[i]))
                 return 0;
         }
@@ -316,6 +322,100 @@ static int load_plan(const char *path, FILE *log)
     return 1;
 }
 
+/*
+ * CacheData is eight bytes an answer, then a byte an answer that says it is there. MobileGestalt puts a CacheExtra
+ * object's address in its answer's eight bytes, and reads a yes or no from the first of them: "yes" from CacheExtra is
+ * the low byte of kCFBooleanTrue's address, 0 in one shared cache in sixteen (iOS 8.1.1 to 8.1.3's armv7s one), and then
+ * a "no". There the answer has to be in CacheData itself. `question_index` finds which it is in MobileGestalt's
+ * table of questions: a hash's address in __TEXT (`text`, linked at `address`), then at +0x5a the index and at +0x5c the
+ * kind (11, a yes or no). -1: not found.
+ * shortcut: that layout is iOS 8's; another version that needs this says so in the log and stays unactivated.
+ */
+static int question_index(const char *hash, const unsigned char *text, size_t text_size, uint32_t address,
+                          const unsigned char *data, size_t data_size)
+{
+    size_t n = strlen(hash) + 1;
+    for (size_t i = 0; i + n <= text_size; i++) {
+        if (memcmp(text + i, hash, n))
+            continue;
+        uint32_t want = address + (uint32_t)i, found, kind;
+        for (size_t k = 0; k + 0x60 <= data_size; k += 4) {
+            int16_t index;
+            memcpy(&found, data + k, 4);
+            memcpy(&index, data + k + 0x5a, 2);
+            memcpy(&kind, data + k + 0x5c, 4);
+            if (found == want && kind == 11 && index >= 0)
+                return index;
+        }
+    }
+    return -1;
+}
+
+static int set_in_table(unsigned char *table, CFIndex size, int index, int yes)
+{
+    CFIndex count = size / 9;
+    if (size % 9 || index < 0 || index >= count)
+        return -1;
+    memset(table + 8 * index, 0, 8);
+    table[8 * index] = yes;
+    table[8 * count + index] = 1;
+    return 0;
+}
+
+#ifndef __LP64__
+/* The plan's answers in `cache`'s CacheData (above); their keys go under IN_TABLE for the verification. */
+static int answer_in_table(FILE *log, CFMutableDictionaryRef cache, CFDictionaryRef overrides, const void **keys,
+                           const void **values, CFIndex count, CFTypeRef yes)
+{
+    void *lib = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_NOW), *symbol = lib ? dlsym(lib, "MGCopyAnswer") : NULL;
+    Dl_info info;
+    const unsigned char *text = NULL, *data = NULL;
+    size_t text_size = 0, data_size = 0;
+    if (!symbol || !dladdr(symbol, &info))
+        return -1;
+    const struct mach_header *header = info.dli_fbase;
+    const struct load_command *command = (const void *)(header + 1);
+    uint32_t slide = 0;
+    for (uint32_t i = 0; i < header->ncmds; i++, command = (const void *)((const char *)command + command->cmdsize)) {
+        const struct segment_command *segment = (const void *)command;
+        if (command->cmd != LC_SEGMENT)
+            continue;
+        if (!strcmp(segment->segname, "__TEXT")) {
+            slide = (uint32_t)header - segment->vmaddr;
+            text = (const void *)header;
+            text_size = segment->vmsize;
+        } else if (!strcmp(segment->segname, "__DATA")) {
+            data = (const void *)(segment->vmaddr + slide);
+            data_size = segment->vmsize;
+        }
+    }
+    if (!text || !data)
+        return -1;
+    CFDataRef old = CFDictionaryGetValue(cache, CFSTR("CacheData"));
+    CFIndex size = CFDataGetLength(old);
+    CFMutableDataRef table = CFDataCreateMutable(NULL, size);
+    CFDataSetLength(table, size);
+    memcpy(CFDataGetMutableBytePtr(table), CFDataGetBytePtr(old), size);
+    for (CFIndex i = 0; i < count; i++) {
+        char hash[64];
+        int index = CFStringGetCString(keys[i], hash, sizeof hash, 0x08000100)
+                        ? question_index(hash, text, text_size, (uint32_t)text, data, data_size)
+                        : -1;
+        if (set_in_table(CFDataGetMutableBytePtr(table), size, index, CFEqual(values[i], yes))) {
+            fprintf(log, "A6NATIVEGESTALT no place for %s in CacheData\n", hash);
+            CFRelease(table);
+            return -1;
+        }
+        fprintf(log, "A6NATIVEGESTALT answer %d set in CacheData\n", index);
+    }
+    CFDictionarySetValue(cache, CFSTR("CacheData"), table);
+    CFDictionarySetValue(cache, CFSTR(IN_TABLE), overrides);
+    CFRelease(original_data);
+    original_data = table;
+    return 0;
+}
+#endif
+
 /* Both initialization and post-migration sealing use the same guarded plan
  * application. Preserve the native cache's identity and opaque payload. */
 static int apply_plan_at(FILE *log, int preserve_metadata, const char *path)
@@ -362,7 +462,14 @@ static int apply_plan_at(FILE *log, int preserve_metadata, const char *path)
     original_uuid = CFRetain(CFDictionaryGetValue(cache, CFSTR("CacheUUID")));
     CFMutableDictionaryRef extra = (CFMutableDictionaryRef)CFDictionaryGetValue(
         cache, CFSTR("CacheExtra"));
-    for (CFIndex i = 0; i < count; i++)
+    int in_table = 0;
+#ifndef __LP64__
+    void *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_NOW);
+    CFTypeRef *yes = cf ? dlsym(cf, "kCFBooleanTrue") : NULL;
+    if (yes && !((uintptr_t)*yes & 0xff))
+        in_table = !answer_in_table(log, cache, overrides, keys, values, count, *yes);
+#endif
+    for (CFIndex i = 0; i < count && !in_table; i++)
         CFDictionarySetValue(extra, keys[i], values[i]);
     CFDataRef encoded = CFPropertyListCreateData(
         NULL, cache, kCFPropertyListBinaryFormat_v1_0, 0, NULL);
