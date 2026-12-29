@@ -1251,6 +1251,11 @@ static const TypeInfo s5l8930_ak8975_info = {
  * attitude (lis302dl_motion_rate), zero at rest, in counts at CTRL_REG4's full
  * scale, through the board's mount: "dt-orientation", the DT gyro node's, which
  * the part reads inverted (ios_dt_mount).
+ *
+ * whoami 0x3f is the iPhone 5's accelerometer ("accelerometer,ap3dsh" at 0x1d
+ * on i2c1, a LIS3DSH), the same FIFO behind other control registers. 10A405
+ * AppleAP3DSH takes the same path on INT1, and scales by CTRL_REG5's range. It
+ * reads what its LIS302DL link does; the state machines are not modeled.
  */
 
 OBJECT_DECLARE_SIMPLE_TYPE(S5L8930L3GState, S5L8930_L3G4200D)
@@ -1266,6 +1271,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(S5L8930L3GState, S5L8930_L3G4200D)
 #define L3G_FIFO_CTRL   0x2e    /* FM[7:5] WTM[4:0] */
 #define L3G_FIFO_SRC    0x2f    /* WTM OVRN EMPTY FSS[4:0] */
 #define L3G_FIFO_SLOTS  32
+#define AP3DSH_WHOAMI   0x3f
+#define AP3DSH_CTRL3    0x23    /* DR_EN IEA[6]: active high; INT2_EN[4] INT1_EN[3] */
+#define AP3DSH_CTRL6    0x25    /* BOOT[7] FIFO_EN[6] WTM_EN ADD_INC P1_EMPTY[3] P1_WTM[2] P1_ORUN[1] */
 
 struct S5L8930L3GState {
     I2CSlave i2c;
@@ -1294,6 +1302,15 @@ static void l3g_measure(S5L8930L3GState *s, int64_t now)
     double w[3];
     int8_t m[3] = { 1, 2, 3 };
 
+    if (s->whoami == AP3DSH_WHOAMI) {
+        static const double mg[8] = { 0.06, 0.12, 0.18, 0.24, 0.73, 0.73, 0.73, 0.73 };  /* by CTRL_REG5 FSCALE */
+
+        lis302dl_read(s->accel, now, m);
+        for (int i = 0; i < 3; i++) {
+            s->rate[i] = CLAMP(lround(m[i] * 1000 / 64.0 / mg[(s->regs[0x24] >> 3) & 7]), INT16_MIN, INT16_MAX);
+        }
+        return;
+    }
     if (!s->accel || !lis302dl_motion_rate(s->accel, now, w)) {
         memset(s->rate, 0, sizeof(s->rate));
         return;
@@ -1308,9 +1325,15 @@ static void l3g_measure(S5L8930L3GState *s, int64_t now)
     }
 }
 
+/* The register with BOOT (7) and FIFO_EN (6). */
+static unsigned l3g_boot_fifo(S5L8930L3GState *s)
+{
+    return s->whoami == AP3DSH_WHOAMI ? AP3DSH_CTRL6 : L3G_CTRL5;
+}
+
 static unsigned l3g_mode(S5L8930L3GState *s)
 {
-    return s->regs[L3G_CTRL5] & 0x40 ? s->regs[L3G_FIFO_CTRL] >> 5 : 0;
+    return s->regs[l3g_boot_fifo(s)] & 0x40 ? s->regs[L3G_FIFO_CTRL] >> 5 : 0;
 }
 
 static uint8_t l3g_fifo_src(S5L8930L3GState *s)
@@ -1334,6 +1357,16 @@ static void l3g_update(S5L8930L3GState *s)
                 ((c3 & 0x04) && (src & 0x80)) || ((c3 & 0x02) && (src & 0x40)) ||
                 ((c3 & 0x01) && (src & 0x20));
 
+    if (s->whoami == AP3DSH_WHOAMI) {
+        uint8_t c6 = s->regs[AP3DSH_CTRL6];
+        bool int1 = (s->regs[AP3DSH_CTRL3] & 0x08) &&
+                    (((c6 & 0x08) && (src & 0x20)) || ((c6 & 0x04) && (src & 0x80)) || ((c6 & 0x02) && (src & 0x40)));
+
+        low = !(s->regs[AP3DSH_CTRL3] & 0x40);
+        qemu_set_irq(s->pin[0], int1 != low);
+        qemu_set_irq(s->pin[1], low);
+        return;
+    }
     qemu_set_irq(s->pin[0], low);
     qemu_set_irq(s->pin[1], int2 != low);
 }
@@ -1360,11 +1393,13 @@ static void l3g_pop(S5L8930L3GState *s)
 
 static void l3g_schedule(S5L8930L3GState *s)
 {
-    static const int hz[4] = { 100, 200, 400, 800 };
+    static const int gyro_hz[4] = { 100, 200, 400, 800 };
+    static const int ap3dsh_hz[16] = { 0, 3, 6, 12, 25, 50, 100, 400, 800, 1600 };
+    uint8_t c1 = s->regs[L3G_CTRL1];
+    int hz = s->whoami == AP3DSH_WHOAMI ? ap3dsh_hz[c1 >> 4] : c1 & 0x08 ? gyro_hz[c1 >> 6] : 0;
 
-    if (s->regs[L3G_CTRL1] & 0x08) {
-        timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                  NANOSECONDS_PER_SECOND / hz[(s->regs[L3G_CTRL1] >> 6) & 3]);
+    if (hz) {
+        timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND / hz);
     } else {
         timer_del(s->timer);
     }
@@ -1438,10 +1473,10 @@ static int l3g_send(I2CSlave *i2c, uint8_t data)
         (reg >= 0x32 && reg <= 0x38)) {
         s->regs[reg] = data;
     }
-    if (reg == L3G_CTRL5 && (data & 0x80)) {
-        s->regs[L3G_CTRL5] &= 0x7f;      /* BOOT reloads trim and clears itself */
+    if (reg == l3g_boot_fifo(s)) {
+        s->regs[reg] &= 0x7f;            /* BOOT reloads trim and clears itself */
     }
-    if (reg == L3G_FIFO_CTRL || reg == L3G_CTRL5) {
+    if (reg == L3G_FIFO_CTRL || reg == l3g_boot_fifo(s)) {
         if (!l3g_mode(s)) {              /* bypass empties the FIFO */
             s->level = 0;
             s->ovrn = false;

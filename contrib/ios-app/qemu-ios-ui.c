@@ -472,11 +472,11 @@ static const QemuIosDeviceInfo ios_devices[] = {
     { "ipad1",         "k48ap", 1024,  768, 1, 1, false, true,  true,  true,  A4_PANEL },
     { "iPod-Touch-4G", "n81ap",  640,  960, 2, 0, false, true,  false, false, A4_PANEL },
     { "iPhone-4",      "n90ap",  640,  960, 2, 0, true,  true,  true,  false, A4_PANEL },
-    /* The A6's EHCI carries its modem and Wi-Fi, no keyboard; no compass or panel= modeled */
-    { "iPhone-4S",     "n94ap",  640,  960, 2, 0, false, false, false, false, A5_PANEL },
-    { "iPhone-5",      "n42ap",  640, 1136, 2, 0, true,  false, false, false, A6_PANEL },
-    { "iPad-3",        "j1ap",  2048, 1536, 2, 1, false, false, false, false, RETINA_IPAD_PANEL },
-    { "iPad-4",        "p101ap", 2048, 1536, 2, 1, false, false, false, false, RETINA_IPAD_PANEL },
+    /* no compass or panel= modeled */
+    { "iPhone-4S",     "n94ap",  640,  960, 2, 0, false, true,  false, false, A5_PANEL },
+    { "iPhone-5",      "n42ap",  640, 1136, 2, 0, true,  true,  false, false, A6_PANEL },
+    { "iPad-3",        "j1ap",  2048, 1536, 2, 1, false, true,  false, false, RETINA_IPAD_PANEL },
+    { "iPad-4",        "p101ap", 2048, 1536, 2, 1, false, true,  false, false, RETINA_IPAD_PANEL },
 };
 
 const QemuIosDeviceInfo *qemu_ios_device_info(const char *machine)

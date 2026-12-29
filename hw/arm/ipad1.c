@@ -402,8 +402,6 @@ struct IPad1MachineState {
     /* App controls, same property names as the iPod machine. */
     LIS302DLState *accel;
     DeviceState *compass;                /* AK8973; takes its pose from accel */
-    double accel_pitch, accel_roll;      /* degrees, as the app sends them */
-    bool accel_flat;
     double battery_level;                /* % */
     double battery_drain;                /* accepted for the bridge; unused */
     QEMUTimer *pwroff_timer;             /* system_powerdown gesture */
@@ -567,6 +565,9 @@ static size_t a4_dt_walk(uint8_t *dt, size_t len, size_t off, const A4DTEdit *e,
     if (named && slot && slot_len >= e->vlen) {
         memset(slot, 0, slot_len);
         memcpy(slot, e->value, e->vlen);
+        if (e->rename) {
+            strncpy((char *)slot - 36, e->rename, 32);
+        }
     }
     for (uint32_t i = 0; i < nchildren; i++) {
         off = a4_dt_walk(dt, len, off, e, depth + 1);
@@ -596,6 +597,56 @@ void a4_dt_edit(uint8_t *image, size_t image_len, uint32_t load_pa,
     if (dtp < vbase || dt > image_len || dtlen > image_len - dt ||
         !a4_dt_walk(image + dt, dtlen, 0, e, 0)) {
         warn_report("ipad1: kboot device tree not walkable; '%s' left as is", e->name);
+    }
+}
+
+/*
+ * iBoot fills the gyro's and the accelerometer's sensitivity matrices (9
+ * words, 16.16) from the unit's syscfg; the IPSW DT reserves them zeroed,
+ * AppleAP3GDL refuses a singular one and AppleLIS331DLH (the A5's 5.x, 6.x on)
+ * fails its start without one ("Expected calibration data but didn't find
+ * any"), leaving the device with no accelerometer. kboot has no syscfg, so
+ * both get a nominal part's identity. Boards without the node walk past.
+ */
+void a4_dt_calibrate_motion(uint8_t *image, size_t image_len, uint32_t load_pa, uint32_t bootargs_pa)
+{
+    uint32_t cal[9] = { 0 };
+
+    for (int i = 0; i < 9; i += 4) {
+        stl_le_p(&cal[i], 0x10000);
+    }
+    a4_dt_edit(image, image_len, load_pa, bootargs_pa,
+               &(A4DTEdit){ "gyro", "gyro-sensitivity-calibration", cal, sizeof(cal) });
+    a4_dt_edit(image, image_len, load_pa, bootargs_pa,
+               &(A4DTEdit){ "accelerometer", "accel-sensitivity-calibration", cal, sizeof(cal) });
+}
+
+/*
+ * The USB keyboard's EHCI, up next to device mode (docs/ipad1/usb-keyboard.md).
+ * 4.3-5.1.1 A4 DTs give usb-ehci publish-criteria 0xc: AppleEmbeddedUSBArbitrator's
+ * updatePublishedNubs publishes a child whose criteria meet its mask, and the
+ * mask has 0x8 while usb-complex has hsic-enabled (which kboot adds), so the
+ * EHCI is up from start. 6.0 dropped that bit (0x4: host mode only, as with a
+ * Camera Connection Kit), as the iPad 3's first complex always has, and gave
+ * the root port a port1 node with port-type 2, a dock port left unpowered
+ * (PORTSC PP cleared in the middle of the first reset) unless the cable is a
+ * host-side one. The 5.x criteria and port-type 0 (the port's other valid type,
+ * powered as a built-in port) bring them in line; DTs without the node or the
+ * property walk past.
+ */
+void a4_dt_power_dock_port(uint8_t *image, size_t image_len, uint32_t load_pa, uint32_t bootargs_pa)
+{
+    static const uint8_t criteria[4] = { 0xc }, type[4] = { 0 };
+    static const A4DTEdit edits[] = {
+        { "usb-ehci", "publish-criteria", criteria, 4 },        /* the A4s, the iPhone 5 (as it comes) */
+        { "usb0-ehci", "publish-criteria", criteria, 4 },
+        { "usb-ehci-port1", "port-type", type, 4 },
+        { "usb0-ehci-port1", "port-type", type, 4 },            /* the iPad 3 */
+        { "usb-ehci0-port1", "port-type", type, 4 },            /* the iPad 4 */
+    };
+
+    for (int i = 0; i < ARRAY_SIZE(edits); i++) {
+        a4_dt_edit(image, image_len, load_pa, bootargs_pa, &edits[i]);
     }
 }
 
@@ -789,26 +840,7 @@ static void ipad1_cpu_reset(void *opaque)
     if (!s->camera) {
         a4_dt_unmatch((uint8_t *)data, image_len, load_pa, bootargs_pa, "isp");
     }
-    /*
-     * iBoot fills the gyro's and the accelerometer's sensitivity matrices (9
-     * words, 16.16) from the unit's syscfg; the IPSW DT reserves them zeroed,
-     * AppleAP3GDL refuses a singular one and 6.x's AppleLIS331DLH fails its
-     * start without one ("Expected calibration data but didn't find any"),
-     * leaving the device with no accelerometer. kboot has no syscfg, so both
-     * get a nominal part's identity. Boards without the node walk past.
-     */
-    {
-        static const uint32_t unit_cal[9] = { 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x10000 };
-        uint32_t cal[9];
-
-        for (int i = 0; i < 9; i++) {
-            stl_le_p(&cal[i], unit_cal[i]);
-        }
-        a4_dt_edit((uint8_t *)data, image_len, load_pa, bootargs_pa,
-                   &(A4DTEdit){ "gyro", "gyro-sensitivity-calibration", cal, sizeof(cal) });
-        a4_dt_edit((uint8_t *)data, image_len, load_pa, bootargs_pa,
-                   &(A4DTEdit){ "accelerometer", "accel-sensitivity-calibration", cal, sizeof(cal) });
-    }
+    a4_dt_calibrate_motion((uint8_t *)data, image_len, load_pa, bootargs_pa);
     /*
      * iBoot fills /product product-id too (6.0 on reserves it zeroed): the
      * device type MobileGestalt's MGIsDeviceOfType compares. Left zero, 7.x
@@ -822,27 +854,7 @@ static void ipad1_cpu_reset(void *opaque)
         a4_dt_edit((uint8_t *)data, image_len, load_pa, bootargs_pa,
                    &(A4DTEdit){ "product", "product-id", s->board->product_id, 20 });
     }
-    /*
-     * The USB keyboard's EHCI, up next to device mode (docs/ipad1/usb-keyboard.md).
-     * 4.3-5.1.1 DTs give usb-ehci publish-criteria 0xc: AppleEmbeddedUSBArbitrator's
-     * updatePublishedNubs publishes a child whose criteria meet its mask, and the
-     * mask has 0x8 while usb-complex has hsic-enabled (which kboot adds), so the
-     * EHCI is up from start. 6.0 dropped that bit (0x4: host mode only, as with a
-     * Camera Connection Kit) and gave the root port a usb-ehci-port1 node with
-     * port-type 2, a dock port left unpowered (PORTSC PP cleared in the middle of
-     * the first reset) unless the cable is a host-side one, so 6.x and 7.x never
-     * enumerated the keyboard. The 5.x criteria and port-type 0 (the port's other
-     * valid type, powered as a built-in port) bring them in line; DTs without the
-     * port node or the property walk past.
-     */
-    {
-        static const uint8_t usb_criteria[4] = { 0xc }, usb_port_type[4] = { 0 };
-
-        a4_dt_edit((uint8_t *)data, image_len, load_pa, bootargs_pa,
-                   &(A4DTEdit){ "usb-ehci", "publish-criteria", usb_criteria, 4 });
-        a4_dt_edit((uint8_t *)data, image_len, load_pa, bootargs_pa,
-                   &(A4DTEdit){ "usb-ehci-port1", "port-type", usb_port_type, 4 });
-    }
+    a4_dt_power_dock_port((uint8_t *)data, image_len, load_pa, bootargs_pa);
     if (address_space_write(&address_space_memory, load_pa,
                             MEMTXATTRS_UNSPECIFIED, data, image_len) != MEMTX_OK) {
         error_report("ipad1: cannot stage kboot bundle at 0x%x", load_pa);
@@ -1264,16 +1276,7 @@ static void ipad1_i2c_create(IPad1MachineState *s, int n)
             if (s->compass) {
                 s5l8930_ak8973_set_accel(s->compass, s->accel);
             }
-            /* Same names as the iPod machine: UIDeviceOrientation 0-6, e.g.
-             * qom-set path=/machine property=accel-orientation value=3; raw
-             * counts; a shake. accel-pitch/-roll/-pose are machine properties. */
-            object_property_add_alias(machine, "accel-orientation", OBJECT(dev), "orientation");
-            object_property_set_description(machine, "accel-orientation",
-                "UIDeviceOrientation 1-6 (1 portrait, 2 upside down, 3 landscape left = Home right, 4 landscape right = Home left)");
-            object_property_add_alias(machine, "accel-x", OBJECT(dev), "x");
-            object_property_add_alias(machine, "accel-y", OBJECT(dev), "y");
-            object_property_add_alias(machine, "accel-z", OBJECT(dev), "z");
-            object_property_add_alias(machine, "accel-shake", OBJECT(dev), "shake");
+            lis302dl_add_controls(s->accel, machine);
         }
     }
 }
@@ -2245,61 +2248,6 @@ static void ipad1_set_battery_drain(Object *obj, Visitor *v, const char *name,
 }
 
 
-/* --- tilt --------------------------------------------------------------- */
-
-/*
- * The app's attitude (see hw/arm/ipod-attitude.h), in the device's frame;
- * the sensor's flipped mounting is applied by the LIS331 model itself.
- * ponytail: pitch and the flat pose are unverified on the iPad.
- */
-static void ipad1_apply_attitude(IPad1MachineState *s)
-{
-    lis302dl_apply_attitude(s->accel, s->accel_pitch, s->accel_roll, s->accel_flat);
-}
-
-static void ipad1_get_accel_angle(Object *obj, Visitor *v, const char *name,
-                                  void *opaque, Error **errp)
-{
-    IPad1MachineState *s = IPAD1_MACHINE(obj);
-    double value = !strcmp(name, "accel-pitch") ? s->accel_pitch : s->accel_roll;
-
-    visit_type_number(v, name, &value, errp);
-}
-
-static void ipad1_set_accel_angle(Object *obj, Visitor *v, const char *name,
-                                  void *opaque, Error **errp)
-{
-    IPad1MachineState *s = IPAD1_MACHINE(obj);
-    double value;
-
-    if (!visit_type_number(v, name, &value, errp)) {
-        return;
-    }
-    if (!isfinite(value) || value < -180 || value > 180) {
-        error_setg(errp, "%s must be finite and between -180 and 180 degrees", name);
-        return;
-    }
-    *(!strcmp(name, "accel-pitch") ? &s->accel_pitch : &s->accel_roll) = value;
-    ipad1_apply_attitude(s);
-}
-
-static char *ipad1_get_accel_pose(Object *obj, Error **errp)
-{
-    return g_strdup(IPAD1_MACHINE(obj)->accel_flat ? "flat" : "upright");
-}
-
-static void ipad1_set_accel_pose(Object *obj, const char *value, Error **errp)
-{
-    IPad1MachineState *s = IPAD1_MACHINE(obj);
-
-    if (strcmp(value, "flat") && strcmp(value, "upright")) {
-        error_setg(errp, "accel-pose must be upright or flat");
-        return;
-    }
-    s->accel_flat = !strcmp(value, "flat");
-    ipad1_apply_attitude(s);
-}
-
 static bool ipad1_get_development_fuses(Object *obj, Error **errp)
 {
     return IPAD1_MACHINE(obj)->development_fuses;
@@ -2591,12 +2539,6 @@ static void ipad1_class_init(ObjectClass *klass, const void *data)
                               ipad1_set_battery_level, NULL, NULL);
     object_class_property_add(klass, "battery-drain", "number", ipad1_get_battery_drain,
                               ipad1_set_battery_drain, NULL, NULL);
-    object_class_property_add(klass, "accel-pitch", "number", ipad1_get_accel_angle,
-                              ipad1_set_accel_angle, NULL, NULL);
-    object_class_property_add(klass, "accel-roll", "number", ipad1_get_accel_angle,
-                              ipad1_set_accel_angle, NULL, NULL);
-    object_class_property_add_str(klass, "accel-pose", ipad1_get_accel_pose,
-                                  ipad1_set_accel_pose);
     object_class_property_add_bool(klass, "button-hold", ipad1_get_button_hold,
                                    ipad1_set_button_hold);
     object_class_property_set_description(klass, "button-hold",

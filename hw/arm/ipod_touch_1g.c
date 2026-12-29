@@ -1244,15 +1244,7 @@ static void n45_machine_init(MachineState *machine)
     i2c_slave_realize_and_unref(I2C_SLAVE(dev), i2c[0], &error_fatal);
     s->accel = LIS302DL(dev);
     lis302dl_apply_orientation(s->accel, 1);   /* init ran before the mount was set */
-    /* The host's controls, the same names as the 2G and the iPad: UIDeviceOrientation 1-6
-     * (the LCD scans out as is, as the 2G's; the host turns the picture), raw
-     * counts, a shake; accel-pitch/-roll/-pose are machine properties. Without them the app's
-     * rotation never reached the 1G: the guest stayed portrait under a turned shell. */
-    object_property_add_alias(OBJECT(machine), "accel-orientation", OBJECT(s->accel), "orientation");
-    object_property_add_alias(OBJECT(machine), "accel-x", OBJECT(s->accel), "x");
-    object_property_add_alias(OBJECT(machine), "accel-y", OBJECT(s->accel), "y");
-    object_property_add_alias(OBJECT(machine), "accel-z", OBJECT(s->accel), "z");
-    object_property_add_alias(OBJECT(machine), "accel-shake", OBJECT(s->accel), "shake");
+    lis302dl_add_controls(s->accel, OBJECT(machine));
 
     {
         /* PCF50635 at 0x73 (the N45's I2C1, the M68's I2C0). Its interrupt is GPIO-IC line 0x55 (the
@@ -1446,37 +1438,6 @@ static char *n45_get_gles_rejects(Object *obj, Error **errp)
     return gles_host_rejects();
 }
 
-/* The app's attitude (hw/arm/ipod-attitude.h) in the device's frame. The sensor keeps it, so an
- * accel-orientation in between leaves the angles it set (as the 2G's machine reads them back). */
-static void n45_get_accel_angle(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
-{
-    LIS302DLState *a = IPOD_TOUCH_1G_MACHINE(obj)->accel;
-    double value = a ? (!strcmp(name, "accel-pitch") ? a->pitch_mdeg : a->roll_mdeg) / 1000.0 : 0;
-
-    visit_type_number(v, name, &value, errp);
-}
-
-static void n45_set_accel_angle(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
-{
-    LIS302DLState *a = IPOD_TOUCH_1G_MACHINE(obj)->accel;
-    double value, pitch, roll;
-
-    if (!visit_type_number(v, name, &value, errp)) {
-        return;
-    }
-    if (!a) {
-        error_setg(errp, "%s is set once the machine has started", name);
-        return;
-    }
-    pitch = a->pitch_mdeg / 1000.0, roll = a->roll_mdeg / 1000.0;
-    if (!isfinite(value) || value < -180 || value > 180) {
-        error_setg(errp, "%s must be finite and between -180 and 180 degrees", name);
-        return;
-    }
-    *(!strcmp(name, "accel-pitch") ? &pitch : &roll) = value;
-    lis302dl_apply_attitude(a, pitch, roll, a->flat_pose);
-}
-
 static char *n45_get_panel(Object *obj, Error **errp)
 {
     IPodTouch1GMachineState *s = IPOD_TOUCH_1G_MACHINE(obj);
@@ -1501,28 +1462,6 @@ static void n45_set_panel(Object *obj, const char *value, Error **errp)
     }
     s->panel_w = w;
     s->panel_h = h;
-}
-
-static char *n45_get_accel_pose(Object *obj, Error **errp)
-{
-    LIS302DLState *a = IPOD_TOUCH_1G_MACHINE(obj)->accel;
-
-    return g_strdup(a && a->flat_pose ? "flat" : "upright");
-}
-
-static void n45_set_accel_pose(Object *obj, const char *value, Error **errp)
-{
-    LIS302DLState *a = IPOD_TOUCH_1G_MACHINE(obj)->accel;
-
-    if (strcmp(value, "flat") && strcmp(value, "upright")) {
-        error_setg(errp, "accel-pose must be upright or flat");
-        return;
-    }
-    if (!a) {
-        error_setg(errp, "accel-pose is set once the machine has started");
-        return;
-    }
-    lis302dl_apply_attitude(a, a->pitch_mdeg / 1000.0, a->roll_mdeg / 1000.0, !strcmp(value, "flat"));
 }
 
 static bool n45_get_wifi(Object *obj, Error **errp)
@@ -1566,11 +1505,7 @@ static void n45_machine_class_init(ObjectClass *klass, const void *data)
     object_class_property_set_description(klass, "gid-blobs",
         "File of 64-byte KBAG || IV-key records: the GID decrypts of 2.x's img3 KBAGs (FirmwareKit gid-blobs.bin)");
 
-    object_class_property_add(klass, "accel-pitch", "number", n45_get_accel_angle, n45_set_accel_angle, NULL, NULL);
-    object_class_property_add(klass, "accel-roll", "number", n45_get_accel_angle, n45_set_accel_angle, NULL, NULL);
-    object_class_property_add_str(klass, "accel-pose", n45_get_accel_pose, n45_set_accel_pose);
     object_class_property_add_str(klass, "panel", n45_get_panel, n45_set_panel);
-    object_class_property_set_description(klass, "accel-pose", "upright (default) or flat");
 
     mc->desc = "iPod touch 1G (N45AP, S5L8900)";
     mc->init = n45_machine_init;
