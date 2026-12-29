@@ -565,6 +565,9 @@ static size_t a4_dt_walk(uint8_t *dt, size_t len, size_t off, const A4DTEdit *e,
     if (named && slot && slot_len >= e->vlen) {
         memset(slot, 0, slot_len);
         memcpy(slot, e->value, e->vlen);
+        if (e->rename) {
+            strncpy((char *)slot - 36, e->rename, 32);
+        }
     }
     for (uint32_t i = 0; i < nchildren; i++) {
         off = a4_dt_walk(dt, len, off, e, depth + 1);
@@ -616,6 +619,35 @@ void a4_dt_calibrate_motion(uint8_t *image, size_t image_len, uint32_t load_pa, 
                &(A4DTEdit){ "gyro", "gyro-sensitivity-calibration", cal, sizeof(cal) });
     a4_dt_edit(image, image_len, load_pa, bootargs_pa,
                &(A4DTEdit){ "accelerometer", "accel-sensitivity-calibration", cal, sizeof(cal) });
+}
+
+/*
+ * The USB keyboard's EHCI, up next to device mode (docs/ipad1/usb-keyboard.md).
+ * 4.3-5.1.1 A4 DTs give usb-ehci publish-criteria 0xc: AppleEmbeddedUSBArbitrator's
+ * updatePublishedNubs publishes a child whose criteria meet its mask, and the
+ * mask has 0x8 while usb-complex has hsic-enabled (which kboot adds), so the
+ * EHCI is up from start. 6.0 dropped that bit (0x4: host mode only, as with a
+ * Camera Connection Kit), as the iPad 3's first complex always has, and gave
+ * the root port a port1 node with port-type 2, a dock port left unpowered
+ * (PORTSC PP cleared in the middle of the first reset) unless the cable is a
+ * host-side one. The 5.x criteria and port-type 0 (the port's other valid type,
+ * powered as a built-in port) bring them in line; DTs without the node or the
+ * property walk past.
+ */
+void a4_dt_power_dock_port(uint8_t *image, size_t image_len, uint32_t load_pa, uint32_t bootargs_pa)
+{
+    static const uint8_t criteria[4] = { 0xc }, type[4] = { 0 };
+    static const A4DTEdit edits[] = {
+        { "usb-ehci", "publish-criteria", criteria, 4 },        /* the A4s, the iPhone 5 (as it comes) */
+        { "usb0-ehci", "publish-criteria", criteria, 4 },
+        { "usb-ehci-port1", "port-type", type, 4 },
+        { "usb0-ehci-port1", "port-type", type, 4 },            /* the iPad 3 */
+        { "usb-ehci0-port1", "port-type", type, 4 },            /* the iPad 4 */
+    };
+
+    for (int i = 0; i < ARRAY_SIZE(edits); i++) {
+        a4_dt_edit(image, image_len, load_pa, bootargs_pa, &edits[i]);
+    }
 }
 
 /* Unmatch a node: its "compatible" becomes "none", the node stays for whoever turns it back on. */
@@ -822,27 +854,7 @@ static void ipad1_cpu_reset(void *opaque)
         a4_dt_edit((uint8_t *)data, image_len, load_pa, bootargs_pa,
                    &(A4DTEdit){ "product", "product-id", s->board->product_id, 20 });
     }
-    /*
-     * The USB keyboard's EHCI, up next to device mode (docs/ipad1/usb-keyboard.md).
-     * 4.3-5.1.1 DTs give usb-ehci publish-criteria 0xc: AppleEmbeddedUSBArbitrator's
-     * updatePublishedNubs publishes a child whose criteria meet its mask, and the
-     * mask has 0x8 while usb-complex has hsic-enabled (which kboot adds), so the
-     * EHCI is up from start. 6.0 dropped that bit (0x4: host mode only, as with a
-     * Camera Connection Kit) and gave the root port a usb-ehci-port1 node with
-     * port-type 2, a dock port left unpowered (PORTSC PP cleared in the middle of
-     * the first reset) unless the cable is a host-side one, so 6.x and 7.x never
-     * enumerated the keyboard. The 5.x criteria and port-type 0 (the port's other
-     * valid type, powered as a built-in port) bring them in line; DTs without the
-     * port node or the property walk past.
-     */
-    {
-        static const uint8_t usb_criteria[4] = { 0xc }, usb_port_type[4] = { 0 };
-
-        a4_dt_edit((uint8_t *)data, image_len, load_pa, bootargs_pa,
-                   &(A4DTEdit){ "usb-ehci", "publish-criteria", usb_criteria, 4 });
-        a4_dt_edit((uint8_t *)data, image_len, load_pa, bootargs_pa,
-                   &(A4DTEdit){ "usb-ehci-port1", "port-type", usb_port_type, 4 });
-    }
+    a4_dt_power_dock_port((uint8_t *)data, image_len, load_pa, bootargs_pa);
     if (address_space_write(&address_space_memory, load_pa,
                             MEMTXATTRS_UNSPECIFIED, data, image_len) != MEMTX_OK) {
         error_report("ipad1: cannot stage kboot bundle at 0x%x", load_pa);

@@ -1616,6 +1616,25 @@ static void a6_machine_reset(MachineState *machine, ResetType type)
     qemu_devices_reset(type);
 }
 
+/*
+ * The keyboard's port 1 as a built-in one, or iOS calls the keyboard unsupported at each boot ("Cannot Use Device", which
+ * also keeps the device from locking): LaunchBuddy asks about devices on external ports alone. 5.x's are those of
+ * port-type 0 and 3, and AppleUSBHubPort gives a port in the DT's hsic-ports 2, as the modem's and the Wi-Fi's. From 6.0
+ * they are "removable", as a port is unless the controller has a mask of that name without its bit; no DT has one, so
+ * device_type, which nothing reads there, becomes it.
+ */
+static void a5_dt_keyboard_built_in(uint8_t *image, size_t length, uint32_t load, uint32_t arguments)
+{
+    static const uint8_t none[4] = { 0 }, hsic_ports[4] = { 7 };
+    static const char *const ehci[] = { "usb-ehci", "usb0-ehci", "usb-ehci0" };
+
+    for (int i = 0; i < ARRAY_SIZE(ehci); i++) {
+        a4_dt_edit(image, length, load, arguments, &(A4DTEdit){ ehci[i], "hsic-ports", hsic_ports, 4 });
+        a4_dt_edit(image, length, load, arguments, &(A4DTEdit){ ehci[i], "removable-ports", none, 4 });
+        a4_dt_edit(image, length, load, arguments, &(A4DTEdit){ ehci[i], "device_type", none, 4, "removable" });
+    }
+}
+
 static void a6_dt_identity(S5L8950State *s, uint8_t *image, size_t length,
                            uint32_t load, uint32_t arguments)
 {
@@ -1676,6 +1695,8 @@ static void a6_reset(void *opaque)
     }
     a6_dt_identity(s, (uint8_t *)data, length, load, arguments);
     a4_dt_calibrate_motion((uint8_t *)data, length, load, arguments);
+    a4_dt_power_dock_port((uint8_t *)data, length, load, arguments);
+    a5_dt_keyboard_built_in((uint8_t *)data, length, load, arguments);
     a6_reset_soc(s);
     for (int i = 0; s->board->a5 && i < 2; i++) {
         timer_del(s->ap_timer[i]);
@@ -2075,23 +2096,20 @@ static void a6_init(MachineState *machine)
      * EHCI child +0x300000, OHCI children +0x400000/+0x500000.
      * Reuse qemu-ios's existing A4 host-controller models. */
     DeviceState *host;
+    host = qdev_new(TYPE_EXYNOS4210_EHCI);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(host), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(host), 0, 0x36400000);
+    sysbus_connect_irq(SYS_BUS_DEVICE(host), 0,
+                       qemu_allocate_irq(a6_irq, s, 12));
     if (b->wlan_ehci) {
-        /* the iPad 3's second complex, for the Wi-Fi alone; first, so usb-bus.0 is the Wi-Fi's on every board */
+        /* the iPad 3's second complex, for the Wi-Fi alone: usb-bus.1. The keyboard's is usb-bus.0 on every board. */
         host = qdev_new(TYPE_EXYNOS4210_EHCI);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(host), &error_fatal);
-        s->hsic_bus = &SYS_BUS_EHCI(host)->ehci.bus;
         sysbus_mmio_map(SYS_BUS_DEVICE(host), 0, b->wlan_ehci);
         sysbus_connect_irq(SYS_BUS_DEVICE(host), 0,
                            qemu_allocate_irq(a6_irq, s, b->wlan_ehci_irq));
     }
-    host = qdev_new(TYPE_EXYNOS4210_EHCI);
-    sysbus_realize_and_unref(SYS_BUS_DEVICE(host), &error_fatal);
-    if (!s->hsic_bus) {
-        s->hsic_bus = &SYS_BUS_EHCI(host)->ehci.bus;
-    }
-    sysbus_mmio_map(SYS_BUS_DEVICE(host), 0, 0x36400000);
-    sysbus_connect_irq(SYS_BUS_DEVICE(host), 0,
-                       qemu_allocate_irq(a6_irq, s, 12));
+    s->hsic_bus = &SYS_BUS_EHCI(host)->ehci.bus;
     qemu_add_machine_init_done_notifier(&a6_remote_wake_notifier);
     if (!b->edp) {
         s5l8930_gpio_set_rest_level(gpio, b->modem_ready, false);

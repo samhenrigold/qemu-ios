@@ -327,10 +327,13 @@ typedef struct A4DTEdit {
     const char *name, *prop;
     const void *value;
     uint32_t vlen;
+    const char *rename;     /* the property's new name, or NULL: a DT has no room for one more */
 } A4DTEdit;
 void a4_dt_edit(uint8_t *image, size_t image_len, uint32_t load_pa,
                 uint32_t bootargs_pa, const A4DTEdit *e);
 /* The gyro's and the accelerometer's sensitivity matrices, as a nominal part's. */
 void a4_dt_calibrate_motion(uint8_t *image, size_t image_len, uint32_t load_pa, uint32_t bootargs_pa);
+/* The dock's USB host port, powered beside device mode, for the USB keyboard. */
+void a4_dt_power_dock_port(uint8_t *image, size_t image_len, uint32_t load_pa, uint32_t bootargs_pa);
 
 #endif
