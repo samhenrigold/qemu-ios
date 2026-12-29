@@ -311,7 +311,7 @@ static void isp_frame(void *opaque)
 {
     S5L8930ISPState *s = opaque;
     uint32_t *r = s->isp;
-    bool front = false;     /* ponytail: back sensor only; the front's selection is not decoded yet */
+    bool front = s->file[0x00][0x91] == 3;      /* the sensor mode asked for: 1 back, 3 front (iPhone 4, 9B206) */
     uint8_t *f = s->file[front ? 0x04 : 0x03];
     unsigned w = f[0x1b] << 8 | f[0x1c], h = f[0x1d] << 8 | f[0x1e];     /* the output's size; 17..1a the sensor's */
     bool nv12 = r[ISP_OUT_FORMAT / 4] == 0x11;

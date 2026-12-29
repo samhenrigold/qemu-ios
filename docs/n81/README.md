@@ -253,8 +253,9 @@ documented quirk/patch, S stub.
    `a4-n81`, experimental).
 4. **Cameras.** `camera=on` has the ISP model (2026-10-10): on the iPhone 4's 4.2.1 and this board's 6.1.6
    Camera.app shows a live test-pattern viewfinder (640x480 here) and its photos (960x720) land in the Camera
-   Roll (the design and the protocol: device-expansion-handoff/autonomy-10-09/camera.md). Off by default until
-   it is checked on the other versions and with the front camera. Off, the kboot DT's `isp` node is unmatched at reset, as `baseband` does, and the board reads as
+   Roll (the design and the protocol: device-expansion-handoff/autonomy-10-09/camera.md). They show the Mac's camera where the host
+   application allows it (`hw/arm/ios-camera.m`). The front camera is sensor mode 3 (00:00), its sizes in 04:. Off by
+   default; the app turns it on. Off, the kboot DT's `isp` node is unmatched at reset, as `baseband` does, and the board reads as
    camera-less.
 5. ~~**Gyro**~~ (2026-10-05): AppleAP3GDL attaches and streams. `contrib/it-gyro` (spawned through the agent)
    reads CoreMotion at about 100 Hz, `gyroAvailable 1`, every rate 0 at rest. Since 2026-10-09 an attitude change
