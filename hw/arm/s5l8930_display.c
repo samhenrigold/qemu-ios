@@ -777,7 +777,7 @@ static bool layers(S5L8930DisplayState *s, unsigned w, unsigned h, UILayer u[2],
  * The video layer (0x1038 bit 10; block at +0x3000): NV12 that the pipe scales and converts itself, as
  * 4.x plays a movie (MPMoviePlayer: VXD decodes, the M2 scaler turns the frame upright, the pipe shows
  * it under UI1, which CA leaves clear there). +0x307c/+0x3080 Y and CbCr bases, +0x3088/+0x308c their
- * strides, +0x3094 source w << 16 | h, +0x309c destination size, +0x30a0 destination origin,
+ * strides, +0x3074/+0x3078 their origins x << 16 | y, +0x3094 source w << 16 | h, +0x309c destination size, +0x30a0 destination origin,
  * +0x3024..+0x3044 the YCbCr-to-RGB matrix (signed 4.12, rows R, G, B; columns Y, Cb, Cr).
  * ponytail: nearest sampling where the pipe has polyphase taps (+0x3120 on); the blend order taken as
  * video under UI1 (+0x2044/+0x2048); low stride bits (+0x3088 = 0x142) dropped as flags.
@@ -790,7 +790,7 @@ static bool video_compose(S5L8930DisplayState *s, unsigned w, unsigned h, uint32
     unsigned x0 = r[0x30a0 / 4] >> 16, y0 = r[0x30a0 / 4] & 0xffff;
     unsigned ys = r[0x3088 / 4] & ~0xfu, uvs = r[0x308c / 4] & ~0xfu;
     unsigned uv_width = (sw + 1) & ~1u;
-    uint32_t ybase = r[0x307c / 4], uvbase = r[0x3080 / 4];
+    uint32_t ybase = r[0x307c / 4], uvbase = r[0x3080 / 4], yo = r[0x3074 / 4], uvo = r[0x3078 / 4];
     const uint32_t *ytables = NULL, *uvtables = NULL;
     int m[9];
 
@@ -813,6 +813,8 @@ static bool video_compose(S5L8930DisplayState *s, unsigned w, unsigned h, uint32
             uvbase &= 0xfff;
         }
     }
+    ybase += (yo & 0xfff) * ys + (yo >> 16 & 0xfff);
+    uvbase += (uvo & 0xfff) * uvs + (uvo >> 16 & 0xfff) * 2;
     for (int i = 0; i < 9; i++) {
         m[i] = (int16_t)r[(s->h5p ? 0x302c : 0x3024) / 4 + i];
     }
