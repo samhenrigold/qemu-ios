@@ -2,15 +2,16 @@
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/../armv6-toolchain/armv6.sh"
-cc6 "$HERE/itproxy.c" "$HERE/itproxy.o"
-link6 -execute "$HERE/itproxy" "$HERE/itproxy.o" -e __start
-rm -f "$HERE/itproxy.o"
-# httpget runs on 2.x too (sessions single's Wi-Fi check): a legacy link (2.x dyld refuses LC_DYLD_INFO_ONLY) and
-# a signature (2.x kernels kill unsigned pages; cs_enforcement_disable is a boot-arg only from 3.0).
-LEGACY_LINK=1 cc6 "$HERE/httpget.c" "$HERE/httpget.o"
-LEGACY_LINK=1 link6 -execute "$HERE/httpget" "$HERE/httpget.o"
-rm -f "$HERE/httpget.o"
-"${LDID:-ldid}" -S "$HERE/httpget"
+# The armv6 ones run on 2.x and 3.0 too: a legacy link (their dyld refuses LC_DYLD_INFO_ONLY) and a signature
+# (2.x kernels kill unsigned pages; cs_enforcement_disable is a boot-arg only from 3.0).
+for tool in itproxy httpget ittrust; do
+    LEGACY_LINK=1 cc6 "$HERE/$tool.c" "$HERE/$tool.o" -DUSE_CRT1OLD
+    LEGACY_LINK=1 link6 -execute "$HERE/$tool" "$HERE/$tool.o"
+    rm -f "$HERE/$tool.o"
+    entitlements=
+    [ ! -f "$HERE/$tool.entitlements" ] || entitlements="$HERE/$tool.entitlements"
+    "${LDID:-ldid}" -S"$entitlements" "$HERE/$tool"
+done
 # iOS 10 (the iPhone 5's) runs no armv6 code: the same clients for armv7, linked normally, entered at crt1old.c's
 # start as it-restore's tools are: link6 turns LC_MAIN into an LC_UNIXTHREAD at _main, and 10.x's dyld jumps to that
 # with argc and argv still on the stack, so main read neither and exited 2 (argc != 2).
@@ -29,9 +30,3 @@ GUEST_ARCH=armv7 cc6 "$HERE/ittrust.c" "$HERE/ittrust-armv7.o" -DUSE_CRT1OLD
 GUEST_ARCH=armv7 link6 -execute "$HERE/ittrust-armv7" "$HERE/ittrust-armv7.o" "$HERE/armv7-start.o" -e _start
 rm -f "$HERE/ittrust-armv7.o" "$HERE/armv7-start.o"
 "${LDID:-ldid}" -S"$HERE/ittrust.entitlements" "$HERE/ittrust-armv7"
-
-cc6 "$HERE/ittrust.c" "$HERE/ittrust.o"
-link6 -execute "$HERE/ittrust" "$HERE/ittrust.o" -e __start
-rm -f "$HERE/ittrust.o"
-
-"${LDID:-ldid}" -S"$HERE/ittrust.entitlements" "$HERE/ittrust"
