@@ -42,6 +42,7 @@
 #include "hw/arm/ipod_touch_tvout.h"
 #include "hw/arm/ipod_touch_chipid.h"
 #include "hw/arm/ipod_touch_sdio.h"
+#include "hw/arm/ipod_touch_wdt.h"
 #include "hw/arm/mrvl8686.h"
 #include "net/net.h"
 #include "qemu/config-file.h"
@@ -941,8 +942,10 @@ static void n45_machine_init(MachineState *machine)
     memory_region_add_subregion(sysmem, N45_IBOOT_BASE + 0x80000000u, &alias[1]);
     allocate_ram(sysmem, "llb-stubs", N45_LLB_BASE, 0x1000);
     allocate_ram(sysmem, "edgeic", N45_EDGEIC_BASE, 0x1000);
+    dev = qdev_new(TYPE_IPOD_TOUCH_WDT);    /* the guest restarts itself through it */
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, N45_WATCHDOG_BASE);
     /* Register windows the 1.x kernel touches but nothing models yet (debt). */
-    allocate_ram(sysmem, "watchdog", N45_WATCHDOG_BASE, 0x10000);
     for (int i = 0; i < 2; i++) {
         hwaddr b = s->board->i2s_ram_bases[i];
         if (!b) {
