@@ -593,8 +593,8 @@ static const VMStateDescription vmstate_hid_ptr_queue = {
 
 const VMStateDescription vmstate_hid_ptr_device = {
     .name = "HIDPointerDevice",
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .post_load = hid_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_STRUCT_ARRAY(ptr.queue, HIDState, QUEUE_LENGTH, 0,
@@ -609,8 +609,8 @@ const VMStateDescription vmstate_hid_ptr_device = {
 
 const VMStateDescription vmstate_hid_keyboard_device = {
     .name = "HIDKeyboardDevice",
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .post_load = hid_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32_ARRAY(kbd.keycodes, HIDState, QUEUE_LENGTH),
