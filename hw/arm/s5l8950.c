@@ -2411,6 +2411,7 @@ static void a6_init(MachineState *machine)
         DeviceState *isp = qdev_new("apple-h4-isp");
         ios_camera_add_file(OBJECT(s));
         qdev_prop_set_bit(isp, "vga-front", b->a5);
+        qdev_prop_set_bit(isp, "hd-back", b == &board_k93);
         object_property_set_link(OBJECT(isp), "dart", OBJECT(isp_dart),
                                  &error_fatal);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(isp), &error_fatal);

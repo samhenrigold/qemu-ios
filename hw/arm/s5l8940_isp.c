@@ -59,7 +59,7 @@ struct H4ISPState {
     uint32_t descriptor_size;
     uint32_t completion_base;
     bool memory_requested;
-    bool vga_front;
+    bool vga_front, hd_back;
 };
 
 static const struct {
@@ -205,14 +205,15 @@ typedef struct H4Sensor {
     uint16_t id, w, h;
 } H4Sensor;
 
-/* The A5's front camera is a VGA one, the only kind iOS 5 has modes for. */
+/* The A5's front camera is a VGA one, the only kind iOS 5 has modes for; the iPad 2's back camera a 720p one. */
 static const H4Sensor *h4_sensor(H4ISPState *s, unsigned channel)
 {
     static const H4Sensor back = {0x0145, 3264, 2448},
+                          hd_back = {0x9726, 1292, 808},
                           front = {0x9760, 1472, 960},
                           vga_front = {0x7739, 656, 488};
 
-    return !channel ? &back : s->vga_front ? &vga_front : &front;
+    return channel ? (s->vga_front ? &vga_front : &front) : s->hd_back ? &hd_back : &back;
 }
 
 /* The Mac's camera is open while either sensor streams. */
@@ -569,7 +570,7 @@ static uint16_t h4_io_command(H4ISPState *s, uint16_t op, uint8_t *p,
         /* Native H4 clients gate flash properties on this capability. The
          * rear pattern sensor has a virtual strobe; the front does not.
          * The separate torch capability remains absent. */
-        stl_le_p(p + 40, ch ? 0 : 1);
+        stl_le_p(p + 40, !ch && !s->hd_back);
         stl_le_p(p + 88, ch ? 5 : 12); /* Mode count, not sensor count. */
         stl_le_p(p + 96, H4_METADATA); /* iOS 5 makes its buffers this big. */
         stl_le_p(p + 108, UINT32_MAX); /* No channel of detected faces. */
@@ -1004,6 +1005,7 @@ static void h4_finalize(Object *obj)
 }
 static const Property h4_properties[] = {
     DEFINE_PROP_BOOL("vga-front", H4ISPState, vga_front, false),
+    DEFINE_PROP_BOOL("hd-back", H4ISPState, hd_back, false),
 };
 static void h4_class_init(ObjectClass *klass, const void *data)
 {
