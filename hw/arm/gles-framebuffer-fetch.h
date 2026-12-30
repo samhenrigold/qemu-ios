@@ -516,8 +516,7 @@ static bool gles_fetch_draw_impl(GLESFetchProgram *program, GLenum mode,
         }
         if (indices) {
             for (unsigned k = 0; k < size; k++)
-                v[k] = index_bytes == 1 ? indices[v[k]]
-                                        : lduw_le_p(indices + v[k] * 2);
+                v[k] = gles_index(indices, index_bytes, v[k]);
         }
 #ifndef GLES_HOST_ANGLE
         if (barrier)
