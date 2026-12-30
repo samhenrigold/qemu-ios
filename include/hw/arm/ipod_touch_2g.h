@@ -1,6 +1,7 @@
 #ifndef HW_ARM_IPOD_TOUCH_H
 #define HW_ARM_IPOD_TOUCH_H
 
+#include "hw/arm/ios-typist.h"
 #include "exec/hwaddr.h"
 #include "hw/arm/ipod-agent.h"
 #include "hw/arm/guest-pasteboard.h"
@@ -260,12 +261,7 @@ typedef struct {
 	int pwroff_phase;
 	int pwroff_step;
 
-	/*
-	 * On-screen-keyboard typist (see ipod_touch_osk_tick), with osk=on. Instead of queueing unichars for a guest agent to insert,
-	 * each typed character is turned into taps on iOS's own on-screen
-	 * keyboard, so the text lands in whatever process is frontmost with no
-	 * guest code at all.
-	 */
+	/* osk=on: typed characters go to iOS's own on-screen keyboard, not the ring a guest agent reads. */
 	bool osk_enabled;
     char direct_iboot[PATH_MAX], direct_llb[PATH_MAX];
     MemoryRegion dram_at_zero;   /* DRAM's base, shown at 0 by the remap */
@@ -274,15 +270,7 @@ typedef struct {
     char gid_blobs[PATH_MAX];
     bool aes_uid_engine;             /* aes-uid=engine; see ipod_touch_aes.c AES_GO */
     bool aes_mode_readback;          /* aes-uid=hardware; see ipod_touch_aes.c */
-	QEMUTimer *osk_timer;
-	uint16_t osk_pending[64];   /* unichars waiting to be turned into taps */
-	unsigned osk_p_head, osk_p_tail;
-	uint16_t osk_tapx[64], osk_tapy[64];  /* taps waiting to be delivered */
-	unsigned osk_t_head, osk_t_tail;
-	int osk_phase;              /* 0 idle, 1 finger down, 2 inter-tap gap */
-	int osk_last_x, osk_last_y; /* where the finger currently is */
-	bool osk_shifted;           /* shift key currently latched on the OSK */
-	bool osk_numeric;           /* the ".?123" page is showing */
+	IosTypist typist;
 
 	GuestPasteboard pb;       /* hw/arm/guest-pasteboard.c */
 	GuestPackage pkg;         /* hw/arm/guest-package.c */
