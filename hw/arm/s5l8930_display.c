@@ -1004,8 +1004,9 @@ static void gamma_row(const S5L8930DisplayState *s, const uint32_t *src, uint32_
 }
 
 /*
- * One row through the pipe's output matrix, which comes before the gamma. iOS 10 inverts the colors with it
- * (-1 and 0x3ff on each; 14G60 AppleH5PDisplayPipe 811e732c), where 9.x and earlier mirror the gamma tables.
+ * One row through the pipe's output matrix, which comes before the gamma. iOS inverts the colors with it (-1 and
+ * 0x3ff on each; 14G60 AppleH5PDisplayPipe 811e732c) on the A6 in 10.3.3 and on the A5s from 8.4.1 at the latest,
+ * and mirrors the gamma tables on the A6 in 9.1 and on the A5s to 7.1.2.
  */
 static void post_row(const uint32_t post[12], const uint32_t *src, uint32_t *d, unsigned w)
 {
@@ -1025,7 +1026,7 @@ static void post_row(const uint32_t post[12], const uint32_t *src, uint32_t *d, 
     }
 }
 
-/* Unwritten, as iBoot and 9.x leave it, the matrix changes nothing. */
+/* Unwritten, as iBoot leaves it, the matrix changes nothing. */
 static bool post_identity(const uint32_t post[12])
 {
     static const uint32_t none[12], one[12] = { 0x1000, 0, 0, 0, 0x1000, 0, 0, 0, 0x1000 };
