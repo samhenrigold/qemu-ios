@@ -1826,6 +1826,11 @@ static void a6_reset(void *opaque)
     if (!ios_boot_args_add((uint8_t *)data, length, load, arguments, "slto_us=10000000")) {
         warn_report("no room for slto_us in the boot arguments");
     }
+    /* It panics as well when the IOP takes ten seconds over a flash request ("IOP timeout on bus 0", then "unexepcted other
+     * vector number: 0x00000002"), as it can when the host's disk is slow. */
+    if (!ios_boot_args_add((uint8_t *)data, length, load, arguments, "iopfmi-timeout=60")) {
+        warn_report("no room for iopfmi-timeout in the boot arguments");
+    }
     /* iBoot supplies fresh entropy in the IPSW DT's reserved random-seed
      * slot. XNU rejects an all-zero seed; regenerate it on every reset,
      * without storing host entropy in the prepared firmware artifact. */
