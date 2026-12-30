@@ -919,7 +919,9 @@ static const TypeInfo s5l8930_tca6408_info = {
  * reading + 16 x DAC, 3.x the reading, and what either is off by is left for the
  * calibration a unit learns by being turned, which a still emulator never is.
  * So a step here is larger than any reading, not the chip's ~16 LSB: the search
- * finds every step too far and ends at 0, where all of them read the field.
+ * finds every step too far and ends at 0, where all of them read the field. 3.2
+ * keeps its last step, +-1, without trying it, so that one moves only the first
+ * reading after it is set, which is all the later search takes with it.
  *
  * The field is the Earth's for a host-set heading: degrees clockwise from
  * magnetic north of the way the device faces, i.e. its top edge, or its
@@ -957,6 +959,7 @@ struct S5L8930AK8973State {
     uint8_t regs[256];
     uint8_t reg;
     bool addressing;
+    bool dacs_set;          /* written since the last reading */
     int32_t heading;        /* degrees, 0-359; QOM property, not guest state */
     uint8_t orientation;    /* the DT node's mount bits */
     LIS302DLState *accel;   /* pose source; wired by the machine */
@@ -1015,13 +1018,16 @@ static void ak8973_measure(S5L8930AK8973State *s)
     for (i = 0; i < 3; i++) {
         long v = lround(b[i]);
         int axis = s->orientation & 8 && i < 2 ? 1 - i : i;
-        uint8_t dac = s->regs[AK_HXDA + axis];
+        uint8_t dac = s->regs[AK_HXDA + axis], steps = dac & 0x7f;
 
         /* the mount: what the driver negates, then swaps */
         v = s->orientation & (1 << i) ? -v : v;
-        v += (dac & 0x80 ? 1 : -1) * (dac & 0x7f) * AK_DAC_STEP;
+        if (steps > 1 || s->dacs_set) {
+            v += (dac & 0x80 ? 1 : -1) * steps * AK_DAC_STEP;
+        }
         s->regs[AK_H1X + axis] = 128 + MAX(-128, MIN(v, 127));
     }
+    s->dacs_set = false;
     s->regs[AK_ST] |= AK_ST_INT;
 }
 
@@ -1065,6 +1071,7 @@ static int ak8973_send(I2CSlave *i2c, uint8_t data)
     reg = s->reg++;
     if (reg >= AK_MS1) {
         s->regs[reg] = data;
+        s->dacs_set |= reg >= AK_HXDA && reg < AK_HXDA + 3;
         if (reg == AK_MS1 && data == AK_MS1_MEASURE) {
             ak8973_measure(s);
         }
