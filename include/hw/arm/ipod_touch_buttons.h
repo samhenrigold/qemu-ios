@@ -35,5 +35,7 @@ void s5l8920_press_button(IPodTouchButton button, bool down);
 void s5l8950_press_button(IPodTouchButton button, bool down);
 /* Whether the N42 PMU took the guest's power-off (qemu_ios_ui_guest_shutdown_confirmed). */
 bool s5l8950_guest_shutdown_confirmed(void);
+/* The display shows no layer: how an iPad 3 or 4 turns its panel off, which has no DSI to say so. */
+bool s5l8930_display_off(void);
 
 #endif /* HW_ARM_IPOD_TOUCH_BUTTONS_H */

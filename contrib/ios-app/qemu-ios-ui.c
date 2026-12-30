@@ -75,6 +75,7 @@ static int ios_vm_alive;
 static int ios_is_ipad1;
 static int ios_is_a6;            /* the iPhone 5 (s5l8950): its own PMU and buttons */
 static int ios_dsi_panel;       /* the panel is powered over DSI: the iPad's and the S5L8920 boards' */
+static int ios_edp_panel;       /* the iPad 3's and 4's: neither that nor the iPods' backlight */
 
 static struct {
     DisplayChangeListener dcl;
@@ -388,6 +389,9 @@ bool qemu_ios_ui_guest_shutdown_confirmed(void)
 
 bool qemu_ios_ui_display_sleeping(void)
 {
+    if (qatomic_read(&ios_edp_panel)) {
+        return s5l8930_display_off();
+    }
     /* The iPad has no iPod LCD backlight; its panel is powered over DSI. */
     return qatomic_read(&ios_dsi_panel) ? ipod_touch_mipi_dsi_panel_off()
                                        : lcd_backlight_is_off();
@@ -432,6 +436,8 @@ void qemu_ios_ui_vm_started(void)
                                                    MACHINE_TYPE_NAME("ipad1")) != NULL);
     qatomic_set(&ios_is_a6, object_dynamic_cast(qdev_get_machine(),
                                                 MACHINE_TYPE_NAME("iPhone-5")) != NULL);
+    qatomic_set(&ios_edp_panel, object_dynamic_cast(qdev_get_machine(), MACHINE_TYPE_NAME("iPad-3")) ||
+                object_dynamic_cast(qdev_get_machine(), MACHINE_TYPE_NAME("iPad-4")));
     qatomic_set(&ios_dsi_panel, qatomic_read(&ios_is_ipad1) || qatomic_read(&ios_is_a6) ||
                 object_dynamic_cast(qdev_get_machine(), "s5l8920-machine") != NULL);
     for (i = 0; i < INPUT_EVENT_SLOTS_MAX; i++) {

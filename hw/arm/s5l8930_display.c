@@ -17,6 +17,7 @@
 #include "qemu/timer.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/arm/ipod_touch_buttons.h"
 #include "hw/arm/s5l8930.h"
 #include "hw/arm/panel-gamma.h"
 #include "system/address-spaces.h"
@@ -1134,6 +1135,13 @@ static void s5l8930_display_reset(DeviceState *dev)
     timer_mod(s->vbl, s->next_vbl);
 }
 
+static S5L8930DisplayState *the_display;
+
+bool s5l8930_display_off(void)
+{
+    return the_display && !(qatomic_read(&the_display->pipe[0].regs[DP_LAYERS / 4]) & 0x700);
+}
+
 static void s5l8930_display_realize(DeviceState *dev, Error **errp)
 {
     S5L8930DisplayState *s = S5L8930_DISPLAY(dev);
@@ -1156,6 +1164,7 @@ static void s5l8930_display_realize(DeviceState *dev, Error **errp)
         }
     }
     qemu_console_resize(s->con, s->pw ? s->pw : s->width, s->pw ? s->ph : s->height);
+    the_display = s;
 }
 
 static void s5l8930_display_init(Object *obj)
