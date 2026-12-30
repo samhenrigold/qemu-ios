@@ -1695,6 +1695,29 @@ static void a5_dt_keyboard_built_in(uint8_t *image, size_t length, uint32_t load
     }
 }
 
+/*
+ * 9.x has the keyboard itself removable as well, unless its port is an internal one, and 9.1's DeviceOMatic, LaunchBuddy's
+ * successor, takes no removable keyboard (9.3.5's takes any). AppleUSBEHCIPort is internal when its UsbConnector is the
+ * number 0xff, which a device tree, whose properties are data, can't say; so it answers internal (2), not standard (0),
+ * without one. The Wi-Fi's and the modem's ports, the only others, are internal too. 9.3.5 has other code there.
+ */
+static void a6_ehci_ports_internal(uint8_t *image, size_t length)
+{
+    static const uint8_t code[] = {
+        0x00, 0x24,             /* movs r4, #0 */
+        0x28, 0xb1,             /* cbz r0, 1f */
+        0x01, 0x68, 0x09, 0x6d, 0x88, 0x47,     /* unsigned8BitValue() */
+        0xff, 0x28,             /* cmp r0, #0xff */
+        0x08, 0xbf, 0x02, 0x24, /* moveq r4, #2 */
+        0x20, 0x46, 0x90, 0xbd, /* 1: mov r0, r4; pop {r4, r7, pc} */
+    };
+    uint8_t *at = memmem(image, length, code, sizeof(code));
+
+    if (at) {
+        at[0] = 2;
+    }
+}
+
 static void a6_dt_identity(S5L8950State *s, uint8_t *image, size_t length,
                            uint32_t load, uint32_t arguments)
 {
@@ -1854,6 +1877,7 @@ static void a6_reset(void *opaque)
     a4_dt_calibrate_motion((uint8_t *)data, length, load, arguments);
     a4_dt_power_dock_port((uint8_t *)data, length, load, arguments);
     a5_dt_keyboard_built_in((uint8_t *)data, length, load, arguments);
+    a6_ehci_ports_internal((uint8_t *)data, length);
     a6_reset_soc(s);
     for (int i = 0; s->board->a5 && i < 2; i++) {
         timer_del(s->ap_timer[i]);
