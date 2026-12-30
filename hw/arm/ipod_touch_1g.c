@@ -775,12 +775,24 @@ static void n45_powerdown_req(Notifier *n, void *opaque)
 
 static Notifier n45_powerdown_notifier = { .notify = n45_powerdown_req };
 
+static void n45_typist_touch(void *opaque, int x, int y, bool down)
+{
+    IPodTouch1GMachineState *s = opaque;
+
+    ipod_touch_multitouch_set_finger(s->mt, 0, x / 320.0f, 1.0f - y / 480.0f, down);
+}
+
 static void n45_kbd_event(DeviceState *dev, QemuConsole *src, InputEvent *evt)
 {
     IPodTouch1GMachineState *s = IPOD_TOUCH_1G_MACHINE(qdev_get_machine());
     InputKeyEvent *k = evt->u.key.data;
     int q = qemu_input_key_value_to_qcode(k->key);
+    uint16_t ch = k->down && !s->kbd_cmd ? ios_typist_char(q, s->kbd_shift) : 0;
 
+    if (ch) {
+        ios_typist_type(&s->typist, ch);
+        return;
+    }
     switch (q) {
     case Q_KEY_CODE_META_L:
     case Q_KEY_CODE_META_R:
@@ -1349,6 +1361,7 @@ static void n45_machine_init(MachineState *machine)
 
     qemu_register_reset(n45_cpu_reset, s);
     qemu_input_handler_register(DEVICE(s->cpu), &n45_kbd_handler);
+    ios_typist_init(&s->typist, n45_typist_touch, s);
     s->pwroff_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, n45_pwroff_tick, s);
     s->btn_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, n45_button_release_due, s);
     if (s->modem) {

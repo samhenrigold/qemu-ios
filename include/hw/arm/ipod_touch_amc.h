@@ -149,6 +149,9 @@ typedef struct IPodTouchAMCState {
     uint32_t enc_out_head;              /* bank 5's list: where the encoder program writes packets */
     uint32_t enc_out_offset;            /* bytes written there since the list was set */
     uint32_t enc_slot, enc_bytes;       /* the frame engine 0 moved into a slot, waiting for the go (0x98c) */
+    uint32_t enc_index;                 /* the next slot to take, for a driver without engine 0's jobs */
+    uint32_t enc_rest_len;
+    uint8_t enc_rest[0x2000];           /* packets not yet in a list: a packet is below 8 KiB */
     QEMUTimer *decode_timer;
 } IPodTouchAMCState;
 
