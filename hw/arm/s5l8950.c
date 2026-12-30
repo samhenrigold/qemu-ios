@@ -138,6 +138,8 @@ static const MTSensorProfile a6_mt_profile = {
     .frame_width = 4654,
     .frame_y0 = -169,
     .frame_height = 6374,
+    /* What 6.x to 9.x work out for this family; 10.x works out a wider screen, 10 points off at its sides. */
+    .edges = {-81, -72, 4575, 6295},
     .contact_flags = true,
 };
 
