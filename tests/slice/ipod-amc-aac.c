@@ -9,7 +9,7 @@
  * SLICE:amc hw/arm/ipod_touch_amc.c range typedef enum AMCProgram | \n#else
  * SLICE:amc hw/arm/ipod_touch_amc.c fn amc_update_irq amc_ctrl_of
  * SLICE:amc hw/arm/ipod_touch_amc.c range static const uint32_t amc_banks[] | \nstatic int amc_bank_cmd
- * SLICE:amc hw/arm/ipod_touch_amc.c fn amc_bank_cmd amc_engine0 ipod_touch_amc_write amc_decode_tick
+ * SLICE:amc hw/arm/ipod_touch_amc.c fn amc_bank_cmd amc_engine0 amc_addr_20 amc_engine0_20 ipod_touch_amc_write amc_decode_tick
  * SLICE:amc hw/arm/ipod_touch_amc.c fn ipod_touch_amc_port_avail amc_port_write
  * SLICE:amc hw/arm/ipod_touch_amc.c range static int amc_put_decoder( | static const VMStateInfo vmstate_amc_decoder
  * SLICE:amc hw/arm/ipod_touch_amc.c fn amc_pre_save amc_post_load
@@ -43,7 +43,7 @@ typedef uint64_t hwaddr;
 typedef struct {
     void *decoder, *decode_timer; uint32_t pending, regs[0x3000/4], int_mask[2];
     bool codec_decode, state_handshake, irq_armed; int irq; uint64_t buf_base;
-    uint32_t dram_base, dram_size; bool rev21; uint32_t result_offset, dma_done;
+    uint32_t dram_base, dram_size; bool rev21; uint32_t result_offset, dma_done, e0_done;
     uint32_t xfers, xfer[AMC_XFER_QUEUE * 3], e0_resume; uint8_t port[AMC_PORT_BYTES];
     uint32_t port_len; void (*port_kick)(void *); void *port_opaque;
     void *encoder; uint32_t enc_out_head, enc_out_offset, enc_slot, enc_bytes, enc_index, enc_rest_len;
@@ -437,8 +437,8 @@ int main(void) {
      * output port, as the driver builds them (lists captured from the guest). */
     memset(aperture, 0, sizeof(aperture));
     IPodTouchAMCState a = {.buf_base = AMC_BUF_BASE, .rev21 = true, .codec_decode = true,
-                           .result_offset = AMC_RESULT_OFFSET_21, .dma_done = AMC_DMA_DONE_21};
-    a.int_mask[0] = AMC_E0_DONE | AMC_DMA_DONE_21 | 0x1000;      /* the sources 3.2 and later enable */
+                           .result_offset = AMC_RESULT_OFFSET_21, .dma_done = AMC_DMA_DONE_21, .e0_done = AMC_E0_DONE_21};
+    a.int_mask[0] = AMC_E0_DONE_21 | AMC_DMA_DONE_21 | 0x1000;      /* the sources 3.2 and later enable */
     a.regs[0x940/4]=0x84006e00; a.regs[0x960/4]=0xc600b800;
     a.regs[0x964/4]=0x848cba5d; a.regs[0x968/4]=0xc013f7fb;
     stw_le_p(aperture+0x1ff00,7); stw_le_p(aperture+0x1ff06,4);
@@ -508,7 +508,7 @@ int main(void) {
      * that a frame of 32-bit samples fills. It decodes, and a frame goes to the slot its job names. */
     memset(aperture, 0, sizeof(aperture));
     IPodTouchAMCState b = {.buf_base = AMC_BUF_BASE, .rev21 = true, .codec_decode = true,
-                           .result_offset = AMC_RESULT_OFFSET_21, .dma_done = AMC_DMA_DONE_21};
+                           .result_offset = AMC_RESULT_OFFSET_21, .dma_done = AMC_DMA_DONE_21, .e0_done = AMC_E0_DONE_21};
     b.int_mask[0] = 0x111000;                                   /* as 10B329 enables them */
     static const uint32_t ios6[] = { 0x83007020,0,0,0,0,0,0,0, 0xc6000000,0x85fc4001,0x85fc4221,
                                      0xc6807823,0x8554a844,0x8220d455,0,0xc013f7fb };
@@ -560,7 +560,7 @@ int main(void) {
 
     /* The AAC encoder program (Voice Memos, n81ap-10B500): PCM in on the port, packets out by bank 5. */
     IPodTouchAMCState e = {.buf_base = AMC_BUF_BASE, .dram_base = 0x08000000, .dram_size = 0x08000000,
-                           .result_offset = AMC_RESULT_OFFSET_21, .dma_done = AMC_DMA_DONE_21, .rev21 = true,
+                           .result_offset = AMC_RESULT_OFFSET_21, .dma_done = AMC_DMA_DONE_21, .e0_done = AMC_E0_DONE_21, .rev21 = true,
                            .codec_decode = true, .state_handshake = true};
     memset(aperture, 0, sizeof(aperture));
     uint8_t *eblock = aperture + AMC_RESULT_OFFSET_21;
@@ -586,9 +586,9 @@ int main(void) {
             amc_port_write(&e, 0, (uint16_t)(int16_t)lrint(8000 * sin(2 * M_PI * 733 * (f * 1024 + i) / 44100.0)), 2);
         }
         ipod_touch_amc_write(&e, AMC_E0_HEAD, 0x34402, 4);
-        assert(e.enc_slot == slot && e.enc_bytes == 2048 && (e.pending & AMC_E0_DONE) && !e.enc_in->len);
+        assert(e.enc_slot == slot && e.enc_bytes == 2048 && (e.pending & AMC_E0_DONE_21) && !e.enc_in->len);
         ipod_touch_amc_write(&e, 0x010, 0x20, 4);
-        assert(!(e.pending & AMC_E0_DONE));
+        assert(!(e.pending & AMC_E0_DONE_21));
         ipod_touch_amc_write(&e, AMC_ENC_GO, 1, 4);
         assert((e.pending & 4) && !e.enc_slot && !lduw_le_p(eblock + 0xa + (f & 1) * 4));
         ipod_touch_amc_write(&e, AMC_ENC_GO, 1, 4);                 /* the second go has no frame */
@@ -635,7 +635,7 @@ int main(void) {
     /* 7E18's driver (n72ap): the same PCM, in the slots with its count and no jobs. A full list completes, and the
      * packet it cut goes on in the next one. */
     IPodTouchAMCState h = {.buf_base = AMC_BUF_BASE, .dram_base = 0x08000000, .dram_size = 0x08000000,
-                           .result_offset = AMC_RESULT_OFFSET_21, .dma_done = AMC_DMA_DONE_21, .rev21 = true,
+                           .result_offset = AMC_RESULT_OFFSET_21, .dma_done = AMC_DMA_DONE_21, .e0_done = AMC_E0_DONE_21, .rev21 = true,
                            .codec_decode = true, .state_handshake = true};
     unsigned cut = 0x40, first = g_array_index(packet_sizes, unsigned, 0);
     assert(first > cut);
@@ -658,6 +658,16 @@ int main(void) {
     ipod_touch_amc_write(&h, AMC_ENC_OUT_HEAD, 0x20002, 4);
     assert(h.enc_out_offset == MIN(cut, first - cut) && !memcmp(aperture + 0x30400, aac->data + cut, h.enc_out_offset));
     amc_encoder_close(&h);
+    /* 4.x's on AMC 2.0 (n72ap-8C148): engine 0 copies the PCM from system memory into the slot, which the driver names
+     * as its local memory has it, 64 KiB on. */
+    IPodTouchAMCState q = {.buf_base = AMC_BUF_BASE, .dram_base = 0x08000000, .dram_size = 0x08000000,
+                           .result_offset = AMC_RESULT_OFFSET, .dma_done = AMC_DMA_DONE, .e0_done = AMC_E0_DONE,
+                           .codec_decode = true, .state_handshake = true};
+    word(0, 0); word(4, 2048u << 16 | 1 << 2); word(8, 0x08001000); word(12, 0x18100);
+    memset(dram + 0x1000, 0x5a, 2048); memset(aperture + 0x28100, 0, 2048);
+    ipod_touch_amc_write(&q, AMC_E0_HEAD, 0x08000001, 4);
+    assert(q.enc_slot == 0x28100 && q.enc_bytes == 2048 && q.pending == AMC_E0_DONE);
+    assert(!memcmp(aperture + 0x28100, dram + 0x1000, 2048));
     /* A snapshot's frame size is held to what the port can hold: amc_encode allocates and copies by it. */
     e.codec_decode = false; e.state_handshake = false; e.mode = AMC_MODE_REGISTERS;
     e.enc_bytes = AMC_PORT_BYTES;
