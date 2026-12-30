@@ -1721,6 +1721,74 @@ static void a6_dt_vibrator(S5L8950State *s, uint8_t *image, size_t length,
     }
 }
 
+/* iOS 8 and 9: FairPlay's drivers (LSKDIOKit and LSKDIOKitMSE) call kernel_sysctlbyname as they start, and nothing in
+ * their personalities waits for its lock, which IOPMrootDomain::start makes on another IOKit thread: before it, XNU
+ * panics ("kernel abort type 4", fault_addr 0). A phone's is always first; here a timer tick often stops that thread on
+ * its way. Matched on the root domain, which registers itself after its sysctls, they start after it. The longer name
+ * takes the place of their IOKitDebug. The kernels before 8.0 don't export the function, and 10.x makes the lock before
+ * any driver starts. */
+static void a6_fairplay_waits(uint8_t *image, size_t length)
+{
+    static const char *const drivers[] = {"com_apple_driver_KeyDeliveryIOKit", "com_apple_driver_KeyDeliveryIOKitMSE"};
+    static const char provider[] = "<key>IOProviderClass</key><string>IOPMrootDomain</string>";
+    static const char debug[] = "<key>IOKitDebug</key><integer IDREF=\"1\"/>";
+
+    if (!memmem(image, length, "_kernel_sysctlbyname", 20) || memmem(image, length, "Darwin Kernel Version 16.", 25)) {
+        return;
+    }
+    for (int i = 0; i < ARRAY_SIZE(drivers); i++) {
+        g_autofree char *class = g_strdup_printf("<key>IOClass</key><string>%s</string><key>IOProviderClass</key>",
+                                                 drivers[i]);
+        uint8_t *at = memmem(image, length, class, strlen(class));
+        if (!at) {
+            continue;
+        }
+        at += strlen(class) - strlen("<key>IOProviderClass</key>");
+        uint8_t *end = memmem(at, MIN(128, image + length - at), debug, strlen(debug));
+        if (!end || (end += strlen(debug)) - at < strlen(provider)) {
+            warn_report("%s isn't as known: it may start too early and panic", drivers[i]);
+            continue;
+        }
+        memset(at, ' ', end - at);
+        memcpy(at, provider, strlen(provider));
+    }
+}
+
+/* Most of XNU's spin locks give up after half a second written in their code, which slto_us doesn't reach ("Spinlock
+ * timeout", "spin lock timeout", "hw_lock_bit(): timed out"). It becomes eight seconds, in the kernel's own code alone:
+ *   to 8.x    ARM   mov Rd, #0xb70000                       3 places
+ *   9.x       Thumb mov.w Rd, #0xc00000                    12, and the next once
+ *   10.x      Thumb the same                                1, and the next once
+ *   from 9.0  Thumb adds.w Rd, r0, #0xc00000; adc Rx, r1, #0    hw_lock_bit's
+ */
+static void a6_spin_locks_wait(uint8_t *image, size_t length)
+{
+    uint8_t *kernel = image + 0x1000;   /* its Mach-O header, then its first segment's command: __TEXT */
+    uint32_t size = length > 0x2000 && ldl_le_p(kernel) == 0xfeedface ? ldl_le_p(kernel + 28 + 28) : 0;
+    unsigned found = 0;
+
+    if (size > length - 0x1000) {
+        size = 0;
+    }
+    for (uint32_t i = 0; i + 8 <= size; i += 2) {
+        uint8_t *at = kernel + i;
+        uint16_t first = lduw_le_p(at), second = lduw_le_p(at + 2);
+        if (!(i & 3) && (ldl_le_p(at) & 0xffff0fff) == 0xe3a008b7) {
+            stl_le_p(at, ldl_le_p(at) ^ 0x800 ^ 0x600);         /* the rotation: 0xb700000 */
+            found++;
+        } else if ((second & 0xf0ff) == 0x0040 &&
+                   (first == 0xf44f || (first == 0xf510 && lduw_le_p(at + 4) == 0xf141 &&
+                                        !(lduw_le_p(at + 6) & 0xf0ff)))) {
+            stw_le_p(at, first & ~0x0400);                      /* 0xc000000 */
+            stw_le_p(at + 2, second | 0x6000);
+            found++;
+        }
+    }
+    if (!found) {
+        warn_report("the kernel's spin locks aren't as known: a busy host may panic iOS");
+    }
+}
+
 static void a6_reset(void *opaque)
 {
     S5L8950State *s = opaque;
@@ -1774,6 +1842,8 @@ static void a6_reset(void *opaque)
         a4_dt_edit((uint8_t *)data, length, load, arguments,
                    &(A4DTEdit){"isp", "compatible", "none", 5});
     }
+    a6_spin_locks_wait((uint8_t *)data, length);
+    a6_fairplay_waits((uint8_t *)data, length);
     a6_dt_identity(s, (uint8_t *)data, length, load, arguments);
     a6_dt_vibrator(s, (uint8_t *)data, length, load, arguments);
     a4_dt_calibrate_motion((uint8_t *)data, length, load, arguments);

@@ -991,8 +991,11 @@ static void ehci_port_write(void *ptr, hwaddr addr,
     if (!(val & PORTSC_PRESET) &&(*portsc & PORTSC_PRESET)) {
         trace_usb_ehci_port_reset(port, 0);
         if (dev && dev->attached) {
+            /* It detaches and attaches the device, a change no guest should see. A device that came during the reset is
+             * one: iOS 9.1 resets the iPhone 5's Wi-Fi chip so, and waits for it. */
+            uint32_t csc = *portsc & PORTSC_CSC;
             usb_port_reset(&s->ports[port]);
-            *portsc &= ~PORTSC_CSC;
+            *portsc = (*portsc & ~PORTSC_CSC) | csc;
         }
 
         /*
