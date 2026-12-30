@@ -589,12 +589,13 @@ static bool scanout_layer(S5L8930DisplayState *s, int layer, unsigned w, unsigne
          * writes destination corners at +54/+58. H3 uses +50/+60,+54/+64. */
         sorg = ui[0x60 / 4]; send = ui[0x70 / 4]; end = ui[0x58 / 4];
         unsigned regions = ui[0x5c / 4] & 15;
-        if (regions & (regions - 1)) {
+        if ((regions & (regions - 1)) || (regions && ui[0x50 / 4] && (sorg || send != ui[0x50 / 4]))) {
             /* H5P can fetch several disjoint UI regions over a video plane.
              * +50 is the full source extent; +60..6c/+70..7c are the four
              * region corners, enabled by +5c's low bits. Stretching region
              * zero to the whole destination turns Camera's top bar into
-             * full-screen vertical strips (native 14G61). */
+             * full-screen vertical strips (native 14G61), and one region
+             * its controls on the iPad 4 (14G60). */
             unsigned width = ui[0x50 / 4] >> 16 & 0x3fff;
             unsigned height = ui[0x50 / 4] & 0x3fff;
             if (!width || !height) return false;
