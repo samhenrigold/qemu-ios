@@ -565,7 +565,7 @@ static void amc_decode_publish(IPodTouchAMCState *s)
      * each frame from its slot on that completion, as AMC 2.0's does; 6.1.3
      * enables 0x111000. So a frame goes by job unless the driver enabled
      * the DE's completion and not engine 0's. */
-    bool jobs = s->rev21 && ((s->int_mask[0] & AMC_E0_DONE) || !(s->int_mask[0] & 4));
+    bool jobs = s->rev21 && ((s->int_mask[0] & s->e0_done) || !(s->int_mask[0] & 4));
     unsigned slot = d->slot, offset = slot * d->capacity;
     if (jobs) {
         /* A slot holds the larger of a job and the program's capacity: an S16 mono frame's job (2 KiB,
@@ -688,7 +688,7 @@ static bool amc_replay_restore(AMCDecoder *d)
  *    port instead (ipod_touch_amc_port_avail, amc_port_write), and an engine 0 job moves one frame of
  *    it into the DE's slot (block + 0x100 and + 0x1100, alternating). The job's words name the slot
  *    and the port as a decode job's do; the move runs the other way. A frame is 1024 samples of S16.
- *    The job's completion (AMC_E0_DONE) is acknowledged by command 0x20 to engine 0's bank, and
+ *    The job's completion (AMC_E0_DONE_21) is acknowledged by command 0x20 to engine 0's bank, and
  *    AMC_ENC_GO then says the frame is there: the program encodes it at that write (amc_encode).
  *  - Parameters at block + AMC_PARAMS: fields 0x7f, then 32-bit channels (+4), rate (+8) and bit rate
  *    (+0xc): 1, 44100, 64000 from Voice Memos.
@@ -822,11 +822,12 @@ static bool amc_encoder_out(IPodTouchAMCState *s, const uint8_t *data, uint32_t 
 }
 
 /* The go of a driver without engine 0's jobs (7E18's, on AMC 2.0 and 2.1): it copies the PCM into the slot itself,
- * and the slot's status and sample count (header + 0xa and + 0xc, + 4 * slot) say it is there. */
+ * and the slot's status and sample count (header + 0xa and + 0xc, + 4 * slot) say it is there. A driver that has
+ * engine 0 copy it marks them before the copy, and enables its completion. */
 static void amc_encoder_slot(IPodTouchAMCState *s)
 {
     uint8_t slot[4];
-    if (!s->enc_out_head || s->enc_in || s->enc_slot ||
+    if (!s->enc_out_head || s->enc_in || s->enc_slot || (s->int_mask[0] & s->e0_done) ||
         address_space_read(&address_space_memory, s->buf_base + s->result_offset + 0xa + 4 * s->enc_index,
                            MEMTXATTRS_UNSPECIFIED, slot, sizeof(slot)) || lduw_le_p(slot) != 1) {
         return;
@@ -1051,7 +1052,7 @@ static bool amc_engine0(IPodTouchAMCState *s, uint32_t head)
                 if (to == AMC_PORT_LOCAL_21 && s->enc_in && s->enc_in->len) {
                     /* The encoder program's job: only it streams PCM into the port (see amc_encode). */
                     amc_encoder_take(s, from, n);
-                    s->pending |= AMC_E0_DONE;      /* the move itself is done (the driver enables it) */
+                    s->pending |= s->e0_done;      /* the move itself is done (the driver enables it) */
                     have_job = false;
                     head = le32_to_cpu(w[0]);
                     continue;
@@ -1072,6 +1073,57 @@ static bool amc_engine0(IPodTouchAMCState *s, uint32_t head)
         }
         head = le32_to_cpu(w[0]);
     }
+    return true;
+}
+
+/* AMC 2.0's engine-local addresses are the driver's (80685590): the aperture from 64 KiB on is local 0, and its first
+ * 64 KiB local 0x20000. The window registers give their sizes. */
+static hwaddr amc_addr_20(IPodTouchAMCState *s, bool local, uint32_t addr, uint32_t size)
+{
+    if (!local) {
+        return amc_dram(s, addr, size) ? addr : -1;
+    }
+    if (addr < AMC_WINDOW0_20) {
+        return size <= AMC_WINDOW0_20 - addr ? s->buf_base + AMC_WINDOW1_20 + addr : -1;
+    }
+    addr -= AMC_WINDOW0_20;
+    return addr < AMC_WINDOW1_20 && size <= AMC_WINDOW1_20 - addr ? s->buf_base + addr : -1;
+}
+
+/*
+ * AMC 2.0 engine 0, from 4.x on (AppleAMC-162, 8C148 8067da38 and 80686128): the same links, their list in system
+ * memory (tag 1 in the pointer), move the encoder's PCM from there into its slot. Control's bits 1:0 are the source's
+ * space and 3:2 the destination's: 0 = system memory, 1 = engine-local. Its completion is what the driver answers
+ * with AMC_ENC_GO. 3.x copies the PCM itself (amc_encoder_slot).
+ */
+static bool amc_engine0_20(IPodTouchAMCState *s, uint32_t head)
+{
+    for (unsigned links = 0; head; links++) {
+        uint32_t w[4];
+        hwaddr at = amc_addr_20(s, (head & 3) == 2, head & ~3u, sizeof(w));
+        if (links == AMC_E0_LINKS || at == -1 ||
+            address_space_read(&address_space_memory, at, MEMTXATTRS_UNSPECIFIED, w, sizeof(w))) {
+            return false;
+        }
+        uint32_t control = le32_to_cpu(w[1]), dst = le32_to_cpu(w[3]), bytes = control >> 16;
+        unsigned from_space = control & 3, to_space = (control >> 2) & 3;
+        hwaddr from = amc_addr_20(s, from_space, le32_to_cpu(w[2]), bytes);
+        hwaddr to = amc_addr_20(s, to_space, dst, bytes), slot = to - s->buf_base;
+        if (!bytes || from_space > 1 || to_space > 1 || from == -1 || to == -1) {
+            return false;
+        }
+        g_autofree uint8_t *data = g_malloc(bytes);
+        address_space_read(&address_space_memory, from, MEMTXATTRS_UNSPECIFIED, data, bytes);
+        address_space_write(&address_space_memory, to, MEMTXATTRS_UNSPECIFIED, data, bytes);
+        AMCT("engine 0: %u bytes %08x -> %08x", bytes, le32_to_cpu(w[2]), dst);
+        if (to_space && (slot == s->result_offset + 0x100 ||
+                         slot == s->result_offset + 0x100 + AMC_ENC_SLOT_STRIDE)) {
+            s->enc_slot = slot;
+            s->enc_bytes = MIN(bytes, AMC_ENC_SLOT_STRIDE);
+        }
+        head = le32_to_cpu(w[0]);
+    }
+    s->pending |= s->e0_done;
     return true;
 }
 
@@ -1174,6 +1226,10 @@ static uint64_t ipod_touch_amc_read(void *opaque, hwaddr addr, unsigned size)
         if (!s->codec_decode && s->state_handshake && res == 0 && c == 0) {
             res = s->irq_armed ? 0xffffffff : 0;
         }
+    } else if (!s->rev21 && addr == AMC_WINDOW_SIZE) {
+        res = AMC_WINDOW0_20;
+    } else if (!s->rev21 && addr == AMC_WINDOW_SIZE + 0x14) {
+        res = AMC_WINDOW1_20;
     } else if (s->rev21 && addr == AMC_WINDOW_SIZE) {
         /* ponytail: one window, offset 0, over the whole aperture (windows 1
          * and 2 read 0). Real 2.1 values are unmeasured; the driver needs only
@@ -1265,9 +1321,9 @@ static void ipod_touch_amc_write(void *opaque, hwaddr addr, uint64_t val,
             s->pending &= ~(s->dma_done << 1);
         } else if (addr == 0x010 && val == 0x20) {
             /* Engine 0 acknowledges its completion the same way (the encoder program raises it). */
-            s->pending &= ~AMC_E0_DONE;
-        } else if (s->rev21 && addr == AMC_E0_HEAD) {
-            if (!amc_engine0(s, val)) {
+            s->pending &= ~s->e0_done;
+        } else if (addr == AMC_E0_HEAD) {
+            if (!(s->rev21 ? amc_engine0(s, val) : amc_engine0_20(s, val))) {
                 warn_report("AMC: engine 0 command list rejected");
             }
         }
@@ -1578,6 +1634,7 @@ static void ipod_touch_amc_realize(DeviceState *dev, Error **errp)
     IPodTouchAMCState *s = IPOD_TOUCH_AMC(dev);
     s->result_offset = s->rev21 ? AMC_RESULT_OFFSET_21 : AMC_RESULT_OFFSET;
     s->dma_done = s->rev21 ? AMC_DMA_DONE_21 : AMC_DMA_DONE;
+    s->e0_done = s->rev21 ? AMC_E0_DONE_21 : AMC_E0_DONE;
     if (s->mode > AMC_MODE_DECODE) {
         error_setg(errp, "AMC mode must be registers, handshake or decode");
         return;
