@@ -1905,6 +1905,8 @@ static void ipod_touch_machine_init(MachineState *machine)
     I2CSlave *accelerometer = i2c_slave_new("lis302dl", 0x1D);
     qdev_prop_set_string(DEVICE(accelerometer), "dt-orientation", "04000000");
     i2c_slave_realize_and_unref(accelerometer, i2c_state->bus, &error_fatal);
+    qdev_connect_gpio_out(DEVICE(accelerometer), 0,
+                          qdev_get_gpio_in(DEVICE(nms->sysic), 0x63));     /* DT accelerometer interrupts */
     nms->lis302dl_state = LIS302DL(accelerometer);
     lis302dl_apply_attitude(nms->lis302dl_state, nms->accel_pitch, nms->accel_roll, nms->accel_flat);
 
