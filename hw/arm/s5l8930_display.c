@@ -49,6 +49,8 @@
 #define DP_UI_SRC_END       0x60      /* x1 << 16 | y1, the source rectangle's far corner */
 #define DP_UI_DST_END       0x64      /* x1 << 16 | y1, the destination's far corner */
 
+#define DP_POST_MATRIX      0x2068    /* H5P: 9 words, signed 4.12, then 3 offsets, 11 bits signed in 10-bit steps */
+
 #define DP_IRQ_VBL          0x001
 #define DP_IRQ_SWAP_DONE    0x100
 
@@ -128,6 +130,7 @@ struct S5L8930DisplayState {
     uint32_t calib[3][256];  /* the panel's calibration (panel_gamma) */
     uint8_t gamma8[3][256];  /* tables 4-6 as the panel shows them, 8 bits in, 8 out */
     bool gamma_identity;
+    uint32_t post[12];       /* DP_POST_MATRIX as the surface shows it */
     uint32_t tvout[TVOUT_SIZE / 4];
     S5L8930Dart dart;        /* dart2 (hw/arm/s5l8930_dart.c) */
 
@@ -1000,6 +1003,36 @@ static void gamma_row(const S5L8930DisplayState *s, const uint32_t *src, uint32_
     }
 }
 
+/*
+ * One row through the pipe's output matrix, which comes before the gamma. iOS 10 inverts the colors with it
+ * (-1 and 0x3ff on each; 14G60 AppleH5PDisplayPipe 811e732c), where 9.x and earlier mirror the gamma tables.
+ */
+static void post_row(const uint32_t post[12], const uint32_t *src, uint32_t *d, unsigned w)
+{
+    for (unsigned x = 0; x < w; x++) {
+        uint32_t p = src[x], out = p & 0xff000000u;
+
+        for (int k = 0; k < 3; k++) {
+            int v = 2048;
+
+            for (int i = 0; i < 3; i++) {
+                v += (int16_t)post[k * 3 + i] * (int)((p >> (16 - 8 * i)) & 0xff);
+            }
+            v = (v >> 12) + sextract32(post[9 + k], 0, 11) * 255 / 1023;
+            out |= (uint32_t)MIN(255, MAX(0, v)) << (16 - 8 * k);
+        }
+        d[x] = out;
+    }
+}
+
+/* Unwritten, as iBoot and 9.x leave it, the matrix changes nothing. */
+static bool post_identity(const uint32_t post[12])
+{
+    static const uint32_t none[12], one[12] = { 0x1000, 0, 0, 0, 0x1000, 0, 0, 0, 0x1000 };
+
+    return !memcmp(post, none, sizeof(none)) || !memcmp(post, one, sizeof(one));
+}
+
 /* ponytail: full redraw every host refresh (~30 Hz, 3 MiB), add dirty
  * tracking via framebuffer_update_display if it shows up in profiles. */
 static void display_update(void *opaque)
@@ -1009,10 +1042,15 @@ static void display_update(void *opaque)
     unsigned w, h;
     uint32_t key[4];
     g_autofree uint32_t *live = NULL;
-    const uint32_t *img;
+    const uint32_t *img, *post = s->pipe[0].regs + DP_POST_MATRIX / 4;
+    g_autofree uint32_t *row = NULL;
     bool lit;
 
     panel_size(s, &w, &h);
+    if (s->h5p && memcmp(s->post, post, sizeof(s->post))) {
+        memcpy(s->post, post, sizeof(s->post));
+        s->shown = 0;
+    }
     surface = qemu_console_surface(s->con);
     if (surface_width(surface) != w || surface_height(surface) != h) {
         qemu_console_resize(s->con, w, h);
@@ -1055,15 +1093,23 @@ static void display_update(void *opaque)
         s->shown = 0;   /* live layers: drawn every refresh, as they may change without a swap */
     }
     s->shown_surface = surface;
+    if (!post_identity(s->post)) {
+        row = g_new(uint32_t, w);
+    }
     for (unsigned y = 0; y < h; y++) {
         uint8_t *d = surface_data(surface) + y * surface_stride(surface);
+        const uint32_t *src = img ? img + (size_t)y * w : NULL;
 
-        if (!img) {
+        if (src && row) {
+            post_row(s->post, src, row, w);
+            src = row;
+        }
+        if (!src) {
             memset(d, 0, w * 4);
         } else if (s->gamma_identity) {
-            memcpy(d, img + (size_t)y * w, w * 4);
+            memcpy(d, src, w * 4);
         } else {
-            gamma_row(s, img + (size_t)y * w, (uint32_t *)d, w);
+            gamma_row(s, src, (uint32_t *)d, w);
         }
     }
     dpy_gfx_update(s->con, 0, 0, w, h);

@@ -911,19 +911,17 @@ static const TypeInfo s5l8930_tca6408_info = {
  * bit0 (data ready), then TMPS (0xC1) and H1X..H1Z (0xC2-0xC4), each an
  * unsigned byte centered on 128, 1 uT/LSB at the EEPROM's gains.
  *
- * The offset DACs HXDA..HZDA (0xE1-0xE3) are stored but do not move the
- * output, unlike the chip's (sign and magnitude, D7 set for plus, datasheet
- * table 3; ~16 LSB per step). 3.x (the AKM library, 3.2 1660b8) and
+ * The offset DACs HXDA..HZDA (0xE1-0xE3; sign and magnitude, D7 set for plus,
+ * datasheet table 3) move the output. 3.x (the AKM library, 3.2 1660b8) and
  * 4.2.1-5.1.1 locationd (CLSensorInterfaceIoHid::onMagnetometer8973IohidEvent,
- * 4.2.1 e3644) center each axis with an 8-step successive approximation of the
- * DACs when the compass starts, which converges only if a plus DAC raises the
- * output. With that modeled the DACs settle at a step or two and 3.1.3, 3.2.2
- * and 4.2.1 all read off: the centered reading is left for the calibration a
- * unit learns by being turned, which a still emulator never is. Without it the
- * DACs run to the rails; 3.x and 6.x (which leaves them at 0) read the field,
- * but 4.2.1-5.1.1 hands up reading + 16 x DAC (e4894), +-2032 uT per axis:
- * headings near the diagonals. No DAC behavior reads right on both, so the 3GS
- * and the iPad on 4.x-5.x read off.
+ * 4.2.1 e3644, 5.1.1 1867dc) center each axis with an 8-step successive
+ * approximation of the DACs when the compass starts. 4.2.1-5.1.1 then hands up
+ * reading + 16 x DAC, 3.x the reading, and what either is off by is left for the
+ * calibration a unit learns by being turned, which a still emulator never is.
+ * So a step here is larger than any reading, not the chip's ~16 LSB: the search
+ * finds every step too far and ends at 0, where all of them read the field. 3.2
+ * keeps its last step, +-1, without trying it, so that one moves only the first
+ * reading after it is set, which is all the later search takes with it.
  *
  * The field is the Earth's for a host-set heading: degrees clockwise from
  * magnetic north of the way the device faces, i.e. its top edge, or its
@@ -949,6 +947,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(S5L8930AK8973State, S5L8930_AK8973)
 #define AK_TMPS     0xc1
 #define AK_H1X      0xc2
 #define AK_MS1      0xe0
+#define AK_HXDA     0xe1
+#define AK_DAC_STEP 64          /* above AK_H_UT and AK_V_UT together, ~47 */
 #define AK_ST_INT   (1u << 0)
 #define AK_MS1_MEASURE  0
 #define AK_H_UT         24.0    /* ~24 uT horizontal */
@@ -959,6 +959,7 @@ struct S5L8930AK8973State {
     uint8_t regs[256];
     uint8_t reg;
     bool addressing;
+    bool dacs_set;          /* written since the last reading */
     int32_t heading;        /* degrees, 0-359; QOM property, not guest state */
     uint8_t orientation;    /* the DT node's mount bits */
     LIS302DLState *accel;   /* pose source; wired by the machine */
@@ -1016,11 +1017,17 @@ static void ak8973_measure(S5L8930AK8973State *s)
     s->regs[AK_TMPS] = 0x80;                /* ~30 C by the kext's scale */
     for (i = 0; i < 3; i++) {
         long v = lround(b[i]);
+        int axis = s->orientation & 8 && i < 2 ? 1 - i : i;
+        uint8_t dac = s->regs[AK_HXDA + axis], steps = dac & 0x7f;
 
         /* the mount: what the driver negates, then swaps */
         v = s->orientation & (1 << i) ? -v : v;
-        s->regs[AK_H1X + (s->orientation & 8 && i < 2 ? 1 - i : i)] = 128 + v;
+        if (steps > 1 || s->dacs_set) {
+            v += (dac & 0x80 ? 1 : -1) * steps * AK_DAC_STEP;
+        }
+        s->regs[AK_H1X + axis] = 128 + MAX(-128, MIN(v, 127));
     }
+    s->dacs_set = false;
     s->regs[AK_ST] |= AK_ST_INT;
 }
 
@@ -1064,6 +1071,7 @@ static int ak8973_send(I2CSlave *i2c, uint8_t data)
     reg = s->reg++;
     if (reg >= AK_MS1) {
         s->regs[reg] = data;
+        s->dacs_set |= reg >= AK_HXDA && reg < AK_HXDA + 3;
         if (reg == AK_MS1 && data == AK_MS1_MEASURE) {
             ak8973_measure(s);
         }
