@@ -263,6 +263,15 @@ static void typist_tick(void *opaque)
             return;
         }
     }
+    if (t->next) {      /* a page being turned takes no taps */
+        bool letters = true;
+
+        if (typist_look(&letters) && letters != (t->page == LETTERS) && t->doubts++ < PATIENCE) {
+            typist_arm(t, GAP, TAP_GAP_MS);
+            return;
+        }
+        t->doubts = 0;
+    }
     trace_ios_typist_tap(t->tap[t->next].x, t->tap[t->next].y);
     t->touch(t->opaque, t->tap[t->next].x, t->tap[t->next].y, true);
     typist_arm(t, DOWN, TAP_DOWN_MS);
