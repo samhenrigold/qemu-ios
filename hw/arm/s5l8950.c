@@ -36,6 +36,7 @@
 #include "hw/usb/hcd-ehci.h"
 #include "hw/usb/hcd-ohci.h"
 #include "hw/misc/ios_baseband.h"
+#include "hw/misc/ios_vibrator.h"
 #include "hw/usb/mdm9x15.h"
 #include "hw/arm/machines-qom.h"
 #include "system/address-spaces.h"
@@ -108,6 +109,7 @@ typedef struct S5L8950Board {
     uint8_t gyro_address, als_i2c, als_address, compass_address;
     unsigned speaker_amps;      /* CS35L19s on i2c0, from 0x40 */
     unsigned tristar_irq;       /* GPIO; 0: a 30-pin dock */
+    unsigned vibrator_enable;   /* GPIO: the motor driver's enable, the DT's vibrator function-enable; 0: no motor */
     uint32_t scaler_base[2], jpeg_base[2];
     unsigned jpeg_irq[2];       /* 0: none */
     uint32_t jpeg_version;      /* its last byte is the DT's: jpeg hw-type, iOS 7 on */
@@ -231,6 +233,7 @@ static const S5L8950Board board_n42 = {
     .codec = "cs42l65",
     .speaker_amps = 1,
     .tristar_irq = 31,
+    .vibrator_enable = 95,      /* 0xb07 */
     .scaler_base = {0x38300000, 0x38400000},
     .jpeg_base = {0x38200000, 0x38500000},
     .jpeg_irq = {118, 126},
@@ -1702,6 +1705,22 @@ static void a6_dt_identity(S5L8950State *s, uint8_t *image, size_t length,
                &(A4DTEdit){"product", "product-id", s->board->product_id, 20});
 }
 
+/* The motor's duty cycle, alone and at full intensity: iBoot writes both from the unit's syscfg (14G60's n42ap iBoot,
+ * bff1a9dc: a percentage of 2^32), and at the IPSW DT's zero the driver takes every buzz for silence. Half is what it
+ * runs a motor at that has none. */
+static void a6_dt_vibrator(S5L8950State *s, uint8_t *image, size_t length,
+                           uint32_t load, uint32_t arguments)
+{
+    static const uint8_t duty[4] = {0, 0, 0, 0x80};
+    static const uint8_t intensity[12] = {'y', 't', 'u', 'd', 0, 0, 0, 0x80, 0, 0xc0, 0, 0}; /* the last as it comes */
+
+    if (s->board->vibrator_enable) {
+        a4_dt_edit(image, length, load, arguments, &(A4DTEdit){"vibrator", "duty-cycle", duty, sizeof(duty)});
+        a4_dt_edit(image, length, load, arguments,
+                   &(A4DTEdit){"vibrator", "intensity-config", intensity, sizeof(intensity)});
+    }
+}
+
 static void a6_reset(void *opaque)
 {
     S5L8950State *s = opaque;
@@ -1756,6 +1775,7 @@ static void a6_reset(void *opaque)
                    &(A4DTEdit){"isp", "compatible", "none", 5});
     }
     a6_dt_identity(s, (uint8_t *)data, length, load, arguments);
+    a6_dt_vibrator(s, (uint8_t *)data, length, load, arguments);
     a4_dt_calibrate_motion((uint8_t *)data, length, load, arguments);
     a4_dt_power_dock_port((uint8_t *)data, length, load, arguments);
     a5_dt_keyboard_built_in((uint8_t *)data, length, load, arguments);
@@ -2108,6 +2128,13 @@ static void a6_init(MachineState *machine)
         qdev_connect_gpio_out(s->pmu, 0, qdev_get_gpio_in(gpio, b->pmu_irq));
         qdev_connect_gpio_out_named(s->pmu, "ap-power", 0,
                                     qemu_allocate_irq(a6_ap_power, s, 0));
+    }
+    /* The DT has the motor twice, as the iPhone 4's do by version (ipad1.c): channel 1 of the SoC's PWM, the S5L8920X's
+     * block, and the PMU's PWM, which raises the driver's enable. */
+    if (b->vibrator_enable) {
+        DeviceState *pwm = sysbus_create_simple("s5l8920.pwm", 0x33500000, NULL);
+        qdev_connect_gpio_out(pwm, 1, ios_vibrator_line(OBJECT(machine)));
+        qdev_connect_gpio_out(gpio, b->vibrator_enable, ios_vibrator_line(OBJECT(machine)));
     }
     if (b != &board_n42) {
         if (b->a5) {
