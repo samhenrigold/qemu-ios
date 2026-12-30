@@ -245,7 +245,7 @@ static int read_query(const char *sql, const char *folder, const char *filename,
  * Errors are fatal: an uncertain prior import must never replay. */
 static sqlite3_int64 existing(const char *folder, const char *filename, unsigned *artwork_id) {
     const char *sql = ml3 && !itlp_importer
-        ? "SELECT item.item_pid,e.artwork_cache_id FROM item JOIN item_extra e ON e.item_pid=item.item_pid "
+        ? "SELECT item.item_pid,0 FROM item JOIN item_extra e ON e.item_pid=item.item_pid "
           "JOIN base_location b ON b.base_location_id=item.base_location_id WHERE b.path=? AND e.location=? LIMIT 1"
         : "SELECT item.pid,item.artwork_cache_id FROM item NOT INDEXED JOIN loc.location l ON l.item_pid=item.pid "
           "JOIN loc.base_location b ON b.id=l.base_location_id "
@@ -392,53 +392,178 @@ static void itlp_upgrade(ID writer) {
     if (!defined) fail("ML3 defined no schema");
 }
 
+/* sharedLibrary is read-only outside the system's writers; this process opens its own writer (5.x and 6.x
+ * initWithPath:enableWrites:, 7.x on initWithPath:readOnly:populateUnitTestTablesBlock:). On 4.3 the helper is one
+ * of them (Music, as itunesstored is): sharedLibrary, with the itlp library's other files attached. */
+static ID ml3_writer(void) {
+    ID writer = m0(getclass("ML3MusicLibrary"),itlp_importer ? "sharedLibrary" : "alloc"), library = string(ML3_LIBRARY);
+    if (itlp_importer) {
+        if (writer) itlp_upgrade(writer);
+        return writer;
+    }
+    if (CALL(int,(ID,ID,ID))(writer,selector("respondsToSelector:"),selector("initWithPath:enableWrites:")))
+        return CALL(ID,(ID,ID,ID,signed char))(writer,selector("initWithPath:enableWrites:"),library,1);
+    return CALL(ID,(ID,ID,ID,signed char,void *))(writer,selector("initWithPath:readOnly:populateUnitTestTablesBlock:"),
+                                                  library,0,NULL);
+}
+/* The metadata under MusicLibrary's exported ML3TrackProperty names. ML3's media types are not MPMediaType's: 9B206
+ * MusicLibrary's MLMediaType description names bit 8 "Song", and Music's song queries select item.media_type & 8.
+ * With 1 the row is counted (Music shows its tabs) but never listed. A movie is 0x800, what 9B206's
+ * MLMediaTypeForITMediaKind makes of iTunes' kind 2 (feature-movie). */
+static unsigned ml3_media_type(ID input) {
+    ID kind = field(input,"kind");
+    return kind && !strcmp(utf8(kind),"feature-movie") ? 0x800 : 8;
+}
+static ID ml3_property(void *music, const char *name) {
+    ID *key = dlsym(music,name);
+    if (!key || !*key) fail("ML3 track property unavailable");
+    return *key;
+}
+static ID ml3_values(void *music, ID input) {
+    static const char *const names[][2] = {
+        {"title","ML3TrackPropertyTitle"}, {"artist","ML3TrackPropertyArtist"}, {"album","ML3TrackPropertyAlbum"},
+        {"album_artist","ML3TrackPropertyAlbumArtist"}, {"composer","ML3TrackPropertyComposer"},
+        {"genre","ML3TrackPropertyGenre"}, {"track_number","ML3TrackPropertyTrackNumber"},
+        {"track_count","ML3TrackPropertyTrackCount"}, {"disc_number","ML3TrackPropertyDiscNumber"},
+        {"disc_count","ML3TrackPropertyDiscCount"}, {"year","ML3TrackPropertyYear"},
+        {"compilation","ML3TrackPropertyIsCompilation"}};
+    ID values = m0(getclass("NSMutableDictionary"),"dictionary");
+    for (unsigned i=0; i<sizeof(names)/sizeof(*names); ++i) {
+        ID value = field(input,names[i][0]), key = ml3_property(music,names[i][1]);
+        if (value) CALL(void,(ID,ID,ID,ID))(values,selector("setObject:forKey:"),value,key);
+    }
+    double ms = CALL(double,(ID,ID))(field(input,"duration_ms"),selector("doubleValue"));
+    CALL(void,(ID,ID,ID,ID))(values,selector("setObject:forKey:"),number((unsigned)fmax(1.0,floor(ms+0.5))),
+                             ml3_property(music,"ML3TrackPropertyTotalTime"));
+    return values;
+}
+static ID artwork_data(const char *folder) {
+    char path[512];
+    snprintf(path,sizeof(path),MEDIA "%s/artwork.jpg",folder);
+    ID data = m1(getclass("NSData"),"dataWithContentsOfFile:",string(path));
+    if (!data) fail("cannot read artwork");
+    return data;
+}
+
+/* The album, artist, composer or genre called `name`, as the importer kept one of each: found by the key MusicLibrary
+ * groups its names by, or created. An album is one artist's: `owner`, its album artist. */
+static ID ml3_collection(void *music, ID writer, const char *cls, const char *property, ID name, ID owner) {
+    static const char *const queries[][2] = {
+        {"ML3Artist","SELECT item_artist_pid FROM item_artist WHERE item_artist=?"},
+        {"ML3AlbumArtist","SELECT album_artist_pid FROM album_artist WHERE album_artist=?"},
+        {"ML3Album","SELECT album_pid FROM album WHERE album=? AND album_artist_pid=CAST(? AS INTEGER)"},
+        {"ML3Composer","SELECT composer_pid FROM composer WHERE composer=?"},
+        {"ML3Genre","SELECT genre_id FROM genre WHERE genre=?"}};
+    sqlite3_int64 pid = 0;
+    for (unsigned i=0; i<sizeof(queries)/sizeof(*queries); ++i)
+        if (!strcmp(cls,queries[i][0]))
+            read_query(queries[i][1],utf8(name),owner ? utf8(m0(owner,"stringValue")) : NULL,&pid,NULL);
+    if (!pid) {
+        ID values = m0(getclass("NSMutableDictionary"),"dictionary");
+        CALL(void,(ID,ID,ID,ID))(values,selector("setObject:forKey:"),name,ml3_property(music,property));
+        if (owner)
+            CALL(void,(ID,ID,ID,ID))(values,selector("setObject:forKey:"),owner,
+                                     ml3_property(music,"ML3AlbumPropertyArtistPersistentID"));
+        ID made = CALL(ID,(ID,ID,ID,ID))(getclass(cls),selector("newWithDictionary:inLibrary:"),values,writer);
+        if (!made) fail("MusicLibrary declined the song's album, artist, composer or genre");
+        pid = CALL(long long,(ID,ID))(made,selector("persistentID"));
+    }
+    return CALL(ID,(ID,ID,long long))(getclass("NSNumber"),selector("numberWithLongLong:"),pid);
+}
+
+/* The staged folder's row in base_location, before populateLocationPropertiesWithPath: makes one: it numbers a folder
+ * at random, and 9.x and 10.x have a track on the device only where item.base_location_id > 0, so half the songs could
+ * not be played ("This item can't be played"). Apple's own folders are 100 to 400 and 3840 to 3889. */
+static void ml3_locate(ID writer, const char *folder) {
+    sqlite3_int64 last = 0;
+    if (read_query("SELECT MAX(COALESCE(MAX(base_location_id),0),9999) FROM base_location WHERE base_location_id<2147483647",
+                   NULL,NULL,&last,NULL) != SQLITE_ROW) fail("cannot number the song's folder");
+    ID row[] = {CALL(ID,(ID,ID,long long))(getclass("NSNumber"),selector("numberWithLongLong:"),last+1), string(folder)};
+    ID values = CALL(ID,(ID,ID,ID *,unsigned))(getclass("NSArray"),selector("arrayWithObjects:count:"),row,2);
+    ID connection = m0(writer,"checkoutWriterConnection");
+    int kept = connection && CALL(signed char,(ID,ID,ID,ID,ID *))(connection,selector("executeUpdate:withParameters:error:"),
+                                  string("INSERT INTO base_location (base_location_id, path) VALUES (?, ?)"),values,NULL);
+    m1(writer,"checkInDatabaseConnection:",connection);
+    if (!kept) fail("MusicLibrary did not take the song's folder");
+}
+
+/* 8.4 dropped ML3TrackImporter and kept what it was made of. As it did: the names go into the sort map, the track gets
+ * its album, artists, composer and genre, is created from its properties, and then given its location, its cover and
+ * its integrity. Music lists what is in the library by where it came from (item_store's triggers set
+ * item.in_my_library): this came from a computer, as a sync's do; its own migrations call everything outside Purchases
+ * and CloudAssets synced. */
+static sqlite3_int64 ml3_create(void *music, ID input, const char *folder, const char *filename, const char *artwork) {
+    ID writer = ml3_writer(), values = ml3_values(music,input);
+    CALL(void,(ID,ID,ID,ID))(values,selector("setObject:forKey:"),number(ml3_media_type(input)),
+                             ml3_property(music,"ML3TrackPropertyMediaType"));
+    CALL(void,(ID,ID,ID,ID))(values,selector("setObject:forKey:"),number(arc4random() | 1),
+                             ml3_property(music,"ML3TrackPropertySyncID"));
+    ID *mine = dlsym(music,"ML3TrackPropertyStoreSyncInMyLibrary");  /* 8.4 lists every synced track */
+    if (mine) CALL(void,(ID,ID,ID,ID))(values,selector("setObject:forKey:"),number(1),*mine);
+    ID none = string(""), title = field(input,"title"), artist = field(input,"artist"), album = field(input,"album");
+    ID album_artist = field(input,"album_artist"), composer = field(input,"composer"), genre = field(input,"genre");
+    if (!artist) artist = none;
+    if (!album) album = none;
+    if (!album_artist) album_artist = artist;
+    ID names[] = {title, artist, album, album_artist, composer, genre}, sorted = m0(getclass("NSMutableArray"),"array");
+    for (unsigned i=0; i<sizeof(names)/sizeof(*names); ++i)
+        if (names[i] && *utf8(names[i]) && !CALL(signed char,(ID,ID,ID))(sorted,selector("containsObject:"),names[i]))
+            m1(sorted,"addObject:",names[i]);  /* a name given twice, and none is taken */
+    CALL(signed char,(ID,ID,ID))(writer,selector("insertStringsIntoSortMap:"),sorted);
+    ID owner = ml3_collection(music,writer,"ML3AlbumArtist","ML3AlbumArtistPropertyName",album_artist,NULL);
+    const struct { const char *key; ID value; } parts[] = {
+        {"ML3TrackPropertyAlbumArtistPersistentID",owner},
+        {"ML3TrackPropertyArtistPersistentID",
+            ml3_collection(music,writer,"ML3Artist","ML3ArtistPropertyName",artist,NULL)},
+        {"ML3TrackPropertyAlbumPersistentID",
+            ml3_collection(music,writer,"ML3Album","ML3AlbumPropertyName",album,owner)},
+        {"ML3TrackPropertyComposerPersistentID",
+            composer ? ml3_collection(music,writer,"ML3Composer","ML3ComposerPropertyName",composer,NULL) : NULL},
+        {"ML3TrackPropertyGenreID",
+            genre ? ml3_collection(music,writer,"ML3Genre","ML3GenrePropertyGenre",genre,NULL) : NULL}};
+    for (unsigned i=0; i<sizeof(parts)/sizeof(*parts); ++i)
+        if (parts[i].value)
+            CALL(void,(ID,ID,ID,ID))(values,selector("setObject:forKey:"),parts[i].value,
+                                     ml3_property(music,parts[i].key));
+    ID track = writer ? CALL(ID,(ID,ID,ID,ID))(getclass("ML3Track"),selector("newWithDictionary:inLibrary:"),values,writer)
+                      : NULL;
+    if (!track) fail("MusicLibrary declined import; retain staged media for reconciliation");
+    ml3_locate(writer,folder);
+    char path[512];
+    snprintf(path,sizeof(path),MEDIA "%s/%s",folder,filename);
+    m1(track,"populateLocationPropertiesWithPath:",string(path));
+    if (artwork) {
+        /* populateArtworkCacheWithArtworkData: keeps a cover under the token the track has for it (source 500 and type
+         * 1 there), which the import gives it: here the staged folder's name, one of a kind. */
+        long long pid = CALL(long long,(ID,ID))(track,selector("persistentID"));
+        CALL(signed char,(ID,ID,long long,int,ID,int,int))
+            (writer,selector("importArtworkTokenForEntityPersistentID:entityType:artworkToken:artworkType:sourceType:"),
+             pid,0,string(folder),1,500);
+        m1(track,"populateArtworkCacheWithArtworkData:",artwork_data(folder));
+    }
+    m0(track,"updateIntegrity");
+    m0(writer,"updateSortMap");
+    m0(writer,"notifyContentsDidChange");
+    return CALL(long long,(ID,ID))(track,selector("persistentID"));
+}
+
 static sqlite3_int64 ml3_import(void *music, ID input, const char *folder, const char *filename, const char *artwork) {
     static const struct block_descriptor descriptor = {0, sizeof(struct block)};
     void **global = dlsym(RTLD_DEFAULT,"_NSConcreteGlobalBlock");
     ID track = m0(m0(getclass("MLTrackImport"),"alloc"),"init");
-    /* sharedLibrary is read-only outside the system's writers; this process opens its own writer (5.x and 6.x
-     * initWithPath:enableWrites:, 7.x initWithPath:readOnly:populateUnitTestTablesBlock:). On 4.3 the helper is one
-     * of them (Music, as itunesstored is): sharedLibrary, with the itlp library's other files attached. */
-    ID writer = m0(getclass("ML3MusicLibrary"),itlp_importer ? "sharedLibrary" : "alloc"), library = string(ML3_LIBRARY);
-    if (itlp_importer) {
-        if (writer) itlp_upgrade(writer);
-    } else if (CALL(int,(ID,ID,ID))(writer,selector("respondsToSelector:"),selector("initWithPath:enableWrites:")))
-        writer = CALL(ID,(ID,ID,ID,signed char))(writer,selector("initWithPath:enableWrites:"),library,1);
-    else
-        writer = CALL(ID,(ID,ID,ID,signed char,void *))(writer,selector("initWithPath:readOnly:populateUnitTestTablesBlock:"),
-                                                        library,0,NULL);
+    ID writer = ml3_writer();
     ID importer = writer ? m1(m0(getclass("ML3TrackImporter"),"alloc"),"initWithMusicLibrary:",writer) : NULL;
     if (!global || !track || !importer) fail("ML3 importer unavailable");
-    const char *source[] = {"title","artist","album","album_artist","composer","genre","track_number","track_count",
-                            "disc_number","disc_count","year","compilation"};
-    const char *target[] = {"ML3TrackPropertyTitle","ML3TrackPropertyArtist","ML3TrackPropertyAlbum",
-                            "ML3TrackPropertyAlbumArtist","ML3TrackPropertyComposer","ML3TrackPropertyGenre",
-                            "ML3TrackPropertyTrackNumber","ML3TrackPropertyTrackCount","ML3TrackPropertyDiscNumber",
-                            "ML3TrackPropertyDiscCount","ML3TrackPropertyYear","ML3TrackPropertyIsCompilation"};
-    for (unsigned i=0; i<sizeof(source)/sizeof(*source); ++i) {
-        ID value = field(input,source[i]);
-        ID *key = dlsym(music,target[i]);
-        if (!key || !*key) fail("ML3 track property unavailable");
-        if (value) CALL(void,(ID,ID,ID,ID))(track,selector("setValue:forEntityProperty:"),value,*key);
+    ID values = ml3_values(music,input), keys = m0(values,"allKeys");
+    for (unsigned i=0, count=CALL(unsigned,(ID,ID))(keys,selector("count")); i<count; ++i) {
+        ID key = CALL(ID,(ID,ID,unsigned))(keys,selector("objectAtIndex:"),i);
+        CALL(void,(ID,ID,ID,ID))(track,selector("setValue:forEntityProperty:"),m1(values,"objectForKey:",key),key);
     }
-    ID *total = dlsym(music,"ML3TrackPropertyTotalTime");
-    if (!total || !*total) fail("ML3 track property unavailable");
-    double ms = CALL(double,(ID,ID))(field(input,"duration_ms"),selector("doubleValue"));
-    CALL(void,(ID,ID,ID,ID))(track,selector("setValue:forEntityProperty:"),number((unsigned)fmax(1.0,floor(ms+0.5))),*total);
-    /* ML3's media types are not MPMediaType's: 9B206 MusicLibrary's MLMediaType description names bit 8 "Song",
-     * and Music's song queries select item.media_type & 8. With 1 the row is counted (Music shows its tabs) but
-     * never listed. A movie is 0x800, what 9B206's MLMediaTypeForITMediaKind makes of iTunes' kind 2 (feature-movie). */
-    ID kind = field(input,"kind");
-    CALL(void,(ID,ID,unsigned))(track,selector("setMediaType:"),kind && !strcmp(utf8(kind),"feature-movie") ? 0x800 : 8);
+    CALL(void,(ID,ID,unsigned))(track,selector("setMediaType:"),ml3_media_type(input));
     char path[512];
     snprintf(path,sizeof(path),MEDIA "%s/%s",folder,filename);
     m1(track,"setAssetFilePath:",string(path));
-    if (artwork) {
-        snprintf(path,sizeof(path),MEDIA "%s/artwork.jpg",folder);
-        ID data = m1(getclass("NSData"),"dataWithContentsOfFile:",string(path));
-        if (!data) fail("cannot read artwork");
-        m1(track,"setArtworkData:",data);
-    }
+    if (artwork) m1(track,"setArtworkData:",artwork_data(folder));
     struct block done = {global, 1<<28, 0, (void *)ml3_finished, &descriptor};  /* the class is the symbol itself */
     CALL(void,(ID,ID,ID,void *))(importer,selector("importTrack:withCompletionBlock:"),track,&done);
     if (!ml3_result.done || !ml3_result.ok || !ml3_result.pid)
@@ -537,7 +662,7 @@ int main(int argc, char **argv) {
      * the importer but writes the itlp library (itlp_upgrade, README.md). */
     int purchase = library && CALL(int,(ID,ID,ID))(library,selector("respondsToSelector:"),selector(insert));
     if (!purchase) {
-        ml3 = getclass("ML3TrackImporter") && getclass("MLTrackImport") && getclass("ML3MusicLibrary");
+        ml3 = getclass("ML3MusicLibrary") != NULL;
         if (!ml3) fail("unsupported firmware: no MusicLibrary import service");
         m0(getclass("ML3MusicLibrary"),"sharedLibrary");   /* creates the library on a device that has none */
         /* 4.3's ML3 library is the itlp one (mainLibraryPath iTunes Library.itlp/Library.itdb), 5.x's its own
@@ -563,9 +688,11 @@ int main(int argc, char **argv) {
     }
     if (!purchase) {
         unsigned artwork_id = 0;
-        sqlite3_int64 pid = existing(folder,filename,&artwork_id);
+        /* 7.x's sharedLibrary leaves a device without one as it is; the importer's own writer creates it. */
+        int none = !itlp_importer && access(ML3_LIBRARY,F_OK) != 0;
+        sqlite3_int64 pid = none ? 0 : existing(folder,filename,&artwork_id);
         int was_present = pid != 0;
-        if (!was_present && !(pid = ml3_import(music,input,folder,filename,artwork)))
+        if (!was_present && !(pid = (getclass("ML3TrackImporter") ? ml3_import : ml3_create)(music,input,folder,filename,artwork)))
             fail("import not visible; retain staged media for reconciliation");
         if (!was_present && !existing(folder,filename,&artwork_id))
             fail("import not visible; retain staged media for reconciliation");
