@@ -734,12 +734,14 @@ void qemu_ios_agent_cancel(const char *id)
 
 /* A clean shutdown: the agent's halt (reboot2(RB_HALT), where SpringBoard's power-off slider ends), else
  * (1.x has no agent) the board's power-off gesture. */
+extern void ipod_touch_unplug_when_dark(void);
 int qemu_ios_ui_shutdown(void)
 {
     if (!qemu_ios_ui_ready() || qemu_ios_ui_storage_failed()) {
         return 0;
     }
     if (qemu_ios_agent_status() == 1 && qemu_ios_agent_request("qemu-ios-shutdown halt\n")) {
+        ipod_touch_unplug_when_dark();
         return 1;
     }
     qemu_ios_ui_powerdown();

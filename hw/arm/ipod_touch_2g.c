@@ -1592,6 +1592,17 @@ static void ipod_touch_powerdown_req(Notifier *n, void *opaque)
 	ipod_touch_powerdown_arm(nms, PWROFF_HOME_TAP_MS);
 }
 
+/* The guest was asked to halt by its agent: as after the slide, 2.x waits for the cable to come out. */
+void ipod_touch_unplug_when_dark(void)
+{
+	IPodTouchMachineState *nms = s_kbd_nms;
+
+	if (nms && nms->pwroff_timer && nms->pwroff_phase == PWROFF_IDLE) {
+		nms->pwroff_phase = PWROFF_DARK;
+		ipod_touch_powerdown_arm(nms, PWROFF_DARK_POLL_MS);
+	}
+}
+
 static Notifier ipod_touch_powerdown_notifier = {
 	.notify = ipod_touch_powerdown_req,
 };
