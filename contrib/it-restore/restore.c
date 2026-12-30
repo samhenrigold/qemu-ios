@@ -95,18 +95,20 @@ int main(void)
     uint64_t blocks = 0;
     uint32_t block_size = 0;
     if (ioctl(fd, DKIOCGETBLOCKCOUNT, &blocks) ||
-        ioctl(fd, DKIOCGETBLOCKSIZE, &block_size) || block_size != 4096 ||
-        blocks * block_size != h.size)
-        die("target media geometry");
+        ioctl(fd, DKIOCGETBLOCKSIZE, &block_size))
+        die("target media");
     printf("A6RESTORE MEDIA blocks=%llu block_size=%u\n", blocks, block_size);
-    if (pread(fd, buffer, 4096, 0) != 4096)
+    if ((block_size != 4096 && block_size != 8192) ||
+        blocks * block_size < h.size) /* the iPad 2's driver leaves it 0.1% more */
+        die("target media geometry");
+    if (pread(fd, buffer, block_size, 0) != block_size)
         die("initial disk read");
     printf("A6RESTORE BEFORE magic=%02x%02x%02x%02x mbr=%02x%02x crc=%08x\n",
            buffer[0], buffer[1], buffer[2], buffer[3], buffer[510], buffer[511],
            crc(buffer, 4096));
     for (i = 0; i < h.records; i++) {
         if (get(&r, sizeof r) || !r.length || r.length > sizeof buffer ||
-            (r.target & 4095) || (r.length & 4095) || r.target > h.size ||
+            (r.target & (block_size - 1)) || (r.length & (block_size - 1)) || r.target > h.size ||
             r.length > h.size - r.target)
             die("record header");
         if (get(buffer, r.length) || crc(buffer, r.length) != r.checksum)

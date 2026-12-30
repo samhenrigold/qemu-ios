@@ -44,14 +44,14 @@ typedef struct A6PMU {
     uint32_t rtc_latch;
     int64_t clock_offset;   /* the machine's rtc-epoch less the host's clock, 0 without one */
     qemu_irq irq, ap_power;
-    qemu_irq gpio[17];
+    qemu_irq gpio[18];
     bool ap_off, ap_waking;
     QEMUTimer *adc_timer;
 } A6PMU;
 /*
  * Where each of Dialog's parts keeps the same things, from their drivers'
- * reads and writes: N42's D1972 (11A465), the iPad 3's D1974 and the iPad 4's
- * D2018 (11A465 of J1 and P101).
+ * reads and writes: N42's D1972 (11A465), the iPad 2's D1946 (9B206), the iPad
+ * 3's D1974 and the iPad 4's D2018 (11A465 of J1 and P101).
  */
 typedef struct A6PMUMap {
     uint8_t event, events;      /* first event register, how many */
@@ -66,10 +66,16 @@ typedef struct A6PMUMap {
 static const A6PMUMap *a6_pmu_map(const A6PMU *s)
 {
     static const A6PMUMap d1972 = {1, 9, 0x0a, 0x12, 0x1b, 0x48, 0x20, 2, 0x20, 0x64, 0x68, 12, 0x99, 0xb0};
+    static const A6PMUMap d1946 = {1, 9, 0x0a, 0x12, 0x1b, 0x43, 0x20, 2, 0x20, 0x5d, 0x61, 18, 0x80, 0xaf};
     static const A6PMUMap d1974 = {1, 10, 0x0b, 0x15, 0x1f, 0x44, 0x20, 10, 0x04, 0x60, 0x64, 16, 0x82, 0xb6};
     static const A6PMUMap d2018 = {1, 10, 0x0b, 0x15, 0x1f, 0x48, 0x40, 10, 0x04, 0x64, 0x68, 17, 0x86, 0xbb};
 
-    return s->chip == 0x1974 ? &d1974 : s->chip == 0x2018 ? &d2018 : &d1972;
+    switch (s->chip) {
+    case 0x1946: return &d1946;
+    case 0x1974: return &d1974;
+    case 0x2018: return &d2018;
+    default: return &d1972;
+    }
 }
 static void a6_pmu_set_ap_power(A6PMU *s, bool on)
 {
@@ -312,7 +318,7 @@ static void a6_pmu_finalize(Object *obj)
     timer_free(((A6PMU *)obj)->adc_timer);
 }
 static const Property a6_pmu_properties[] = {
-    /* the part's number: 0x1972, 0x1974 or 0x2018 */
+    /* the part's number: 0x1946, 0x1972, 0x1974 or 0x2018 */
     DEFINE_PROP_UINT32("chip", A6PMU, chip, 0x1972),
     DEFINE_PROP_INT64("clock-offset", A6PMU, clock_offset, 0),
 };
