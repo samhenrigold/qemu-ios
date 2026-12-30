@@ -11,10 +11,11 @@ for t in it_pbd; do
     rm -f "$HERE/$t.o"
     file "$HERE/$t"
 done
-# it_pbtool: the pasteboard from a command line, for host checks (its source says which); it enters
-# at its own _start for argv. contrib/ipad1-guest/build.sh builds the armv7 one.
+# it_pbtool: the pasteboard from a command line, for host checks (its source says which), linked for 3.0's dyld
+# as well. contrib/ipad1-guest/build.sh builds the armv7 one.
+LEGACY_LINK=1
 cc6 "$HERE/it_pbtool.c" "$HERE/it_pbtool.o"
-link6 -execute "$HERE/it_pbtool" "$HERE/it_pbtool.o" -e __start
+link6 -execute "$HERE/it_pbtool" "$HERE/it_pbtool.o"
 rm -f "$HERE/it_pbtool.o"
 "${LDID:-ldid}" -S "$HERE/it_pbtool"
 file "$HERE/it_pbtool"
