@@ -46,7 +46,7 @@ enum { FE_MBX, FE_SGX1, FE_SGX2, FE_543_1, FE_543_2, FE_MBX1, FE_NGPU };
  * APPLE_framebuffer_multisample, APPLE_rgb_422, the 543's packed float and sRGB formats, EXT_debug_label and
  * EXT_debug_marker (refused on the host), EXT_draw_instanced and EXT_instanced_arrays, EXT_separate_shader_objects
  * (no pipelines), EXT_shader_texture_lod (mapped to ARB in the GLSL, unchecked), EXT_shadow_samplers,
- * EXT_color_buffer_half_float (unchecked), OES_element_index_uint, and OES_vertex_array_object in ES 1.1 (the
+ * EXT_color_buffer_half_float (unchecked), OES_element_index_uint (drawn, not named), and OES_vertex_array_object in ES 1.1 (the
  * bridge's vertex arrays hold ES 2.0's attributes, not the client arrays). OES_matrix_palette, which the Mac's GL
  * lacks, the bridge skins itself (gles_skin). Beyond the drivers' lists: APPLE_texture_rectangle and
  * APPLE_core_surface_texture on the MBX, the 3.1.3 engine's private pair (pnames 0x1F04, 0x8A1E), which 2.x
