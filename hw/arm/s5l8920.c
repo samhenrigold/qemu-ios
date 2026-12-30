@@ -700,6 +700,11 @@ static void s5l8920_cdma_kick(void *opaque)
     s5l8930_cdma_kick(DEVICE(opaque));
 }
 
+static void s5l8920_amc_port_sink(void *cdma)
+{
+    s5l8930_cdma_sink_done(cdma, S5L8920_AMC_PORT_BASE, AMC_PORT_SIZE);
+}
+
 static void s5l8920_bt_rxdma(void *opaque, int n, int level)
 {
     S5L8920MachineState *s = opaque;
@@ -949,6 +954,7 @@ static void s5l8920_init(MachineState *machine)
         sysbus_connect_irq(sbd, 0, s5l8920_irq(s, S5L8920_IRQ_AMC + 7));
         sysbus_mmio_map(sbd, 1, S5L8920_AMC_PORT_BASE);
         IPOD_TOUCH_AMC(dev)->port_kick = s5l8920_cdma_kick;
+        IPOD_TOUCH_AMC(dev)->port_sink = s5l8920_amc_port_sink;
         IPOD_TOUCH_AMC(dev)->port_opaque = cdma;
         s5l8930_cdma_set_source(cdma, S5L8920_AMC_PORT_BASE, AMC_PORT_SIZE,
                                 ipod_touch_amc_port_avail, dev);
