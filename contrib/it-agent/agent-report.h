@@ -7,7 +7,6 @@
  * isn't answering is itself what the host needs to hear then. Every call is picked by its exported name, as launch is
  * (sbs-launch.h), never by firmware. The frameworks themselves are loaded by the main thread (agent_report_load). */
 #include <pthread.h>
-#include <sys/sysctl.h>
 
 #define AG_REPORT_MAX 1024       /* the host's IT_AGENT_REPORT_MAX: one window */
 #define AG_REPORT_PERIOD 250000  /* microseconds between samples, the poll's own period */
@@ -64,23 +63,6 @@ static unsigned agent_report_format(char *out, unsigned size, struct ag_report_s
     }
 #undef AG_REPORT_LINE
     return len;
-}
-
-/* The pid of the process whose command name is `name`, 0 when there is none. */
-static int agent_report_pid(const char *name)
-{
-    int mib[] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL }, pid = 0;
-    size_t size = 0;
-    if (sysctl(mib, 3, 0, &size, 0, 0)) return 0;
-    size += 16 * sizeof(struct kinfo_proc);  /* room for what starts between the two calls */
-    struct kinfo_proc *procs = malloc(size);
-    if (procs && !sysctl(mib, 3, procs, &size, 0, 0)) {
-        for (unsigned i = 0; i < size / sizeof(procs[0]) && !pid; i++) {
-            if (!strcmp(procs[i].kp_proc.p_comm, name)) pid = procs[i].kp_proc.p_pid;
-        }
-    }
-    free(procs);
-    return pid;
 }
 
 /* What the sampler calls. Loaded and looked up on the main thread, before the sampler starts: CoreFoundation's
@@ -148,7 +130,7 @@ static void *agent_report_sampler(void *unused)
          * as if nothing happened). */
         long took = (answered.tv_sec - asked.tv_sec) * 1000 + (answered.tv_usec - asked.tv_usec) / 1000;
         if (!up) pid = 0;
-        else if (!pid || kill(pid, 0) || took < 0 || took >= 500) pid = agent_report_pid("SpringBoard");
+        else if (!pid || kill(pid, 0) || took < 0 || took >= 500) pid = process_id("SpringBoard");
         s.springboard = !up ? 0 : pid > 0 ? pid : 1;
         s.front[0] = 0;
         s.front_pid = 0;
