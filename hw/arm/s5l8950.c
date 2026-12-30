@@ -2227,8 +2227,6 @@ static void a6_init(MachineState *machine)
 
         object_property_set_int(OBJECT(bb), "answer-delay-ms", 1000,
                                 &error_fatal);
-        object_property_set_int(OBJECT(bb), "signal-dbm", -51,
-                                &error_fatal);
         object_property_set_str(OBJECT(bb), "smsc", "+10000000000",
                                 &error_fatal);
         object_property_set_bool(OBJECT(bb), "gps", true, &error_fatal);

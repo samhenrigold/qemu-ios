@@ -65,6 +65,8 @@ typedef struct MdmDownloadState {
 #define MDM_NAS_CLIENTS 32
 #define MDM_NAS_SERVING (1u << 0)
 #define MDM_NAS_SYSTEM (1u << 1)
+#define MDM_NAS_NAME (1u << 2)
+#define MDM_NAS_RSSI (1u << 3)
 #define MDM_PDS_SV_IN_FIX (1u << 31)
 typedef struct MdmNasClient {
     bool used, notified, attached;
@@ -72,6 +74,7 @@ typedef struct MdmNasClient {
     uint32_t mask;
     unsigned lac, ci;
     char plmn[7], operator_long[33];
+    int signal_dbm;             /* last reported; 0: none yet */
 } MdmNasClient;
 typedef struct MdmWdsClient {
     uint8_t family;
@@ -616,6 +619,53 @@ static void mdm_nas_plmn(GByteArray *a, uint8_t tag, const IosBbCore *bb)
     tlv(a, tag, value, 5 + n);
 }
 
+/* The name NITZ gives a network: its encoding, no country initials, no spare bits, a byte count and the text. ASCII goes
+ * a byte a character (encoding 0), which is all iOS 6 reads; another name in UCS-2, little-endian (1). */
+static void mdm_nas_name_append(GByteArray *a, const IosBbCore *bb)
+{
+    bool ascii = g_str_is_ascii(bb->operator_long);
+    glong n = 0;
+    g_autofree gunichar2 *wide = ascii ? NULL : g_utf8_to_utf16(bb->operator_long, -1, NULL, &n, NULL);
+    uint8_t head[] = {!ascii, 1, 0, ascii ? strlen(bb->operator_long) : n * 2};
+
+    g_byte_array_append(a, head, sizeof(head));
+    if (ascii) {
+        g_byte_array_append(a, (const uint8_t *)bb->operator_long, head[3]);
+    }
+    for (glong i = 0; i < n; i++) {
+        uint8_t unit[2];
+        stw_le_p(unit, wide[i]);
+        g_byte_array_append(a, unit, sizeof(unit));
+    }
+}
+
+/* Get PLMN Name's answer: the SIM's own name for it (none), then the network's short and long ones. */
+static void mdm_nas_plmn_name(GByteArray *a, const IosBbCore *bb)
+{
+    g_autoptr(GByteArray) names = g_byte_array_new();
+    static const uint8_t no_spn[] = {0, 0};
+
+    g_byte_array_append(names, no_spn, sizeof(no_spn));
+    mdm_nas_name_append(names, bb);
+    mdm_nas_name_append(names, bb);
+    tlv(a, 0x10, names->data, names->len);
+}
+
+static void mdm_nas_current_name(GByteArray *a, const IosBbCore *bb)
+{
+    g_autoptr(GByteArray) name = g_byte_array_new();
+    char mcc[4] = {bb->plmn[0], bb->plmn[1], bb->plmn[2], 0};
+    uint8_t id[5];
+
+    stw_le_p(id, atoi(mcc));
+    stw_le_p(id + 2, atoi(bb->plmn + 3));
+    id[4] = strlen(bb->plmn) == 6; /* a three-digit MNC */
+    tlv(a, 0x10, id, sizeof(id));
+    mdm_nas_name_append(name, bb);
+    tlv(a, 0x12, name->data, name->len);
+    tlv(a, 0x13, name->data, name->len);
+}
+
 static void mdm_nas_serving(GByteArray *a, IosBbCore *bb)
 {
     bool attached = mdm_registered(bb);
@@ -680,8 +730,8 @@ static void mdm_nas_register(MDM9x15State *s, unsigned iface, unsigned cid,
 {
     MdmNasClient *c = mdm_nas_client(s, iface, cid);
     uint32_t mask = c && c->used ? c->mask : 0;
-    static const uint8_t tags[] = {0x13, 0x18};
-    static const uint32_t bits[] = {MDM_NAS_SERVING, MDM_NAS_SYSTEM};
+    static const uint8_t tags[] = {0x13, 0x18, 0x1e};
+    static const uint32_t bits[] = {MDM_NAS_SERVING, MDM_NAS_SYSTEM, MDM_NAS_NAME};
 
     if (!c) {
         result[0] = 1;
@@ -706,6 +756,33 @@ static void mdm_nas_register(MDM9x15State *s, unsigned iface, unsigned cid,
     c->mask = mask;
     c->notified = false;
     if (mask) {
+        timer_mod(s->qmi_event_timer,
+                  qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 2);
+    }
+}
+
+/* Set Event Report: of its reports only the signal's (RSSI: on or off, and a delta) is made. */
+static void mdm_nas_event_report(MDM9x15State *s, unsigned iface, unsigned cid,
+                                 const uint8_t *p, size_t n, uint8_t result[4])
+{
+    MdmNasClient *c = mdm_nas_client(s, iface, cid);
+    size_t len = 0;
+    const uint8_t *rssi = find_tlv(p, n, 0x13, &len);
+
+    if (!c || (rssi && len != 2)) {
+        result[0] = 1;
+        result[2] = c ? 48 : 68; /* insufficient resources */
+        return;
+    }
+    if (!rssi) {
+        return;
+    }
+    c->used = true;
+    c->iface = iface;
+    c->cid = cid;
+    c->mask = rssi[0] ? c->mask | MDM_NAS_RSSI : c->mask & ~MDM_NAS_RSSI;
+    c->signal_dbm = 0;
+    if (rssi[0]) {
         timer_mod(s->qmi_event_timer,
                   qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 2);
     }
@@ -803,6 +880,11 @@ static bool mdm_nas_indicate(MDM9x15State *s, MdmNasClient *c, uint16_t message)
     g_byte_array_append(a, header, sizeof(header));
     if (message == 0x24) {
         mdm_nas_serving(a, &s->baseband->bb);
+    } else if (message == 0x61) {
+        mdm_nas_current_name(a, &s->baseband->bb);
+    } else if (message == 0x02) {
+        uint8_t rssi[] = {MIN(125, MAX(0, -s->baseband->bb.signal_dbm)), 4}; /* a magnitude; GSM */
+        tlv(a, 0x13, rssi, sizeof(rssi));
     } else {
         mdm_nas_system_info(a, &s->baseband->bb);
     }
@@ -1494,6 +1576,10 @@ static void mdm_qmi_events(void *opaque)
             continue;
         }
         pending = true;
+        if ((c->mask & MDM_NAS_RSSI) && attached && c->signal_dbm != bb->signal_dbm &&
+            mdm_nas_indicate(s, c, 0x02)) {
+            c->signal_dbm = bb->signal_dbm;
+        }
         if (c->notified && c->attached == attached && c->lac == bb->lac &&
             c->ci == bb->ci && !strcmp(c->plmn, bb->plmn) &&
             !strcmp(c->operator_long, bb->operator_long)) {
@@ -1504,6 +1590,9 @@ static void mdm_qmi_events(void *opaque)
         }
         if (c->mask & MDM_NAS_SYSTEM) {
             sent &= mdm_nas_indicate(s, c, 0x4e);
+        }
+        if ((c->mask & MDM_NAS_NAME) && attached) {
+            sent &= mdm_nas_indicate(s, c, 0x61);
         }
         c->notified = sent;
         c->attached = attached;
@@ -2688,6 +2777,25 @@ static GByteArray *mdm_qmi_reply(MDM9x15State *s, unsigned iface,
         case 0x03:
             mdm_nas_register(s, iface, p[5], p + header, n - header, result);
             break;
+        case 0x02:
+            mdm_nas_event_report(s, iface, p[5], p + header, n - header, result);
+            break;
+        case 0x44: {
+            size_t len = 0;
+            const uint8_t *id = find_tlv(p + header, n - header, 0x01, &len);
+            char plmn[8] = "";
+            if (id && len >= 4) {
+                snprintf(plmn, sizeof(plmn), "%03u%0*u", lduw_le_p(id) % 1000,
+                         (int)strlen(bb->plmn) - 3, lduw_le_p(id + 2) % 1000);
+            }
+            if (strcmp(plmn, bb->plmn)) {
+                result[0] = 1;
+                result[2] = 0x10; /* not provisioned */
+                break;
+            }
+            mdm_nas_plmn_name(a, bb);
+            break;
+        }
         case 0x4d:
             mdm_nas_system_info(a, bb);
             break;
