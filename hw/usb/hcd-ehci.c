@@ -1020,6 +1020,8 @@ static void ehci_port_write(void *ptr, hwaddr addr,
     trace_usb_ehci_portsc_change(addr + s->portscbase, addr >> 2, *portsc, old);
 }
 
+static void ehci_work_bh(void *opaque);
+
 static void ehci_opreg_write(void *ptr, hwaddr addr,
                              uint64_t val, unsigned size)
 {
@@ -1045,16 +1047,6 @@ static void ehci_opreg_write(void *ptr, hwaddr addr,
             val &= ~USBCMD_FLS;
         }
 
-        if (val & USBCMD_IAAD) {
-            /*
-             * Process IAAD immediately, otherwise the Linux IAAD watchdog may
-             * trigger and re-use a qh without us seeing the unlink.
-             */
-            s->async_stepdown = 0;
-            qemu_bh_schedule(s->async_bh);
-            trace_usb_ehci_doorbell_ring();
-        }
-
         if (((USBCMD_RUNSTOP | USBCMD_PSE | USBCMD_ASE) & val) !=
             ((USBCMD_RUNSTOP | USBCMD_PSE | USBCMD_ASE) & s->usbcmd)) {
             if (s->pstate == EST_INACTIVE) {
@@ -1064,6 +1056,20 @@ static void ehci_opreg_write(void *ptr, hwaddr addr,
             ehci_update_halt(s);
             s->async_stepdown = 0;
             qemu_bh_schedule(s->async_bh);
+        }
+
+        if (val & USBCMD_IAAD) {
+            /*
+             * Answered before the write ends: iOS waits only so long for it, and takes the controller, with the
+             * keyboard or the iPhone 5's Wi-Fi on it, for dead when a busy host's main loop comes later than that.
+             */
+            trace_usb_ehci_doorbell_ring();
+            s->usbcmd = val;
+            s->async_stepdown = 0;
+            ehci_work_bh(s);
+            s->usbsts_frindex = s->frindex;
+            ehci_commit_irq(s);
+            val = s->usbcmd;
         }
         break;
 
