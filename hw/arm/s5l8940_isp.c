@@ -447,16 +447,22 @@ static void h4_frame(void *opaque)
     }
     unsigned selected[10], count = 0;
     unsigned stride = s->descriptor_size ? s->descriptor_size : 36;
-    bool image = false;
+    bool image = false, statistics = false;
+    /* A frame is a picture and one buffer of statistics: iOS 5.1 drops a picture that comes without. */
     for (unsigned n = 0;
          n < s->buffer_count && count < (sizeof(packet) - 8) / stride; n++) {
         if (s->buffers[n].channel != buffer->channel)
             continue;
         bool single_plane = ldl_le_p(s->buffers[n].descriptor + 24) == 1;
-        if (!returning && !single_plane && image)
+        if (!returning && (single_plane ? statistics : image))
             continue;
         image |= !single_plane;
+        statistics |= single_plane;
         selected[count++] = n;
+    }
+    if (!returning && !image) {
+        h4_schedule(s);
+        return;
     }
     bool success = !returning;
     for (unsigned n = 0; n < count; n++) {
