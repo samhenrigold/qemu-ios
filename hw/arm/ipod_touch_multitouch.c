@@ -312,6 +312,36 @@ static void mt_stamp_frame_cmd(MTFrame *f, uint8_t cmd)
 }
 
 /*
+ * The report for a read with nothing new: the fingers the guest knows are down, still down. A busy guest takes two frames'
+ * interrupts for one frame, and reads again at once; told of no finger then, it took the next frame for a second tap
+ * (4.3.5 typed "ligght").
+ */
+static MTFrame *mt_build_again(IPodTouchMultitouchState *s, uint32_t *len)
+{
+    MTFingerState down[MT_MAX_FINGERS] = {};
+    MTFrame *frame;
+
+    s->fingers[0].x = s->touch_x;
+    s->fingers[0].y = s->touch_y;
+    for (int i = 0; i < MT_MAX_FINGERS; i++) {
+        MTFingerState *f = &s->fingers[i];
+
+        if (f->started && (f->phase == MT_FINGER_DOWN || f->phase == MT_FINGER_LIFTED)) {
+            down[i] = *f;
+            down[i].phase = MT_FINGER_DOWN;     /* a lift not reported yet */
+        }
+    }
+    frame = mt_build_frame(s, down, len);
+    for (int i = 0; i < MT_MAX_FINGERS; i++) {
+        if (down[i].phase == MT_FINGER_DOWN) {
+            s->fingers[i].prev_x = down[i].prev_x;
+            s->fingers[i].prev_y = down[i].prev_y;
+        }
+    }
+    return frame;
+}
+
+/*
  * N1 frame read (AppleMultitouchN1SPI, 8C148 0x80584bb0 and 0x80583fe0). The
  * driver clocks 0xEE twice: a 16-byte length query (tx[2] = 0), answered
  * {0xEA, len lo, len hi, 0..., sum of bytes 0-13 as u16 LE}; then a read of
@@ -334,7 +364,7 @@ static void mt_n1_read(IPodTouchMultitouchState *s)
             s->next_frame_len = 0;
             ipod_touch_multitouch_frame_taken(s);
         } else {
-            s->n1_frame = (uint8_t *) mt_build_frame(s, NULL, &len);
+            s->n1_frame = (uint8_t *) mt_build_again(s, &len);
         }
         s->n1_frame_len = len - sizeof(MTFrameLengthPacket);
     }
@@ -494,13 +524,10 @@ static uint32_t ipod_touch_multitouch_transfer(SSIPeripheral *dev, uint32_t valu
                 s->next_frame_len = 0;
                 ipod_touch_multitouch_frame_taken(s);
             } else {
-                /*
-                 * No new frame: a well-formed report with no fingers, as the controller gives when polled with
-                 * nothing new. 3.1.3's driver polls about twice as fast as frames come, and loses the finger on a
-                 * block of zeros.
-                 */
+                /* No new frame. 3.1.3's driver polls about twice as fast as they come, and loses the finger on a block
+                 * of zeros. */
                 uint32_t len;
-                s->out_buffer = (uint8_t *) mt_build_frame(s, NULL, &len);
+                s->out_buffer = (uint8_t *) mt_build_again(s, &len);
                 s->buf_size = len;
             }
             mt_stamp_frame_cmd((MTFrame *) s->out_buffer, value);
@@ -661,11 +688,9 @@ static MTFrame *mt_build_frame(IPodTouchMultitouchState *s,
     uint64_t elapsed_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1000000;
     int64_t dt = elapsed_ns + 1 - s->last_frame_timestamp;
 
-    if (fingers) {
-        for (i = 0; i < MT_MAX_FINGERS; i++) {
-            if (fingers[i].phase != MT_FINGER_FREE) {
-                report[n++] = i;
-            }
+    for (i = 0; i < MT_MAX_FINGERS; i++) {
+        if (fingers[i].phase != MT_FINGER_FREE) {
+            report[n++] = i;
         }
     }
     slots = MAX(n, 1);
