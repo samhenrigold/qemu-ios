@@ -1721,6 +1721,39 @@ static void a6_dt_vibrator(S5L8950State *s, uint8_t *image, size_t length,
     }
 }
 
+/* iOS 8 and 9: FairPlay's drivers (LSKDIOKit and LSKDIOKitMSE) call kernel_sysctlbyname as they start, and nothing in
+ * their personalities waits for its lock, which IOPMrootDomain::start makes on another IOKit thread: before it, XNU
+ * panics ("kernel abort type 4", fault_addr 0). A phone's is always first; here a timer tick often stops that thread on
+ * its way. Matched on the root domain, which registers itself after its sysctls, they start after it. The longer name
+ * takes the place of their IOKitDebug. The kernels before 8.0 don't export the function, and 10.x makes the lock before
+ * any driver starts. */
+static void a6_fairplay_waits(uint8_t *image, size_t length)
+{
+    static const char *const drivers[] = {"com_apple_driver_KeyDeliveryIOKit", "com_apple_driver_KeyDeliveryIOKitMSE"};
+    static const char provider[] = "<key>IOProviderClass</key><string>IOPMrootDomain</string>";
+    static const char debug[] = "<key>IOKitDebug</key><integer IDREF=\"1\"/>";
+
+    if (!memmem(image, length, "_kernel_sysctlbyname", 20) || memmem(image, length, "Darwin Kernel Version 16.", 25)) {
+        return;
+    }
+    for (int i = 0; i < ARRAY_SIZE(drivers); i++) {
+        g_autofree char *class = g_strdup_printf("<key>IOClass</key><string>%s</string><key>IOProviderClass</key>",
+                                                 drivers[i]);
+        uint8_t *at = memmem(image, length, class, strlen(class));
+        if (!at) {
+            continue;
+        }
+        at += strlen(class) - strlen("<key>IOProviderClass</key>");
+        uint8_t *end = memmem(at, MIN(128, image + length - at), debug, strlen(debug));
+        if (!end || (end += strlen(debug)) - at < strlen(provider)) {
+            warn_report("%s isn't as known: it may start too early and panic", drivers[i]);
+            continue;
+        }
+        memset(at, ' ', end - at);
+        memcpy(at, provider, strlen(provider));
+    }
+}
+
 static void a6_reset(void *opaque)
 {
     S5L8950State *s = opaque;
@@ -1774,6 +1807,7 @@ static void a6_reset(void *opaque)
         a4_dt_edit((uint8_t *)data, length, load, arguments,
                    &(A4DTEdit){"isp", "compatible", "none", 5});
     }
+    a6_fairplay_waits((uint8_t *)data, length);
     a6_dt_identity(s, (uint8_t *)data, length, load, arguments);
     a6_dt_vibrator(s, (uint8_t *)data, length, load, arguments);
     a4_dt_calibrate_motion((uint8_t *)data, length, load, arguments);
