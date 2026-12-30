@@ -470,6 +470,9 @@ static void n45_stage_boot_chain(IPodTouch1GMachineState *s)
      * staged image, as the 2G's direct-iboot does (it_iboot.c).
      */
     s->sysic->epoch = it_iboot_epoch(s->nsas, N45_IBOOT_BASE, iboot);
+    if (object_dynamic_cast(OBJECT(s->mt), TYPE_S5L8900_MULTITOUCH_Z1)) {
+        s->mt->profile = n45_iboot_checks_epoch(s, iboot) ? &mt_profile_ipod : &mt_profile_z1_1_0;
+    }
     bool img3 = n45_iboot_has(s, iboot, "Apple Secure Boot Certification Authority");   /* img3 certs: 2.x on */
     s->aes->s5l8900_img3 = img3;
     if (s->modem) {

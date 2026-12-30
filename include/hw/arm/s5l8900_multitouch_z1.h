@@ -39,4 +39,6 @@ typedef struct S5L8900MultitouchZ1State {
     bool offered;                 /* the last transaction was a length read that offered it */
 } S5L8900MultitouchZ1State;
 
+extern const MTSensorProfile mt_profile_z1_1_0;     /* the frame iPhone OS 1.0 takes; later ones, mt_profile_ipod */
+
 #endif
