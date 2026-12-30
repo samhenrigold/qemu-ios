@@ -1128,6 +1128,13 @@ static uint32_t gles_type_size(uint32_t type)
     }
 }
 
+/* A glDrawElements list's `i`th index. A list inside a VBO starts at an arbitrary offset, so its reads can't assume
+ * alignment the way a cast would. */
+static uint32_t gles_index(const uint8_t *idx, uint32_t isz, uint32_t i)
+{
+    return isz == 1 ? idx[i] : isz == 2 ? lduw_le_p(idx + i * 2) : ldl_le_p(idx + i * 4);
+}
+
 /* GL_FIXED is an ES 1.1 type with no desktop equivalent. */
 #define GLES_FIXED 0x140C
 
@@ -5545,14 +5552,16 @@ static const uint8_t *gles_rebase_indices(const uint8_t *idx, uint32_t count,
     size_t need = (size_t)count * isz;
 
     for (i = 0; i < count; i++) {
-        /* An index list inside a VBO starts at an arbitrary offset, so the
-         * 16-bit read cannot assume alignment the way a cast would. */
-        uint32_t v = (isz == 1) ? idx[i] : lduw_le_p(idx + i * 2);
+        uint32_t v = gles_index(idx, isz, i);
         lo = MIN(lo, v);
         hi = MAX(hi, v);
     }
     if (!count) {
         lo = 0;
+    }
+    if (count && hi - lo >= GLES_MAX_SCRATCH) {     /* no array is that long; nverts would wrap */
+        gles_refuse("index-range");
+        return NULL;
     }
     *first = lo;
     *nverts = hi - lo + 1;
@@ -5563,10 +5572,14 @@ static const uint8_t *gles_rebase_indices(const uint8_t *idx, uint32_t count,
         return NULL;
     }
     for (i = 0; i < count; i++) {
+        uint32_t v = gles_index(idx, isz, i) - lo;
+
         if (isz == 1) {
-            gh.ibuf[i] = idx[i] - lo;
+            gh.ibuf[i] = v;
+        } else if (isz == 2) {
+            stw_he_p(gh.ibuf + i * 2, v);
         } else {
-            stw_he_p(gh.ibuf + i * 2, lduw_le_p(idx + i * 2) - lo);
+            stl_he_p(gh.ibuf + i * 4, v);
         }
     }
     return gh.ibuf;
@@ -5830,11 +5843,11 @@ static int64_t gles_es2_draw(CPUState *cpu, bool elements, const uint32_t *a)
         size_t need;
 
         count = a[1];
-        isz = gles_type_size(itype);
+        isz = itype == GL_UNSIGNED_INT ? 4 : gles_type_size(itype);
         if (!count) {
             return 0;
         }
-        if (itype != GL_UNSIGNED_BYTE && itype != GL_UNSIGNED_SHORT) {
+        if (itype != GL_UNSIGNED_BYTE && itype != GL_UNSIGNED_SHORT && itype != GL_UNSIGNED_INT) {
             gles_refuse("index-type:0x%x", itype);
             gles_debug_mark();
             return 0;
@@ -5923,7 +5936,7 @@ static int64_t gles_es2_draw(CPUState *cpu, bool elements, const uint32_t *a)
         if (elements) {
             GString *line = g_string_new(NULL);
             for (unsigned j = 0; j < MIN(count, 12); j++) {
-                g_string_append_printf(line, " %u", isz == 1 ? idx[j] : lduw_le_p(idx + j * 2));
+                g_string_append_printf(line, " %u", gles_index(idx, isz, j));
             }
             TRACE_PRINTF(trace_gles_draw_log, "[gles-geometry] indices:%s\n", line->str);
             g_string_free(line, true);
@@ -5973,7 +5986,7 @@ static int64_t gles_es2_draw(CPUState *cpu, bool elements, const uint32_t *a)
     }
 #endif
     else if (elements) {
-        glDrawElements(mode, count, isz == 1 ? GL_UNSIGNED_BYTE : GL_UNSIGNED_SHORT, idx);
+        glDrawElements(mode, count, a[2], idx);
     } else {
         glDrawArrays(mode, 0, count);            /* `first` applied by the fetch */
     }
@@ -7057,7 +7070,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
 
     case GLES_ID_glDrawElements: {             /* mode, count, type, indices */
         uint32_t mode = a[0], count = a[1], itype = a[2], iptr = a[3];
-        uint32_t isz = gles_type_size(itype);
+        uint32_t isz = itype == GL_UNSIGNED_INT ? 4 : gles_type_size(itype);
         uint32_t bound, minidx, nverts;
         const uint8_t *idx;
         size_t need;
@@ -7073,8 +7086,8 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
             (!iptr && !gh.element_buffer)) {
             return 0;
         }
-        /* ES 1.1 allows only UNSIGNED_BYTE and UNSIGNED_SHORT here. */
-        if (itype != GL_UNSIGNED_BYTE && itype != GL_UNSIGNED_SHORT) {
+        /* UNSIGNED_INT is OES_element_index_uint, which the SGX has. */
+        if (itype != GL_UNSIGNED_BYTE && itype != GL_UNSIGNED_SHORT && itype != GL_UNSIGNED_INT) {
             gles_refuse("index-type:0x%x", itype);
             gles_debug_mark();
             return -1;

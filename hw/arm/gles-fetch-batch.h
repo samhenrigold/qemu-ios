@@ -162,9 +162,7 @@ static bool gles_fetch_batch_draw(uint32_t mode, uint32_t count,
         offsets[levels[t]] += 3;
         for (unsigned v = 0; v < 3; v++) {
             unsigned i = t * 3 + v;
-            ordered[out + v] = !indices           ? i
-                               : index_bytes == 1 ? indices[i]
-                                                  : lduw_le_p(indices + i * 2);
+            ordered[out + v] = indices ? gles_index(indices, index_bytes, i) : i;
         }
     }
     unsigned first = 0;
