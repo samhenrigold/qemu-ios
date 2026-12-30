@@ -10,6 +10,7 @@
  * data (S5L8900Board), not a second machine.
  */
 
+#include "hw/arm/ios-typist.h"
 #include "qemu/osdep.h"
 #include "exec/hwaddr.h"
 #include "hw/core/boards.h"
@@ -203,6 +204,7 @@ typedef struct IPodTouch1GMachineState {
     char *nand_overlay;
 
     bool kbd_cmd, kbd_shift;
+    IosTypist typist;
 
     char *usb_tcp_addr;              /* host bridge (usbmuxd-qemu) host:port, empty = no link */
     bool usb_attached;               /* "usb-attached": the cable, to the PMU and the OTG core */

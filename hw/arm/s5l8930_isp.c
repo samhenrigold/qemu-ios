@@ -23,6 +23,7 @@
 #include "qemu/timer.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/irq.h"
+#include "hw/arm/ios-camera.h"
 #include "hw/arm/s5l8930.h"
 #include "migration/vmstate.h"
 #include "system/address-spaces.h"
@@ -168,6 +169,7 @@ static void isp_cpu_write(void *opaque, hwaddr addr, uint64_t val, unsigned size
     if (addr == CPU_CONTROL && (val & 0x10)) {
         /* The camera's stop: the driver leaves the output on, and acknowledges no frame until its next power-up. */
         timer_del(s->frame_timer);
+        ios_camera_stream(false);
         s->isp[ISP_OUT_ENABLE / 4] = 0;
         s->isp[ISP_INT_STATUS / 4] = 0;
         isp_update_irq(s);
@@ -242,6 +244,35 @@ static void isp_pattern(S5L8930ISPState *s, unsigned w, unsigned h, bool nv12)
     }
 }
 
+/* The Mac's camera in the picture: false where it has nothing to show. */
+static bool isp_camera(S5L8930ISPState *s, bool front, unsigned w, unsigned h, bool nv12)
+{
+    const IosCameraView view = {
+        .front = front, .video_range = true, .sensor_w = w, .sensor_h = h, .w = w, .h = h,
+    };
+    g_autofree uint8_t *luma = NULL;
+
+    if ((w | h) & 1) {
+        return false;
+    }
+    if (nv12) {
+        return ios_camera_frame(&view, s->pic, s->pic + (size_t)w * h);
+    }
+    luma = g_malloc((size_t)w * h * 3 / 2);
+    if (!ios_camera_frame(&view, luma, luma + (size_t)w * h)) {
+        return false;
+    }
+    for (unsigned y = 0; y < h; y++) {
+        const uint8_t *c = luma + (size_t)w * (h + y / 2);
+
+        for (unsigned x = 0; x < w; x++) {
+            s->pic[(y * w + x) * 2] = luma[y * w + x];
+            s->pic[(y * w + x) * 2 + 1] = c[x];
+        }
+    }
+    return true;
+}
+
 /*
  * The frame's statistics record (0x1a0 bytes; the kext copies it into H3ISPFrameMetaData), as H3ISP.mediacapture
  * reads it: AE converged at unity gains, AWB and AF settled, and the shutter flag that marks a still.
@@ -280,7 +311,7 @@ static void isp_frame(void *opaque)
 {
     S5L8930ISPState *s = opaque;
     uint32_t *r = s->isp;
-    bool front = false;     /* ponytail: back sensor only; the front's selection is not decoded yet */
+    bool front = s->file[0x00][0x91] == 3;      /* the sensor mode asked for: 1 back, 3 front (iPhone 4, 9B206) */
     uint8_t *f = s->file[front ? 0x04 : 0x03];
     unsigned w = f[0x1b] << 8 | f[0x1c], h = f[0x1d] << 8 | f[0x1e];     /* the output's size; 17..1a the sensor's */
     bool nv12 = r[ISP_OUT_FORMAT / 4] == 0x11;
@@ -298,7 +329,9 @@ static void isp_frame(void *opaque)
             s->pic = g_realloc(s->pic, need);
             s->pic_size = need;
         }
-        isp_pattern(s, w, h, nv12);
+        if (!isp_camera(s, front, w, h, nv12)) {
+            isp_pattern(s, w, h, nv12);
+        }
         if (nv12) {
             isp_dma_write(s, y, s->pic, (size_t)w * h);
             if (c > 0x1000) {
@@ -337,6 +370,7 @@ static void isp_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     }
     s->isp[addr / 4] = val;
     if (addr == ISP_OUT_ENABLE) {
+        ios_camera_stream(val & 1);
         if (val & 1) {
             timer_mod(s->frame_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND / 15);
         } else {
@@ -375,6 +409,7 @@ static void isp_reset(DeviceState *dev)
     memset(s->isp, 0, ISP_SIZE);
     memset(s->file, 0, sizeof(s->file));
     timer_del(s->frame_timer);
+    ios_camera_stream(false);
     s->frames = 0;
     s->shutter = s->strobe = 0;
 }

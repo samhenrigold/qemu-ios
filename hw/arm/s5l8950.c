@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "qemu/osdep.h"
+#include "hw/arm/ios-camera.h"
 #include "hw/arm/ios-boot-args.h"
 #include "qapi/error.h"
 #include "qemu/error-report.h"
@@ -35,6 +36,7 @@
 #include "hw/usb/hcd-ehci.h"
 #include "hw/usb/hcd-ohci.h"
 #include "hw/misc/ios_baseband.h"
+#include "hw/misc/ios_vibrator.h"
 #include "hw/usb/mdm9x15.h"
 #include "hw/arm/machines-qom.h"
 #include "system/address-spaces.h"
@@ -107,6 +109,7 @@ typedef struct S5L8950Board {
     uint8_t gyro_address, als_i2c, als_address, compass_address;
     unsigned speaker_amps;      /* CS35L19s on i2c0, from 0x40 */
     unsigned tristar_irq;       /* GPIO; 0: a 30-pin dock */
+    unsigned vibrator_enable;   /* GPIO: the motor driver's enable, the DT's vibrator function-enable; 0: no motor */
     uint32_t scaler_base[2], jpeg_base[2];
     unsigned jpeg_irq[2];       /* 0: none */
     uint32_t jpeg_version;      /* its last byte is the DT's: jpeg hw-type, iOS 7 on */
@@ -137,6 +140,8 @@ static const MTSensorProfile a6_mt_profile = {
     .frame_width = 4654,
     .frame_y0 = -169,
     .frame_height = 6374,
+    /* What 6.x to 9.x work out for this family; 10.x works out a wider screen, 10 points off at its sides. */
+    .edges = {-81, -72, 4575, 6295},
     .contact_flags = true,
 };
 
@@ -228,6 +233,7 @@ static const S5L8950Board board_n42 = {
     .codec = "cs42l65",
     .speaker_amps = 1,
     .tristar_irq = 31,
+    .vibrator_enable = 95,      /* 0xb07 */
     .scaler_base = {0x38300000, 0x38400000},
     .jpeg_base = {0x38200000, 0x38500000},
     .jpeg_irq = {118, 126},
@@ -1689,6 +1695,29 @@ static void a5_dt_keyboard_built_in(uint8_t *image, size_t length, uint32_t load
     }
 }
 
+/*
+ * 9.x has the keyboard itself removable as well, unless its port is an internal one, and 9.1's DeviceOMatic, LaunchBuddy's
+ * successor, takes no removable keyboard (9.3.5's takes any). AppleUSBEHCIPort is internal when its UsbConnector is the
+ * number 0xff, which a device tree, whose properties are data, can't say; so it answers internal (2), not standard (0),
+ * without one. The Wi-Fi's and the modem's ports, the only others, are internal too. 9.3.5 has other code there.
+ */
+static void a6_ehci_ports_internal(uint8_t *image, size_t length)
+{
+    static const uint8_t code[] = {
+        0x00, 0x24,             /* movs r4, #0 */
+        0x28, 0xb1,             /* cbz r0, 1f */
+        0x01, 0x68, 0x09, 0x6d, 0x88, 0x47,     /* unsigned8BitValue() */
+        0xff, 0x28,             /* cmp r0, #0xff */
+        0x08, 0xbf, 0x02, 0x24, /* moveq r4, #2 */
+        0x20, 0x46, 0x90, 0xbd, /* 1: mov r0, r4; pop {r4, r7, pc} */
+    };
+    uint8_t *at = memmem(image, length, code, sizeof(code));
+
+    if (at) {
+        at[0] = 2;
+    }
+}
+
 static void a6_dt_identity(S5L8950State *s, uint8_t *image, size_t length,
                            uint32_t load, uint32_t arguments)
 {
@@ -1697,6 +1726,90 @@ static void a6_dt_identity(S5L8950State *s, uint8_t *image, size_t length,
     }
     a4_dt_edit(image, length, load, arguments,
                &(A4DTEdit){"product", "product-id", s->board->product_id, 20});
+}
+
+/* The motor's duty cycle, alone and at full intensity: iBoot writes both from the unit's syscfg (14G60's n42ap iBoot,
+ * bff1a9dc: a percentage of 2^32), and at the IPSW DT's zero the driver takes every buzz for silence. Half is what it
+ * runs a motor at that has none. */
+static void a6_dt_vibrator(S5L8950State *s, uint8_t *image, size_t length,
+                           uint32_t load, uint32_t arguments)
+{
+    static const uint8_t duty[4] = {0, 0, 0, 0x80};
+    static const uint8_t intensity[12] = {'y', 't', 'u', 'd', 0, 0, 0, 0x80, 0, 0xc0, 0, 0}; /* the last as it comes */
+
+    if (s->board->vibrator_enable) {
+        a4_dt_edit(image, length, load, arguments, &(A4DTEdit){"vibrator", "duty-cycle", duty, sizeof(duty)});
+        a4_dt_edit(image, length, load, arguments,
+                   &(A4DTEdit){"vibrator", "intensity-config", intensity, sizeof(intensity)});
+    }
+}
+
+/* iOS 8 and 9: FairPlay's drivers (LSKDIOKit and LSKDIOKitMSE) call kernel_sysctlbyname as they start, and nothing in
+ * their personalities waits for its lock, which IOPMrootDomain::start makes on another IOKit thread: before it, XNU
+ * panics ("kernel abort type 4", fault_addr 0). A phone's is always first; here a timer tick often stops that thread on
+ * its way. Matched on the root domain, which registers itself after its sysctls, they start after it. The longer name
+ * takes the place of their IOKitDebug. The kernels before 8.0 don't export the function, and 10.x makes the lock before
+ * any driver starts. */
+static void a6_fairplay_waits(uint8_t *image, size_t length)
+{
+    static const char *const drivers[] = {"com_apple_driver_KeyDeliveryIOKit", "com_apple_driver_KeyDeliveryIOKitMSE"};
+    static const char provider[] = "<key>IOProviderClass</key><string>IOPMrootDomain</string>";
+    static const char debug[] = "<key>IOKitDebug</key><integer IDREF=\"1\"/>";
+
+    if (!memmem(image, length, "_kernel_sysctlbyname", 20) || memmem(image, length, "Darwin Kernel Version 16.", 25)) {
+        return;
+    }
+    for (int i = 0; i < ARRAY_SIZE(drivers); i++) {
+        g_autofree char *class = g_strdup_printf("<key>IOClass</key><string>%s</string><key>IOProviderClass</key>",
+                                                 drivers[i]);
+        uint8_t *at = memmem(image, length, class, strlen(class));
+        if (!at) {
+            continue;
+        }
+        at += strlen(class) - strlen("<key>IOProviderClass</key>");
+        uint8_t *end = memmem(at, MIN(128, image + length - at), debug, strlen(debug));
+        if (!end || (end += strlen(debug)) - at < strlen(provider)) {
+            warn_report("%s isn't as known: it may start too early and panic", drivers[i]);
+            continue;
+        }
+        memset(at, ' ', end - at);
+        memcpy(at, provider, strlen(provider));
+    }
+}
+
+/* Most of XNU's spin locks give up after half a second written in their code, which slto_us doesn't reach ("Spinlock
+ * timeout", "spin lock timeout", "hw_lock_bit(): timed out"). It becomes eight seconds, in the kernel's own code alone:
+ *   to 8.x    ARM   mov Rd, #0xb70000                       3 places
+ *   9.x       Thumb mov.w Rd, #0xc00000                    12, and the next once
+ *   10.x      Thumb the same                                1, and the next once
+ *   from 9.0  Thumb adds.w Rd, r0, #0xc00000; adc Rx, r1, #0    hw_lock_bit's
+ */
+static void a6_spin_locks_wait(uint8_t *image, size_t length)
+{
+    uint8_t *kernel = image + 0x1000;   /* its Mach-O header, then its first segment's command: __TEXT */
+    uint32_t size = length > 0x2000 && ldl_le_p(kernel) == 0xfeedface ? ldl_le_p(kernel + 28 + 28) : 0;
+    unsigned found = 0;
+
+    if (size > length - 0x1000) {
+        size = 0;
+    }
+    for (uint32_t i = 0; i + 8 <= size; i += 2) {
+        uint8_t *at = kernel + i;
+        uint16_t first = lduw_le_p(at), second = lduw_le_p(at + 2);
+        if (!(i & 3) && (ldl_le_p(at) & 0xffff0fff) == 0xe3a008b7) {
+            stl_le_p(at, ldl_le_p(at) ^ 0x800 ^ 0x600);         /* the rotation: 0xb700000 */
+            found++;
+        } else if ((second & 0xf0ff) == 0x0040 &&
+                   (first == 0xf44f || (first == 0xf510 && lduw_le_p(at + 4) == 0xf141 &&
+                                        !(lduw_le_p(at + 6) & 0xf0ff)))) {
+            stw_le_p(at, first & ~0x0400);                      /* 0xc000000 */
+            stw_le_p(at + 2, second | 0x6000);
+            found++;
+        }
+    }
+    if (!found) {
+        warn_report("the kernel's spin locks aren't as known: a busy host may panic iOS");
+    }
 }
 
 static void a6_reset(void *opaque)
@@ -1736,6 +1849,11 @@ static void a6_reset(void *opaque)
     if (!ios_boot_args_add((uint8_t *)data, length, load, arguments, "slto_us=10000000")) {
         warn_report("no room for slto_us in the boot arguments");
     }
+    /* It panics as well when the IOP takes ten seconds over a flash request ("IOP timeout on bus 0", then "unexepcted other
+     * vector number: 0x00000002"), as it can when the host's disk is slow. */
+    if (!ios_boot_args_add((uint8_t *)data, length, load, arguments, "iopfmi-timeout=60")) {
+        warn_report("no room for iopfmi-timeout in the boot arguments");
+    }
     /* iBoot supplies fresh entropy in the IPSW DT's reserved random-seed
      * slot. XNU rejects an all-zero seed; regenerate it on every reset,
      * without storing host entropy in the prepared firmware artifact. */
@@ -1748,14 +1866,18 @@ static void a6_reset(void *opaque)
      * driver. A silent H4 provider blocks media/flashlight requests and hence
      * SpringBoard input until their RPCs time out. Keep the original node and
      * prepared image intact; describe the hardware this board implements. */
-    if (!s->camera || s->board->a5) {
+    if (!s->camera) {
         a4_dt_edit((uint8_t *)data, length, load, arguments,
                    &(A4DTEdit){"isp", "compatible", "none", 5});
     }
+    a6_spin_locks_wait((uint8_t *)data, length);
+    a6_fairplay_waits((uint8_t *)data, length);
     a6_dt_identity(s, (uint8_t *)data, length, load, arguments);
+    a6_dt_vibrator(s, (uint8_t *)data, length, load, arguments);
     a4_dt_calibrate_motion((uint8_t *)data, length, load, arguments);
     a4_dt_power_dock_port((uint8_t *)data, length, load, arguments);
     a5_dt_keyboard_built_in((uint8_t *)data, length, load, arguments);
+    a6_ehci_ports_internal((uint8_t *)data, length);
     a6_reset_soc(s);
     for (int i = 0; s->board->a5 && i < 2; i++) {
         timer_del(s->ap_timer[i]);
@@ -2106,6 +2228,13 @@ static void a6_init(MachineState *machine)
         qdev_connect_gpio_out_named(s->pmu, "ap-power", 0,
                                     qemu_allocate_irq(a6_ap_power, s, 0));
     }
+    /* The DT has the motor twice, as the iPhone 4's do by version (ipad1.c): channel 1 of the SoC's PWM, the S5L8920X's
+     * block, and the PMU's PWM, which raises the driver's enable. */
+    if (b->vibrator_enable) {
+        DeviceState *pwm = sysbus_create_simple("s5l8920.pwm", 0x33500000, NULL);
+        qdev_connect_gpio_out(pwm, 1, ios_vibrator_line(OBJECT(machine)));
+        qdev_connect_gpio_out(gpio, b->vibrator_enable, ios_vibrator_line(OBJECT(machine)));
+    }
     if (b != &board_n42) {
         if (b->a5) {
             i2c_slave_create_simple(s->i2c[0]->bus, TYPE_CS42L63, 0x4a);
@@ -2223,8 +2352,6 @@ static void a6_init(MachineState *machine)
         USBDevice *modem = USB_DEVICE(qdev_new("usb-mdm9x15"));
 
         object_property_set_int(OBJECT(bb), "answer-delay-ms", 1000,
-                                &error_fatal);
-        object_property_set_int(OBJECT(bb), "signal-dbm", -51,
                                 &error_fatal);
         object_property_set_str(OBJECT(bb), "smsc", "+10000000000",
                                 &error_fatal);
@@ -2404,10 +2531,13 @@ static void a6_init(MachineState *machine)
                          qemu_allocate_irq(a6_irq, s, 48));
     sysbus_create_simple("s5l8920.vxd", 0x38100000,
                          qemu_allocate_irq(a6_irq, s, 50));
-    if (s->camera && !b->a5) {
+    if (s->camera) {
         DeviceState *isp_dart =
             sysbus_create_simple(TYPE_S5L8930_DART, 0x3a400000, NULL);
         DeviceState *isp = qdev_new("apple-h4-isp");
+        ios_camera_add_file(OBJECT(s));
+        qdev_prop_set_bit(isp, "vga-front", b->a5);
+        qdev_prop_set_bit(isp, "hd-back", b == &board_k93);
         object_property_set_link(OBJECT(isp), "dart", OBJECT(isp_dart),
                                  &error_fatal);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(isp), &error_fatal);

@@ -42,6 +42,7 @@
 #include "hw/arm/ipod_touch_tvout.h"
 #include "hw/arm/ipod_touch_chipid.h"
 #include "hw/arm/ipod_touch_sdio.h"
+#include "hw/arm/ipod_touch_wdt.h"
 #include "hw/arm/mrvl8686.h"
 #include "net/net.h"
 #include "qemu/config-file.h"
@@ -470,6 +471,9 @@ static void n45_stage_boot_chain(IPodTouch1GMachineState *s)
      * staged image, as the 2G's direct-iboot does (it_iboot.c).
      */
     s->sysic->epoch = it_iboot_epoch(s->nsas, N45_IBOOT_BASE, iboot);
+    if (object_dynamic_cast(OBJECT(s->mt), TYPE_S5L8900_MULTITOUCH_Z1)) {
+        s->mt->profile = n45_iboot_checks_epoch(s, iboot) ? &mt_profile_ipod : &mt_profile_z1_1_0;
+    }
     bool img3 = n45_iboot_has(s, iboot, "Apple Secure Boot Certification Authority");   /* img3 certs: 2.x on */
     s->aes->s5l8900_img3 = img3;
     if (s->modem) {
@@ -772,12 +776,24 @@ static void n45_powerdown_req(Notifier *n, void *opaque)
 
 static Notifier n45_powerdown_notifier = { .notify = n45_powerdown_req };
 
+static void n45_typist_touch(void *opaque, int x, int y, bool down)
+{
+    IPodTouch1GMachineState *s = opaque;
+
+    ipod_touch_multitouch_set_finger(s->mt, 0, x / 320.0f, 1.0f - y / 480.0f, down);
+}
+
 static void n45_kbd_event(DeviceState *dev, QemuConsole *src, InputEvent *evt)
 {
     IPodTouch1GMachineState *s = IPOD_TOUCH_1G_MACHINE(qdev_get_machine());
     InputKeyEvent *k = evt->u.key.data;
     int q = qemu_input_key_value_to_qcode(k->key);
+    uint16_t ch = k->down && !s->kbd_cmd ? ios_typist_char(q, s->kbd_shift) : 0;
 
+    if (ch) {
+        ios_typist_type(&s->typist, ch);
+        return;
+    }
     switch (q) {
     case Q_KEY_CODE_META_L:
     case Q_KEY_CODE_META_R:
@@ -926,8 +942,10 @@ static void n45_machine_init(MachineState *machine)
     memory_region_add_subregion(sysmem, N45_IBOOT_BASE + 0x80000000u, &alias[1]);
     allocate_ram(sysmem, "llb-stubs", N45_LLB_BASE, 0x1000);
     allocate_ram(sysmem, "edgeic", N45_EDGEIC_BASE, 0x1000);
+    dev = qdev_new(TYPE_IPOD_TOUCH_WDT);    /* the guest restarts itself through it */
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, N45_WATCHDOG_BASE);
     /* Register windows the 1.x kernel touches but nothing models yet (debt). */
-    allocate_ram(sysmem, "watchdog", N45_WATCHDOG_BASE, 0x10000);
     for (int i = 0; i < 2; i++) {
         hwaddr b = s->board->i2s_ram_bases[i];
         if (!b) {
@@ -1242,6 +1260,7 @@ static void n45_machine_init(MachineState *machine)
     dev = DEVICE(i2c_slave_new("lis302dl", 0x1D));
     qdev_prop_set_string(dev, "dt-orientation", s->board->accel_dt);
     i2c_slave_realize_and_unref(I2C_SLAVE(dev), i2c[0], &error_fatal);
+    qdev_connect_gpio_out(dev, 0, qdev_get_gpio_in(DEVICE(s->sysic), 0x7c));    /* DT accelerometer interrupts */
     s->accel = LIS302DL(dev);
     lis302dl_apply_orientation(s->accel, 1);   /* init ran before the mount was set */
     lis302dl_add_controls(s->accel, OBJECT(machine));
@@ -1346,6 +1365,7 @@ static void n45_machine_init(MachineState *machine)
 
     qemu_register_reset(n45_cpu_reset, s);
     qemu_input_handler_register(DEVICE(s->cpu), &n45_kbd_handler);
+    ios_typist_init(&s->typist, n45_typist_touch, s);
     s->pwroff_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, n45_pwroff_tick, s);
     s->btn_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, n45_button_release_due, s);
     if (s->modem) {

@@ -158,6 +158,21 @@ static void prepare_cmd_status_response(IPodTouchMultitouchState *s) {
     s->out_buffer[15] = (checksum >> 8) & 0xFF;
 }
 
+static bool mt_has_edges(const MTSensorProfile *p)
+{
+    return p->edges[2] != 0;
+}
+
+/* The 16 bytes of report 0xD9 a driver publishes as "Sensor Surface Descriptor". */
+static void mt_surface_report(const MTSensorProfile *p, uint8_t *out)
+{
+    stl_le_p(out, p->surface_width);
+    stl_le_p(out + 4, p->surface_height);
+    for (int i = 0; i < 4; i++) {
+        stw_le_p(out + 8 + 2 * i, p->edges[i]);
+    }
+}
+
 static void prepare_report_info_response(IPodTouchMultitouchState *s, uint8_t report_id) {
     memset(s->out_buffer + 1, 0, 15);
 
@@ -182,7 +197,7 @@ static void prepare_report_info_response(IPodTouchMultitouchState *s, uint8_t re
         report_length = s->profile->region_param_len;
     }
     else if(report_id == MT_REPORT_SENSOR_DIMENSIONS) {
-        report_length = MT_REPORT_SENSOR_DIMENSIONS_SIZE;
+        report_length = mt_has_edges(s->profile) ? MT_REPORT_SENSOR_SURFACE_SIZE : MT_REPORT_SENSOR_DIMENSIONS_SIZE;
     }
     else if(report_id == MT_REPORT_UNKNOWN_BF) {
         report_length = MT_REPORT_UNKNOWN_BF_SIZE;
@@ -256,6 +271,27 @@ static void prepare_short_control_response(IPodTouchMultitouchState *s, uint8_t 
 }
 
 /*
+ * A long control read (14G60's kernel, 8085e9f0) is two transfers: a 16-byte request, tx[2] = 0, whose answer goes
+ * unread, then one of the report's length and 5 more, tx[2] = 1: the command, two bytes, the report, and the sum of all
+ * before it. Only the surface report is long.
+ */
+static void mt_long_control_response(IPodTouchMultitouchState *s, uint8_t report_id)
+{
+    uint16_t sum = 0;
+
+    if (report_id != MT_REPORT_SENSOR_DIMENSIONS || !mt_has_edges(s->profile)) {
+        qemu_log_mask(LOG_UNIMP, "[MT] unimplemented long-control report ID 0x%02x\n", report_id);
+        return;
+    }
+    mt_surface_report(s->profile, &s->out_buffer[3]);
+    for (int i = 0; i < 3 + MT_REPORT_SENSOR_SURFACE_SIZE; i++) {
+        sum += s->out_buffer[i];
+    }
+    stw_le_p(&s->out_buffer[3 + MT_REPORT_SENSOR_SURFACE_SIZE], sum);
+    s->buf_size = MT_REPORT_SENSOR_SURFACE_SIZE + 5;
+}
+
+/*
  * Both packets of a frame read start with the command the driver read them
  * with: 0xEA, or 0xEB, which 3.1.3 always uses and 2.x after re-reading the
  * device properties (Martijn de Vos found the 2.x and 3.0 drivers check it).
@@ -273,6 +309,36 @@ static void mt_stamp_frame_cmd(MTFrame *f, uint8_t cmd)
     f->frame_length.checksum2 = sum >> 8;
     f->frame_packet.cmd = cmd;
     f->frame_packet.checksum_pad -= delta;
+}
+
+/*
+ * The report for a read with nothing new: the fingers the guest knows are down, still down. A busy guest takes two frames'
+ * interrupts for one frame, and reads again at once; told of no finger then, it took the next frame for a second tap
+ * (4.3.5 typed "ligght").
+ */
+static MTFrame *mt_build_again(IPodTouchMultitouchState *s, uint32_t *len)
+{
+    MTFingerState down[MT_MAX_FINGERS] = {};
+    MTFrame *frame;
+
+    s->fingers[0].x = s->touch_x;
+    s->fingers[0].y = s->touch_y;
+    for (int i = 0; i < MT_MAX_FINGERS; i++) {
+        MTFingerState *f = &s->fingers[i];
+
+        if (f->started && (f->phase == MT_FINGER_DOWN || f->phase == MT_FINGER_LIFTED)) {
+            down[i] = *f;
+            down[i].phase = MT_FINGER_DOWN;     /* a lift not reported yet */
+        }
+    }
+    frame = mt_build_frame(s, down, len);
+    for (int i = 0; i < MT_MAX_FINGERS; i++) {
+        if (down[i].phase == MT_FINGER_DOWN) {
+            s->fingers[i].prev_x = down[i].prev_x;
+            s->fingers[i].prev_y = down[i].prev_y;
+        }
+    }
+    return frame;
 }
 
 /*
@@ -298,7 +364,7 @@ static void mt_n1_read(IPodTouchMultitouchState *s)
             s->next_frame_len = 0;
             ipod_touch_multitouch_frame_taken(s);
         } else {
-            s->n1_frame = (uint8_t *) mt_build_frame(s, NULL, &len);
+            s->n1_frame = (uint8_t *) mt_build_again(s, &len);
         }
         s->n1_frame_len = len - sizeof(MTFrameLengthPacket);
     }
@@ -437,6 +503,9 @@ static uint32_t ipod_touch_multitouch_transfer(SSIPeripheral *dev, uint32_t valu
         else if(value == MT_CMD_SHORT_CONTROL_READ) {
             s->buf_size = 16;
         }
+        else if(value == MT_CMD_LONG_CONTROL_READ) {
+            s->buf_size = 16;
+        }
         else if(value == MT_CMD_N1_READ) {
             mt_n1_read(s);
         }
@@ -455,13 +524,10 @@ static uint32_t ipod_touch_multitouch_transfer(SSIPeripheral *dev, uint32_t valu
                 s->next_frame_len = 0;
                 ipod_touch_multitouch_frame_taken(s);
             } else {
-                /*
-                 * No new frame: a well-formed report with no fingers, as the controller gives when polled with
-                 * nothing new. 3.1.3's driver polls about twice as fast as frames come, and loses the finger on a
-                 * block of zeros.
-                 */
+                /* No new frame. 3.1.3's driver polls about twice as fast as they come, and loses the finger on a block
+                 * of zeros. */
                 uint32_t len;
-                s->out_buffer = (uint8_t *) mt_build_frame(s, NULL, &len);
+                s->out_buffer = (uint8_t *) mt_build_again(s, &len);
                 s->buf_size = len;
             }
             mt_stamp_frame_cmd((MTFrame *) s->out_buffer, value);
@@ -562,6 +628,9 @@ static uint32_t ipod_touch_multitouch_transfer(SSIPeripheral *dev, uint32_t valu
         MTT("short control read 0x%02x", s->in_buffer[1]);
         prepare_short_control_response(s, s->in_buffer[1]);
     }
+    else if(s->cur_cmd == MT_CMD_LONG_CONTROL_READ && s->in_buffer_ind == 3 && s->in_buffer[2] == 1) {
+        mt_long_control_response(s, s->in_buffer[1]);
+    }
 
     // TODO process register writes!
 
@@ -619,11 +688,9 @@ static MTFrame *mt_build_frame(IPodTouchMultitouchState *s,
     uint64_t elapsed_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1000000;
     int64_t dt = elapsed_ns + 1 - s->last_frame_timestamp;
 
-    if (fingers) {
-        for (i = 0; i < MT_MAX_FINGERS; i++) {
-            if (fingers[i].phase != MT_FINGER_FREE) {
-                report[n++] = i;
-            }
+    for (i = 0; i < MT_MAX_FINGERS; i++) {
+        if (fingers[i].phase != MT_FINGER_FREE) {
+            report[n++] = i;
         }
     }
     slots = MAX(n, 1);

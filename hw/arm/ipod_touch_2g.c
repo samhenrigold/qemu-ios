@@ -1236,64 +1236,6 @@ static void ipod_touch_key_event(void *opaque, int keycode)
 static IPodTouchMachineState *s_kbd_nms;
 static IPodTouchMultitouchState *s_kbd_mt;
 
-static uint16_t qcode_to_unichar(int q, bool shift)
-{
-	switch (q) {
-	case Q_KEY_CODE_A: return shift ? 'A' : 'a';
-	case Q_KEY_CODE_B: return shift ? 'B' : 'b';
-	case Q_KEY_CODE_C: return shift ? 'C' : 'c';
-	case Q_KEY_CODE_D: return shift ? 'D' : 'd';
-	case Q_KEY_CODE_E: return shift ? 'E' : 'e';
-	case Q_KEY_CODE_F: return shift ? 'F' : 'f';
-	case Q_KEY_CODE_G: return shift ? 'G' : 'g';
-	case Q_KEY_CODE_H: return shift ? 'H' : 'h';
-	case Q_KEY_CODE_I: return shift ? 'I' : 'i';
-	case Q_KEY_CODE_J: return shift ? 'J' : 'j';
-	case Q_KEY_CODE_K: return shift ? 'K' : 'k';
-	case Q_KEY_CODE_L: return shift ? 'L' : 'l';
-	case Q_KEY_CODE_M: return shift ? 'M' : 'm';
-	case Q_KEY_CODE_N: return shift ? 'N' : 'n';
-	case Q_KEY_CODE_O: return shift ? 'O' : 'o';
-	case Q_KEY_CODE_P: return shift ? 'P' : 'p';
-	case Q_KEY_CODE_Q: return shift ? 'Q' : 'q';
-	case Q_KEY_CODE_R: return shift ? 'R' : 'r';
-	case Q_KEY_CODE_S: return shift ? 'S' : 's';
-	case Q_KEY_CODE_T: return shift ? 'T' : 't';
-	case Q_KEY_CODE_U: return shift ? 'U' : 'u';
-	case Q_KEY_CODE_V: return shift ? 'V' : 'v';
-	case Q_KEY_CODE_W: return shift ? 'W' : 'w';
-	case Q_KEY_CODE_X: return shift ? 'X' : 'x';
-	case Q_KEY_CODE_Y: return shift ? 'Y' : 'y';
-	case Q_KEY_CODE_Z: return shift ? 'Z' : 'z';
-	case Q_KEY_CODE_1: return shift ? '!' : '1';
-	case Q_KEY_CODE_2: return shift ? '@' : '2';
-	case Q_KEY_CODE_3: return shift ? '#' : '3';
-	case Q_KEY_CODE_4: return shift ? '$' : '4';
-	case Q_KEY_CODE_5: return shift ? '%' : '5';
-	case Q_KEY_CODE_6: return shift ? '^' : '6';
-	case Q_KEY_CODE_7: return shift ? '&' : '7';
-	case Q_KEY_CODE_8: return shift ? '*' : '8';
-	case Q_KEY_CODE_9: return shift ? '(' : '9';
-	case Q_KEY_CODE_0: return shift ? ')' : '0';
-	case Q_KEY_CODE_MINUS: return shift ? '_' : '-';
-	case Q_KEY_CODE_EQUAL: return shift ? '+' : '=';
-	case Q_KEY_CODE_BRACKET_LEFT:  return shift ? '{' : '[';
-	case Q_KEY_CODE_BRACKET_RIGHT: return shift ? '}' : ']';
-	case Q_KEY_CODE_BACKSLASH: return shift ? '|' : '\\';
-	case Q_KEY_CODE_SEMICOLON: return shift ? ':' : ';';
-	case Q_KEY_CODE_APOSTROPHE: return shift ? '"' : '\'';
-	case Q_KEY_CODE_GRAVE_ACCENT: return shift ? '~' : '`';
-	case Q_KEY_CODE_COMMA: return shift ? '<' : ',';
-	case Q_KEY_CODE_DOT: return shift ? '>' : '.';
-	case Q_KEY_CODE_SLASH: return shift ? '?' : '/';
-	case Q_KEY_CODE_SPC: return ' ';
-	case Q_KEY_CODE_RET: return '\n';
-	case Q_KEY_CODE_BACKSPACE: return 0x08;
-	case Q_KEY_CODE_TAB: return '\t';
-	default: return 0;
-	}
-}
-
 static void ipod_touch_kbd_enqueue(IPodTouchMachineState *nms, uint16_t ch)
 {
 	unsigned next = (nms->kbd_tail + 1) % ARRAY_SIZE(nms->kbd_ring);
@@ -1368,8 +1310,6 @@ static void ipod_touch_kbd_button(int qcode, bool shift, bool down)
 	ipod_touch_key_event(s_kbd_mt, down ? base : (base | KEY_UP));
 }
 
-static void ipod_touch_osk_enqueue(IPodTouchMachineState *nms, uint16_t ch);
-
 static void ipod_touch_kbd_event(DeviceState *dev, QemuConsole *src,
                                  InputEvent *evt)
 {
@@ -1415,14 +1355,9 @@ static void ipod_touch_kbd_event(DeviceState *dev, QemuConsole *src,
 	}
 
 	if (down) {
-		uint16_t ch = qcode_to_unichar(q, nms->kbd_shift);
+		uint16_t ch = ios_typist_char(q, nms->kbd_shift);
 		if (ch && nms->osk_enabled) {
-			/* Type by tapping iOS's own on-screen keyboard. */
-			ipod_touch_osk_enqueue(nms, ch);
-			if (trace_event_get_state_backends(TRACE_IPOD_TOUCH_KBD_LOG)) {
-				TRACE_PRINTF(trace_ipod_touch_kbd_log, "[KBD] osk 0x%04x '%c'\n", ch,
-				        (ch >= 0x20 && ch < 0x7f) ? ch : '.');
-			}
+			ios_typist_type(&nms->typist, ch);
 			return;
 		}
 		if (ch) {
@@ -1519,6 +1454,11 @@ static void ipod_touch_synth_touch(IPodTouchMachineState *nms,
 		ipod_touch_multitouch_on_release(mt);
 	}
 	/* While the finger is down the digitizer's report timer sends touch_x/touch_y, so setting them is the move. */
+}
+
+static void ipod_touch_typist_touch(void *opaque, int x, int y, bool down)
+{
+	ipod_touch_synth_touch(opaque, x, y, down);
 }
 
 static void ipod_touch_powerdown_arm(IPodTouchMachineState *nms, int ms)
@@ -1652,220 +1592,20 @@ static void ipod_touch_powerdown_req(Notifier *n, void *opaque)
 	ipod_touch_powerdown_arm(nms, PWROFF_HOME_TAP_MS);
 }
 
+/* The guest was asked to halt by its agent: as after the slide, 2.x waits for the cable to come out. */
+void ipod_touch_unplug_when_dark(void)
+{
+	IPodTouchMachineState *nms = s_kbd_nms;
+
+	if (nms && nms->pwroff_timer && nms->pwroff_phase == PWROFF_IDLE) {
+		nms->pwroff_phase = PWROFF_DARK;
+		ipod_touch_powerdown_arm(nms, PWROFF_DARK_POLL_MS);
+	}
+}
+
 static Notifier ipod_touch_powerdown_notifier = {
 	.notify = ipod_touch_powerdown_req,
 };
-
-/*
- * Host keyboard -> taps on the on-screen keyboard (osk=on).
- *
- * The focused text field lives in the frontmost app's process, so an agent in SpringBoard can't insert into it; taps
- * on iOS's own keyboard go to whoever is in front, with no guest code. The keyboard must be on screen, and we track
- * its page and shift state, which holds only while the guest doesn't auto-capitalize (Settings > General >
- * Keyboard).
- */
-#define OSK_TAP_DOWN_MS 60    /* finger-down duration; long enough to register,
-                                 short enough not to read as a long press      */
-#define OSK_TAP_GAP_MS  140   /* between taps, so UIKit finishes each keystroke */
-
-enum { OSK_IDLE = 0, OSK_DOWN, OSK_GAP };
-
-/*
- * Key centers in panel pixels for the portrait QWERTY keyboard, 320x480.
- * The keyboard occupies the bottom 216 px (y 264..480); rows are 44 px apart.
- *
- * As 2.1.1 draws them: row 1 has ten keys centered on 32i+15, row 2 nine on 32i+31, row 3 seven on 32i+63, rows
- * 54 px apart.
- */
-#define OSK_ROW1_Y 296        /* q w e r t y u i o p */
-#define OSK_ROW2_Y 350        /* a s d f g h j k l   */
-#define OSK_ROW3_Y 404        /* shift z x c v b n m delete */
-#define OSK_ROW4_Y 458        /* .?123  space  return */
-
-#define OSK_SHIFT_X   24
-#define OSK_DELETE_X 298
-#define OSK_PAGE_X    30      /* ".?123" on the letters page, "ABC" on the other */
-#define OSK_SPACE_X  160
-#define OSK_RETURN_X 285
-
-/* Row contents, in the order they appear on screen. */
-static const char osk_alpha_row1[] = "qwertyuiop";
-static const char osk_alpha_row2[] = "asdfghjkl";
-static const char osk_alpha_row3[] = "zxcvbnm";
-static const char osk_num_row1[]   = "1234567890";
-static const char osk_num_row2[]   = "-/:;()$&@\"";
-
-/*
- * Measured key centers. The three letter rows are each evenly spaced at a 32px
- * pitch but start at a different left offset, so index them by row rather than
- * deriving the offset from the key count.
- */
-static const int osk_row_x0[4] = { 0, 15, 31, 63 };
-
-static int osk_row_x(int index, int row)
-{
-	return osk_row_x0[row] + 32 * index;
-}
-
-/*
- * Where is `ch` on the keyboard? Returns true and fills in the tap position,
- * the page it lives on and whether shift must be latched.
- */
-static bool osk_locate(uint16_t ch, int *x, int *y, bool *numeric, bool *shift)
-{
-	const char *p;
-	char lower;
-
-	*numeric = false;
-	*shift = false;
-
-	if (ch == ' ') {
-		*x = OSK_SPACE_X; *y = OSK_ROW4_Y; return true;
-	}
-	if (ch == '\n') {
-		*x = OSK_RETURN_X; *y = OSK_ROW4_Y; return true;
-	}
-	if (ch == 0x08) {
-		*x = OSK_DELETE_X; *y = OSK_ROW3_Y; return true;
-	}
-
-	if (ch >= 'A' && ch <= 'Z') {
-		*shift = true;
-		lower = ch - 'A' + 'a';
-	} else {
-		lower = (char)ch;
-	}
-
-	if ((p = strchr(osk_alpha_row1, lower)) && lower) {
-		*x = osk_row_x(p - osk_alpha_row1, 1); *y = OSK_ROW1_Y; return true;
-	}
-	if ((p = strchr(osk_alpha_row2, lower)) && lower) {
-		*x = osk_row_x(p - osk_alpha_row2, 2); *y = OSK_ROW2_Y; return true;
-	}
-	if ((p = strchr(osk_alpha_row3, lower)) && lower) {
-		*x = osk_row_x(p - osk_alpha_row3, 3); *y = OSK_ROW3_Y; return true;
-	}
-
-	*numeric = true;
-	if ((p = strchr(osk_num_row1, (char)ch)) && ch) {
-		*x = osk_row_x(p - osk_num_row1, 1); *y = OSK_ROW1_Y; return true;
-	}
-	if ((p = strchr(osk_num_row2, (char)ch)) && ch) {
-		*x = osk_row_x(p - osk_num_row2, 2); *y = OSK_ROW2_Y; return true;
-	}
-	/*
-	 * Row 3 of the numeric page is not mapped: its leftmost key is "#+=", a third page this doesn't model, and a tap
-	 * there would leave every later coordinate wrong.
-	 */
-	return false;   /* not typeable without modeling the #+= third page */
-}
-
-static void osk_push_tap(IPodTouchMachineState *nms, int x, int y)
-{
-	unsigned next = (nms->osk_t_tail + 1) % ARRAY_SIZE(nms->osk_tapx);
-
-	if (next == nms->osk_t_head) {
-		return;
-	}
-	nms->osk_tapx[nms->osk_t_tail] = x;
-	nms->osk_tapy[nms->osk_t_tail] = y;
-	nms->osk_t_tail = next;
-}
-
-/*
- * Turn the next queued character into taps, including whatever page and shift
- * changes it needs first. Returns false when nothing is queued.
- */
-static bool osk_expand_next_char(IPodTouchMachineState *nms)
-{
-	int x, y;
-	bool numeric, shift;
-	uint16_t ch;
-
-	while (nms->osk_p_head != nms->osk_p_tail) {
-		ch = nms->osk_pending[nms->osk_p_head];
-		nms->osk_p_head = (nms->osk_p_head + 1) % ARRAY_SIZE(nms->osk_pending);
-
-		if (!osk_locate(ch, &x, &y, &numeric, &shift)) {
-			continue;   /* character this keyboard cannot produce */
-		}
-
-		if (numeric != nms->osk_numeric) {
-			osk_push_tap(nms, OSK_PAGE_X, OSK_ROW4_Y);
-			nms->osk_numeric = numeric;
-			/* switching page drops any latched shift */
-			nms->osk_shifted = false;
-		}
-		if (!numeric && shift != nms->osk_shifted) {
-			osk_push_tap(nms, OSK_SHIFT_X, OSK_ROW3_Y);
-			nms->osk_shifted = shift;
-		}
-
-		osk_push_tap(nms, x, y);
-
-		/* iOS's shift is one-shot: it releases itself after one character. */
-		if (nms->osk_shifted) {
-			nms->osk_shifted = false;
-		}
-		return true;
-	}
-	return false;
-}
-
-static void ipod_touch_osk_tick(void *opaque)
-{
-	IPodTouchMachineState *nms = opaque;
-	int x, y;
-
-	switch (nms->osk_phase) {
-	case OSK_DOWN:
-		/* lift the finger where we put it down */
-		ipod_touch_synth_touch(nms, nms->osk_last_x, nms->osk_last_y, 0);
-		nms->osk_phase = OSK_GAP;
-		timer_mod(nms->osk_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-		                              (int64_t)OSK_TAP_GAP_MS * SCALE_MS);
-		return;
-
-	case OSK_GAP:
-	case OSK_IDLE:
-	default:
-		break;
-	}
-
-	if (nms->osk_t_head == nms->osk_t_tail && !osk_expand_next_char(nms)) {
-		nms->osk_phase = OSK_IDLE;
-		return;
-	}
-
-	x = nms->osk_tapx[nms->osk_t_head];
-	y = nms->osk_tapy[nms->osk_t_head];
-	nms->osk_t_head = (nms->osk_t_head + 1) % ARRAY_SIZE(nms->osk_tapx);
-
-	if (trace_event_get_state_backends(TRACE_IPOD_TOUCH_OSK_LOG)) {
-		TRACE_PRINTF(trace_ipod_touch_osk_log, "[OSK] tap (%d,%d)\n", x, y);
-	}
-	nms->osk_last_x = x;
-	nms->osk_last_y = y;
-	ipod_touch_synth_touch(nms, x, y, 1);
-	nms->osk_phase = OSK_DOWN;
-	timer_mod(nms->osk_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-	                              (int64_t)OSK_TAP_DOWN_MS * SCALE_MS);
-}
-
-static void ipod_touch_osk_enqueue(IPodTouchMachineState *nms, uint16_t ch)
-{
-	unsigned next = (nms->osk_p_tail + 1) % ARRAY_SIZE(nms->osk_pending);
-
-	if (next == nms->osk_p_head) {
-		return;   /* typing faster than the OSK can be tapped - drop */
-	}
-	nms->osk_pending[nms->osk_p_tail] = ch;
-	nms->osk_p_tail = next;
-
-	if (nms->osk_phase == OSK_IDLE) {
-		timer_mod(nms->osk_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 1);
-	}
-}
 
 /* An unrealized device is not in the QOM tree, so neither reset nor migration reaches it. */
 static void it_realize_into_qom_tree(DeviceState *dev)
@@ -2176,6 +1916,8 @@ static void ipod_touch_machine_init(MachineState *machine)
     I2CSlave *accelerometer = i2c_slave_new("lis302dl", 0x1D);
     qdev_prop_set_string(DEVICE(accelerometer), "dt-orientation", "04000000");
     i2c_slave_realize_and_unref(accelerometer, i2c_state->bus, &error_fatal);
+    qdev_connect_gpio_out(DEVICE(accelerometer), 0,
+                          qdev_get_gpio_in(DEVICE(nms->sysic), 0x63));     /* DT accelerometer interrupts */
     nms->lis302dl_state = LIS302DL(accelerometer);
     lis302dl_apply_attitude(nms->lis302dl_state, nms->accel_pitch, nms->accel_roll, nms->accel_flat);
 
@@ -2359,9 +2101,7 @@ static void ipod_touch_machine_init(MachineState *machine)
      * ipod_touch_powerdown_tick). This is what gives the guest a chance to
      * unmount its filesystems before the machine stops.
      */
-    nms->osk_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
-                                  ipod_touch_osk_tick, nms);
-    nms->osk_phase = OSK_IDLE;
+    ios_typist_init(&nms->typist, ipod_touch_typist_touch, nms);
 
     nms->pwroff_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                      ipod_touch_powerdown_tick, nms);

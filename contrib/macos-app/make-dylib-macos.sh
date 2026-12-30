@@ -92,6 +92,7 @@ _qemu_ios_audio_capture_start
 _qemu_ios_audio_capture_read
 _qemu_ios_audio_capture_stop
 _qemu_ios_ui_microphone
+_qemu_ios_ui_camera
 _qemu_ios_speex_decode
 _qemu_ios_ui_paste
 _qemu_ios_ui_guest_pasteboard

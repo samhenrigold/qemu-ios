@@ -86,10 +86,13 @@ OBJECT_DECLARE_SIMPLE_TYPE(IPodTouchAMCState, IPOD_TOUCH_AMC)
 #define AMC_RESULT_OFFSET_21 0x18000
 #define AMC_APERTURE_21      0x40000   /* DT /arm-io/amc reg[1] size */
 #define AMC_WINDOW_SIZE      0xa44     /* window 0; + 0x14 * n */
+#define AMC_WINDOW0_20       0x20000   /* AMC 2.0's, of AMC_BUF_SIZE together */
+#define AMC_WINDOW1_20       0x10000
 #define AMC_DMA_DONE         (1u << 18)
 #define AMC_DMA_DONE_21      (1u << 20)
-#define AMC_E0_DONE          (1u << 16)  /* AMC 2.1: engine 0's completion source */
-#define AMC_E0_HEAD          0x000       /* AMC 2.1: engine 0's command list */
+#define AMC_E0_DONE          (1u << 14)  /* engine 0's completion source */
+#define AMC_E0_DONE_21       (1u << 16)
+#define AMC_E0_HEAD          0x000       /* engine 0's command list */
 #define AMC_XFER_FIFO        0x303060    /* AMC 2.1 transfer unit, engine 0's view */
 #define AMC_XFER_QUEUE       8
 /* Engine 0's list length bound, against a looping list only: iOS 7's AppleAMC (n90ap 11D257, a ringtone) chains
@@ -133,6 +136,7 @@ typedef struct IPodTouchAMCState {
     bool rev21;             /* AMC 2.1 (amc,s5l8920x) */
     uint32_t result_offset; /* derived from rev21 at realize */
     uint32_t dma_done;      /* input DMA completion source, from rev21 */
+    uint32_t e0_done;       /* engine 0's, from rev21 */
     uint32_t xfers;         /* AMC 2.1: engine 0's queued transfer jobs */
     uint32_t xfer[AMC_XFER_QUEUE * 3];  /* {bytes, from, to} */
     uint32_t e0_resume;     /* AMC 2.1: the list's next link after the job in flight; 0 none */
@@ -149,6 +153,9 @@ typedef struct IPodTouchAMCState {
     uint32_t enc_out_head;              /* bank 5's list: where the encoder program writes packets */
     uint32_t enc_out_offset;            /* bytes written there since the list was set */
     uint32_t enc_slot, enc_bytes;       /* the frame engine 0 moved into a slot, waiting for the go (0x98c) */
+    uint32_t enc_index;                 /* the next slot to take, for a driver without engine 0's jobs */
+    uint32_t enc_rest_len;
+    uint8_t enc_rest[0x2000];           /* packets not yet in a list: a packet is below 8 KiB */
     QEMUTimer *decode_timer;
 } IPodTouchAMCState;
 

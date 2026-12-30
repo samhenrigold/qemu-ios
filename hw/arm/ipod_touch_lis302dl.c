@@ -17,6 +17,10 @@
  * A state with no part identity (whoami 0, unit tests) passes through too.
  */
 
+/* A shake, as a hand makes one: 3 g each way, for 0.6 s. */
+#define LIS_SHAKE_PEAK (3 * 64)
+#define LIS_SHAKE_NS   600000000
+
 static int lis302dl_counts(const LIS302DLState *s, int v)
 {
     if (s->whoami != ACCEL_WHOAMI_VALUE) {
@@ -176,7 +180,7 @@ void lis302dl_apply_orientation(LIS302DLState *s, uint32_t o)
 
 /* Generate only on a guest sample boundary. Repeated reads within one period
  * see the same triplet, regardless of the host input event rate. Lazy sampling
- * avoids an always-running timer on a part whose interrupt pin is not modeled. */
+ * avoids an always-running timer: the only interrupt modeled is a shake's. */
 static void lis302dl_sample(LIS302DLState *s, int64_t now)
 {
     uint32_t rate = s->ctrl_reg1 & 0x80 ? 400 : 100;
@@ -195,8 +199,8 @@ static void lis302dl_sample(LIS302DLState *s, int64_t now)
         }
     }
     int64_t elapsed = now - s->shake_start_ns;
-    if (s->shake_start_ns >= 0 && elapsed >= 0 && elapsed < 200000000) {
-        int impulse = lis302dl_counts(s, (elapsed / 20000000) & 1 ? -127 : 127);
+    if (s->shake_start_ns >= 0 && elapsed >= 0 && elapsed < LIS_SHAKE_NS) {
+        int impulse = lis302dl_counts(s, (elapsed / 20000000) & 1 ? -LIS_SHAKE_PEAK : LIS_SHAKE_PEAK);
         values[0] = impulse;
         values[1] = -impulse;
         values[2] = impulse / 2;
@@ -243,9 +247,21 @@ static void lis302dl_trace_poll(LIS302DLState *s, int64_t now)
     }
 }
 
+/*
+ * A shake is the only thing that passes the wake-up threshold (2 g), so it is checked here. 3.x's UIKit waits for
+ * this interrupt before it samples at all, then every 100 ms (7E18 -[UIMotionEvent _enablePeakDetectionIfNecessary]
+ * and accelerometer:didAccelerateWithTimeStamp:...); 4.x and later poll.
+ */
 void lis302dl_shake(LIS302DLState *s)
 {
+    uint8_t *cfg = &s->wake[0], *src = &s->wake[ACCEL_WU_SRC - ACCEL_WU_CFG];
+    int peak = MIN(127, lis302dl_counts(s, LIS_SHAKE_PEAK));
+
     s->shake_start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    if ((*cfg & 0x0a) && peak >= (s->wake[ACCEL_WU_THS - ACCEL_WU_CFG] & 0x7f)) {
+        *src = 0x40 | (*cfg & 0x0a);
+        qemu_irq_raise(s->irq);
+    }
 }
 
 void lis302dl_set_axis_value(LIS302DLState *s, char axis, int v)
@@ -332,6 +348,13 @@ static uint8_t lis302dl_recv(I2CSlave *i2c)
         case ACCEL_CTRL_REG3:
             ret = s->ctrl_reg3;
             break;
+        case ACCEL_WU_CFG ... ACCEL_WU_DUR:
+            ret = s->wake[reg - ACCEL_WU_CFG];
+            if (reg == ACCEL_WU_SRC) {
+                s->wake[reg - ACCEL_WU_CFG] = 0;
+                qemu_irq_lower(s->irq);
+            }
+            break;
         default:
             if (lis302dl_debug()) {
                 TRACE_PRINTF(trace_lis302dl_log, "%s: unknown register 0x%02x\n", __func__, reg);
@@ -379,6 +402,9 @@ static int lis302dl_send(I2CSlave *i2c, uint8_t data)
                                     ACCEL_CTRL_REG2_BOOT_LIS331 : ACCEL_CTRL_REG2_BOOT);
             break;
         case ACCEL_CTRL_REG3: s->ctrl_reg3 = data; break;
+        case ACCEL_WU_CFG:
+        case ACCEL_WU_THS:
+        case ACCEL_WU_DUR: s->wake[(s->cmd & 0x7f) - ACCEL_WU_CFG] = data; break;
         default:
             if (lis302dl_debug()) {
                 TRACE_PRINTF(trace_lis302dl_log, "%s: write 0x%02x to reg 0x%02x\n", __func__, data, s->cmd);
@@ -498,6 +524,7 @@ static void lis302dl_init(Object *obj)
 {
     LIS302DLState *s = LIS302DL(obj);
 
+    qdev_init_gpio_out(DEVICE(obj), &s->irq, 1);
     /* Power-on default: upright in portrait. */
     lis302dl_apply_orientation(s, 1);
     s->last_sample_ns = s->shake_start_ns = s->trace_last_poll_ns = -1;
@@ -541,7 +568,7 @@ static int lis302dl_post_load(void *opaque, int version)
  * lands with the accelerometer at rest at its steady-state vector. */
 static const VMStateDescription vmstate_lis302dl = {
     .name = "lis302dl",
-    .version_id = 3,
+    .version_id = 4,
     .minimum_version_id = 1,
     .post_load = lis302dl_post_load,
     .fields = (const VMStateField[]) {
@@ -563,6 +590,7 @@ static const VMStateDescription vmstate_lis302dl = {
         VMSTATE_BOOL_V(flat_pose, LIS302DLState, 2),
         VMSTATE_UNUSED_V(3, 4),     /* a sample rate override, always 0 */
         VMSTATE_UINT32_V(noise_state, LIS302DLState, 3),
+        VMSTATE_UINT8_ARRAY_V(wake, LIS302DLState, 4, 4),
         VMSTATE_END_OF_LIST()
     }
 };

@@ -18,6 +18,7 @@
 #include "ui/input.h"
 #include "qapi/error.h"
 #include "qom/object.h"
+#include "hw/arm/ios-camera.h"
 #include "hw/core/boards.h"
 #include "hw/arm/ipod-attitude.h"
 #include "qapi/qapi-commands-qom.h"
@@ -592,6 +593,11 @@ void qemu_ios_ui_microphone(bool allowed)
     }
 }
 
+void qemu_ios_ui_camera(bool allowed)
+{
+    ios_camera_set_allowed(allowed);
+}
+
 /* --- network restrict flip ----------------------------------------------- */
 #ifdef CONFIG_SLIRP
 #include "net/slirp.h"
@@ -728,12 +734,14 @@ void qemu_ios_agent_cancel(const char *id)
 
 /* A clean shutdown: the agent's halt (reboot2(RB_HALT), where SpringBoard's power-off slider ends), else
  * (1.x has no agent) the board's power-off gesture. */
+extern void ipod_touch_unplug_when_dark(void);
 int qemu_ios_ui_shutdown(void)
 {
     if (!qemu_ios_ui_ready() || qemu_ios_ui_storage_failed()) {
         return 0;
     }
     if (qemu_ios_agent_status() == 1 && qemu_ios_agent_request("qemu-ios-shutdown halt\n")) {
+        ipod_touch_unplug_when_dark();
         return 1;
     }
     qemu_ios_ui_powerdown();

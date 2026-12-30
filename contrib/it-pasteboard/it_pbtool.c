@@ -26,10 +26,9 @@ int main(int argc, char **argv)
         _exit(2);
     }
     id_ pool = m0(m0(cls_pool, sel_alloc), sel_init);
-    id_ pb = m0(cls_pasteboard, sel_general);
     int rc = 1;
     if (argv[1][0] == 'g') {
-        id_ d = pb ? m1(pb, sel_dataForType, s_uti) : 0;
+        id_ d = pasteboard_text();
         if (d) {
             write(1, (const char *)m0(d, sel_bytes), (unsigned)mlong(d, sel_length));
             rc = 0;
@@ -50,11 +49,7 @@ int main(int argc, char **argv)
             }
         }
         text[n] = 0;
-        id_ s = m1s(cls_string, sel_stringWithUTF8, text);
-        if (pb && s) {
-            m2(pb, sel_setValue, s, s_uti);
-            rc = 0;
-        }
+        rc = !pasteboard_set(text);
     }
     m0(pool, sel_release);
     _exit(rc);

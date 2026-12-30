@@ -48,6 +48,8 @@
 #include "hw/arm/exynos4210.h"
 #include "hw/arm/ipod_touch_2g.h"
 #include "hw/arm/s5l8930.h"
+#include "hw/arm/ios-typist.h"
+#include "ui/input.h"
 #include "hw/intc/pl192.h"
 #include "hw/core/qdev-properties.h"
 #include "system/reset.h"
@@ -200,7 +202,7 @@ static const S5L8920Board s5l8920_n18 = {
         { 0, 0x74, TYPE_PCF50633, 0x9d },
         { 0, 0x4a, TYPE_CS42L58 },
         { 0, 0x3a, TYPE_CD3272MIKEY },
-        { 2, 0x1d, TYPE_LIS302DL },       /* its DT interrupt (0xa2) is not driven */
+        { 2, 0x1d, TYPE_LIS302DL, 0xa2 },
     },
     .headset = true,
     .accel_dt = "04000000",
@@ -258,7 +260,7 @@ static const S5L8920Board s5l8920_n88 = {
         { 0, 0x74, TYPE_PCF50633, 0x9d },
         { 0, 0x4a, TYPE_CS42L61 },       /* a register file to its driver, as on the iPad, and its volume */
         { 0, 0x39, TYPE_CD3272MIKEY },
-        { 0, 0x1d, TYPE_LIS302DL },
+        { 0, 0x1d, TYPE_LIS302DL, 0xa2 },
         { 0, 0x1e, TYPE_S5L8930_AK8973 },
         { 2, 0x49, TYPE_S5L8930_TSL2561, 0x9e },     /* DT als interrupt */
     },
@@ -286,6 +288,8 @@ struct S5L8920MachineState {
     DeviceState *codec;                  /* the CS42L58 on i2s0 (the 3GS's CS42L61 as its register file) */
     DeviceState *iopcore;
     IPodTouchMultitouchState *mt;
+    IosTypist typist;                    /* the Mac's keys: these guests take no USB keyboard */
+    bool kbd_shift;
     synopsys_usb_state *usb_otg;
     Pcf50633State *pmu;
     LIS302DLState *accel;
@@ -684,6 +688,8 @@ static const ARMCPRegInfo s5l8920_cp_reginfo[] = {
 
 static void s5l8920_pwroff_tick(void *opaque);
 static Notifier s5l8920_powerdown_notifier;
+static const QemuInputHandler s5l8920_kbd_handler;
+static void s5l8920_typist_touch(void *opaque, int x, int y, bool down);
 
 /* The pacing source over a UART's URXH: what its receive FIFO holds (UFSTAT). */
 static uint32_t s5l8920_uart_rx_avail(void *opaque, hwaddr addr, bool to_device)
@@ -698,6 +704,11 @@ static uint32_t s5l8920_uart_rx_avail(void *opaque, hwaddr addr, bool to_device)
 static void s5l8920_cdma_kick(void *opaque)
 {
     s5l8930_cdma_kick(DEVICE(opaque));
+}
+
+static void s5l8920_amc_port_sink(void *cdma)
+{
+    s5l8930_cdma_sink_done(cdma, S5L8920_AMC_PORT_BASE, AMC_PORT_SIZE);
 }
 
 static void s5l8920_bt_rxdma(void *opaque, int n, int level)
@@ -949,6 +960,7 @@ static void s5l8920_init(MachineState *machine)
         sysbus_connect_irq(sbd, 0, s5l8920_irq(s, S5L8920_IRQ_AMC + 7));
         sysbus_mmio_map(sbd, 1, S5L8920_AMC_PORT_BASE);
         IPOD_TOUCH_AMC(dev)->port_kick = s5l8920_cdma_kick;
+        IPOD_TOUCH_AMC(dev)->port_sink = s5l8920_amc_port_sink;
         IPOD_TOUCH_AMC(dev)->port_opaque = cdma;
         s5l8930_cdma_set_source(cdma, S5L8920_AMC_PORT_BASE, AMC_PORT_SIZE,
                                 ipod_touch_amc_port_avail, dev);
@@ -1171,6 +1183,8 @@ static void s5l8920_init(MachineState *machine)
     }
 
     s->pwroff_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, s5l8920_pwroff_tick, s);
+    ios_typist_init(&s->typist, s5l8920_typist_touch, s);
+    qemu_input_handler_register(s->gpio, &s5l8920_kbd_handler);
     s->ap_off_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, s5l8920_ap_cut, s);
     qemu_register_powerdown_notifier(&s5l8920_powerdown_notifier);
     qemu_register_reset(s5l8920_cpu_reset, s);
@@ -1381,6 +1395,30 @@ static void s5l8920_pwroff_touch(S5L8920MachineState *s, int x, int y, bool down
 {
     ipod_touch_multitouch_set_finger(s->mt, 0, x / 319.0f, 1.0f - y / 479.0f, down);
 }
+
+static void s5l8920_typist_touch(void *opaque, int x, int y, bool down)
+{
+    s5l8920_pwroff_touch(opaque, x, y, down);
+}
+
+static void s5l8920_kbd_event(DeviceState *dev, QemuConsole *src, InputEvent *evt)
+{
+    S5L8920MachineState *s = S5L8920_MACHINE(qdev_get_machine());
+    int q = qemu_input_key_value_to_qcode(evt->u.key.data->key);
+    uint16_t ch = ios_typist_char(q, s->kbd_shift);
+
+    if (q == Q_KEY_CODE_SHIFT || q == Q_KEY_CODE_SHIFT_R) {
+        s->kbd_shift = evt->u.key.data->down;
+    } else if (ch && evt->u.key.data->down) {
+        ios_typist_type(&s->typist, ch);
+    }
+}
+
+static const QemuInputHandler s5l8920_kbd_handler = {
+    .name = "S5L8920 Keyboard",
+    .mask = INPUT_EVENT_MASK_KEY,
+    .event = s5l8920_kbd_event,
+};
 
 static void s5l8920_pwroff_tick(void *opaque)
 {

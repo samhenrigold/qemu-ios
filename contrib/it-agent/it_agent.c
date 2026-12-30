@@ -118,6 +118,10 @@ static long (*mlong)(id_, SEL_);
 #define C(n) p_getClass(n)
 
 static id_ s_uti;          /* @"public.utf8-plain-text", retained forever */
+static id_ s_uti_text;     /* @"public.text", the only one iOS 10's Safari gives what a page copies */
+/* CFRunLoopRunInMode and kCFRunLoopDefaultMode, to wait in (clipboard_wait) */
+static int (*p_runInMode)(id_, double, unsigned char);
+static id_ *p_defaultMode;
 static SEL_ sel_general, sel_setValue, sel_dataForType, sel_bytes, sel_length;
 static SEL_ sel_alloc, sel_init, sel_release, sel_retain, sel_stringWithUTF8;
 static id_ cls_pool, cls_string, cls_pasteboard;
@@ -139,18 +143,25 @@ static char pb_last[PB_BUF];  /* the guest text we last told the host about */
  * over whatever the host's clipboard holds. -2 = text over the cap. */
 static long pb_last_len = -1;
 
+#include "pasteboard-db.h"
+static int pb_by_file;       /* iOS 9: pasteboard-db.h */
+
 static int objc_setup(void)
 {
     void *objc = dlopen("/usr/lib/libobjc.A.dylib", RTLD_NOW);
     dlopen("/System/Library/Frameworks/Foundation.framework/Foundation", RTLD_NOW);
+    void *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_NOW);
     void *uikit = dlopen("/System/Library/Frameworks/UIKit.framework/UIKit", RTLD_NOW);
-    if (!objc || !uikit) {
+    if (!objc || !cf || !uikit) {
         return 0;
     }
+    p_runInMode = (int (*)(id_, double, unsigned char))dlsym(cf, "CFRunLoopRunInMode");
+    p_defaultMode = (id_ *)dlsym(cf, "kCFRunLoopDefaultMode");
+    pb_by_file = pb_is_ios9(cf);
     p_getClass = (id_ (*)(const char *))dlsym(objc, "objc_getClass");
     p_sel = (SEL_ (*)(const char *))dlsym(objc, "sel_registerName");
     void *msg = dlsym(objc, "objc_msgSend");
-    if (!p_getClass || !p_sel || !msg) {
+    if (!p_getClass || !p_sel || !msg || !p_runInMode || !p_defaultMode) {
         return 0;
     }
     m0 = (id_ (*)(id_, SEL_))msg;
@@ -181,8 +192,36 @@ static int objc_setup(void)
     id_ pool = m0(m0(cls_pool, sel_alloc), sel_init);
     s_uti = m0(m1s(cls_string, sel_stringWithUTF8, "public.utf8-plain-text"),
                sel_retain);
+    s_uti_text = m0(m1s(cls_string, sel_stringWithUTF8, "public.text"), sel_retain);
     m0(pool, sel_release);
-    return s_uti != 0;
+    return s_uti && s_uti_text;
+}
+
+/* The pasteboard's text, or 0. Explicit UTIs: dataForPasteboardType: with a real type is the safe read; -string and
+ * -pasteboardTypes are the ones that kill the daemon. */
+static id_ pasteboard_text(void)
+{
+    if (pb_by_file) return pb_db_text();
+    id_ pb = m0(cls_pasteboard, sel_general);
+    id_ d = pb ? m1(pb, sel_dataForType, s_uti) : 0;
+    return d || !pb ? d : m1(pb, sel_dataForType, s_uti_text);
+}
+
+/* `text` (UTF-8) onto it; 0 when that can't be. */
+static int pasteboard_set(const char *text)
+{
+    id_ pb = pb_by_file ? 0 : m0(cls_pasteboard, sel_general), s = m1s(cls_string, sel_stringWithUTF8, text);
+    if (!s || (!pb && !pb_by_file)) return 0;
+    if (pb_by_file) pb_db_set(s);
+    else m2(pb, sel_setValue, s, s_uti);
+    return 1;
+}
+
+/* A quarter second, in the main run loop: iOS 10's UIPasteboard keeps what it read until the main queue hears of
+ * another process's copy. A run loop with nothing to wait on (an older iOS's) returns at once. */
+static void clipboard_wait(void)
+{
+    if (p_runInMode(*p_defaultMode, 0.25, 0) == 1 /* kCFRunLoopRunFinished */) usleep(250000);
 }
 
 /* Host -> guest. Returns 1 if something was pasted in. */
@@ -221,13 +260,7 @@ static int pump_host_to_guest(void)
     }
 
     id_ pool = m0(m0(cls_pool, sel_alloc), sel_init);
-    id_ pb = m0(cls_pasteboard, sel_general);
-    if (pb) {
-        id_ s = m1s(cls_string, sel_stringWithUTF8, pb_in);
-        if (s) {
-            m2(pb, sel_setValue, s, s_uti);
-        }
-    }
+    pasteboard_set(pb_in);
     m0(pool, sel_release);
 
     /*
@@ -245,20 +278,17 @@ static int pump_host_to_guest(void)
 /* Guest -> host. Publishes when the guest pasteboard's text changes. */
 static void pump_guest_to_host(void)
 {
+    if (pb_by_file && !pb_db_changed() && pb_last_len != -1) {
+        return;
+    }
     id_ pool = m0(m0(cls_pool, sel_alloc), sel_init);
-    id_ pb = m0(cls_pasteboard, sel_general);
     const char *bytes = 0;
     long len = 0;
 
-    if (pb) {
-        /* Explicit UTI. dataForPasteboardType: with a real type is the safe
-         * read; -string and -pasteboardTypes are the ones that kill the
-         * daemon. */
-        id_ d = m1(pb, sel_dataForType, s_uti);
-        if (d) {
-            len = mlong(d, sel_length);
-            bytes = (const char *)m0(d, sel_bytes);
-        }
+    id_ d = pasteboard_text();
+    if (d) {
+        len = mlong(d, sel_length);
+        bytes = (const char *)m0(d, sel_bytes);
     }
     if (!bytes || len < 0) {
         len = 0;
@@ -325,7 +355,7 @@ static int clipboard_main(void)
     }
     for (;;) {
         if (!pump_host_to_guest()) pump_guest_to_host();
-        usleep(250000);
+        clipboard_wait();
     }
 }
 

@@ -20,6 +20,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "hw/arm/ios-camera.h"
 #include "hw/arm/ios-boot-args.h"
 #include "hw/arm/machines-qom.h"
 #include "qapi/error.h"
@@ -204,7 +205,7 @@ static const A4Board a4_k48 = {
          */
         { 0, 0x39, TYPE_CD3272MIKEY },
         /* I2C2: LIS331DLH accelerometer and TSL2581 light sensor. */
-        { 2, 0x19, TYPE_LIS302DL },
+        { 2, 0x19, TYPE_LIS302DL, 0x24 },
         { 2, 0x39, TYPE_S5L8930_TSL2581, 0x25 },     /* DT als interrupt */
     },
     /* Read without it, "portrait" (1) was upside down (SpringBoard's interface orientation 2); checked against
@@ -1221,8 +1222,8 @@ static void ipad1_i2c_create(IPad1MachineState *s, int n)
              * checking the value, writes CTRL_REG1-4 and INT1_CFG/THS/DURATION,
              * and reads OUT_X/Y/Z as 16-bit bursts (sub-address | 0x80); the
              * iPod LIS302DL model does all of that once told the part's
-             * WHO_AM_I. The DT interrupt pins (0x24/0x26, 0x25) are not
-             * driven: nothing before userland waits on them.
+             * WHO_AM_I. Its INT1 (0x24) tells 3.2 of a shake; the other DT
+             * pins (0x26, 0x25) are not driven.
              */
             qdev_prop_set_uint8(dev, "whoami", 0x32);
             qdev_prop_set_string(dev, "dt-orientation", s->board->accel_dt);
@@ -1799,6 +1800,7 @@ static void ipad1_init(MachineState *machine)
     /* The camera ISP (DT isp: reg 0x88300000 and the ISP CPU's 0x88100000, interrupts 8 and 9). */
     if (s->camera) {
         dev = qdev_new(TYPE_S5L8930_ISP);
+        ios_camera_add_file(OBJECT(s));
         s5l8930_isp_set_dart(dev, s->dart1);
         sbd = SYS_BUS_DEVICE(dev);
         sysbus_realize_and_unref(sbd, &error_fatal);
@@ -2511,7 +2513,7 @@ static void ipad1_class_init(ObjectClass *klass, const void *data)
         "default off unmatches it (compatible \"none\") at every reset");
     object_class_property_add_bool(klass, "camera", ipad1_get_camera, ipad1_set_camera);
     object_class_property_set_description(klass, "camera",
-        "kboot= on a camera board: leave the DT's isp node matched (there is no ISP model yet); "
+        "kboot= on a camera board: leave the DT's isp node matched; "
         "default off unmatches it at every reset");
     object_class_property_add_bool(klass, "ring-switch", ipad1_get_ring_switch, ipad1_set_ring_switch);
     object_class_property_set_description(klass, "ring-switch",

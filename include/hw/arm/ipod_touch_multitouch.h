@@ -52,6 +52,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(IPodTouchMultitouchState, IPOD_TOUCH_MULTITOUCH)
 #define MT_REPORT_FAMILY_ID_SIZE           0x1
 #define MT_REPORT_SENSOR_INFO_SIZE         0x5
 #define MT_REPORT_SENSOR_DIMENSIONS_SIZE   0x8
+#define MT_REPORT_SENSOR_SURFACE_SIZE      0x10   /* the dimensions, then the screen's edges */
 #define MT_REPORT_UNKNOWN_BF_SIZE          0x4
 #define MT_REPORT_UNKNOWN_AF_SIZE          0x1
 
@@ -61,6 +62,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(IPodTouchMultitouchState, IPOD_TOUCH_MULTITOUCH)
 #define MT_CMD_GET_REPORT_INFO       0xE3
 #define MT_CMD_SHORT_CONTROL_WRITE   0xE4
 #define MT_CMD_SHORT_CONTROL_READ    0xE6
+#define MT_CMD_LONG_CONTROL_READ     0xE7   /* a report over the 11 bytes a short one holds */
 #define MT_CMD_FRAME_READ            0xEA
 /*
  * 3.1.3's AppleMultitouchZ2SPI never issues 0xEA. It polls the panel with 0xEB
@@ -224,6 +226,9 @@ typedef struct MTSensorProfile {
     uint8_t region_param[8], region_param_len;
     int frame_x0, frame_y0;             /* frame value at 0.0 */
     int frame_width, frame_height;      /* span from 0.0 to 1.0 */
+    /* The screen's edges in frame values: least x and y, greatest x and y. iOS works out its own, by family and
+     * version, for a sensor that gives none (all 0). */
+    int16_t edges[4];
     bool contact_flags;                /* 30-byte paths with controller flags */
 } MTSensorProfile;
 

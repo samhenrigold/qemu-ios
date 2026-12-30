@@ -196,8 +196,11 @@ static bool scaler_rgb(IPodScalerState *s)
  * strides in bytes at +0x1c and +0x3c (UV << 16 | Y). The camera's viewfinder takes the same path scaled
  * down: the ISP's 2592x1936 frame to 640x852, turned. Each side's planes are tiled or linear as its format's
  * bit 10 says (scaler_row), as for RGB: AppleM2ScalerCSCHal sets the bit whatever the format.
- * ponytail: nearest sampling where the hardware has polyphase taps, and one turning direction (the movie
- * came out upright with it); +0x58 (3 here) likely selects it.
+ * +0x58 is the turn: bits 0-1 a quarter turn clockwise (3) or the other way (1) or a half turn (2), of the source
+ * flipped left to right (bit 2) or top to bottom (bit 3). A movie and the back camera ask for 3, the front camera's
+ * viewfinder, a mirror, for 5 (10A405), 0xb (11D257, 14G60) or, on an iPad, 8 (14G60). The iPad 2 turns
+ * each frame twice: 2, then 2 again, or for the mirror 0xa (9B206) or 4 (11A465).
+ * ponytail: nearest sampling where the hardware has polyphase taps.
  */
 static bool scaler_nv12(IPodScalerState *s)
 {
@@ -207,6 +210,8 @@ static bool scaler_nv12(IPodScalerState *s)
     unsigned sys = r[0x1c / 4] & 0xffff, suvs = r[0x1c / 4] >> 16;
     unsigned dys = r[0x3c / 4] & 0xffff, duvs = r[0x3c / 4] >> 16;
     bool rot = sw != sh && dw != dh && (sw > sh) != (dw > dh);
+    unsigned turn = r[0x58 / 4];
+    bool ccw = (turn & 3) == 1, half = (turn & 3) == 2, flip_u = turn & 4, flip_v = turn & 8;
     bool stiled = r[0x10 / 4] & 0x400, dtiled = r[0x30 / 4] & 0x400;
 
     if ((r[0x10 / 4] & 7) || (r[0x30 / 4] & 7) || !sw || !sh || sw > 4096 || sh > 4096 || (sw | sh) & 1 ||
@@ -222,11 +227,13 @@ static bool scaler_nv12(IPodScalerState *s)
             return false;
         }
     }
-    /* Destination (x, j) samples source row sh - 1 - x, column j when turned, scaled to the source's size. */
+    /* Destination (x, j) samples source column j, row x when turned, scaled to the source's size. */
+    bool back_u = flip_u != (rot ? ccw : half), back_v = flip_v != (rot ? !ccw : half);
     for (unsigned j = 0; j < dh; j++) {
         for (unsigned x = 0; x < dw; x++) {
-            row[x] = rot ? y[(size_t)(sh - 1 - (uint64_t)x * sh / dw) * sw + (uint64_t)j * sw / dh]
-                         : y[(size_t)((uint64_t)j * sh / dh) * sw + (uint64_t)x * sw / dw];
+            unsigned u = rot ? (uint64_t)j * sw / dh : (uint64_t)x * sw / dw;
+            unsigned v = rot ? (uint64_t)x * sh / dw : (uint64_t)j * sh / dh;
+            row[x] = y[(size_t)(back_v ? sh - 1 - v : v) * sw + (back_u ? sw - 1 - u : u)];
         }
         if (!scaler_write_bus(s, scaler_row(r[0x34 / 4], j, dys, ROUND_UP(dw, 256), dtiled), row, dw)) {
             return false;
@@ -234,9 +241,9 @@ static bool scaler_nv12(IPodScalerState *s)
     }
     for (unsigned j = 0; j < dh / 2; j++) {      /* chroma pairs, the same turn at half size */
         for (unsigned x = 0; x < dw / 2; x++) {
-            const uint8_t *c = rot ? uv + (size_t)(sh / 2 - 1 - (uint64_t)x * sh / dw) * sw
-                                         + 2 * ((uint64_t)j * sw / dh)
-                                   : uv + (size_t)((uint64_t)j * sh / dh) * sw + 2 * ((uint64_t)x * sw / dw);
+            unsigned u = rot ? (uint64_t)j * sw / dh : (uint64_t)x * sw / dw;
+            unsigned v = rot ? (uint64_t)x * sh / dw : (uint64_t)j * sh / dh;
+            const uint8_t *c = uv + (size_t)(back_v ? sh / 2 - 1 - v : v) * sw + 2 * (back_u ? sw / 2 - 1 - u : u);
             row[2 * x] = c[0];
             row[2 * x + 1] = c[1];
         }

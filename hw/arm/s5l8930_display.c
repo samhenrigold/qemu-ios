@@ -49,6 +49,8 @@
 #define DP_UI_SRC_END       0x60      /* x1 << 16 | y1, the source rectangle's far corner */
 #define DP_UI_DST_END       0x64      /* x1 << 16 | y1, the destination's far corner */
 
+#define DP_POST_MATRIX      0x2068    /* H5P: 9 words, signed 4.12, then 3 offsets, 11 bits signed in 10-bit steps */
+
 #define DP_IRQ_VBL          0x001
 #define DP_IRQ_SWAP_DONE    0x100
 
@@ -128,6 +130,7 @@ struct S5L8930DisplayState {
     uint32_t calib[3][256];  /* the panel's calibration (panel_gamma) */
     uint8_t gamma8[3][256];  /* tables 4-6 as the panel shows them, 8 bits in, 8 out */
     bool gamma_identity;
+    uint32_t post[12];       /* DP_POST_MATRIX as the surface shows it */
     uint32_t tvout[TVOUT_SIZE / 4];
     S5L8930Dart dart;        /* dart2 (hw/arm/s5l8930_dart.c) */
 
@@ -589,12 +592,13 @@ static bool scanout_layer(S5L8930DisplayState *s, int layer, unsigned w, unsigne
          * writes destination corners at +54/+58. H3 uses +50/+60,+54/+64. */
         sorg = ui[0x60 / 4]; send = ui[0x70 / 4]; end = ui[0x58 / 4];
         unsigned regions = ui[0x5c / 4] & 15;
-        if (regions & (regions - 1)) {
+        if ((regions & (regions - 1)) || (regions && ui[0x50 / 4] && (sorg || send != ui[0x50 / 4]))) {
             /* H5P can fetch several disjoint UI regions over a video plane.
              * +50 is the full source extent; +60..6c/+70..7c are the four
              * region corners, enabled by +5c's low bits. Stretching region
              * zero to the whole destination turns Camera's top bar into
-             * full-screen vertical strips (native 14G61). */
+             * full-screen vertical strips (native 14G61), and one region
+             * its controls on the iPad 4 (14G60). */
             unsigned width = ui[0x50 / 4] >> 16 & 0x3fff;
             unsigned height = ui[0x50 / 4] & 0x3fff;
             if (!width || !height) return false;
@@ -778,7 +782,7 @@ static bool layers(S5L8930DisplayState *s, unsigned w, unsigned h, UILayer u[2],
  * The video layer (0x1038 bit 10; block at +0x3000): NV12 that the pipe scales and converts itself, as
  * 4.x plays a movie (MPMoviePlayer: VXD decodes, the M2 scaler turns the frame upright, the pipe shows
  * it under UI1, which CA leaves clear there). +0x307c/+0x3080 Y and CbCr bases, +0x3088/+0x308c their
- * strides, +0x3094 source w << 16 | h, +0x309c destination size, +0x30a0 destination origin,
+ * strides, +0x3074/+0x3078 their origins x << 16 | y, +0x3094 source w << 16 | h, +0x309c destination size, +0x30a0 destination origin,
  * +0x3024..+0x3044 the YCbCr-to-RGB matrix (signed 4.12, rows R, G, B; columns Y, Cb, Cr).
  * ponytail: nearest sampling where the pipe has polyphase taps (+0x3120 on); the blend order taken as
  * video under UI1 (+0x2044/+0x2048); low stride bits (+0x3088 = 0x142) dropped as flags.
@@ -791,7 +795,7 @@ static bool video_compose(S5L8930DisplayState *s, unsigned w, unsigned h, uint32
     unsigned x0 = r[0x30a0 / 4] >> 16, y0 = r[0x30a0 / 4] & 0xffff;
     unsigned ys = r[0x3088 / 4] & ~0xfu, uvs = r[0x308c / 4] & ~0xfu;
     unsigned uv_width = (sw + 1) & ~1u;
-    uint32_t ybase = r[0x307c / 4], uvbase = r[0x3080 / 4];
+    uint32_t ybase = r[0x307c / 4], uvbase = r[0x3080 / 4], yo = r[0x3074 / 4], uvo = r[0x3078 / 4];
     const uint32_t *ytables = NULL, *uvtables = NULL;
     int m[9];
 
@@ -814,6 +818,8 @@ static bool video_compose(S5L8930DisplayState *s, unsigned w, unsigned h, uint32
             uvbase &= 0xfff;
         }
     }
+    ybase += (yo & 0xfff) * ys + (yo >> 16 & 0xfff);
+    uvbase += (uvo & 0xfff) * uvs + (uvo >> 16 & 0xfff) * 2;
     for (int i = 0; i < 9; i++) {
         m[i] = (int16_t)r[(s->h5p ? 0x302c : 0x3024) / 4 + i];
     }
@@ -997,6 +1003,37 @@ static void gamma_row(const S5L8930DisplayState *s, const uint32_t *src, uint32_
     }
 }
 
+/*
+ * One row through the pipe's output matrix, which comes before the gamma. iOS inverts the colors with it (-1 and
+ * 0x3ff on each; 14G60 AppleH5PDisplayPipe 811e732c) on the A6 in 10.3.3 and on the A5s from 8.4.1 at the latest,
+ * and mirrors the gamma tables on the A6 in 9.1 and on the A5s to 7.1.2.
+ */
+static void post_row(const uint32_t post[12], const uint32_t *src, uint32_t *d, unsigned w)
+{
+    for (unsigned x = 0; x < w; x++) {
+        uint32_t p = src[x], out = p & 0xff000000u;
+
+        for (int k = 0; k < 3; k++) {
+            int v = 2048;
+
+            for (int i = 0; i < 3; i++) {
+                v += (int16_t)post[k * 3 + i] * (int)((p >> (16 - 8 * i)) & 0xff);
+            }
+            v = (v >> 12) + sextract32(post[9 + k], 0, 11) * 255 / 1023;
+            out |= (uint32_t)MIN(255, MAX(0, v)) << (16 - 8 * k);
+        }
+        d[x] = out;
+    }
+}
+
+/* Unwritten, as iBoot leaves it, the matrix changes nothing. */
+static bool post_identity(const uint32_t post[12])
+{
+    static const uint32_t none[12], one[12] = { 0x1000, 0, 0, 0, 0x1000, 0, 0, 0, 0x1000 };
+
+    return !memcmp(post, none, sizeof(none)) || !memcmp(post, one, sizeof(one));
+}
+
 /* ponytail: full redraw every host refresh (~30 Hz, 3 MiB), add dirty
  * tracking via framebuffer_update_display if it shows up in profiles. */
 static void display_update(void *opaque)
@@ -1006,10 +1043,15 @@ static void display_update(void *opaque)
     unsigned w, h;
     uint32_t key[4];
     g_autofree uint32_t *live = NULL;
-    const uint32_t *img;
+    const uint32_t *img, *post = s->pipe[0].regs + DP_POST_MATRIX / 4;
+    g_autofree uint32_t *row = NULL;
     bool lit;
 
     panel_size(s, &w, &h);
+    if (s->h5p && memcmp(s->post, post, sizeof(s->post))) {
+        memcpy(s->post, post, sizeof(s->post));
+        s->shown = 0;
+    }
     surface = qemu_console_surface(s->con);
     if (surface_width(surface) != w || surface_height(surface) != h) {
         qemu_console_resize(s->con, w, h);
@@ -1052,15 +1094,23 @@ static void display_update(void *opaque)
         s->shown = 0;   /* live layers: drawn every refresh, as they may change without a swap */
     }
     s->shown_surface = surface;
+    if (!post_identity(s->post)) {
+        row = g_new(uint32_t, w);
+    }
     for (unsigned y = 0; y < h; y++) {
         uint8_t *d = surface_data(surface) + y * surface_stride(surface);
+        const uint32_t *src = img ? img + (size_t)y * w : NULL;
 
-        if (!img) {
+        if (src && row) {
+            post_row(s->post, src, row, w);
+            src = row;
+        }
+        if (!src) {
             memset(d, 0, w * 4);
         } else if (s->gamma_identity) {
-            memcpy(d, img + (size_t)y * w, w * 4);
+            memcpy(d, src, w * 4);
         } else {
-            gamma_row(s, img + (size_t)y * w, (uint32_t *)d, w);
+            gamma_row(s, src, (uint32_t *)d, w);
         }
     }
     dpy_gfx_update(s->con, 0, 0, w, h);
