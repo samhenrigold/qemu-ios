@@ -19,6 +19,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(LIS302DLState, LIS302DL)
 #define ACCEL_CTRL_REG1 0x20
 #define ACCEL_CTRL_REG2 0x21
 #define ACCEL_CTRL_REG3 0x22
+/* The first wake-up interrupt (the LIS331DLH's INT1), which 3.x arms for a shake. */
+#define ACCEL_WU_CFG    0x30   /* bits 1, 3, 5: x, y, z above the threshold; bit 6 latched until the source is read */
+#define ACCEL_WU_SRC    0x31   /* the bits that did it, and bit 6: active */
+#define ACCEL_WU_THS    0x32   /* counts, 7 bits */
+#define ACCEL_WU_DUR    0x33
 
 #define ACCEL_WHOAMI_VALUE	0x3B
 
@@ -50,6 +55,8 @@ typedef struct LIS302DLState {
 	uint16_t ctrl_reg1;
 	uint16_t ctrl_reg2;
 	uint16_t ctrl_reg3;
+    uint8_t wake[4];        /* ACCEL_WU_CFG.. */
+    qemu_irq irq;           /* its pin, 1 active */
     uint8_t whoami;         /* 0x3B LIS302DL (default), 0x32 LIS331DLH */
     /* "dt-orientation": the board DT accelerometer node's "orientation" bytes in hex, as the guest's driver
      * reads them; the part reads as that driver expects (ios_dt_mount). Empty: the device's own axes. */

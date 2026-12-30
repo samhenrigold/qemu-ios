@@ -202,7 +202,7 @@ static const S5L8920Board s5l8920_n18 = {
         { 0, 0x74, TYPE_PCF50633, 0x9d },
         { 0, 0x4a, TYPE_CS42L58 },
         { 0, 0x3a, TYPE_CD3272MIKEY },
-        { 2, 0x1d, TYPE_LIS302DL },       /* its DT interrupt (0xa2) is not driven */
+        { 2, 0x1d, TYPE_LIS302DL, 0xa2 },
     },
     .headset = true,
     .accel_dt = "04000000",
@@ -260,7 +260,7 @@ static const S5L8920Board s5l8920_n88 = {
         { 0, 0x74, TYPE_PCF50633, 0x9d },
         { 0, 0x4a, TYPE_CS42L61 },       /* a register file to its driver, as on the iPad, and its volume */
         { 0, 0x39, TYPE_CD3272MIKEY },
-        { 0, 0x1d, TYPE_LIS302DL },
+        { 0, 0x1d, TYPE_LIS302DL, 0xa2 },
         { 0, 0x1e, TYPE_S5L8930_AK8973 },
         { 2, 0x49, TYPE_S5L8930_TSL2561, 0x9e },     /* DT als interrupt */
     },

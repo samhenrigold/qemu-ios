@@ -1254,6 +1254,7 @@ static void n45_machine_init(MachineState *machine)
     dev = DEVICE(i2c_slave_new("lis302dl", 0x1D));
     qdev_prop_set_string(dev, "dt-orientation", s->board->accel_dt);
     i2c_slave_realize_and_unref(I2C_SLAVE(dev), i2c[0], &error_fatal);
+    qdev_connect_gpio_out(dev, 0, qdev_get_gpio_in(DEVICE(s->sysic), 0x7c));    /* DT accelerometer interrupts */
     s->accel = LIS302DL(dev);
     lis302dl_apply_orientation(s->accel, 1);   /* init ran before the mount was set */
     lis302dl_add_controls(s->accel, OBJECT(machine));
