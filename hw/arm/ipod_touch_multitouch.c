@@ -158,6 +158,21 @@ static void prepare_cmd_status_response(IPodTouchMultitouchState *s) {
     s->out_buffer[15] = (checksum >> 8) & 0xFF;
 }
 
+static bool mt_has_edges(const MTSensorProfile *p)
+{
+    return p->edges[2] != 0;
+}
+
+/* The 16 bytes of report 0xD9 a driver publishes as "Sensor Surface Descriptor". */
+static void mt_surface_report(const MTSensorProfile *p, uint8_t *out)
+{
+    stl_le_p(out, p->surface_width);
+    stl_le_p(out + 4, p->surface_height);
+    for (int i = 0; i < 4; i++) {
+        stw_le_p(out + 8 + 2 * i, p->edges[i]);
+    }
+}
+
 static void prepare_report_info_response(IPodTouchMultitouchState *s, uint8_t report_id) {
     memset(s->out_buffer + 1, 0, 15);
 
@@ -182,7 +197,7 @@ static void prepare_report_info_response(IPodTouchMultitouchState *s, uint8_t re
         report_length = s->profile->region_param_len;
     }
     else if(report_id == MT_REPORT_SENSOR_DIMENSIONS) {
-        report_length = MT_REPORT_SENSOR_DIMENSIONS_SIZE;
+        report_length = mt_has_edges(s->profile) ? MT_REPORT_SENSOR_SURFACE_SIZE : MT_REPORT_SENSOR_DIMENSIONS_SIZE;
     }
     else if(report_id == MT_REPORT_UNKNOWN_BF) {
         report_length = MT_REPORT_UNKNOWN_BF_SIZE;
@@ -253,6 +268,27 @@ static void prepare_short_control_response(IPodTouchMultitouchState *s, uint8_t 
 
     s->out_buffer[14] = (checksum & 0xFF);
     s->out_buffer[15] = (checksum >> 8) & 0xFF;
+}
+
+/*
+ * A long control read (14G60's kernel, 8085e9f0) is two transfers: a 16-byte request, tx[2] = 0, whose answer goes
+ * unread, then one of the report's length and 5 more, tx[2] = 1: the command, two bytes, the report, and the sum of all
+ * before it. Only the surface report is long.
+ */
+static void mt_long_control_response(IPodTouchMultitouchState *s, uint8_t report_id)
+{
+    uint16_t sum = 0;
+
+    if (report_id != MT_REPORT_SENSOR_DIMENSIONS || !mt_has_edges(s->profile)) {
+        qemu_log_mask(LOG_UNIMP, "[MT] unimplemented long-control report ID 0x%02x\n", report_id);
+        return;
+    }
+    mt_surface_report(s->profile, &s->out_buffer[3]);
+    for (int i = 0; i < 3 + MT_REPORT_SENSOR_SURFACE_SIZE; i++) {
+        sum += s->out_buffer[i];
+    }
+    stw_le_p(&s->out_buffer[3 + MT_REPORT_SENSOR_SURFACE_SIZE], sum);
+    s->buf_size = MT_REPORT_SENSOR_SURFACE_SIZE + 5;
 }
 
 /*
@@ -437,6 +473,9 @@ static uint32_t ipod_touch_multitouch_transfer(SSIPeripheral *dev, uint32_t valu
         else if(value == MT_CMD_SHORT_CONTROL_READ) {
             s->buf_size = 16;
         }
+        else if(value == MT_CMD_LONG_CONTROL_READ) {
+            s->buf_size = 16;
+        }
         else if(value == MT_CMD_N1_READ) {
             mt_n1_read(s);
         }
@@ -561,6 +600,9 @@ static uint32_t ipod_touch_multitouch_transfer(SSIPeripheral *dev, uint32_t valu
     else if(s->cur_cmd == MT_CMD_SHORT_CONTROL_READ && s->in_buffer_ind == 2) {
         MTT("short control read 0x%02x", s->in_buffer[1]);
         prepare_short_control_response(s, s->in_buffer[1]);
+    }
+    else if(s->cur_cmd == MT_CMD_LONG_CONTROL_READ && s->in_buffer_ind == 3 && s->in_buffer[2] == 1) {
+        mt_long_control_response(s, s->in_buffer[1]);
     }
 
     // TODO process register writes!

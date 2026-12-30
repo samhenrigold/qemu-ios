@@ -80,6 +80,7 @@ The launch above also enables the modem and camera.
 | Display | Shared H5P display variant | Display engines at 0x3a100000 and 0x39200000; DSI at 0x39500000 |
 | Scalers and DART | Shared scaler and DART models | Scalers at 0x38300000/0x38400000; DART at 0x38b00000 |
 | Graphics | Shared OpenGLES bridge | Guest GL dispatch, host acceleration and IOSurface synchronization |
+| Vibration motor | `s5l8920.pwm` (`hw/arm/s5l8920_pwm.c`), `ios_vibrator` | PWM at 0x33500000, channel 1, and the driver's enable, GPIO 0x0b07; its duty cycle, which iBoot takes from syscfg, is half |
 | Audio | MCA, I2S/CDMA, CS42L65 and CS35L19 | Speaker PCM, codec control, amplifier and DMA transport |
 | Camera | H4 ISP, shared JPEG and Topaz models | Generated front/rear sensors, still capture, H.264 encoding and native playback |
 | Guest services | Shared agent, package and pasteboard transports | Typed RPC, source-built guest helpers and versioned guest packages |
