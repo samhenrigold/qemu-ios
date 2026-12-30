@@ -3,7 +3,7 @@
  *
  * The focused text field lives in the app in front, so an agent in SpringBoard can't insert into it; taps go to
  * whoever is in front, with no guest code. Which keyboard is up is read off the screen, so that nothing is tapped
- * where there is none. We track its page, and its shift only while the guest doesn't capitalize by itself
+ * where there is none, and so is whether the letters show. We know its shift only while the guest doesn't capitalize by itself
  * (Settings > General > Keyboard).
  * shortcut: the upright 320x480 light keyboards alone; a phone number's, a sideways one and an alert's dark one get
  * nothing. Read their keys the same way if someone asks.
@@ -15,8 +15,9 @@
 #include "ui/surface.h"
 #include "trace.h"
 
-#define TAP_DOWN_MS 60      /* long enough to register, short enough not to read as a long press */
+#define TAP_DOWN_MS 90      /* long enough for a busy guest to see, short enough not to read as a long press */
 #define TAP_GAP_MS 140      /* UIKit finishes each keystroke */
+#define PATIENCE 5          /* gaps to wait for the screen to show what was tapped, or a keyboard */
 #define REST_MS 600         /* with nothing more to type, back to the letters: the next field starts on them */
 
 enum { IDLE, DOWN, GAP, REST };
@@ -132,12 +133,13 @@ static int typist_darkest(DisplaySurface *screen, int x, int y, int w, int h)
     return darkest;
 }
 
-/* Which keyboard is up, by the gaps between its bottom row's keys; 0 for none. */
-static int typist_board(void)
+/* Which keyboard is up, by the gaps between the keys of its first and last rows; 0 for none. */
+static int typist_look(bool *letters)
 {
     QemuConsole *con = qemu_console_lookup_by_index(0);
     DisplaySurface *screen;
-    int key, gap, first, second;
+    int key, gap;
+    bool first, second;
 
     graphic_hw_update(con);
     screen = qemu_console_surface(con);
@@ -146,18 +148,23 @@ static int typist_board(void)
         return 0;
     }
     key = typist_darkest(screen, 90, 442, 30, 6);           /* the space bar, or a key in its place */
-    first = typist_darkest(screen, 130, 442, 8, 6);
-    second = typist_darkest(screen, 183, 442, 8, 6);
     gap = key * 3 / 4;                                      /* whatever the backlight makes of them */
-    if (key < 60 || typist_darkest(screen, 77, 442, 7, 6) > gap || typist_darkest(screen, 236, 442, 8, 6) > gap ||
-        (first > gap) != (second > gap)) {
+    if (key < 60 || typist_darkest(screen, 77, 442, 7, 6) > gap || typist_darkest(screen, 236, 442, 8, 6) > gap) {
         return 0;
     }
-    if (first > gap) {
-        return PLAIN;
+    for (int x = 15; x < 320; x += 4 * 32) {
+        if (typist_darkest(screen, x - 5, 279, 10, 4) <= gap || typist_darkest(screen, x + 13, 279, 6, 4) > gap) {
+            return 0;
+        }
+    }
+    *letters = typist_darkest(screen, 76, 388, 7, 5) <= gap;    /* between Z and X; another page has a key there */
+    first = typist_darkest(screen, 130, 442, 8, 6) <= gap;
+    second = typist_darkest(screen, 183, 442, 8, 6) <= gap;
+    if (first != second) {
+        return 0;
     }
     /* "space" in gray, or a black dot */
-    return typist_darkest(screen, 90, 448, 34, 20) < key / 4 ? ADDRESS : MAIL;
+    return !first ? PLAIN : typist_darkest(screen, 90, 448, 34, 20) < key / 4 ? ADDRESS : MAIL;
 }
 
 static void typist_push(IosTypist *t, int x, int y)
@@ -203,7 +210,7 @@ static void typist_expand(IosTypist *t, uint16_t ch)
         typist_push(t, SHIFT_X, ROW3_Y);
     }
     typist_push(t, rows[found].x + rows[found].pitch * (key - rows[found].keys), rows[found].y);
-    if (ch == '\'') {   /* iOS turns back to the letters by itself */
+    if (ch == '\'') {   /* most versions turn back to the letters by themselves, some a moment later */
         t->page = LETTERS;
     }
 }
@@ -225,12 +232,20 @@ static void typist_tick(void *opaque)
         return;
     }
     if (t->next == t->taps) {
-        int board = typist_board();
+        bool letters = true;
 
         t->next = t->taps = 0;
-        if (board != t->board) {        /* another field: its keyboard comes up on the letters */
-            t->board = board;
-            t->page = LETTERS;
+        t->board = typist_look(&letters);
+        if ((!t->board || letters != (t->page == LETTERS)) && t->doubts++ < PATIENCE) {
+            typist_arm(t, GAP, TAP_GAP_MS);
+            return;
+        }
+        t->doubts = 0;
+        if (letters != (t->page == LETTERS)) {      /* iOS turned the page by itself, or another field came up */
+            t->page = letters ? LETTERS : NUMBERS;
+        }
+        if (!t->board) {
+            t->head = t->tail;
         }
         while (!t->taps && t->head != t->tail) {
             typist_expand(t, t->pending[t->head]);

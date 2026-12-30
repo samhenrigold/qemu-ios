@@ -15,7 +15,7 @@ typedef struct IosTypist {
     uint16_t pending[64];       /* characters still to type */
     unsigned head, tail;
     IosTap tap[4];              /* the current one's: at most two pages turned, shift and the key */
-    int taps, next, phase, board, page;
+    int taps, next, phase, board, page, doubts;
 } IosTypist;
 
 void ios_typist_init(IosTypist *t, void (*touch)(void *opaque, int x, int y, bool down), void *opaque);
