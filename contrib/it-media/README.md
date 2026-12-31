@@ -95,7 +95,11 @@ iTunes sync leaves. So before its first import the helper gives the library the 
 table or column the device's library lacks is added through `sharedLibrary`'s own connection (`executeSQL:`), with
 the locations in `Locations.itdb` as the library keeps them. Rows are never rewritten. It then imports as on 5.x
 and runs itdbprepserver's post-processing (`executeITunesCommands`, `executeITDBPostProcessing`, `updateSortMap`), as
-after a purchase. Photos save through AssetsLibrary as on 4.0 to 4.2.1.
+after a purchase. `ITDBPrepServerPostProcessRun` returns when itdbprepserver has queued the request, before the work
+is done, so the helper then waits until `ITDBPrepServerPostProcessIsRunning` says no (the server holds its lock file from
+before it takes requests until it exits). A Restart in between left `Library.itdb` and `Locations.itdb` half written,
+and MusicLibrary, unable to load them, replaced them with an empty library.
+Photos save through AssetsLibrary as on 4.0 to 4.2.1.
 
 On 3.1 to 3.1.3 on the iPhone 3GS and the iPod touch 3G, Music (MobileMusicPlayer, which serves MediaPlayer's
 library queries to other processes through `com.apple.mobileipod.MPMediaLibraryMigServer`) runs in the background

@@ -729,8 +729,15 @@ int main(int argc, char **argv) {
             /* As after a purchase: itdbprepserver runs ML3's post-processing (sort map, triggers) before Music. */
             void *sync = dlopen("/System/Library/PrivateFrameworks/ITSync.framework/ITSync",RTLD_NOW);
             int (*postprocess)(ID,int) = sync ? dlsym(sync,"ITDBPrepServerPostProcessRun") : NULL;
-            if (!postprocess || !postprocess(NULL,1))
+            int (*running)(void) = sync ? dlsym(sync,"ITDBPrepServerPostProcessIsRunning") : NULL;
+            if (!postprocess || !running || !postprocess(NULL,1))
                 fail("music post-processing did not finish; retain staging for reconciliation");
+            /* The server answers once it has the request and rewrites the library after that. A Restart then left the
+             * files half written, and MusicLibrary replaced them with an empty library. */
+            for (int i = 0; running(); ++i) {
+                if (i == 160) fail("music post-processing did not finish; retain staging for reconciliation");
+                usleep(250000);
+            }
             if (!existing(folder,filename,&artwork_id)) fail("the music library dropped the import");
         } else if (!ml3_has_integrity(pid))
             fail("MusicLibrary stored the track without its integrity; Music would list it but not play it");
