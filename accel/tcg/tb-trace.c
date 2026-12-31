@@ -23,15 +23,20 @@
 #include "accel/tcg/tb-cpu-state.h"
 #include "qemu/timer.h"
 #include "accel/tcg/tb-trace.h"
+#include "tcg/tcg.h"
 #include "tb-internal.h"
+#include "tb-context.h"
 #include "internal-common.h"
 
 typedef struct TBRecord {
     uint64_t pc, cs_base, phys[2], hash;
-    uint32_t flags, cflags, size, pad;
+    uint32_t flags, cflags, size;
+    uint32_t hot; /* it ran often enough for the wasm backend to compile it */
 } TBRecord;
 
 static GArray *records;
+static GPtrArray *recorded_tbs; /* the block of each record */
+static unsigned recorded_flushes;
 static bool preloading;
 static struct {
     uint64_t gen, gen_ns, invalidated;
@@ -40,9 +45,11 @@ static struct {
 
 #if defined(EMSCRIPTEN) && !defined(CONFIG_TCG_INTERPRETER)
 void tcg_wasm_instantiate_tb(const void *tc_ptr);
+bool tcg_wasm_tb_is_hot(const void *tc_ptr);
 void tcg_wasm_report(void);
 #else
 static void tcg_wasm_instantiate_tb(const void *tc_ptr) {}
+static bool tcg_wasm_tb_is_hot(const void *tc_ptr) { return true; }
 static void tcg_wasm_report(void) {}
 #endif
 
@@ -78,6 +85,7 @@ void tb_trace_gen(CPUState *cpu, TranslationBlock *tb, int64_t ns)
     if (recording < 0) {
         recording = getenv("IT_TB_RECORD") != NULL;
         records = g_array_new(false, false, sizeof(TBRecord));
+        recorded_tbs = g_ptr_array_new();
     }
     /* One-off blocks (an instruction count in cflags) are not worth keeping. */
     if (!recording || tb_page_addr0(tb) == -1 || (tb->cflags & CF_COUNT_MASK)) {
@@ -100,15 +108,30 @@ void tb_trace_gen(CPUState *cpu, TranslationBlock *tb, int64_t ns)
         r.phys[i] = (full->phys_addr & mask) | (va & ~mask);
         r.hash = fnv1a(r.hash, host, len);
     }
+    if (recorded_flushes != qatomic_read(&tb_ctx.tb_flush_count)) {
+        /* shortcut: a flush forgets what came before; save at each flush if a recording ever outlasts one. */
+        recorded_flushes = qatomic_read(&tb_ctx.tb_flush_count);
+        g_array_set_size(records, 0);
+        g_ptr_array_set_size(recorded_tbs, 0);
+    }
     g_array_append_val(records, r);
+    g_ptr_array_add(recorded_tbs, tb);
 }
 
 void tb_trace_save(void)
 {
     const char *path = getenv("IT_TB_RECORD");
 
-    if (path && records && !g_file_set_contents(path, records->data,
-            records->len * sizeof(TBRecord), NULL)) {
+    if (!path || !records) {
+        return;
+    }
+    for (guint i = 0; i < records->len; i++) {
+        TranslationBlock *tb = g_ptr_array_index(recorded_tbs, i);
+
+        g_array_index(records, TBRecord, i).hot = tcg_wasm_tb_is_hot(tb->tc.ptr);
+    }
+    if (!g_file_set_contents(path, records->data,
+                             records->len * sizeof(TBRecord), NULL)) {
         error_report("tb-trace: cannot write %s", path);
     }
 }
@@ -155,9 +178,12 @@ static void preload_work(CPUState *cpu, run_on_cpu_data data)
         /* shortcut: a full code buffer longjmps out of here; size the buffer for the set. */
         tb = tb_gen_code(cpu, (TCGTBCPUState){ .pc = r->pc, .flags = r->flags,
                          .cflags = r->cflags, .cs_base = r->cs_base });
-        tcg_wasm_instantiate_tb(tb->tc.ptr);
+        if (r->hot) {
+            tcg_wasm_instantiate_tb(tb->tc.ptr);
+        }
         stats.preloaded++;
     }
+    tcg_wasm_instantiate_tb(NULL);
     preloading = false;
     tlb_flush(cpu);
     stats.preload_ns = get_clock() - t0;
@@ -166,7 +192,7 @@ static void preload_work(CPUState *cpu, run_on_cpu_data data)
 void tb_trace_preload(CPUState *cpu)
 {
     if (getenv("IT_TB_PRELOAD")) {
-        async_safe_run_on_cpu(cpu, preload_work, RUN_ON_CPU_NULL);
+        run_on_cpu(cpu, preload_work, RUN_ON_CPU_NULL);
     }
 }
 
@@ -174,9 +200,10 @@ void tb_trace_report(const char *label)
 {
     fprintf(stderr, "spike-stat %s tb_gen=%" PRIu64 " tb_gen_ms=%.1f"
             " tb_invalidated=%" PRIu64 " preloaded=%" PRIu64 " stale=%" PRIu64
-            " preload_ms=%.1f", label, stats.gen, stats.gen_ns / 1e6,
-            stats.invalidated, stats.preloaded, stats.stale,
-            stats.preload_ns / 1e6);
+            " preload_ms=%.1f code_mb=%.1f code_max_mb=%.1f flushes=%u", label,
+            stats.gen, stats.gen_ns / 1e6, stats.invalidated, stats.preloaded,
+            stats.stale, stats.preload_ns / 1e6, tcg_code_size() / 1e6,
+            tcg_code_capacity() / 1e6, qatomic_read(&tb_ctx.tb_flush_count));
     tcg_wasm_report();
     fputc('\n', stderr);
 }

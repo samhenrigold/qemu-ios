@@ -393,6 +393,7 @@ static int qemu_poll_ns_darwin(GPollFD *fds, guint nfds, int64_t timeout)
 /* qemu implementation of g_poll which uses a nanosecond timeout but is
  * otherwise identical to g_poll
  */
+#ifndef EMSCRIPTEN /* event_notifier-wasm.c */
 int qemu_poll_ns(GPollFD *fds, guint nfds, int64_t timeout)
 {
 #ifdef CONFIG_PPOLL
@@ -417,6 +418,7 @@ int qemu_poll_ns(GPollFD *fds, guint nfds, int64_t timeout)
     return g_poll(fds, nfds, qemu_timeout_ns_to_ms(timeout));
 #endif
 }
+#endif
 
 
 void timer_init_full(QEMUTimer *ts,

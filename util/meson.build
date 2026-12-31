@@ -7,8 +7,10 @@ if host_os != 'windows'
     util_ss.add(files('fdmon-epoll.c'))
   endif
   util_ss.add(files('compatfd.c'))
-  util_ss.add(files('event_notifier-posix.c'))
-  if host_os != 'emscripten'
+  if host_os == 'emscripten'
+    util_ss.add(files('event_notifier-wasm.c'))
+  else
+    util_ss.add(files('event_notifier-posix.c'))
     util_ss.add(files('mmap-alloc.c'))
   endif
   freebsd_dep = []

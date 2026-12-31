@@ -131,9 +131,9 @@ CASES_COLD = {"calculator": lambda: presses(DIGITS + DIGITS[:4]),
 CASES["gl0"] = CASES["gl200"] = lambda: (segment("job start", lambda: (ev("m", 1, 1), wait(18000))),
                                          segment("animation", lambda: (ev("m", 1, 1), wait(10000))))
 if long:
-    x, y, dx, dy = (160, 400, 0, -6)
+    x, y, dx, dy = (60, 200, 5, 0) if app == "home" else (160, 400, 0, -6)
     for i in range(int(os.environ.get("ROUNDS", "9"))):
-        segment(f"round {i + 1}", lambda: (zigzag(3, x, y, dx, dy), wait(300), flicks(4, x, y, 0, -36)))
+        segment(f"round {i + 1}", lambda: (zigzag(3, x, y, dx, dy), wait(300), flicks(4, x, y, 6 * dx, 6 * dy)))
 else:
     if os.environ.get("COLD"):  # the first ten seconds after the restore, apart from what follows
         moves = {"home": (60, 200, 5, 0)}.get(app, scroll)
@@ -223,9 +223,17 @@ for label, start, end in segments:
             print(f"    {kind}: n={len(guest)} missed={missed} busy={busy} guest p50/p95/max {row[kind]['guest_ms']} ms, host {row[kind]['host_ms']} ms")
     out.write(json.dumps(row) + "\n")
 print(f"    {tail} load={load:.1f}")
+memory, stat = [], ""
 for line in open(f"{runs}/{name}/stderr.log"):
     if "refresh to canvas" in line:
         print("    " + line.strip())
+    elif line.startswith("page: memory"):
+        memory.append(line.split()[4])
+    elif line.startswith("spike-stat"):
+        stat = line
+if memory:
+    print(f"    page process MB every {os.environ.get('MEM_EVERY')} s: {' '.join(memory)}")
+print("    " + stat.strip())
 if gl:
     header = open(f"{here}/../../../include/hw/arm/guest-services/gles-names.h").read()
     names = {int(n): fn for fn, n in re.findall(r"^GLES_FN\((\w+),\s*\w+,\s*(\d+),", header, re.M)}

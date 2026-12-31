@@ -89,10 +89,10 @@ for label, i in zip(windows, starts):
     d = {k: stats[j][k] - stats[i][k] for k in stats[i]}
     line = f"    translated {d['tb_gen']:.0f} blocks in {d['tb_gen_ms']:.0f} ms, invalidated {d['tb_invalidated']:.0f}"
     if "insns_wasm" in d:
-        other = d["icount"] - d["insns_wasm"] - d["insns_tci_cold"] - d["insns_tci_cap"]
+        other = d["icount"] - d["insns_wasm"] - d["insns_tci_cold"]
         line += (f"; compiled {100 * d['insns_wasm'] / d['icount']:.1f}% of {d['icount'] / 1e6:.0f}M insns,"
                  f" interpreted cold {100 * d['insns_tci_cold'] / d['icount']:.1f}%"
-                 f" at-cap {100 * d['insns_tci_cap'] / d['icount']:.1f}% uncounted {100 * other / d['icount']:.1f}%;"
+                 f" uncounted {100 * other / d['icount']:.1f}%;"
                  f" instantiated {d['instantiated']:.0f} in {d['instantiate_ms']:.0f} ms, evicted {d['evicted']:.0f}")
     if "nand_requests" in d:
         line += f"; NAND {d['nand_requests']:.0f} requests, {d['nand_bytes'] / 1e6:.1f} MB, {d['nand_ms']:.0f} ms"

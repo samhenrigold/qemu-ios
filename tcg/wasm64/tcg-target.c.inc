@@ -150,39 +150,47 @@ static const uint8_t tcg_target_reg_index[TCG_TARGET_NB_REGS] = {
     15, /* TCG_REG_R15 */
 };
 
-#define REG_IDX(r) tcg_target_reg_index[r]
+#define FIRST_REG_IDX 3
 
-/* Global variable used for storing the current block index */
-#define BLOCK_IDX 16
+/* The registers this TB touches: all that a re-entry has to bring back. */
+static __thread uint32_t used_regs;
+
+static int REG_IDX(TCGReg r)
+{
+    used_regs |= 1u << tcg_target_reg_index[r];
+    return FIRST_REG_IDX + tcg_target_reg_index[r];
+}
+
+/* The segment to enter, where it is not the first */
+#define SEGMENT_IDX (FIRST_REG_IDX + TCG_TARGET_NB_REGS)
 
 /* Local variable pointing to WasmContext */
 #define CTX_IDX 0
 
 /* Temporary local variables */
-#define TMP32_LOCAL_0_IDX 1
-#define TMP64_LOCAL_0_IDX 2
-#define TMP64_LOCAL_1_IDX 3
+#define TMP64_LOCAL_0_IDX 1
+#define TMP64_LOCAL_1_IDX 2
 
-/* Function index */
-#define CHECK_UNWINDING_IDX 0 /* A function to check the Asyncify status */
-#define HELPER_IDX_START 1 /* The first index of helper functions */
 
 #define PTR_TYPE 0x7e
 
 typedef enum {
     OPC_UNREACHABLE = 0x00,
+    OPC_BLOCK = 0x02,
     OPC_LOOP = 0x03,
     OPC_IF = 0x04,
     OPC_ELSE = 0x05,
     OPC_END = 0x0b,
     OPC_BR = 0x0c,
+    OPC_BR_IF = 0x0d,
+    OPC_BR_TABLE = 0x0e,
     OPC_RETURN = 0x0f,
     OPC_CALL = 0x10,
+    OPC_RETURN_CALL = 0x12,
+    OPC_RETURN_CALL_INDIRECT = 0x13,
     OPC_LOCAL_GET = 0x20,
     OPC_LOCAL_SET = 0x21,
     OPC_LOCAL_TEE = 0x22,
-    OPC_GLOBAL_GET = 0x23,
-    OPC_GLOBAL_SET = 0x24,
 
     OPC_I32_LOAD = 0x28,
     OPC_I64_LOAD = 0x29,
@@ -232,6 +240,7 @@ typedef enum {
     OPC_I32_DIV_U = 0x6e,
     OPC_I32_REM_S = 0x6f,
     OPC_I32_REM_U = 0x70,
+    OPC_I32_AND = 0x71,
     OPC_I32_SHR_S = 0x75,
     OPC_I32_SHR_U = 0x76,
     OPC_I32_ROTL = 0x77,
@@ -349,26 +358,34 @@ static int linked_buf_write(LinkedBuf *p, void *dst)
  * are managed as a linked list.
  */
 static __thread LinkedBuf sub_buf;
+/* What comes before it, which depends on it and so is written last. */
+static __thread LinkedBuf prologue_buf;
+static __thread LinkedBuf *out_buf;
 
 static void init_sub_buf(void)
 {
     QSIMPLEQ_INIT(&sub_buf);
+    QSIMPLEQ_INIT(&prologue_buf);
+    out_buf = &sub_buf;
 }
+
 static int sub_buf_len(void)
 {
-    return linked_buf_len(&sub_buf);
+    return linked_buf_len(out_buf);
 }
+
 static void tcg_wasm_out8(TCGContext *s, uint8_t v)
 {
-    linked_buf_out8(&sub_buf, v);
+    linked_buf_out8(out_buf, v);
 }
+
 static void tcg_wasm_out_leb128(TCGContext *s, uint64_t v)
 {
-    linked_buf_out_leb128(&sub_buf, v);
+    linked_buf_out_leb128(out_buf, v);
 }
 static void tcg_wasm_out_sleb128(TCGContext *s, int64_t v)
 {
-    linked_buf_out_sleb128(&sub_buf, v);
+    linked_buf_out_sleb128(out_buf, v);
 }
 
 static void tcg_wasm_out_op(TCGContext *s, WasmInsn opc)
@@ -403,10 +420,10 @@ static void tcg_wasm_out_op_const(TCGContext *s, WasmInsn opc, int64_t v)
 static void tcg_wasm_out_o1_i2(
     TCGContext *s, WasmInsn opc, TCGReg ret, TCGReg arg1, TCGReg arg2)
 {
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(arg1));
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(arg2));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg1));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg2));
     tcg_wasm_out_op(s, opc);
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(ret));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(ret));
 }
 static void tcg_wasm_out_o1_i2_type(
     TCGContext *s, TCGType type, WasmInsn opc32, WasmInsn opc64,
@@ -414,13 +431,13 @@ static void tcg_wasm_out_o1_i2_type(
 {
     switch (type) {
     case TCG_TYPE_I32:
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(arg1));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg1));
         tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(arg2));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg2));
         tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
         tcg_wasm_out_op(s, opc32);
         tcg_wasm_out_op(s, OPC_I64_EXTEND_I32_U);
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(ret));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(ret));
         break;
     case TCG_TYPE_I64:
         tcg_wasm_out_o1_i2(s, opc64, ret, arg1, arg2);
@@ -451,15 +468,15 @@ static void tcg_wasm_out_cond(
 {
     switch (type) {
     case TCG_TYPE_I32:
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(arg1));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg1));
         tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(arg2));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg2));
         tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
         tcg_wasm_out_op(s, tcg_cond_to_inst[cond].i32);
         break;
     case TCG_TYPE_I64:
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(arg1));
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(arg2));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg1));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg2));
         tcg_wasm_out_op(s, tcg_cond_to_inst[cond].i64);
         break;
     default:
@@ -472,7 +489,7 @@ static void tcg_wasm_out_setcond(TCGContext *s, TCGType type, TCGReg ret,
 {
     tcg_wasm_out_cond(s, type, cond, arg1, arg2);
     tcg_wasm_out_op(s, OPC_I64_EXTEND_I32_U);
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(ret));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(ret));
 }
 
 static void tcg_wasm_out_negsetcond(TCGContext *s, TCGType type, TCGReg ret,
@@ -482,7 +499,7 @@ static void tcg_wasm_out_negsetcond(TCGContext *s, TCGType type, TCGReg ret,
     tcg_wasm_out_cond(s, type, cond, arg1, arg2);
     tcg_wasm_out_op(s, OPC_I64_EXTEND_I32_U);
     tcg_wasm_out_op(s, OPC_I64_SUB);
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(ret));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(ret));
 }
 
 static void tcg_wasm_out_movcond(TCGContext *s, TCGType type, TCGReg ret,
@@ -492,17 +509,17 @@ static void tcg_wasm_out_movcond(TCGContext *s, TCGType type, TCGReg ret,
 {
     tcg_wasm_out_cond(s, type, cond, c1, c2);
     tcg_wasm_out_op_block(s, OPC_IF, BLOCK_I64);
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(v1));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(v1));
     tcg_wasm_out_op(s, OPC_ELSE);
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(v2));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(v2));
     tcg_wasm_out_op(s, OPC_END);
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(ret));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(ret));
 }
 
 static void tcg_wasm_out_sextract(TCGContext *s, TCGReg dest, TCGReg arg1,
                                   int pos, int len)
 {
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(arg1));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg1));
 
     if (pos == 0) {
         switch (len) {
@@ -523,14 +540,14 @@ static void tcg_wasm_out_sextract(TCGContext *s, TCGReg dest, TCGReg arg1,
         g_assert_not_reached();
     }
 
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(dest));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(dest));
 }
 
 static void tcg_wasm_out_extract(TCGContext *s, TCGReg dest, TCGReg arg1,
                                  int pos, int len)
 {
     int64_t mask = ~0ULL >> (64 - len);
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(arg1));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg1));
     if (pos > 0) {
         tcg_wasm_out_op_const(s, OPC_I64_CONST, pos);
         tcg_wasm_out_op(s, OPC_I64_SHR_U);
@@ -539,7 +556,7 @@ static void tcg_wasm_out_extract(TCGContext *s, TCGReg dest, TCGReg arg1,
         tcg_wasm_out_op_const(s, OPC_I64_CONST, mask);
         tcg_wasm_out_op(s, OPC_I64_AND);
     }
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(dest));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(dest));
 }
 
 /*
@@ -594,25 +611,25 @@ static intptr_t tcg_wasm_out_norm_ptr(TCGContext *s, intptr_t offset)
 static void tcg_wasm_out_ld(
     TCGContext *s, WasmInsn opc, TCGReg val, TCGReg base, intptr_t offset)
 {
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(base));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(base));
     offset = tcg_wasm_out_norm_ptr(s, offset);
     tcg_wasm_out_op_ldst(s, opc, 0, offset);
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(val));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(val));
 }
 
 static void tcg_wasm_out_st(
     TCGContext *s, WasmInsn opc, TCGReg val, TCGReg base, intptr_t offset)
 {
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(base));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(base));
     offset = tcg_wasm_out_norm_ptr(s, offset);
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(val));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(val));
     tcg_wasm_out_op_ldst(s, opc, 0, offset);
 }
 
 static void tcg_wasm_out_mov(TCGContext *s, TCGReg ret, TCGReg arg)
 {
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(arg));
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(ret));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(ret));
 }
 
 static void tcg_wasm_out_movi(TCGContext *s, TCGType type,
@@ -628,22 +645,22 @@ static void tcg_wasm_out_movi(TCGContext *s, TCGType type,
    default:
        g_assert_not_reached();
    }
-   tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(ret));
+   tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(ret));
 }
 
 static void tcg_wasm_out_neg(TCGContext *s, TCGReg ret, TCGReg arg)
 {
     tcg_wasm_out_op_const(s, OPC_I64_CONST, 0);
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(arg));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg));
     tcg_wasm_out_op(s, OPC_I64_SUB);
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(ret));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(ret));
 }
 
 static void tcg_wasm_out_ctpop64(TCGContext *s, TCGReg ret, TCGReg arg)
 {
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(arg));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg));
     tcg_wasm_out_op(s, OPC_I64_POPCNT);
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(ret));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(ret));
 }
 
 static void tcg_wasm_out_cz(
@@ -652,30 +669,30 @@ static void tcg_wasm_out_cz(
 {
     switch (type) {
     case TCG_TYPE_I32:
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(arg1));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg1));
         tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
         tcg_wasm_out_op(s, OPC_I32_EQZ);
         tcg_wasm_out_op_block(s, OPC_IF, BLOCK_I32);
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(arg2));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg2));
         tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
         tcg_wasm_out_op(s, OPC_ELSE);
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(arg1));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg1));
         tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
         tcg_wasm_out_op(s, opc32);
         tcg_wasm_out_op(s, OPC_END);
         tcg_wasm_out_op(s, OPC_I64_EXTEND_I32_U);
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(ret));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(ret));
         break;
     case TCG_TYPE_I64:
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(arg1));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg1));
         tcg_wasm_out_op(s, OPC_I64_EQZ);
         tcg_wasm_out_op_block(s, OPC_IF, BLOCK_I64);
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(arg2));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg2));
         tcg_wasm_out_op(s, OPC_ELSE);
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(arg1));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg1));
         tcg_wasm_out_op(s, opc64);
         tcg_wasm_out_op(s, OPC_END);
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(ret));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(ret));
         break;
     default:
         g_assert_not_reached();
@@ -703,27 +720,66 @@ static void add_label(int label, int block)
     QSIMPLEQ_INSERT_TAIL(&label_info, e, entry);
 }
 
-typedef struct BlockPlaceholder {
-    int label;
-    int pos;
-    QSIMPLEQ_ENTRY(BlockPlaceholder) entry;
-} BlockPlaceholder;
+/*
+ * A TB is a row of segments: a new one starts at each label and at each call
+ * that may have to be made again (tcg_wasm_out_handle_unwinding). All are
+ * inside as many nested blocks, of which each ends where a segment starts, so
+ * one runs into the next, a branch forward is a br, and the prologue's br_table
+ * enters any. Those blocks are in a loop if a branch goes back, and all in one
+ * more that a call leaves to unwind.
+ */
+enum { TO_LABEL, TO_LOOP, TO_UNWIND };
 
-static __thread QSIMPLEQ_HEAD(, BlockPlaceholder) block_placeholder;
-static __thread int64_t cur_block_idx;
+typedef struct Branch {
+    int to, label;
+    int pos;            /* of the depth to fill in */
+    int segment, depth; /* where it is, in how many blocks of its own */
+    QSIMPLEQ_ENTRY(Branch) entry;
+} Branch;
+
+static __thread QSIMPLEQ_HEAD(, Branch) branches;
+static __thread int cur_segment;
+static __thread bool has_loop;
+
+typedef struct HintInfo {
+    int pos;
+    bool in_prologue;
+    QSIMPLEQ_ENTRY(HintInfo) entry;
+} HintInfo;
+
+static __thread QSIMPLEQ_HEAD(, HintInfo) hints;
 
 static void init_blocks(void)
 {
-    QSIMPLEQ_INIT(&block_placeholder);
-    cur_block_idx = 0;
+    QSIMPLEQ_INIT(&branches);
+    QSIMPLEQ_INIT(&hints);
+    cur_segment = 0;
+    has_loop = false;
 }
 
-static void add_block_placeholder(int label, int pos)
+/* The branch or if that comes next is seldom taken. */
+static void tcg_wasm_hint_unlikely(void)
 {
-    BlockPlaceholder *e = tcg_malloc(sizeof(BlockPlaceholder));
-    e->label = label;
-    e->pos = pos;
-    QSIMPLEQ_INSERT_TAIL(&block_placeholder, e, entry);
+    HintInfo *e = tcg_malloc(sizeof(*e));
+
+    e->pos = sub_buf_len();
+    e->in_prologue = out_buf == &prologue_buf;
+    QSIMPLEQ_INSERT_TAIL(&hints, e, entry);
+}
+
+/* @depth: the blocks opened in this segment that it is in. */
+static void tcg_wasm_out_branch(TCGContext *s, WasmInsn opc, int depth,
+                                int to, int label)
+{
+    Branch *e = tcg_malloc(sizeof(*e));
+
+    tcg_wasm_out_op(s, opc);
+    *e = (Branch){ .to = to, .label = label, .pos = sub_buf_len(),
+                   .segment = cur_segment, .depth = depth };
+    QSIMPLEQ_INSERT_TAIL(&branches, e, entry);
+    for (int i = 0; i < WASM_RELOC_LEN; i++) {
+        tcg_wasm_out8(s, 0);
+    }
 }
 
 static int get_block_of_label(int label)
@@ -737,52 +793,36 @@ static int get_block_of_label(int label)
     return -1;
 }
 
-static void tcg_wasm_out_new_block(TCGContext *s)
+static void tcg_wasm_out_new_segment(TCGContext *s)
 {
-    tcg_wasm_out_op(s, OPC_END); /* close this block */
-
-    /* next block */
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, BLOCK_IDX);
-    tcg_wasm_out_op_const(s, OPC_I64_CONST, ++cur_block_idx);
-    tcg_wasm_out_op(s, OPC_I64_LE_U);
-    tcg_wasm_out_op_block(s, OPC_IF, BLOCK_NORET);
+    tcg_wasm_out_op(s, OPC_END);
+    cur_segment++;
 }
 
 static void tcg_out_label_cb(TCGContext *s, TCGLabel *l)
 {
-    add_label(l->id, cur_block_idx + 1);
-    tcg_wasm_out_new_block(s);
+    tcg_wasm_out_new_segment(s);
+    add_label(l->id, cur_segment);
 }
 
 static void tcg_wasm_out_br_to_label(TCGContext *s, TCGLabel *l, bool br_if)
 {
-    int toploop_depth = 1;
+    int segment = get_block_of_label(l->id);
+
+    if (segment < 0) {
+        if (br_if && l == s->exitreq_label) {
+            tcg_wasm_hint_unlikely();
+        }
+        tcg_wasm_out_branch(s, br_if ? OPC_BR_IF : OPC_BR, 0, TO_LABEL, l->id);
+        return;
+    }
     if (br_if) {
         tcg_wasm_out_op_block(s, OPC_IF, BLOCK_NORET);
-        toploop_depth++;
     }
-    tcg_wasm_out8(s, OPC_I64_CONST);
-
-    add_block_placeholder(l->id, sub_buf_len());
-
-    tcg_wasm_out8(s, 0x80); /* placeholder for the target block idx */
-    tcg_wasm_out8(s, 0x80);
-    tcg_wasm_out8(s, 0x80);
-    tcg_wasm_out8(s, 0x80);
-    tcg_wasm_out8(s, 0x00);
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, BLOCK_IDX);
-    if (get_block_of_label(l->id) != -1) {
-        /*
-         * The label is placed before this br, branch to the top of loop
-         */
-        tcg_wasm_out_op_idx(s, OPC_BR, toploop_depth);
-    } else {
-        /*
-         * The label will be generated after this br,
-         * branch to the end of the current block
-         */
-        tcg_wasm_out_op_idx(s, OPC_BR, toploop_depth - 1);
-    }
+    has_loop = true;
+    tcg_wasm_out_op_const(s, OPC_I64_CONST, segment);
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, SEGMENT_IDX);
+    tcg_wasm_out_branch(s, OPC_BR, br_if, TO_LOOP, 0);
     if (br_if) {
         tcg_wasm_out_op(s, OPC_END);
     }
@@ -823,70 +863,177 @@ static void tcg_wasm_out_exit_tb(TCGContext *s, uintptr_t arg)
     tcg_wasm_out_op(s, OPC_RETURN);
 }
 
-static void tcg_wasm_out_goto(TCGContext *s, TCGReg target, int block_depth)
+typedef struct HelperInfo {
+    struct WasmHelper val;
+    QSIMPLEQ_ENTRY(HelperInfo) entry;
+} HelperInfo;
+
+static __thread QSIMPLEQ_HEAD(, HelperInfo) helpers;
+
+typedef struct RelocInfo {
+    struct WasmReloc val;
+    bool in_prologue;
+    QSIMPLEQ_ENTRY(RelocInfo) entry;
+} RelocInfo;
+
+static __thread QSIMPLEQ_HEAD(, RelocInfo) relocs;
+
+static void init_helpers(void)
 {
-    intptr_t ofs;
+    QSIMPLEQ_INIT(&helpers);
+    QSIMPLEQ_INIT(&relocs);
+}
 
-    /* Check if the target TB is the same as the current TB */
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(target));
-    ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(tb_ptr));
-    tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
-    tcg_wasm_out_op(s, OPC_I64_EQ);
+/* Appends to the type of the helper registered last. */
+static void helper_type_out8(uint8_t v)
+{
+    struct WasmHelper *h = &QSIMPLEQ_LAST(&helpers, HelperInfo, entry)->val;
 
-    /*
-     * If the target TB is the same as the current TB, no need to return to the
-     * caller. Just branch to the top of the current TB.
-     */
-    tcg_wasm_out_op_block(s, OPC_IF, BLOCK_NORET);
-    tcg_wasm_out_op_const(s, OPC_I64_CONST, 0);
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, BLOCK_IDX);
-    tcg_wasm_out_op_idx(s, OPC_BR, block_depth); /* br to the top of loop */
-    tcg_wasm_out_op(s, OPC_END);
+    tcg_debug_assert(h->type_len < sizeof(h->type));
+    h->type[h->type_len++] = v;
+}
 
-    /* Store the target TB to ctx.tb_ptr and return */
-    ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(tb_ptr));
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(target));
-    tcg_wasm_out_op_ldst(s, OPC_I64_STORE, 0, ofs);
-    tcg_wasm_out_op_const(s, OPC_I64_CONST, 0);
-    tcg_wasm_out_op(s, OPC_RETURN);
+static void register_helper(intptr_t func)
+{
+    HelperInfo *e = tcg_malloc(sizeof(*e));
+
+    tcg_debug_assert(func >= 0);
+    e->val = (struct WasmHelper){ .func = func };
+    QSIMPLEQ_INSERT_TAIL(&helpers, e, entry);
+}
+
+static int64_t get_helper_idx(intptr_t func)
+{
+    int64_t idx = 0;
+    HelperInfo *e;
+
+    QSIMPLEQ_FOREACH(e, &helpers, entry) {
+        if (e->val.func == func) {
+            return idx;
+        }
+        idx++;
+    }
+    return -1;
+}
+
+/* An index to be filled in once the TB joins a module (tcg/wasm64.c) goes here. */
+static void add_reloc(uint32_t helper)
+{
+    RelocInfo *r = tcg_malloc(sizeof(*r));
+
+    r->val = (struct WasmReloc){ sub_buf_len(), helper };
+    r->in_prologue = out_buf == &prologue_buf;
+    QSIMPLEQ_INSERT_TAIL(&relocs, r, entry);
+}
+
+static void tcg_wasm_out_reloc_space(TCGContext *s)
+{
+    for (int i = 0; i < WASM_RELOC_LEN; i++) {
+        tcg_wasm_out8(s, i < WASM_RELOC_LEN - 1 ? 0x80 : 0);
+    }
+}
+
+static void tcg_wasm_out_call_helper(TCGContext *s, intptr_t func)
+{
+    tcg_wasm_out_op(s, OPC_CALL);
+    add_reloc(get_helper_idx(func));
+    tcg_wasm_out_reloc_space(s);
+}
+
+/* Tail calls the module's own function that goes to TB @reg (tcg/wasm64.c). */
+static void tcg_wasm_out_goto(TCGContext *s, int local)
+{
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, CTX_IDX);
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, local);
+    tcg_wasm_out_op(s, OPC_RETURN_CALL);
+    add_reloc(WASM_GOTO);
+    tcg_wasm_out_reloc_space(s);
 }
 
 static void tcg_wasm_out_goto_ptr(TCGContext *s, TCGReg arg)
 {
-    tcg_wasm_out_goto(s, arg, 2);
+    tcg_wasm_out_goto(s, REG_IDX(arg));
 }
 
 static void tcg_wasm_out_goto_tb(
     TCGContext *s, int which, uintptr_t cur_reset_ptr)
 {
+    struct WasmTBHeader *h = (struct WasmTBHeader *)s->code_buf;
     intptr_t ofs;
 
-    /* Set the target TB in the tmp variable. */
     tcg_wasm_out_op_const(s, OPC_I64_CONST, get_jmp_target_addr(s, which));
     ofs = tcg_wasm_out_norm_ptr(s, 0);
     tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(TCG_REG_TMP));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_TEE, TMP64_LOCAL_0_IDX);
+
+    /*
+     * If this and the target join the same module, its address and function go
+     * here (tcg/wasm64.c): no table, no type check. No TB has address 0.
+     */
+    tcg_wasm_out_op(s, OPC_I64_CONST);
+    h->links[which].slot = get_jmp_target_addr(s, which);
+    h->links[which].addr_at = sub_buf_len();
+    tcg_wasm_out_reloc_space(s);
+    tcg_wasm_out_op(s, OPC_I64_EQ);
+    tcg_wasm_out_op_block(s, OPC_IF, BLOCK_NORET);
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, CTX_IDX);
+    tcg_wasm_out_op(s, OPC_RETURN_CALL);
+    h->links[which].func_at = sub_buf_len();
+    tcg_wasm_out_reloc_space(s);
+    tcg_wasm_out_op(s, OPC_END);
 
     /* Goto the target TB if it's registered. */
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(TCG_REG_TMP));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, TMP64_LOCAL_0_IDX);
     tcg_wasm_out_op_const(s, OPC_I64_CONST, cur_reset_ptr);
     tcg_wasm_out_op(s, OPC_I64_NE);
     tcg_wasm_out_op_block(s, OPC_IF, BLOCK_NORET);
-    tcg_wasm_out_goto(s, TCG_REG_TMP, 3);
+    tcg_wasm_out_goto(s, TMP64_LOCAL_0_IDX);
     tcg_wasm_out_op(s, OPC_END);
+}
+
+/*
+ * A helper that switched coroutines returns while Asyncify unwinds this
+ * thread's stack (util/coroutine-wasm.c sets the flag). Leave through the
+ * function's tail, which saves the registers for the re-entry.
+ * @depth: the blocks opened in this segment that the call is in.
+ */
+static void tcg_wasm_out_handle_unwinding(TCGContext *s, int depth)
+{
+    intptr_t ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(switching));
+
+    tcg_wasm_out_op_ldst(s, OPC_I32_LOAD, 0, ofs);
+    tcg_wasm_hint_unlikely();
+    tcg_wasm_out_branch(s, OPC_BR_IF, depth, TO_UNWIND, 0);
+}
+
+/*
+ * A call that may switch coroutines starts a segment, because it is made again
+ * when its thread's stack rewinds: this says which for the re-entry.
+ */
+static void tcg_wasm_out_note_segment(TCGContext *s)
+{
+    tcg_wasm_out_op_const(s, OPC_I64_CONST, cur_segment);
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, SEGMENT_IDX);
 }
 
 static void push_arg_i64(TCGContext *s, int *stack_offset)
 {
     intptr_t ofs;
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(TCG_REG_CALL_STACK));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(TCG_REG_CALL_STACK));
     ofs = tcg_wasm_out_norm_ptr(s, *stack_offset);
     tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
     *stack_offset = *stack_offset + 8;
 }
 
+/* The lookups of an indirect branch only read the guest's page tables. */
+static bool may_switch(intptr_t func)
+{
+    return func != (intptr_t)helper_lookup_tb_ptr &&
+           func != (intptr_t)helper_lookup_tb_probe;
+}
+
 static void gen_call(TCGContext *s,
-                     const TCGHelperInfo *info, uint32_t func_idx)
+                     const TCGHelperInfo *info, intptr_t func)
 {
     unsigned typemask = info->typemask;
     int rettype = typemask & 7;
@@ -913,7 +1060,7 @@ static void gen_call(TCGContext *s,
             push_arg_i64(s, &stack_offset);
             break;
         case dh_typecode_i128:
-            tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(TCG_REG_CALL_STACK));
+            tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(TCG_REG_CALL_STACK));
             tcg_wasm_out_op_const(s, OPC_I64_CONST, stack_offset);
             tcg_wasm_out_op(s, OPC_I64_ADD);
             stack_offset += 16;
@@ -926,7 +1073,10 @@ static void gen_call(TCGContext *s,
         }
     }
 
-    tcg_wasm_out_op_idx(s, OPC_CALL, func_idx);
+    tcg_wasm_out_call_helper(s, func);
+    if (may_switch(func)) {
+        tcg_wasm_out_handle_unwinding(s, 0);
+    }
 
     switch (rettype) {
     case dh_typecode_void:
@@ -934,42 +1084,30 @@ static void gen_call(TCGContext *s,
     case dh_typecode_i32:
     case dh_typecode_s32:
         tcg_wasm_out_op(s, OPC_I64_EXTEND_I32_S);
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(TCG_REG_R0));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(TCG_REG_R0));
         break;
     case dh_typecode_i64:
     case dh_typecode_s64:
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(TCG_REG_R0));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(TCG_REG_R0));
         break;
     case dh_typecode_i128:
         ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(buf128));
         tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
         ofs = tcg_wasm_out_norm_ptr(s, 0);
         tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(TCG_REG_R0));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(TCG_REG_R0));
         ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(buf128));
         tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
         ofs = tcg_wasm_out_norm_ptr(s, 8);
         tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(TCG_REG_R1));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(TCG_REG_R1));
         break;
     case dh_typecode_ptr:
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(TCG_REG_R0));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(TCG_REG_R0));
         break;
     default:
         g_assert_not_reached();
     }
-}
-
-static __thread LinkedBuf types_buf;
-
-static void init_types_buf(void)
-{
-    QSIMPLEQ_INIT(&types_buf);
-}
-
-static void types_buf_out8(uint8_t v)
-{
-    linked_buf_out8(&types_buf, v);
 }
 
 static void gen_func_type_call(TCGContext *s, const TCGHelperInfo *info)
@@ -987,11 +1125,11 @@ static void gen_func_type_call(TCGContext *s, const TCGHelperInfo *info)
         }
     }
 
-    types_buf_out8(0x60);
-    linked_buf_out_leb128(&types_buf, vec_size);
+    helper_type_out8(0x60);
+    helper_type_out8(vec_size);
 
     if (rettype == dh_typecode_i128) {
-        types_buf_out8(PTR_TYPE);
+        helper_type_out8(PTR_TYPE);
     }
 
     for (int m = typemask >> 3; m; m >>= 3) {
@@ -1000,17 +1138,17 @@ static void gen_func_type_call(TCGContext *s, const TCGHelperInfo *info)
             break;
         case dh_typecode_i32:
         case dh_typecode_s32:
-            types_buf_out8(0x7f);
+            helper_type_out8(0x7f);
             break;
         case dh_typecode_i64:
         case dh_typecode_s64:
-            types_buf_out8(0x7e);
+            helper_type_out8(0x7e);
             break;
         case dh_typecode_i128:
-            types_buf_out8(PTR_TYPE);
+            helper_type_out8(PTR_TYPE);
             break;
         case dh_typecode_ptr:
-            types_buf_out8(PTR_TYPE);
+            helper_type_out8(PTR_TYPE);
             break;
         default:
             g_assert_not_reached();
@@ -1020,137 +1158,34 @@ static void gen_func_type_call(TCGContext *s, const TCGHelperInfo *info)
     switch (rettype) {
     case dh_typecode_void:
     case dh_typecode_i128:
-        types_buf_out8(0x0);
+        helper_type_out8(0x0);
         break;
     case dh_typecode_i32:
     case dh_typecode_s32:
-        types_buf_out8(0x1);
-        types_buf_out8(0x7f);
+        helper_type_out8(0x1);
+        helper_type_out8(0x7f);
         break;
     case dh_typecode_i64:
     case dh_typecode_s64:
-        types_buf_out8(0x1);
-        types_buf_out8(0x7e);
+        helper_type_out8(0x1);
+        helper_type_out8(0x7e);
         break;
     case dh_typecode_ptr:
-        types_buf_out8(0x1);
-        types_buf_out8(PTR_TYPE);
+        helper_type_out8(0x1);
+        helper_type_out8(PTR_TYPE);
         break;
     default:
         g_assert_not_reached();
     }
 }
 
-static __thread LinkedBuf imports_buf;
-
-static void init_imports_buf(void)
-{
-    QSIMPLEQ_INIT(&imports_buf);
-}
-
-static void imports_buf_out8(uint8_t v)
-{
-    linked_buf_out8(&imports_buf, v);
-}
-
-typedef struct HelperInfo {
-    intptr_t idx_on_qemu;
-    QSIMPLEQ_ENTRY(HelperInfo) entry;
-} HelperInfo;
-
-static __thread QSIMPLEQ_HEAD(, HelperInfo) helpers;
-__thread uint32_t helper_idx;
-
-static void init_helpers(void)
-{
-    QSIMPLEQ_INIT(&helpers);
-    helper_idx = HELPER_IDX_START;
-}
-
-static uint32_t register_helper(TCGContext *s, intptr_t helper_idx_on_qemu)
-{
-    uint32_t typeidx = helper_idx + 1;
-    char buf[11]; /* enough for decimal int max + NULL*/
-    int n = snprintf(buf, sizeof(buf), "%d", helper_idx - HELPER_IDX_START);
-
-    tcg_debug_assert(helper_idx_on_qemu >= 0);
-
-    HelperInfo *e = tcg_malloc(sizeof(HelperInfo));
-    e->idx_on_qemu = helper_idx_on_qemu;
-    QSIMPLEQ_INSERT_TAIL(&helpers, e, entry);
-
-    tcg_debug_assert(n < sizeof(buf));
-    imports_buf_out8(6); /* helper */
-    imports_buf_out8(0x68);
-    imports_buf_out8(0x65);
-    imports_buf_out8(0x6c);
-    imports_buf_out8(0x70);
-    imports_buf_out8(0x65);
-    imports_buf_out8(0x72);
-    linked_buf_out_leb128(&imports_buf, (uint32_t)n);
-    for (int i = 0; i < n; i++) {
-        imports_buf_out8(buf[i]);
-    }
-    imports_buf_out8(0); /* type(0) */
-    linked_buf_out_leb128(&imports_buf, typeidx);
-
-    return helper_idx++;
-}
-
-static int helpers_len(void)
-{
-    int n = 0;
-    HelperInfo *e;
-
-    QSIMPLEQ_FOREACH(e, &helpers, entry) {
-        n++;
-    }
-    return n;
-}
-
-static int helpers_write_to_array(intptr_t *dst)
-{
-    intptr_t *start = dst;
-    HelperInfo *e;
-
-    QSIMPLEQ_FOREACH(e, &helpers, entry) {
-        *dst++ = e->idx_on_qemu;
-    }
-    return (intptr_t)dst - (intptr_t)start;
-}
-
-static int64_t get_helper_idx(TCGContext *s, intptr_t helper_idx_on_qemu)
-{
-    uint32_t idx = HELPER_IDX_START;
-    HelperInfo *e;
-
-    QSIMPLEQ_FOREACH(e, &helpers, entry) {
-        if (e->idx_on_qemu == helper_idx_on_qemu) {
-            return idx;
-        }
-        idx++;
-    }
-    return -1;
-}
-
-static void tcg_wasm_out_handle_unwinding(TCGContext *s)
-{
-    tcg_wasm_out_op_idx(s, OPC_CALL, CHECK_UNWINDING_IDX);
-    tcg_wasm_out_op(s, OPC_I32_EQZ);
-    tcg_wasm_out_op_block(s, OPC_IF, BLOCK_NORET);
-    tcg_wasm_out_op_const(s, OPC_I64_CONST, 0);
-    /* returns if unwinding */
-    tcg_wasm_out_op(s, OPC_RETURN);
-    tcg_wasm_out_op(s, OPC_END);
-}
-
 static void tcg_wasm_out_call(TCGContext *s, intptr_t func,
                               const TCGHelperInfo *info)
 {
     intptr_t ofs;
-    int64_t func_idx = get_helper_idx(s, func);
-    if (func_idx < 0) {
-        func_idx = register_helper(s, func);
+
+    if (get_helper_idx(func) < 0) {
+        register_helper(func);
         gen_func_type_call(s, info);
     }
 
@@ -1160,49 +1195,44 @@ static void tcg_wasm_out_call(TCGContext *s, intptr_t func,
     tcg_wasm_out_op_const(s, OPC_I64_CONST, (uint64_t)s->code_ptr);
     tcg_wasm_out_op_ldst(s, OPC_I64_STORE, 0, ofs);
 
-    /*
-     * update the block index so that the possible rewinding will
-     * skip this block
-     */
-    tcg_wasm_out_op_const(s, OPC_I64_CONST, cur_block_idx + 1);
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, BLOCK_IDX);
-    tcg_wasm_out_new_block(s);
-
-    gen_call(s, info, func_idx);
-    tcg_wasm_out_handle_unwinding(s);
+    if (may_switch(func)) {
+        tcg_wasm_out_new_segment(s);
+        tcg_wasm_out_note_segment(s);
+    }
+    gen_call(s, info, func);
 }
 
 static void gen_func_type_qemu_ld(TCGContext *s, uint32_t oi)
 {
-    types_buf_out8(0x60);
-    types_buf_out8(0x4);
-    types_buf_out8(PTR_TYPE);
-    types_buf_out8(0x7e);
-    types_buf_out8(0x7f);
-    types_buf_out8(PTR_TYPE);
-    types_buf_out8(0x1);
-    types_buf_out8(0x7e);
+    helper_type_out8(0x60);
+    helper_type_out8(0x4);
+    helper_type_out8(PTR_TYPE);
+    helper_type_out8(0x7e);
+    helper_type_out8(0x7f);
+    helper_type_out8(PTR_TYPE);
+    helper_type_out8(0x1);
+    helper_type_out8(0x7e);
 }
 
 static void gen_func_type_qemu_st(TCGContext *s, uint32_t oi)
 {
     MemOp mop = get_memop(oi);
 
-    types_buf_out8(0x60);
-    types_buf_out8(0x5);
-    types_buf_out8(PTR_TYPE);
-    types_buf_out8(0x7e);
+    helper_type_out8(0x60);
+    helper_type_out8(0x5);
+    helper_type_out8(PTR_TYPE);
+    helper_type_out8(0x7e);
     switch (mop & MO_SSIZE) {
     case MO_UQ:
-        types_buf_out8(0x7e);
+        helper_type_out8(0x7e);
         break;
     default:
-        types_buf_out8(0x7f);
+        helper_type_out8(0x7f);
         break;
     }
-    types_buf_out8(0x7f);
-    types_buf_out8(PTR_TYPE);
-    types_buf_out8(0x0);
+    helper_type_out8(0x7f);
+    helper_type_out8(PTR_TYPE);
+    helper_type_out8(0x0);
 }
 
 static void *qemu_ld_helper_ptr(uint32_t oi)
@@ -1230,9 +1260,12 @@ static void *qemu_ld_helper_ptr(uint32_t oi)
 
 #define MIN_TLB_MASK_TABLE_OFS INT_MIN
 
-static uint8_t prepare_host_addr_wasm(TCGContext *s, uint8_t *hit_var,
-                                      TCGReg addr_reg, MemOpIdx oi,
-                                      bool is_ld)
+/*
+ * Looks @addr_reg up in the TLB. Leaves the innermost block on a miss; on a hit
+ * the host address is in the local this returns.
+ */
+static uint8_t prepare_host_addr_wasm(TCGContext *s, TCGReg addr_reg,
+                                      MemOpIdx oi, bool is_ld)
 {
     MemOp opc = get_memop(oi);
     TCGAtomAlign aa;
@@ -1254,26 +1287,22 @@ static uint8_t prepare_host_addr_wasm(TCGContext *s, uint8_t *hit_var,
         g_assert_not_reached();
     }
 
-    *hit_var = TMP32_LOCAL_0_IDX;
-    tcg_wasm_out_op_const(s, OPC_I32_CONST, 0);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, *hit_var);
-
     aa = atom_and_align_for_opc(s, opc, MO_ATOM_IFALIGN, false);
     a_mask = (1u << aa.align) - 1;
 
     /* Get the CPUTLBEntry offset */
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(addr_reg));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(addr_reg));
     tcg_wasm_out_op_const(s, OPC_I64_CONST,
                           TARGET_PAGE_BITS - CPU_TLB_ENTRY_BITS);
     tcg_wasm_out_op(s, OPC_I64_SHR_U);
 
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(TCG_AREG0));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(TCG_AREG0));
     offset = tcg_wasm_out_norm_ptr(s, mask_ofs);
     tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, offset);
     tcg_wasm_out_op(s, OPC_I64_AND);
 
     /* Get the pointer to the target CPUTLBEntry */
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(TCG_AREG0));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(TCG_AREG0));
     offset = tcg_wasm_out_norm_ptr(s, table_ofs);
     tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, offset);
     tcg_wasm_out_op(s, OPC_I64_ADD);
@@ -1290,7 +1319,7 @@ static uint8_t prepare_host_addr_wasm(TCGContext *s, uint8_t *hit_var,
      * check that we don't cross pages using the address of the last
      * byte of the access.
      */
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(addr_reg));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(addr_reg));
     if (a_mask < s_mask) {
         tcg_wasm_out_op_const(s, OPC_I64_CONST, s_mask - a_mask);
         tcg_wasm_out_op(s, OPC_I64_ADD);
@@ -1300,21 +1329,17 @@ static uint8_t prepare_host_addr_wasm(TCGContext *s, uint8_t *hit_var,
     tcg_wasm_out_op(s, OPC_I64_AND);
 
     /* Compare masked address with the TLB entry. */
-    tcg_wasm_out_op(s, OPC_I64_EQ);
-
-    tcg_wasm_out_op_block(s, OPC_IF, BLOCK_NORET);
+    tcg_wasm_out_op(s, OPC_I64_NE);
+    tcg_wasm_hint_unlikely();
+    tcg_wasm_out_op_idx(s, OPC_BR_IF, 0);
 
     /* TLB Hit - translate address using addend.  */
     tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, tmp1);
     offset = tcg_wasm_out_norm_ptr(s, add_off);
     tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, offset);
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(addr_reg));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(addr_reg));
     tcg_wasm_out_op(s, OPC_I64_ADD);
     tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, tmp2);
-    tcg_wasm_out_op_const(s, OPC_I32_CONST, 1);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, *hit_var);
-
-    tcg_wasm_out_op(s, OPC_END);
 
     return tmp2;
 }
@@ -1328,43 +1353,43 @@ static void tcg_wasm_out_qemu_ld_direct(
         tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, base);
         ofs = tcg_wasm_out_norm_ptr(s, 0);
         tcg_wasm_out_op_ldst(s, OPC_I64_LOAD8_U, 0, ofs);
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(r));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(r));
         break;
     case MO_SB:
         tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, base);
         ofs = tcg_wasm_out_norm_ptr(s, 0);
         tcg_wasm_out_op_ldst(s, OPC_I64_LOAD8_S, 0, ofs);
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(r));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(r));
         break;
     case MO_UW:
         tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, base);
         ofs = tcg_wasm_out_norm_ptr(s, 0);
         tcg_wasm_out_op_ldst(s, OPC_I64_LOAD16_U, 0, ofs);
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(r));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(r));
         break;
     case MO_SW:
         tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, base);
         ofs = tcg_wasm_out_norm_ptr(s, 0);
         tcg_wasm_out_op_ldst(s, OPC_I64_LOAD16_S, 0, ofs);
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(r));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(r));
         break;
     case MO_UL:
         tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, base);
         ofs = tcg_wasm_out_norm_ptr(s, 0);
         tcg_wasm_out_op_ldst(s, OPC_I64_LOAD32_U, 0, ofs);
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(r));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(r));
         break;
     case MO_SL:
         tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, base);
         ofs = tcg_wasm_out_norm_ptr(s, 0);
         tcg_wasm_out_op_ldst(s, OPC_I64_LOAD32_S, 0, ofs);
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(r));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(r));
         break;
     case MO_UQ:
         tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, base);
         ofs = tcg_wasm_out_norm_ptr(s, 0);
         tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(r));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(r));
         break;
     default:
         g_assert_not_reached();
@@ -1374,47 +1399,38 @@ static void tcg_wasm_out_qemu_ld_direct(
 static void tcg_wasm_out_qemu_ld(TCGContext *s, TCGReg data_reg,
                                  TCGReg addr_reg, MemOpIdx oi)
 {
-    intptr_t helper_idx;
-    int64_t func_idx;
+    intptr_t func = (intptr_t)qemu_ld_helper_ptr(oi);
     MemOp mop = get_memop(oi);
-    uint8_t base_var, hit_var;
+    uint8_t base_var;
 
-    helper_idx = (intptr_t)qemu_ld_helper_ptr(oi);
-    func_idx = get_helper_idx(s, helper_idx);
-    if (func_idx < 0) {
-        func_idx = register_helper(s, helper_idx);
+    if (get_helper_idx(func) < 0) {
+        register_helper(func);
         gen_func_type_qemu_ld(s, oi);
     }
 
-    base_var = prepare_host_addr_wasm(s, &hit_var, addr_reg, oi, true);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, hit_var);
-    tcg_wasm_out_op_const(s, OPC_I32_CONST, 1);
-    tcg_wasm_out_op(s, OPC_I32_EQ);
-    tcg_wasm_out_op_block(s, OPC_IF, BLOCK_NORET);
-    tcg_wasm_out_qemu_ld_direct(s, data_reg, base_var, mop); /* fast path */
+    /*
+     * A re-entry after a coroutine switch starts from the lookup, which misses
+     * again: the page of an access that switched is never in the TLB as RAM.
+     */
+    tcg_wasm_out_new_segment(s);
+
+    tcg_wasm_out_op_block(s, OPC_BLOCK, BLOCK_NORET);
+    tcg_wasm_out_op_block(s, OPC_BLOCK, BLOCK_NORET);
+    base_var = prepare_host_addr_wasm(s, addr_reg, oi, true);
+    tcg_wasm_out_qemu_ld_direct(s, data_reg, base_var, mop);
+    tcg_wasm_out_op_idx(s, OPC_BR, 1);
     tcg_wasm_out_op(s, OPC_END);
 
-    /*
-     * update the block index so that the possible rewinding will
-     * skip this block
-     */
-    tcg_wasm_out_op_const(s, OPC_I64_CONST, cur_block_idx + 1);
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, BLOCK_IDX);
-    tcg_wasm_out_new_block(s);
-
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, hit_var);
-    tcg_wasm_out_op(s, OPC_I32_EQZ);
-    tcg_wasm_out_op_block(s, OPC_IF, BLOCK_NORET);
-
     /* call the target helper */
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(TCG_AREG0));
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(addr_reg));
+    tcg_wasm_out_note_segment(s);
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(TCG_AREG0));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(addr_reg));
     tcg_wasm_out_op_const(s, OPC_I32_CONST, oi);
     tcg_wasm_out_op_const(s, OPC_I64_CONST, (intptr_t)s->code_ptr);
 
-    tcg_wasm_out_op_idx(s, OPC_CALL, func_idx);
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(data_reg));
-    tcg_wasm_out_handle_unwinding(s);
+    tcg_wasm_out_call_helper(s, func);
+    tcg_wasm_out_handle_unwinding(s, 1);
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(data_reg));
 
     tcg_wasm_out_op(s, OPC_END);
 }
@@ -1444,25 +1460,25 @@ static void tcg_wasm_out_qemu_st_direct(
     case MO_8:
         tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, base);
         ofs = tcg_wasm_out_norm_ptr(s, 0);
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(lo));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(lo));
         tcg_wasm_out_op_ldst(s, OPC_I64_STORE8, 0, ofs);
         break;
     case MO_16:
         tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, base);
         ofs = tcg_wasm_out_norm_ptr(s, 0);
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(lo));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(lo));
         tcg_wasm_out_op_ldst(s, OPC_I64_STORE16, 0, ofs);
         break;
     case MO_32:
         tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, base);
         ofs = tcg_wasm_out_norm_ptr(s, 0);
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(lo));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(lo));
         tcg_wasm_out_op_ldst(s, OPC_I64_STORE32, 0, ofs);
         break;
     case MO_64:
         tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, base);
         ofs = tcg_wasm_out_norm_ptr(s, 0);
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(lo));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(lo));
         tcg_wasm_out_op_ldst(s, OPC_I64_STORE, 0, ofs);
         break;
     default:
@@ -1473,55 +1489,46 @@ static void tcg_wasm_out_qemu_st_direct(
 static void tcg_wasm_out_qemu_st(TCGContext *s, TCGReg data_reg,
                                  TCGReg addr_reg, MemOpIdx oi)
 {
-    intptr_t helper_idx;
-    int64_t func_idx;
+    intptr_t func = (intptr_t)qemu_st_helper_ptr(oi);
     MemOp mop = get_memop(oi);
-    uint8_t base_var, hit_var;
+    uint8_t base_var;
 
-    helper_idx = (intptr_t)qemu_st_helper_ptr(oi);
-    func_idx = get_helper_idx(s, helper_idx);
-    if (func_idx < 0) {
-        func_idx = register_helper(s, helper_idx);
+    if (get_helper_idx(func) < 0) {
+        register_helper(func);
         gen_func_type_qemu_st(s, oi);
     }
 
-    base_var = prepare_host_addr_wasm(s, &hit_var, addr_reg, oi, false);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, hit_var);
-    tcg_wasm_out_op_const(s, OPC_I32_CONST, 1);
-    tcg_wasm_out_op(s, OPC_I32_EQ);
-    tcg_wasm_out_op_block(s, OPC_IF, BLOCK_NORET);
-    tcg_wasm_out_qemu_st_direct(s, data_reg, base_var, mop); /* fast path */
+    /*
+     * A re-entry after a coroutine switch starts from the lookup, which misses
+     * again: the page of an access that switched is never in the TLB as RAM.
+     */
+    tcg_wasm_out_new_segment(s);
+
+    tcg_wasm_out_op_block(s, OPC_BLOCK, BLOCK_NORET);
+    tcg_wasm_out_op_block(s, OPC_BLOCK, BLOCK_NORET);
+    base_var = prepare_host_addr_wasm(s, addr_reg, oi, false);
+    tcg_wasm_out_qemu_st_direct(s, data_reg, base_var, mop);
+    tcg_wasm_out_op_idx(s, OPC_BR, 1);
     tcg_wasm_out_op(s, OPC_END);
 
-    /*
-     * update the block index so that the possible rewinding will
-     * skip this block
-     */
-    tcg_wasm_out_op_const(s, OPC_I64_CONST, cur_block_idx + 1);
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, BLOCK_IDX);
-    tcg_wasm_out_new_block(s);
-
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, hit_var);
-    tcg_wasm_out_op(s, OPC_I32_EQZ);
-    tcg_wasm_out_op_block(s, OPC_IF, BLOCK_NORET);
-
     /* call the target helper */
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(TCG_AREG0));
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(addr_reg));
+    tcg_wasm_out_note_segment(s);
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(TCG_AREG0));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(addr_reg));
     switch (mop & MO_SSIZE) {
     case MO_UQ:
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(data_reg));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(data_reg));
         break;
     default:
-        tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(data_reg));
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(data_reg));
         tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
         break;
     }
     tcg_wasm_out_op_const(s, OPC_I32_CONST, oi);
     tcg_wasm_out_op_const(s, OPC_I64_CONST, (intptr_t)s->code_ptr);
 
-    tcg_wasm_out_op_idx(s, OPC_CALL, func_idx);
-    tcg_wasm_out_handle_unwinding(s);
+    tcg_wasm_out_call_helper(s, func);
+    tcg_wasm_out_handle_unwinding(s, 1);
 
     tcg_wasm_out_op(s, OPC_END);
 }
@@ -1686,7 +1693,11 @@ static void tgen_and(TCGContext *s, TCGType type,
                      TCGReg a0, TCGReg a1, TCGReg a2)
 {
     tcg_out_op_rrr(s, INDEX_op_and, a0, a1, a2);
-    tcg_wasm_out_o1_i2(s, OPC_I64_AND, a0, a1, a2);
+    /*
+     * Not an i64.and for 32 bits: V8's optimizing compiler on arm64 (13.6 and
+     * 14.6) tests all 64 bits when a branch depends on i32.wrap_i64(i64.and).
+     */
+    tcg_wasm_out_o1_i2_type(s, type, OPC_I32_AND, OPC_I64_AND, a0, a1, a2);
 }
 
 static const TCGOutOpBinary outop_and = {
@@ -2532,293 +2543,212 @@ static inline void tcg_target_qemu_prologue(TCGContext *s)
 {
 }
 
-static const uint8_t mod_1[] = {
-    0x0, 0x61, 0x73, 0x6d, /* magic */
-    0x01, 0x0, 0x0, 0x0,   /* version */
-
-    0x01,                         /* type section */
-    0x80, 0x80, 0x80, 0x80, 0x00, /* placehodler for size */
-    0x80, 0x80, 0x80, 0x80, 0x00, /* placehodler for num of types vec */
-    0x60,                         /* 0: Type of "start" function */
-    0x01, PTR_TYPE,               /* arg: ctx pointer */
-    0x01, PTR_TYPE,               /* return: res */
-    0x60,                         /* 1: Type of the asyncify helper */
-    0x0,                          /* no argument */
-    0x01, 0x7f,                   /* return: res (i32) */
-};
-
-#define MOD_1_PH_TYPE_SECTION_SIZE_OFF 9
-#define MOD_1_PH_TYPE_VEC_NUM_OFF 14
-
-static const uint8_t mod_2[] = {
-    0x02,                                     /* import section */
-    0x80, 0x80, 0x80, 0x80, 0x00,             /* placehodler for size */
-    0x80, 0x80, 0x80, 0x80, 0x00,             /* placehodler for imports num */
-    0x03, 0x65, 0x6e, 0x76,                   /* module: "env" */
-    0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, /* name: "memory" */
-#if defined(WASM64_MEMORY64_2)
-    /* 32bit memory is used for Emscripten's "-sMEMORY64=2" configuration. */
-    0x02, 0x03,                               /* shared mem */
-    0x00, 0x80, 0x80, 0x04,                   /* min: 0, max: 65536 pages */
-#else
-    /*
-     * 64bit memory is used for Emscripten's "-sMEMORY64=1" configuration.
-     * Note: the maximum 64bit memory size of the engine implementations is
-     * limited to 262144 pages(16GiB)
-     * https://webassembly.github.io/memory64/js-api/#limits
-     */
-    0x02, 0x07,                               /* shared mem(64bit) */
-    0x00, 0x80, 0x80, 0x10,                   /* min: 0, max: 262144 pages */
-#endif
-    0x06, 0x68, 0x65, 0x6c, 0x70, 0x65, 0x72, /* module: "helper" */
-    0x01, 0x75,                               /* name: "u" */
-    0x00, 0x01,                               /* func type 1 */
-};
-
-#define MOD_2_PH_IMPORT_SECTION_SIZE_OFF 1
-#define MOD_2_PH_IMPORT_VEC_NUM_OFF 6
-
-static const uint8_t mod_3[] = {
-    0x03,       /* function section */
-    2, 1, 0x00, /* function type 0 */
-
-    0x06,                         /* global section */
-    86,                           /* section size */
-    17,                           /* num of global vars */
-    0x7e, 0x01, 0x42, 0x00, 0x0b, /* 0-cleared 64bit var */
-    0x7e, 0x01, 0x42, 0x00, 0x0b, /* 0-cleared 64bit var */
-    0x7e, 0x01, 0x42, 0x00, 0x0b, /* 0-cleared 64bit var */
-    0x7e, 0x01, 0x42, 0x00, 0x0b, /* 0-cleared 64bit var */
-    0x7e, 0x01, 0x42, 0x00, 0x0b, /* 0-cleared 64bit var */
-    0x7e, 0x01, 0x42, 0x00, 0x0b, /* 0-cleared 64bit var */
-    0x7e, 0x01, 0x42, 0x00, 0x0b, /* 0-cleared 64bit var */
-    0x7e, 0x01, 0x42, 0x00, 0x0b, /* 0-cleared 64bit var */
-    0x7e, 0x01, 0x42, 0x00, 0x0b, /* 0-cleared 64bit var */
-    0x7e, 0x01, 0x42, 0x00, 0x0b, /* 0-cleared 64bit var */
-    0x7e, 0x01, 0x42, 0x00, 0x0b, /* 0-cleared 64bit var */
-    0x7e, 0x01, 0x42, 0x00, 0x0b, /* 0-cleared 64bit var */
-    0x7e, 0x01, 0x42, 0x00, 0x0b, /* 0-cleared 64bit var */
-    0x7e, 0x01, 0x42, 0x00, 0x0b, /* 0-cleared 64bit var */
-    0x7e, 0x01, 0x42, 0x00, 0x0b, /* 0-cleared 64bit var */
-    0x7e, 0x01, 0x42, 0x00, 0x0b, /* 0-cleared 64bit var */
-    0x7e, 0x01, 0x42, 0x00, 0x0b, /* 0-cleared 64bit var */
-
-    0x07,                               /* export section */
-    13,                                 /* size of section */
-    1,                                  /* num of funcs */
-    0x05, 0x73, 0x74, 0x61, 0x72, 0x74, /* "start" function */
-    0x00, 0x80, 0x80, 0x80, 0x80, 0x00, /* placeholder for func index*/
-
-    0x0a,                         /* code section */
-    0x80, 0x80, 0x80, 0x80, 0x00, /* placeholder for section size*/
-    1,                            /* num of codes */
-    0x80, 0x80, 0x80, 0x80, 0x00, /* placeholder for code size */
-    0x2, 0x1, 0x7f, 0x2, 0x7e,    /* local variables (32bit*1, 64bit*2) */
-};
-
-#define MOD_3_PH_EXPORT_START_FUNC_IDX 102
-#define MOD_3_PH_CODE_SECTION_SIZE_OFF 108
-#define MOD_3_PH_CODE_SIZE_OFF 114
-#define MOD_3_VARIABLES_SIZE 5
-#define MOD_3_CODE_SECTION_SIZE_ADD 11
-
-static void fill_uint32_leb128(uint8_t *b, uint32_t v)
-{
-    do {
-        *b |= v & 0x7f;
-        v >>= 7;
-        b++;
-    } while (v != 0);
-}
-
-typedef struct FillValueU32 {
-    int64_t offset;
-    uint32_t value;
-} FillValueU32;
-
-static int write_mod(TCGContext *s, const uint8_t mod[], int len,
-                     FillValueU32 values[], int values_len)
-{
-    void *base = s->code_ptr;
-
-    if (unlikely(((void *)s->code_ptr + len)
-                 > s->code_gen_highwater)) {
-        return -1;
-    }
-
-    memcpy(s->code_ptr, mod, len);
-    s->code_ptr += len;
-
-    for (int i = 0; i < values_len; i++) {
-        fill_uint32_leb128(base + values[i].offset, values[i].value);
-    }
-
-    return 0;
-}
-
-static int write_mod_code(TCGContext *s)
-{
-    void *base = s->code_ptr;
-    int code_size = sub_buf_len();
-    BlockPlaceholder *e;
-
-    if (unlikely(((void *)s->code_ptr + code_size) > s->code_gen_highwater)) {
-        return -1;
-    }
-    linked_buf_write(&sub_buf, s->code_ptr);
-    s->code_ptr += code_size;
-
-    QSIMPLEQ_FOREACH(e, &block_placeholder, entry) {
-        uint8_t *ph = e->pos + base;
-        int blk = get_block_of_label(e->label);
-        tcg_debug_assert(blk >= 0);
-        fill_uint32_leb128(ph, blk);
-    }
-
-    return 0;
-}
+/* i64: 2 tmps, 16 regs, segment */
+static const uint8_t func_locals[] = { 1, 19, 0x7e };
 
 static void tcg_out_tb_start(TCGContext *s)
 {
-    int size;
-    intptr_t ofs;
     struct WasmTBHeader *h;
 
     init_sub_buf();
     init_blocks();
     init_label_info();
     init_helpers();
-    init_types_buf();
-    init_imports_buf();
+    used_regs = 0;
 
     /* TB starts from a header */
     h = (struct WasmTBHeader *)(s->code_ptr);
     s->code_ptr += sizeof(struct WasmTBHeader);
-
-    /* locate counters */
-    h->counter_ptr = (int32_t *)s->code_ptr;
-    size = tcg_max_ctxs * sizeof(int32_t);
-    memset(s->code_ptr, 0, size);
-    s->code_ptr += size;
-
-    /* locate the instance information */
-    h->info_ptr = (struct WasmInstanceInfo **)s->code_ptr;
-    size = tcg_max_ctxs * sizeof(void *);
-    memset(s->code_ptr, 0, size);
-    s->code_ptr += size;
+    h->counter = 0;
+    h->queued = false;
+    memset(h->links, 0, sizeof(h->links));
+    h->func = 0;
 
     /* Followed by TCI code */
     h->tci_ptr = s->code_ptr;
+}
 
-    /* Initialize fundamental registers */
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, REG_IDX(TCG_AREG0));
-    tcg_wasm_out_op(s, OPC_I64_EQZ);
-    tcg_wasm_out_op_block(s, OPC_IF, BLOCK_NORET);
+static void tcg_wasm_out_br_table(TCGContext *s, int depth)
+{
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, SEGMENT_IDX);
+    tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
+    tcg_wasm_out_op(s, OPC_BR_TABLE);
+    tcg_wasm_out_leb128(s, cur_segment);
+    for (int i = 0; i <= cur_segment; i++) {
+        tcg_wasm_out_leb128(s, depth + i);
+    }
+}
 
-    ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(env));
-    tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(TCG_AREG0));
+/* Everything before the first segment. */
+static void tcg_wasm_out_prologue(TCGContext *s, struct WasmTBHeader *h)
+{
+    static const struct { TCGReg reg; intptr_t ofs; } inputs[] = {
+        { TCG_AREG0, CTX_OFFSET(env) },
+        { TCG_REG_CALL_STACK, CTX_OFFSET(stack) },
+    };
+    uint32_t saved_regs = used_regs;
+    intptr_t ofs;
 
-    ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(stack));
-    tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, REG_IDX(TCG_REG_CALL_STACK));
-    tcg_wasm_out_op(s, OPC_END);
+    out_buf = &prologue_buf;
+    for (int i = 0; i < ARRAY_SIZE(inputs); i++) {
+        uint32_t bit = 1u << tcg_target_reg_index[inputs[i].reg];
 
-    ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(do_init));
+        if (saved_regs & bit) {
+            saved_regs &= ~bit;
+            ofs = tcg_wasm_out_get_ctx(s, inputs[i].ofs);
+            tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
+            tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(inputs[i].reg));
+        }
+    }
+    used_regs = saved_regs;
+
+    tcg_wasm_out_op_block(s, OPC_BLOCK, BLOCK_NORET);
+    if (has_loop) {
+        tcg_wasm_out_op_block(s, OPC_LOOP, BLOCK_NORET);
+    }
+    for (int i = 0; i <= cur_segment; i++) {
+        tcg_wasm_out_op_block(s, OPC_BLOCK, BLOCK_NORET);
+    }
+    ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(rewind_pending));
     tcg_wasm_out_op_ldst(s, OPC_I32_LOAD, 0, ofs);
-    tcg_wasm_out_op_const(s, OPC_I32_CONST, 0);
-    tcg_wasm_out_op(s, OPC_I32_NE);
+    tcg_wasm_hint_unlikely();
     tcg_wasm_out_op_block(s, OPC_IF, BLOCK_NORET);
-    tcg_wasm_out_op_const(s, OPC_I64_CONST, 0);
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_SET, BLOCK_IDX);
-    ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(do_init));
+
+    /* Re-entry after a coroutine switch: the TB that left, its state */
+    ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(resume_tb));
+    tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_TEE, TMP64_LOCAL_0_IDX);
+    tcg_wasm_out_op_const(s, OPC_I64_CONST, (intptr_t)h);
+    tcg_wasm_out_op(s, OPC_I64_NE);
+    tcg_wasm_out_op_block(s, OPC_IF, BLOCK_NORET);
+    tcg_wasm_out_goto(s, TMP64_LOCAL_0_IDX);
+    tcg_wasm_out_op(s, OPC_END);
+    for (int i = 0; i <= TCG_TARGET_NB_REGS; i++) {
+        if (i == TCG_TARGET_NB_REGS || (saved_regs & 1u << i)) {
+            ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(save) + i * 8);
+            tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
+            tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, FIRST_REG_IDX + i);
+        }
+    }
+    ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(rewind_pending));
     tcg_wasm_out_op_const(s, OPC_I32_CONST, 0);
     tcg_wasm_out_op_ldst(s, OPC_I32_STORE, 0, ofs);
+    if (!has_loop) {
+        tcg_wasm_out_br_table(s, 1);
+    }
     tcg_wasm_out_op(s, OPC_END);
-
-    tcg_wasm_out_op_block(s, OPC_LOOP, BLOCK_NORET);
-    tcg_wasm_out_op_idx(s, OPC_GLOBAL_GET, BLOCK_IDX);
-    tcg_wasm_out_op(s, OPC_I64_EQZ);
-    tcg_wasm_out_op_block(s, OPC_IF, BLOCK_NORET);
+    if (has_loop) {
+        tcg_wasm_out_br_table(s, 0);
+    }
+    tcg_wasm_out_op(s, OPC_END); /* the first segment follows */
+    out_buf = &sub_buf;
 }
 
 static int tcg_out_tb_end(TCGContext *s)
 {
-    int res;
+    HelperInfo *e;
+    RelocInfo *r;
+    HintInfo *t;
+    Branch *b;
+    int size, start;
+    intptr_t ofs;
     struct WasmTBHeader *h = (struct WasmTBHeader *)(s->code_buf);
 
-    tcg_wasm_out_op(s, OPC_END); /* end if */
-    tcg_wasm_out_op(s, OPC_END); /* end loop */
-    tcg_wasm_out_op(s, OPC_UNREACHABLE);
+    tcg_wasm_out_prologue(s, h);
+
+    tcg_wasm_out_op(s, OPC_UNREACHABLE); /* the last segment has left */
+    if (has_loop) {
+        tcg_wasm_out_op(s, OPC_END);
+    }
+    tcg_wasm_out_op(s, OPC_END);
+
+    /* Unwinding: save the registers and the segment for the re-entry */
+    for (int i = 0; i <= TCG_TARGET_NB_REGS; i++) {
+        if (i == TCG_TARGET_NB_REGS || (used_regs & 1u << i)) {
+            ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(save) + i * 8);
+            tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, FIRST_REG_IDX + i);
+            tcg_wasm_out_op_ldst(s, OPC_I64_STORE, 0, ofs);
+        }
+    }
+    ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(resume_tb));
+    tcg_wasm_out_op_const(s, OPC_I64_CONST, (intptr_t)h);
+    tcg_wasm_out_op_ldst(s, OPC_I64_STORE, 0, ofs);
+    ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(rewind_pending));
+    tcg_wasm_out_op_const(s, OPC_I32_CONST, 1);
+    tcg_wasm_out_op_ldst(s, OPC_I32_STORE, 0, ofs);
+    tcg_wasm_out_op_const(s, OPC_I64_CONST, 0);
     tcg_wasm_out_op(s, OPC_END); /* end func */
 
-    /* write wasm blob */
-    h->wasm_ptr = s->code_ptr;
-
-    res = write_mod(s, mod_1, sizeof(mod_1), (FillValueU32[]) {
-            {
-                MOD_1_PH_TYPE_SECTION_SIZE_OFF,
-                linked_buf_len(&types_buf) +
-                sizeof(mod_1) - MOD_1_PH_TYPE_VEC_NUM_OFF
-            },
-            {
-                MOD_1_PH_TYPE_VEC_NUM_OFF,
-                HELPER_IDX_START + helpers_len() + 1/* start */
-            },
-    }, 2);
-    if (res < 0) {
-        return res;
+    /* The function's body, then the helpers it calls and where. */
+    h->nhelpers = h->nrelocs = 0;
+    QSIMPLEQ_FOREACH(e, &helpers, entry) {
+        h->nhelpers++;
     }
-    s->code_ptr += linked_buf_write(&types_buf, s->code_ptr);
-
-    res = write_mod(s, mod_2, sizeof(mod_2), (FillValueU32[]) {
-            {
-                MOD_2_PH_IMPORT_SECTION_SIZE_OFF,
-                linked_buf_len(&imports_buf) +
-                sizeof(mod_2) - MOD_2_PH_IMPORT_VEC_NUM_OFF
-            },
-            {
-                MOD_2_PH_IMPORT_VEC_NUM_OFF,
-                HELPER_IDX_START + helpers_len() + 1/* memory */
-            },
-    }, 2);
-    if (res < 0) {
-        return res;
+    QSIMPLEQ_FOREACH(r, &relocs, entry) {
+        h->nrelocs++;
     }
-    s->code_ptr += linked_buf_write(&imports_buf, s->code_ptr);
-
-    res = write_mod(s, mod_3, sizeof(mod_3), (FillValueU32[]) {
-            {
-                MOD_3_PH_EXPORT_START_FUNC_IDX,
-                HELPER_IDX_START + helpers_len()
-            },
-            {
-                MOD_3_PH_CODE_SECTION_SIZE_OFF,
-                sub_buf_len() + MOD_3_CODE_SECTION_SIZE_ADD
-            },
-            {
-                MOD_3_PH_CODE_SIZE_OFF,
-                sub_buf_len() + MOD_3_VARIABLES_SIZE
-            },
-    }, 3);
-    if (res < 0) {
-        return res;
+    h->nhints = 0;
+    QSIMPLEQ_FOREACH(t, &hints, entry) {
+        h->nhints++;
     }
-
-    res = write_mod_code(s);
-    if (res < 0) {
-        return res;
-    }
-    h->wasm_size = (intptr_t)s->code_ptr - (intptr_t)h->wasm_ptr;
-
-    /* record imported helper functions */
-    if (unlikely(((void *)s->code_ptr + helpers_len() * 4)
+    start = sizeof(func_locals) + linked_buf_len(&prologue_buf);
+    size = start + sub_buf_len();
+    if (unlikely((void *)s->code_ptr + size + 8
+                 + h->nhelpers * sizeof(struct WasmHelper)
+                 + h->nrelocs * sizeof(struct WasmReloc)
+                 + h->nhints * sizeof(uint32_t)
                  > s->code_gen_highwater)) {
         return -1;
     }
-    h->import_ptr = s->code_ptr;
-    s->code_ptr += helpers_write_to_array((intptr_t *)s->code_ptr);
-    h->import_size = (intptr_t)s->code_ptr - (intptr_t)h->import_ptr;
+    h->body = s->code_ptr;
+    h->body_size = size;
+    memcpy(h->body, func_locals, sizeof(func_locals));
+    linked_buf_write(&prologue_buf, h->body + sizeof(func_locals));
+    linked_buf_write(&sub_buf, h->body + start);
+    QSIMPLEQ_FOREACH(b, &branches, entry) {
+        /* The blocks around segment i: those that end at i + 1 and on. */
+        int depth = b->depth;
+
+        if (b->to == TO_LABEL) {
+            int segment = get_block_of_label(b->label);
+
+            tcg_debug_assert(segment > b->segment);
+            depth += segment - b->segment - 1;
+        } else {
+            depth += cur_segment - b->segment;
+            depth += b->to == TO_UNWIND && has_loop;
+        }
+        wasm_fill_leb128(h->body + start + b->pos, depth);
+    }
+    s->code_ptr = QEMU_ALIGN_PTR_UP(h->body + size, 8);
+    h->helpers = (struct WasmHelper *)s->code_ptr;
+    size = 0;
+    QSIMPLEQ_FOREACH(e, &helpers, entry) {
+        h->helpers[size++] = e->val;
+    }
+    h->relocs = (struct WasmReloc *)&h->helpers[h->nhelpers];
+    size = 0;
+    QSIMPLEQ_FOREACH(r, &relocs, entry) {
+        h->relocs[size] = r->val;
+        h->relocs[size++].at += r->in_prologue ? sizeof(func_locals) : start;
+    }
+    h->hints = (uint32_t *)&h->relocs[h->nrelocs];
+    size = 0;
+    QSIMPLEQ_FOREACH(t, &hints, entry) {
+        if (t->in_prologue) {
+            h->hints[size++] = sizeof(func_locals) + t->pos;
+        }
+    }
+    QSIMPLEQ_FOREACH(t, &hints, entry) {
+        if (!t->in_prologue) {
+            h->hints[size++] = start + t->pos;
+        }
+    }
+    for (int i = 0; i < ARRAY_SIZE(h->links); i++) {
+        h->links[i].addr_at += start;
+        h->links[i].func_at += start;
+    }
+    s->code_ptr = (void *)QEMU_ALIGN_PTR_UP(&h->hints[h->nhints], 8);
 
     return 0;
 }

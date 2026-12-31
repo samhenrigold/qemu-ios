@@ -247,9 +247,22 @@ static bool vfp_access_check_a(DisasContext *s, bool ignore_vfp_enabled)
     }
 
     if (!s->vfp_enabled && !ignore_vfp_enabled) {
+        /*
+         * Test FPEXC.EN here rather than key every TB with it: a system that
+         * enables VFP lazily runs the same code with it on and off.
+         */
+        DisasLabel enabled = gen_disas_label(s);
+        DisasJumpType is_jmp = s->base.is_jmp;
+
         assert(!arm_dc_feature(s, ARM_FEATURE_M));
+        tcg_gen_brcondi_i32(TCG_COND_TSTNE,
+                            load_cpu_field(vfp.xregs[ARM_VFP_FPEXC]),
+                            1 << 30, enabled.label);
         unallocated_encoding(s);
-        return false;
+        s->base.is_jmp = is_jmp;
+        set_disas_label(s, enabled);
+        /* A conditional insn may have skipped the test. */
+        s->vfp_enabled = !s->condjmp;
     }
     return true;
 }

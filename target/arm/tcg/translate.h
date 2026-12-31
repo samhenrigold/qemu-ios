@@ -90,7 +90,7 @@ typedef struct DisasContext {
     int vl;          /* current vector length in bytes */
     int svl;         /* current streaming vector length in bytes */
     int max_svl;     /* maximum implemented streaming vector length */
-    bool vfp_enabled; /* FP enabled via FPSCR.EN */
+    bool vfp_enabled; /* FP needs no test of FPEXC.EN (or has had it in this TB) */
     int vec_len;
     int vec_stride;
     bool v7m_handler_mode;
