@@ -243,10 +243,11 @@ EMSCRIPTEN_KEEPALIVE void spike_live(int op, int op2, int x, int y)
 
 static void live_poll(void *opaque)
 {
-    for (; live_got != qatomic_load_acquire(&live_put); qatomic_store_release(&live_got, live_got + 1)) {
+    while (live_got != qatomic_load_acquire(&live_put)) {
         LiveInput *e = &live[live_got % ARRAY_SIZE(live)];
 
         probe_input(e->op, e->x, e->y);
+        qatomic_store_release(&live_got, live_got + 1);
     }
     timer_mod(live_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 4);
 }
