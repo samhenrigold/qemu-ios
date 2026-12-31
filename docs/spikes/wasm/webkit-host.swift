@@ -1,17 +1,54 @@
 // A page in the system's WebKit, without a visible window, Dock icon or focus: run-chrome.mjs starts it when WEBKIT names it.
 //   swiftc -O webkit-host.swift -o webkit-host; webkit-host URL
+// On an iPhone simulator it is an app that fills the screen: webkit-sim.sh builds and starts it.
 // Prints "pid N" for the page's process and its GPU process as they appear, and says why the page's process ended.
 // Private API, so for tests only: _setWindowOcclusionDetectionEnabled: and _setHiddenPageDOMTimerThrottlingEnabled:,
 // _setPageVisibilityBasedProcessSuppressionEnabled: keep a page nobody sees at full speed; _webProcessIdentifier and
 // _gpuProcessIdentifier name the processes. A JavaScriptCore option NAME is set with __XPC_JSC_NAME in the environment.
-import AppKit
 import WebKit
 
-final class Host: NSObject, NSApplicationDelegate, WKNavigationDelegate {
+final class Processes {
+    private var seen: Set<Int32> = []
+
+    func watch(_ web: WKWebView) {
+        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [self] _ in
+            #if os(macOS)
+            if getppid() == 1 {
+                exit(1)
+            }
+            #endif
+            for key in ["_webProcessIdentifier", "_gpuProcessIdentifier"] {
+                if let pid = web.value(forKey: key) as? Int32, pid > 0, seen.insert(pid).inserted {
+                    print("pid \(pid)")
+                    fflush(stdout)
+                }
+            }
+        }
+    }
+}
+
+class PageWatcher: NSObject, WKNavigationDelegate {
+    // Reasons: 0 memory limit, 1 CPU limit, 2 asked for, 3 crash.
+    @objc(_webView:webContentProcessDidTerminateWithReason:)
+    func ended(_ web: WKWebView, reason: Int) {
+        FileHandle.standardError.write(Data("page: WebContent ended, reason \(reason)\n".utf8))
+        exit(1)
+    }
+
+    func webView(_ web: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        FileHandle.standardError.write(Data("page: \(error)\n".utf8))
+        exit(1)
+    }
+}
+
+#if os(macOS)
+import AppKit
+
+final class Host: PageWatcher, NSApplicationDelegate {
+    private let processes = Processes()
     private var window: NSWindow!
     private var web: WKWebView!
     private var activity: NSObjectProtocol!
-    private var pids: Set<Int32> = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         activity = ProcessInfo.processInfo.beginActivity(
@@ -31,29 +68,7 @@ final class Host: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         window.ignoresMouseEvents = true
         window.orderBack(nil)
         web.load(URLRequest(url: URL(string: CommandLine.arguments[1])!))
-        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [self] _ in
-            if getppid() == 1 {
-                exit(1)
-            }
-            for key in ["_webProcessIdentifier", "_gpuProcessIdentifier"] {
-                if let pid = web.value(forKey: key) as? Int32, pid > 0, pids.insert(pid).inserted {
-                    print("pid \(pid)")
-                    fflush(stdout)
-                }
-            }
-        }
-    }
-
-    // Reasons: 0 memory limit, 1 CPU limit, 2 asked for, 3 crash.
-    @objc(_webView:webContentProcessDidTerminateWithReason:)
-    func ended(_ web: WKWebView, reason: Int) {
-        FileHandle.standardError.write(Data("page: WebContent ended, reason \(reason)\n".utf8))
-        exit(1)
-    }
-
-    func webView(_ web: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
-        FileHandle.standardError.write(Data("page: \(error)\n".utf8))
-        exit(1)
+        processes.watch(web)
     }
 }
 
@@ -62,3 +77,38 @@ let host = Host()
 app.delegate = host
 app.setActivationPolicy(.prohibited)
 app.run()
+#else
+import UIKit
+
+final class Host: PageWatcher {
+    let processes = Processes()
+}
+
+final class Scene: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    private let host = Host()
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        let web = WKWebView()
+        web.navigationDelegate = host
+        let controller = UIViewController()
+        controller.view = web
+        window = UIWindow(windowScene: scene as! UIWindowScene)
+        window?.rootViewController = controller
+        window?.makeKeyAndVisible()
+        web.load(URLRequest(url: URL(string: CommandLine.arguments[1])!))
+        host.processes.watch(web)
+    }
+}
+
+final class App: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
+        configuration.delegateClass = Scene.self
+        return configuration
+    }
+}
+
+UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(App.self))
+#endif
