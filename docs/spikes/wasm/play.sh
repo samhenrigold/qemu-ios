@@ -9,10 +9,14 @@ W=$HOME/Developer/ltm-scratch.noindex/wasm PORT=${PORT:-8201}
 [ $# -gt 0 ] || set -- doodle cube ibeer taptap twitterfon
 trap 'kill $(jobs -p) 2>/dev/null' EXIT
 for app; do
-  BLOCKS=$W/apps/blocks/app-$app.tbs
+  # A state saved with the music decoders, at a better place to start, where there is one.
+  STATE=app-rt-$app BLOCKS=$W/apps/blocks/app-$app.tbs
+  for better in play-rt-$app play-rt-$app-menu; do
+    [ -f "$W/run/$better/state.bin" ] && STATE=$better BLOCKS=$W/apps/blocks/play-rt-$app.tbs
+  done
   [ -f "$BLOCKS" ] && export IT_TB_PRELOAD=$BLOCKS || unset IT_TB_PRELOAD
-  SERVE=$PORT FROM=app-rt-$app SPIKE_CONT=1 SPIKE_LIVE=1 SPIKE_CANVAS=1 SPIKE_FRAMES=flip AUDIO=webaudio,timer-period=5000 \
-    ./run.sh "play-$app" 0 -- node run-chrome.mjs "$BUILD/qemu-system-arm.mjs" -- -incoming "file:$W/run/app-rt-$app/state.bin" > /dev/null &
+  SERVE=$PORT FROM=$STATE SPIKE_CONT=1 SPIKE_LIVE=1 SPIKE_CANVAS=1 SPIKE_FRAMES=flip AUDIO=webaudio,timer-period=5000 \
+    ./run.sh "play-$app" 0 -- node run-chrome.mjs "$BUILD/qemu-system-arm.mjs" -- -incoming "file:$W/run/$STATE/state.bin" > /dev/null &
   echo "$app  http://127.0.0.1:$PORT/"
   PORT=$((PORT + 1))
 done
