@@ -117,7 +117,8 @@ static QemuCond done_cond;
 static pthread_t webgl_thread;
 static em_proxying_queue *webgl_queue;
 static GLuint next_id;          /* our own names of WebGL objects, 0 for none */
-static bool check_errors;
+static bool check_errors, record_pipelines;
+static int salt;               /* IT_WEBGL_SALT=N: programs no cache has seen, as on a first visit */
 static struct {
     uint64_t draws, batches, presents, programs, reads, causes[READ_CAUSES];
     double exec_ms, compile_ms, read_wait_ms, throttle_ms, call_ms;
@@ -2040,6 +2041,7 @@ static char *vertex_source(const Key *key, int nu)
             "return k * (u[i].rgb * ma + nl * u[i + 1].rgb * md + sp * u[i + 2].rgb * u[%d].rgb); }\n", U_SHININESS, U_SPECULAR);
     }
     g_string_append_printf(s, "void main() {\ngl_Position = M4(%d) * position;\n", U_MVP);
+    if (salt) g_string_append_printf(s, "if (position.x == -%d.0) gl_Position = vec4(0);\n", salt);
     for (int i = 0; i < DRAW_UNITS; i++) {
         g_string_append_printf(s, "st%d = (M4(%d) * tex%d).xyw;\n", i, U_TEX + 4 * i, i);
     }
@@ -2159,6 +2161,7 @@ static char *fragment_source(const Key *key, int nu)
     if (REST_ALPHA(k)) {
         g_string_append_printf(s, "float r = u[%d].x;\nif (%s) discard;\n", U_MISC, fails[REST_ALPHA(k) - 1]);
     }
+    if (salt) g_string_append_printf(s, "if (gl_FragCoord.x == -%d.0) discard;\n", salt);
     g_string_append(s, "pixel = c;\n}\n");
     return g_string_free(s, false);
 }
@@ -2195,12 +2198,53 @@ static Program *use_program(const Key *key, int nu)
     return gl.last;
 }
 
+/* IT_WEBGL_RECORD=FILE: every program with the state it is drawn with, which the browser compiles into one pipeline at
+ * its first draw. As JSON, one a line, for the page to make ahead (warm-programs.mjs). */
+static void record_pipeline(const CDraw *c)
+{
+    static GHashTable *seen;
+    struct { Key key; GLenum blend[4], equation[2]; uint32_t on; GLuint fbo; GLenum shape; } p = { 0 };
+    const Raster *r = &gl.want;
+    GLint depth = 0;
+    g_autofree char *v = NULL, *f = NULL;
+    g_autoptr(GBytes) id = NULL;
+    FILE *out;
+
+    p.key = c->key;
+    p.on = r->on & (RASTER_BLEND | RASTER_COLOR | RASTER_DEPTH | RASTER_DEPTH_WRITE);
+    if (p.on & RASTER_BLEND) {
+        memcpy(p.blend, r->blend, sizeof(p.blend));
+        memcpy(p.equation, r->equation, sizeof(p.equation));
+    }
+    p.fbo = c->fbo;
+    p.shape = c->mode == GL_POINTS ? GL_POINTS : c->mode <= GL_LINE_STRIP ? GL_LINES : GL_TRIANGLES;
+    if (!seen) seen = g_hash_table_new(g_bytes_hash, g_bytes_equal);
+    id = g_bytes_new(&p, sizeof(p));
+    if (!g_hash_table_add(seen, g_bytes_ref(id))) return;
+
+    out = fopen(getenv("IT_WEBGL_RECORD"), g_hash_table_size(seen) == 1 ? "w" : "a");
+    if (!out) return;
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &depth);
+    v = vertex_source(&c->key, c->nu);
+    f = fragment_source(&c->key, c->nu);
+    g_autoptr(GString) vs = g_string_new(v), fs = g_string_new(f);
+    g_string_replace(vs, "\n", "\\n", 0);
+    g_string_replace(fs, "\n", "\\n", 0);
+    fprintf(out, "{\"vertex\":\"%s\",\"fragment\":\"%s\",\"blend\":%s,\"blendFunc\":[%u,%u,%u,%u],\"equation\":[%u,%u],"
+            "\"mask\":%u,\"depthTest\":%s,\"depthWrite\":%s,\"depth\":%s,\"shape\":%u}\n", vs->str, fs->str,
+            p.on & RASTER_BLEND ? "true" : "false", p.blend[0], p.blend[1], p.blend[2], p.blend[3], p.equation[0], p.equation[1],
+            (p.on & RASTER_COLOR) / RASTER_RED, p.on & RASTER_DEPTH ? "true" : "false",
+            p.on & RASTER_DEPTH_WRITE ? "true" : "false", depth ? "true" : "false", p.shape);
+    fclose(out);
+}
+
 static void run_draw(const CDraw *c)
 {
     Program *p = use_program(&c->key, c->nu);
 
     use_fbo(*name_of(c->fbo));
     set_raster(&gl.want);
+    if (record_pipelines) record_pipeline(c);
     for (int i = 0; i < DRAW_UNITS; i++) if (c->tex[i]) use_tex(i, c->tex[i]);
     glUniform4fv(p->u, c->nu, c->u[0]);
     if (c->indexed) glDrawElements(c->mode, c->count, GL_UNSIGNED_INT, (void *)(uintptr_t)(c->first * 4));
@@ -2471,6 +2515,8 @@ bool es1_available(void)
     batch = batch_new();
     webgl_queue = em_proxying_queue_create();
     check_errors = getenv("IT_WEBGL_CHECK") != NULL;
+    record_pipelines = getenv("IT_WEBGL_RECORD") != NULL;
+    salt = atoi(getenv("IT_WEBGL_SALT") ?: "0");
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 1 * MiB);
     pthread_create(&webgl_thread, &attr, webgl_main, NULL);

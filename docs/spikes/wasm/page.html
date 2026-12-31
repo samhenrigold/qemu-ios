@@ -21,6 +21,13 @@ fetch('/alive').catch(() => {});
 log(`page: isolated ${crossOriginIsolated}, ${document.visibilityState}, ${navigator.userAgent}`);
 
 const man = await (await fetch('/manifest.json')).json();
+// IT_WEBGL_PROGRAMS=FILE: what the app draws with, compiled while the rest downloads.
+const warmed = man.env.IT_WEBGL_PROGRAMS && new Promise((done) => {
+  const worker = new Worker('/warm-programs.mjs', { type: 'module' });
+  worker.onmessage = ({ data }) => done(data);
+  worker.onerror = ({ message }) => done(`failed: ${message}`);
+  worker.postMessage(`/f${man.env.IT_WEBGL_PROGRAMS}`);
+});
 const data = await Promise.all(man.files.map((p) => fetch(`/f${p}`).then((r) => r.arrayBuffer())));
 const STATE_CHUNK = 4 << 20, state = [];
 for (let at = 0; at < man.stateSize; at += STATE_CHUNK) {
@@ -59,8 +66,7 @@ async function saveScreen(FS) {
   for (const name of FS.readdir(dir).filter((n) => /\.(ppm|pcm|trace)$/.test(n))) {
     await fetch(`/save/${name}`, { method: 'POST', body: FS.readFile(dir + name) });
   }
-  const blocks = man.env.IT_TB_RECORD;
-  if (blocks) await fetch(`/save/${blocks.replace(/.*\//, '')}`, { method: 'POST', body: FS.readFile(blocks) });
+  for (const record of [man.env.IT_TB_RECORD, man.env.IT_WEBGL_RECORD]) if (record) await fetch(`/save/${record.replace(/.*\//, '')}`, { method: 'POST', body: FS.readFile(record) });
   if (drawn.copied.length) await fetch('/save/canvas.ppm', { method: 'POST', body: shownPicture() });
   const ppm = FS.readFile(man.env.SPIKE_SHOT);
   const head = /^P6\n(\d+) (\d+)\n255\n/.exec(new TextDecoder().decode(ppm.subarray(0, 32)));
@@ -137,6 +143,11 @@ setInterval(() => {
     for (let i = 0; i < 16; i++) new WebAssembly.Memory({ initial: 16384, maximum: 16384 });
   } catch {}
 }, 10000);
+
+if (warmed) {
+  const t = performance.now(), result = await warmed;
+  log(`page: WebGL ${result}; waited ${(performance.now() - t).toFixed(0)} ms for that, ${since()}`);
+}
 
 let lit = false, FS;
 const { default: factory } = await import('/qemu-system-arm.js');
