@@ -1292,6 +1292,7 @@ struct S5L8930L3GState {
     int16_t fifo[L3G_FIFO_SLOTS * 3];    /* slot i is fifo[3 * i ..] */
     int16_t rate[3];                     /* counts; zero at rest */
     QEMUTimer *timer;
+    int64_t due;                         /* when the timer's sample is */
     qemu_irq pin[2];
     uint8_t whoami;
     char *dt_orientation;
@@ -1399,7 +1400,9 @@ static void l3g_pop(S5L8930L3GState *s)
     l3g_load_out(s);
 }
 
-static void l3g_schedule(S5L8930L3GState *s)
+/* The next sample a period after the last was due, not after it ran: the guest integrates them at the part's rate, and
+ * a late timer on a busy Mac took part of a turn from it. */
+static void l3g_schedule(S5L8930L3GState *s, int64_t last)
 {
     static const int gyro_hz[4] = { 100, 200, 400, 800 };
     static const int ap3dsh_hz[16] = { 0, 3, 6, 12, 25, 50, 100, 400, 800, 1600 };
@@ -1407,7 +1410,13 @@ static void l3g_schedule(S5L8930L3GState *s)
     int hz = s->whoami == AP3DSH_WHOAMI ? ap3dsh_hz[c1 >> 4] : c1 & 0x08 ? gyro_hz[c1 >> 6] : 0;
 
     if (hz) {
-        timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND / hz);
+        int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), period = NANOSECONDS_PER_SECOND / hz;
+
+        s->due = last + period;
+        if (now - s->due > L3G_FIFO_SLOTS * period) {
+            s->due = now;                /* more than the FIFO holds is lost on the part too */
+        }
+        timer_mod(s->timer, s->due);
     } else {
         timer_del(s->timer);
     }
@@ -1418,7 +1427,7 @@ static void l3g_sample(void *opaque)
     S5L8930L3GState *s = opaque;
     unsigned mode = l3g_mode(s);
 
-    l3g_measure(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    l3g_measure(s, s->due);
     if (mode) {
         if (s->level == L3G_FIFO_SLOTS) {
             s->ovrn = true;
@@ -1434,7 +1443,7 @@ static void l3g_sample(void *opaque)
     }
     l3g_load_out(s);
     l3g_update(s);
-    l3g_schedule(s);
+    l3g_schedule(s, s->due);
 }
 
 static int l3g_event(I2CSlave *i2c, enum i2c_event event)
@@ -1492,7 +1501,9 @@ static int l3g_send(I2CSlave *i2c, uint8_t data)
         l3g_load_out(s);
     }
     l3g_update(s);
-    l3g_schedule(s);
+    if (reg == L3G_CTRL1) {
+        l3g_schedule(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    }
     return 0;
 }
 
@@ -1525,7 +1536,7 @@ static int l3g_post_load(void *opaque, int version_id)
     if (((S5L8930L3GState *)opaque)->level > L3G_FIFO_SLOTS) {
         return -EINVAL;                         /* l3g_pop moves level slots of fifo[] */
     }
-    l3g_schedule(opaque);
+    l3g_schedule(opaque, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
     return 0;
 }
 
