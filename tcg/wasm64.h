@@ -92,6 +92,7 @@ struct WasmTBHeader {
     /* How many times the TB ran before it was queued for a module, or since. */
     int32_t counter;
     bool queued;
+    bool checks_exit; /* first of all, so that it can be run for nothing */
 
     /*
      * The instantiated function (its table index on the one thread that runs

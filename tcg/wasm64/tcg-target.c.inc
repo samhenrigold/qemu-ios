@@ -2161,6 +2161,7 @@ static int tcg_out_tb_end(TCGContext *s)
     QSIMPLEQ_FOREACH(t, &hints, entry) {
         h->nhints++;
     }
+    h->checks_exit = s->exitreq_label != NULL;
     start = head.len;
     size = start + body.len;
     if (unlikely((void *)s->code_ptr + size + 8

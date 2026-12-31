@@ -1185,6 +1185,32 @@ static void build_module(GByteArray *b, GArray *helpers, uintptr_t base,
 static bool visit_due;
 static void (*vcpu_loop)(void *);
 
+/*
+ * An engine compiles a function once it has been called a number of times: call
+ * the TBs of a new module that often now, not while the guest waits for them.
+ * With an exit requested a TB returns at its first check and does nothing.
+ * JavaScriptCore's baseline tier takes 10 calls in iOS 26.
+ */
+static int WARM = 20; /* IT_WASM_WARM */
+
+static void warm_module(const struct WasmModule *m)
+{
+    CPUState *cpu = current_cpu;
+
+    qatomic_set(&cpu->neg.icount_decr.u16.high, -1);
+    for (int i = 0; i < m->num; i++) {
+        for (int k = 0; k < WARM && m->tbs[i]->checks_exit; k++) {
+            ((wasm_tb_func)m->tbs[i]->func)();
+        }
+    }
+    qatomic_set(&cpu->neg.icount_decr.u16.high, 0);
+    /* Not to lose a request made meanwhile: cpu_exit() sets its flag first. */
+    smp_mb();
+    if (qatomic_read(&cpu->exit_request) || qatomic_read(&cpu->interrupt_request)) {
+        qatomic_set(&cpu->neg.icount_decr.u16.high, -1);
+    }
+}
+
 static void instantiate_waiting(void)
 {
     static GByteArray *wasm;
@@ -1219,6 +1245,7 @@ static void instantiate_waiting(void)
     }
     m->num = waiting_num;
     waiting_num = 0;
+    warm_module(m);
     if (++wasm_stats.modules % MODULES_PER_VISIT == 0) {
         visit_due = true;
         cpu_exit(current_cpu);
@@ -1256,6 +1283,9 @@ static void init_wasm(void)
     tcg_wasm_ra = &ctx.ra;
     if (getenv("IT_WASM_THRESHOLD")) {
         INSTANTIATE_NUM = atoi(getenv("IT_WASM_THRESHOLD"));
+    }
+    if (getenv("IT_WASM_WARM")) {
+        WARM = atoi(getenv("IT_WASM_WARM"));
     }
     if (getenv("IT_WASM_BATCH")) {
         BATCH = MIN(atoi(getenv("IT_WASM_BATCH")), BATCH_MAX);
