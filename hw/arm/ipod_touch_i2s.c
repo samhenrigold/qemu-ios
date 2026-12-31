@@ -837,6 +837,13 @@ static void it_i2s_clock_update(void *opaque, ClockEvent event)
     IT_I2S_DPRINTF("codec LRCLK <- %u Hz\n", rate);
 }
 
+static uint32_t it_i2s_prebuffer(void)
+{
+    const char *bytes = getenv("IT_I2S_PREBUFFER_BYTES");
+
+    return bytes && atoi(bytes) >= 0 ? atoi(bytes) : IT_I2S_PREBUFFER_BYTES_DEFAULT;
+}
+
 /*
  * HOST-SIDE PREBUFFER, and why the sound was still garbled after it had been
  * proved sample-exact.
@@ -913,11 +920,8 @@ static void it_i2s_activate(IPodTouchI2SState *s)
 }
 
 /*
- * IT_I2S_TRACE=<path> -- a 16-byte binary record per FIFO element:
- *
- *     int64 virtual_ns, int64 host_ns (low 32) | dma src (high 32)... see below
- *
- * Concretely: {int64 virt_ns, uint32 host_ms, uint32 dma_src}. Three questions
+ * IT_I2S_TRACE=<path> -- a 24-byte binary record per write to the FIFO:
+ * {int64 virt_ns, uint32 host_ms, uint32 dma_src, uint32 bytes, uint32 0}. Three questions
  * need answering together and none of them can be answered from the PCM alone:
  * when did a sample leave (virtual time), when did it leave in the world the
  * host sound card lives in (host time), and WHICH ring address did it come
@@ -925,11 +929,11 @@ static void it_i2s_activate(IPodTouchI2SState *s)
  * one that has been lapped, and the first two are what tell a rate error from
  * an emulator that simply cannot keep up.
  */
-static void it_i2s_trace(IPodTouchI2SState *s)
+static void it_i2s_trace(IPodTouchI2SState *s, unsigned len)
 {
     static FILE *f;
     static int state;           /* 0 unknown, 1 open, -1 off */
-    struct { int64_t virt_ns; uint32_t host_ms; uint32_t src; } rec;
+    struct { int64_t virt_ns; uint32_t host_ms, src, bytes, zero; } rec = { .bytes = len };
 
     if (state == 0) {
         const char *p = getenv("IT_I2S_TRACE");
@@ -952,7 +956,7 @@ static void it_i2s_push(IPodTouchI2SState *s, const uint8_t *buf, unsigned len)
 {
     unsigned i;
 
-    it_i2s_trace(s);
+    it_i2s_trace(s, len);
     s->total_bytes += len;
     /* The bytes just clocked into the TX FIFO. Charge them before anything
      * else: this runs inside the DMA controller's own transfer loop, and the
@@ -1412,14 +1416,7 @@ static void ipod_touch_i2s_realize(DeviceState *dev, Error **errp)
     s->as.fmt = AUDIO_FORMAT_S16;
     s->as.big_endian = false;
 
-    s->prebuffer = IT_I2S_PREBUFFER_BYTES_DEFAULT;
-    const char *pre = getenv("IT_I2S_PREBUFFER_BYTES");
-    if (pre) {
-        int b = atoi(pre);
-        if (b >= 0) {
-            s->prebuffer = b;
-        }
-    }
+    s->prebuffer = it_i2s_prebuffer();
 
     s->fifo_depth = IT_I2S_FIFO_BYTES_DEFAULT;
     const char *depth = getenv("IT_I2S_FIFO_BYTES");
@@ -1496,6 +1493,7 @@ static int i2s_post_load(void *opaque, int version_id)
     }
     /* Normalize only after the complete stream has passed validation. */
     s->voice_rate = voice_rate;
+    s->prebuffer = it_i2s_prebuffer();  /* this host's sink, not the one the state was saved with */
     if (s->card_ok) {
         struct audsettings as = s->as;
         as.freq = s->voice_rate;
