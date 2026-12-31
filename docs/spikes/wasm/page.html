@@ -5,12 +5,21 @@
 <style>
   .live { margin: 0; height: 100vh; display: grid; place-items: center; background: #222; }
   .live canvas { height: min(100vh, 960px); aspect-ratio: 2 / 3; touch-action: none; user-select: none; }
+  #home { display: none; }
   .live:has(#apps:not([hidden])) { grid-template-columns: 1fr 20rem; }
   #apps { align-self: stretch; margin: 0; padding: 1rem; list-style: none; background: #fff; font: 1rem system-ui; overflow: auto; }
   #apps li { display: grid; grid-template-columns: 3rem 1fr auto; gap: .75rem; align-items: center; padding: .5rem 0; }
   #apps img { width: 100%; border-radius: 18%; }
+  @media (pointer: coarse) {
+    .live { height: auto; min-height: 100dvh; grid-template-rows: auto auto; align-content: start; justify-items: center; gap: .5rem; }
+    .live:has(#apps:not([hidden])) { grid-template-columns: 1fr; }
+    .live canvas { width: min(100vw, (100dvh - 4rem) * 2 / 3); height: auto; -webkit-user-select: none; -webkit-touch-callout: none; }
+    .live #home { display: block; font: 1rem system-ui; padding: .6rem 2rem; }
+    .live #apps { width: 100%; box-sizing: border-box; }
+  }
 </style>
 <canvas id="screen"></canvas>
+<button id="home">Home</button>
 <ul id="apps" hidden></ul>
 <script type="module">
 import { drainOps, pagedOps } from './paged-file.mjs';
@@ -137,7 +146,7 @@ async function onAudio(memory, at, frames, rate) {
   const lead = Math.round((man.env.SPIKE_AUDIO_LEAD ?? AUDIO_LEAD_MS) * rate / 1000);
   const most = lead + Math.round((AUDIO_MOST_MS - AUDIO_LEAD_MS) * rate / 1000);
   const context = new AudioContext({ sampleRate: rate, latencyHint: 'interactive' });
-  for (const gesture of ['pointerdown', 'keydown']) addEventListener(gesture, () => context.resume());
+  for (const gesture of ['pointerdown', 'pointerup', 'keydown']) addEventListener(gesture, () => context.resume());
   context.onstatechange = () => log(`page: audio ${context.state} ${since()}, base latency ${(context.baseLatency * 1000).toFixed(1)} ms`);
   await context.audioWorklet.addModule('/audio-worklet.mjs');
   const report = 'SPIKE_AUDIO' in man.env;
@@ -155,6 +164,23 @@ async function saveAudio() {
 }
 
 // SPIKE_LIVE=1: the page is played by hand. The mouse or a finger touches, H is Home, the arrow keys tilt.
+// A phone's own tilt, once a touch has let Safari ask for it. The angles are the inverse of include/hw/arm/ipod-attitude.h.
+function followMotion(send) {
+  const ask = window.DeviceMotionEvent?.requestPermission;
+  if (!ask) return;
+  const degrees = (a) => Math.round(a * 180 / Math.PI);
+  let last = '';
+  addEventListener('pointerup', async () => {
+    if (await DeviceMotionEvent.requestPermission().catch(() => 0) !== 'granted') return;
+    addEventListener('devicemotion', ({ accelerationIncludingGravity: { x, y, z } }) => {
+      const g = Math.hypot(x, y, z);
+      if (!g) return;
+      const angles = [degrees(Math.atan2(-x, -y)), degrees(Math.asin(-z / g))];
+      if (`${angles}` !== last) send('a', ...angles);
+      last = `${angles}`;
+    });
+  }, { once: true });
+}
 function playLive(M) {
   const canvas = document.getElementById('screen'), keys = new Set();
   const send = (op, x = 0, y = 0) => M._spike_live(op.charCodeAt(0), op.charCodeAt(1) || 0, Math.round(x), Math.round(y));
@@ -167,7 +193,11 @@ function playLive(M) {
   });
   canvas.addEventListener('pointermove', (e) => { if (e.isPrimary && e.buttons) send('m', ...at(e)); });
   for (const up of ['pointerup', 'pointercancel']) canvas.addEventListener(up, (e) => { if (e.isPrimary) send('u', ...at(e)); });
-  const tilt = () => send('a', 25 * (keys.has('ArrowRight') - keys.has('ArrowLeft')), 25 * (keys.has('ArrowDown') - keys.has('ArrowUp')));
+  const home = document.getElementById('home');
+  home.addEventListener('pointerdown', () => send('hd'));
+  for (const up of ['pointerup', 'pointercancel']) home.addEventListener(up, () => send('hu'));
+  followMotion(send);
+  const tilt = () => send('a', 25 * (keys.has('ArrowLeft') - keys.has('ArrowRight')), 25 * (keys.has('ArrowDown') - keys.has('ArrowUp')));
   for (const type of ['keydown', 'keyup']) {
     addEventListener(type, (e) => {
       if (e.repeat || e.metaKey || e.ctrlKey) return;
