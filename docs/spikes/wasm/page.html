@@ -13,8 +13,15 @@ async function send() {
 }
 const log = (s) => { queue.push(s); sending ??= send(); };
 const since = () => `${(performance.now() / 1000).toFixed(2)} s after navigation`;
-const finish = async (code) => { await sending; await fetch('/done', { method: 'POST', body: `${code}` }); };
-window.onerror = (m) => log(`page: error: ${m}`);
+const finish = async (code) => {
+  await sending;
+  await fetch('/done', { method: 'POST', body: `${code}` });
+  location.replace('about:blank');  // a page left open in Safari keeps its memory
+};
+window.onerror = (m) => {
+  log(`page: error: ${m}`);
+  finish(1);
+};
 window.onunhandledrejection = (e) => log(`page: rejection: ${e.reason?.stack ?? e.reason}`);
 fetch('/alive').catch(() => {});
 
@@ -39,7 +46,8 @@ function fetchRange(path, start, end) {
   xhr.send();
   const text = xhr.responseText;
   if (xhr.status !== 206 || text.length !== end - start) throw new Error(`${path} ${start}-${end}: ${xhr.status}, ${text.length} bytes`);
-  const bytes = Uint8Array.from({ length: text.length }, (_, i) => text.charCodeAt(i));
+  const bytes = new Uint8Array(text.length);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = text.charCodeAt(i);
   nand.requests++;
   nand.bytes += bytes.length;
   nand.ms += performance.now() - t;

@@ -1,7 +1,7 @@
 #!/bin/bash
 # WEBKIT for run-chrome.mjs, in Safari on an iPhone connected over USB, unlocked and in Developer Mode: opens URL there.
 # webkit-host.swift, an app behind Safari, and usb-relay.mjs bring it the Mac's test server as 127.0.0.1, which Safari
-# takes for secure. Each run leaves a tab.
+# takes for secure. Starts Safari anew, and each run leaves an empty tab.
 #   webkit-phone.sh build   signs the app with TEAM (Xcode may register the phone with it) and installs it
 # env: PHONE, its UDID; TEAM.
 set -euo pipefail
@@ -44,5 +44,5 @@ trap 'exit 143' TERM INT
 xcrun devicectl device process launch --console --terminate-existing --device "$PHONE" $ID "$1" &
 APP=$!
 sleep 2
-xcrun devicectl device process launch --device "$PHONE" --payload-url "$1" com.apple.mobilesafari > /dev/null
+xcrun devicectl device process launch --terminate-existing --device "$PHONE" --payload-url "$1" com.apple.mobilesafari > /dev/null
 wait $APP

@@ -31,7 +31,7 @@
 typedef struct TBRecord {
     uint64_t pc, cs_base, phys[2], hash;
     uint32_t flags, cflags, size;
-    uint32_t hot; /* it ran often enough for the wasm backend to compile it */
+    uint32_t hot; /* how often it ran, 0 if too seldom for the wasm backend to compile it */
 } TBRecord;
 
 static GArray *records;
@@ -45,11 +45,13 @@ static struct {
 
 #if defined(EMSCRIPTEN) && !defined(CONFIG_TCG_INTERPRETER)
 void tcg_wasm_instantiate_tb(const void *tc_ptr);
-bool tcg_wasm_tb_is_hot(const void *tc_ptr);
+void tcg_wasm_enter_tb(CPUState *cpu, const void *tc_ptr, int times);
+uint32_t tcg_wasm_tb_runs(const void *tc_ptr);
 void tcg_wasm_report(void);
 #else
 static void tcg_wasm_instantiate_tb(const void *tc_ptr) {}
-static bool tcg_wasm_tb_is_hot(const void *tc_ptr) { return true; }
+static void tcg_wasm_enter_tb(CPUState *cpu, const void *tc_ptr, int times) {}
+static uint32_t tcg_wasm_tb_runs(const void *tc_ptr) { return 1; }
 static void tcg_wasm_report(void) {}
 #endif
 
@@ -128,7 +130,7 @@ void tb_trace_save(void)
     for (guint i = 0; i < records->len; i++) {
         TranslationBlock *tb = g_ptr_array_index(recorded_tbs, i);
 
-        g_array_index(records, TBRecord, i).hot = tcg_wasm_tb_is_hot(tb->tc.ptr);
+        g_array_index(records, TBRecord, i).hot = tcg_wasm_tb_runs(tb->tc.ptr);
     }
     if (!g_file_set_contents(path, records->data,
                              records->len * sizeof(TBRecord), NULL)) {
@@ -136,8 +138,27 @@ void tb_trace_save(void)
     }
 }
 
+static int env_int(const char *name, int otherwise)
+{
+    return getenv(name) ? atoi(getenv(name)) : otherwise;
+}
+
+typedef struct Hot {
+    TranslationBlock *tb;
+    uint32_t runs;
+} Hot;
+
+static int hottest_first(const void *a, const void *b)
+{
+    uint32_t x = ((const Hot *)a)->runs, y = ((const Hot *)b)->runs;
+
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+
 static void preload_work(CPUState *cpu, run_on_cpu_data data)
 {
+    g_autoptr(GArray) hot = g_array_new(false, false, sizeof(Hot));
+    bool cold = env_int("IT_PRELOAD_COLD", 1);
     g_autofree char *buf = NULL;
     size_t len, page = qemu_target_page_size();
     vaddr mask = qemu_target_page_mask();
@@ -154,6 +175,10 @@ static void preload_work(CPUState *cpu, run_on_cpu_data data)
         uint64_t hash = 0xcbf29ce484222325ull;
         uint8_t bytes[4096];
         TranslationBlock *tb;
+
+        if (!r->hot && !cold) {
+            continue;
+        }
 
         cpu_physical_memory_read(r->phys[0], bytes, first);
         hash = fnv1a(hash, bytes, first);
@@ -180,10 +205,30 @@ static void preload_work(CPUState *cpu, run_on_cpu_data data)
                          .cflags = r->cflags, .cs_base = r->cs_base });
         if (r->hot) {
             tcg_wasm_instantiate_tb(tb->tc.ptr);
+            if (!(tb->cflags & CF_NOIRQ)) {
+                Hot h = { tb, r->hot };
+                g_array_append_val(hot, h);
+            }
         }
         stats.preloaded++;
     }
     tcg_wasm_instantiate_tb(NULL);
+    int64_t t1 = get_clock();
+    int warm = env_int("IT_WARM_ALL", 0), top = MIN(env_int("IT_WARM_TOP", 0), hot->len);
+
+    /* Not g_array_sort(), which casts the function: a trap in wasm. */
+    qsort(hot->data, hot->len, sizeof(Hot), hottest_first);
+    for (int i = 0; i < hot->len && warm; i++) {
+        tcg_wasm_enter_tb(cpu, g_array_index(hot, Hot, i).tb->tc.ptr, warm);
+    }
+    int64_t t2 = get_clock();
+    for (int pass = 0; pass < 40 && top; pass++) {      /* the first passes run what is not compiled yet */
+        for (int i = 0; i < top; i++) {
+            tcg_wasm_enter_tb(cpu, g_array_index(hot, Hot, i).tb->tc.ptr, 100);
+        }
+    }
+    fprintf(stderr, "warm-up: %u hot, translated in %.0f ms, entered all in %.0f ms, the top %d in %.0f ms\n", hot->len,
+            (t1 - t0) / 1e6, (t2 - t1) / 1e6, top, (get_clock() - t2) / 1e6);
     preloading = false;
     tlb_flush(cpu);
     stats.preload_ns = get_clock() - t0;
