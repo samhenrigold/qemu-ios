@@ -80,6 +80,11 @@ library's own migration gives every track one. A track without it is listed with
 nothing: the queue's feeder finds the track and `itemAtIndexPath:` returns nil for it ("Failed to queue any items").
 `ML3TrackPropertyStoreLyricsAvailable`, which 10.x is the first to have, in the track's dictionary makes the row.
 
+From 10.2 an imported movie is in TV, which takes the place of Videos: both are on the system volume and one is hidden
+(WatchListKit's watchlistd decides; `TVAppEnabledOverride` in `com.apple.tv` overrides it). Launching `com.apple.videos`
+there only says that Videos needs TV, "which is no longer on your iPad", while TV is on the Home screen. TV waits for
+Apple's servers before it shows its Library: about 20 s offline.
+
 5.x covers are rendered by the importer under `iTunes_Control/iTunes/Artwork/NN/` (`artwork_info` lists them).
 
 4.3 to 4.3.5 have no purchase-folder insert: their MusicLibrary imports through ML3's importer (itunesstored's
