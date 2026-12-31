@@ -25,6 +25,9 @@
 #include <ffi.h>
 #include <emscripten.h>
 #include "wasm64.h"
+#include "exec/tb-flush.h"
+#include "exec/cpu-common.h"
+#include "accel/tcg/tb-context.h"
 
 /* TBs executed more than this value will be compiled to wasm */
 #define INSTANTIATE_NUM 1500
@@ -56,15 +59,25 @@ EM_JS_PRE(void*, instantiate_wasm, (void *wasm_begin,
             DEC_PTR(import_vec_begin) + i * 8, true);
         helper[i] = wasmTable.get(ENC_WASM_TABLE_IDX(idx));
     }
-    const mod = new WebAssembly.Module(new Uint8Array(wasm));
-    const inst = new WebAssembly.Instance(mod, {
-            "env" : {
-                "memory" : wasmMemory,
-            },
-            "helper" : helper,
-    });
-
-    Module.__wasm_tb.inst_gc_registry.register(inst, "tbinstance");
+    var inst;
+    try {
+        const mod = new WebAssembly.Module(new Uint8Array(wasm));
+        inst = new WebAssembly.Instance(mod, {
+                "env" : {
+                    "memory" : wasmMemory,
+                    "table" : wasmTable,
+                },
+                "helper" : helper,
+        });
+    } catch (e) {
+        /* A thread that dies here holds the BQL: say why, and keep the module. */
+        err("tcg/wasm64: TB module rejected: " + e);
+        if (typeof process == "object" && process.env.IT_WASM_TB_DUMP) {
+            require("fs").writeFileSync(process.env.IT_WASM_TB_DUMP,
+                                        new Uint8Array(wasm));
+        }
+        throw e;
+    }
 
     return ENC_PTR(addFunction(inst.exports.start, 'ii'));
 });
@@ -293,47 +306,24 @@ static void tci_qemu_st(CPUArchState *env, uint64_t taddr, uint64_t val,
     }
 }
 
-static __thread int thread_idx;
-
-static inline int32_t get_counter_local(void *tb_ptr)
-{
-    return get_counter(tb_ptr, thread_idx);
-}
-
-static inline void set_counter_local(void *tb_ptr, int v)
-{
-    set_counter(tb_ptr, thread_idx, v);
-}
-
-static inline struct WasmInstanceInfo *get_info_local(void *tb_ptr)
-{
-    return get_info(tb_ptr, thread_idx);
-}
-
-static inline void set_info_local(void *tb_ptr, struct WasmInstanceInfo *info)
-{
-    set_info(tb_ptr, thread_idx, info);
-}
-
 /*
  * inc_counter increments the execution counter in the specified TB.
  * If the counter reaches the limit, it returns true otherwise returns false.
  */
 static inline bool inc_counter(void *tb_ptr)
 {
-    int32_t counter = get_counter_local(tb_ptr);
-    if ((counter >= 0) && (counter < INSTANTIATE_NUM)) {
-        set_counter_local(tb_ptr, counter + 1);
-    } else {
-        return true; /* enter to wasm TB */
+    struct WasmTBHeader *h = tb_ptr;
+
+    if (h->counter < INSTANTIATE_NUM) {
+        h->counter++;
+        return false;
     }
-    return false;
+    return true; /* enter to wasm TB */
 }
 
 static __thread struct WasmContext ctx = {
     .tb_ptr = 0,
     .stack = NULL,
-    .do_init = 1,
     .buf128 = NULL,
 };
 
@@ -687,127 +677,38 @@ static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
 }
 
 /*
- * The maximum number of instances that can exist simultaneously
- *
- * If this limit is reached and a new instance is required, older instances are
- * removed to allow creation of new ones without exceeding the browser's limit.
+ * The most instances at once. At the limit every TB is flushed, and the
+ * instances with them: other TBs' code tail calls a TB's function, so one
+ * cannot be dropped alone.
  */
 #define MAX_INSTANCES 12000
 
-static int instances_global;
+/*
+ * shortcut: one thread runs TBs as wasm (a function's table index is its
+ * thread's), any other interprets them; give each thread its own header
+ * slots and instances for a machine with more than one vCPU thread.
+ */
+static int jit_thread_claimed;
+static __thread bool jit_thread;
 
-/* Avoid overwrapping of begin/end pointers */
-#define INSTANCES_BUF_MAX (MAX_INSTANCES + 1)
+static wasm_tb_func instances[MAX_INSTANCES];
+static int instances_num;
+static unsigned instances_flush_count;
 
-static __thread struct WasmInstanceInfo instances[INSTANCES_BUF_MAX];
-static __thread int instances_begin;
-static __thread int instances_end;
-
-static void add_instance(wasm_tb_func tb_func, void *tb_ptr)
+static void drop_instances(void)
 {
-    instances[instances_end].tb_func = tb_func;
-    instances[instances_end].tb_ptr = tb_ptr;
-    set_info_local(tb_ptr, &(instances[instances_end]));
-    instances_end  = (instances_end + 1) % INSTANCES_BUF_MAX;
-
-    qatomic_inc(&instances_global);
+    for (int i = 0; i < instances_num; i++) {
+        EM_ASM({ removeFunction($0); }, instances[i]);
+    }
+    instances_num = 0;
 }
-
-static __thread int instance_pending_gc;
-static __thread int instance_done_gc;
-
-static void remove_old_instances(void)
-{
-    int num;
-    if (instance_pending_gc > 0) {
-        return;
-    }
-    if (instances_begin <= instances_end) {
-        num = instances_end - instances_begin;
-    } else {
-        num = instances_end + (INSTANCES_BUF_MAX - instances_begin);
-    }
-    /* removes the half of the oldest instances in the buffer */
-    num /= 2;
-    for (int i = 0; i < num; i++) {
-        EM_ASM({ removeFunction($0); }, instances[instances_begin].tb_func);
-        instances[instances_begin].tb_ptr = NULL;
-        instances_begin = (instances_begin + 1) % INSTANCES_BUF_MAX;
-    }
-    instance_pending_gc += num;
-}
-
-static bool can_add_instance(void)
-{
-    return qatomic_read(&instances_global) < MAX_INSTANCES;
-}
-
-static wasm_tb_func get_instance_from_tb(void *tb_ptr)
-{
-    struct WasmInstanceInfo *elm = get_info_local(tb_ptr);
-    if (elm == NULL) {
-        return NULL;
-    }
-    if (elm->tb_ptr != tb_ptr) {
-        /*
-         * This TB was instantiated before, but has been removed. Set counter to
-         * the max value so that this will be instantiated.
-         */
-        set_counter_local(tb_ptr, INSTANTIATE_NUM);
-        set_info_local(tb_ptr, NULL);
-        return NULL;
-    }
-    return elm->tb_func;
-}
-
-static void check_gc_completion(void)
-{
-    if (instance_done_gc > 0) {
-        qatomic_sub(&instances_global, instance_done_gc);
-        instance_pending_gc -= instance_done_gc;
-        instance_done_gc = 0;
-    }
-}
-
-EM_JS_PRE(void, init_wasm_js, (void *instance_done_gc),
-{
-    Module.__wasm_tb = {
-        inst_gc_registry: new FinalizationRegistry((i) => {
-            if (i == "tbinstance") {
-                const memory_v = new DataView(HEAP8.buffer);
-                let v = memory_v.getInt32(DEC_PTR(instance_done_gc), true);
-                memory_v.setInt32(DEC_PTR(instance_done_gc), v + 1, true);
-            }
-        })
-    };
-});
-
-#define MAX_EXEC_NUM 50000
-static __thread int exec_cnt = MAX_EXEC_NUM;
-static inline void trysleep(void)
-{
-    /*
-     * Even during running TBs continuously, try to return the control
-     * to the browser periodically and allow browsers doing tasks.
-     */
-    if (--exec_cnt == 0) {
-        if (!can_add_instance()) {
-            emscripten_sleep(0);
-            check_gc_completion();
-        }
-        exec_cnt = MAX_EXEC_NUM;
-    }
-}
-
-static int thread_idx_max;
 
 static void init_wasm(void)
 {
-    thread_idx = qatomic_fetch_inc(&thread_idx_max);
     ctx.stack = g_malloc(TCG_STATIC_CALL_ARGS_SIZE + TCG_STATIC_FRAME_SIZE);
     ctx.buf128 = g_malloc(16);
     ctx.tci_tb_ptr = (uint32_t *)&tci_tb_ptr;
-    init_wasm_js(&instance_done_gc);
+    jit_thread = !qatomic_xchg(&jit_thread_claimed, 1);
 }
 
 static __thread bool initdone;
@@ -818,41 +719,46 @@ uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
         init_wasm();
         initdone = true;
     }
+    if (jit_thread) {
+        unsigned count = qatomic_read(&tb_ctx.tb_flush_count);
+
+        if (instances_flush_count != count) {
+            /* Every TB went, wherever the flush ran: so do their functions. */
+            drop_instances();
+            instances_flush_count = count;
+        }
+    }
     ctx.env = env;
     ctx.tb_ptr = (void *)v_tb_ptr;
     while (true) {
-        trysleep();
+        struct WasmTBHeader *header = ctx.tb_ptr;
         uintptr_t res;
-        wasm_tb_func tb_func = get_instance_from_tb(ctx.tb_ptr);
-        if (tb_func) {
-            /*
-             * Call the Wasm instance
-             */
-            res = call_wasm_tb(tb_func, &ctx);
-        } else if (!inc_counter(ctx.tb_ptr)) {
+
+        if (!jit_thread) {
+            res = tcg_qemu_tb_exec_tci(env);
+        } else if (header->func) {
+            /* Runs this TB and those it reaches that are instantiated too. */
+            res = ((wasm_tb_func)header->func)(&ctx);
+        } else if (!inc_counter(header)) {
             /*
              * Run it on TCI because the counter value is small
              */
             res = tcg_qemu_tb_exec_tci(env);
-        } else if (!can_add_instance()) {
-            /*
-             * Too many instances has been created, try removing older
-             * instances and keep running this TB on TCI
-             */
-            remove_old_instances();
-            check_gc_completion();
+        } else if (instances_num == MAX_INSTANCES) {
+            queue_tb_flush(env_cpu(env));
             res = tcg_qemu_tb_exec_tci(env);
         } else {
             /*
              * Instantiate and run the Wasm module
              */
-            struct WasmTBHeader *header = (struct WasmTBHeader *)ctx.tb_ptr;
-            tb_func = (wasm_tb_func)instantiate_wasm(header->wasm_ptr,
-                                                     header->wasm_size,
-                                                     header->import_ptr,
-                                                     header->import_size);
-            add_instance(tb_func, ctx.tb_ptr);
-            res = call_wasm_tb(tb_func, &ctx);
+            wasm_tb_func tb_func =
+                (wasm_tb_func)instantiate_wasm(header->wasm_ptr,
+                                               header->wasm_size,
+                                               header->import_ptr,
+                                               header->import_size);
+            instances[instances_num++] = tb_func;
+            header->func = (uintptr_t)tb_func;
+            res = tb_func(&ctx);
         }
         if (!ctx.tb_ptr) {
             return res;

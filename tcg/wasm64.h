@@ -2,6 +2,8 @@
 #ifndef TCG_WASM_H
 #define TCG_WASM_H
 
+#include "qemu/coroutine-tls.h"
+
 /*
  * WasmContext is a data shared among QEMU and wasm modules.
  */
@@ -32,27 +34,19 @@ struct WasmContext {
     uint64_t *stack;
 
     /*
-     * Flag indicating whether to initialize the block index(1) or not(0).
+     * Set by a TB that left because a helper switched coroutines (the stack is
+     * unwinding): the TB to re-enter, and its registers and block index.
      */
-    uint32_t do_init;
+    uint32_t rewind_pending;
+    void *resume_tb;
+    uint64_t save[17];
 };
 
 /* Instantiated Wasm function of a TB */
 typedef uintptr_t (*wasm_tb_func)(struct WasmContext *);
 
-static inline uintptr_t call_wasm_tb(wasm_tb_func f, struct WasmContext *ctx)
-{
-    ctx->do_init = 1; /* reset the block index (rewinding will skip this) */
-    return f(ctx);
-}
-
-/*
- * WasmInstanceInfo holds the relationship between TB and Wasm instance.
- */
-struct WasmInstanceInfo {
-    void *tb_ptr;
-    wasm_tb_func tb_func;
-};
+/* Set while this thread's stack unwinds for a coroutine switch (util/coroutine-wasm.c). */
+QEMU_DECLARE_CO_TLS(uint32_t, qemu_coroutine_wasm_switching)
 
 /*
  * A TB of the Wasm backend starts from a header which contains pointers for
@@ -76,42 +70,19 @@ struct WasmTBHeader {
     void *import_ptr;
     int import_size;
 
-    /*
-     * Counter holds how many times the TB is executed before the instantiation
-     * for each thread.
-     */
-    int32_t *counter_ptr;
+    /* How many times the TB ran before its instantiation. */
+    int32_t counter;
 
     /*
-     * Pointer to the instance information on each thread.
+     * The instantiated function (its table index on the one thread that runs
+     * TBs), 0 before that. TBs tail call each other through it.
      */
-    struct WasmInstanceInfo **info_ptr;
+    uintptr_t func;
 };
 
 static inline void *get_tci_ptr(void *tb_ptr)
 {
     return ((struct WasmTBHeader *)tb_ptr)->tci_ptr;
-}
-
-static inline int32_t get_counter(void *tb_ptr, int idx)
-{
-    return ((struct WasmTBHeader *)tb_ptr)->counter_ptr[idx];
-}
-
-static inline void set_counter(void *tb_ptr, int idx, int v)
-{
-    ((struct WasmTBHeader *)tb_ptr)->counter_ptr[idx] = v;
-}
-
-static inline struct WasmInstanceInfo *get_info(void *tb_ptr, int idx)
-{
-    return ((struct WasmTBHeader *)tb_ptr)->info_ptr[idx];
-}
-
-static inline void set_info(void *tb_ptr, int idx,
-                            struct WasmInstanceInfo *info)
-{
-    ((struct WasmTBHeader *)tb_ptr)->info_ptr[idx] = info;
 }
 
 #endif
