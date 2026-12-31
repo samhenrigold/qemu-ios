@@ -89,7 +89,9 @@ static unsigned char *memory(hwaddr a, size_t n) {
 static int address_space_read(void *as, hwaddr a, int attrs, void *dst, size_t n) {
     void *p = memory(a,n); if (!p) return -1; memcpy(dst,p,n); return 0;
 }
+static uint8_t *freed_meanwhile;   /* a slot's status, which the guest clears while the model copies a frame */
 static int address_space_write(void *as, hwaddr a, int attrs, const void *src, size_t n) {
+    if (freed_meanwhile && n >= 1024) { freed_meanwhile[0] = freed_meanwhile[1] = 0; freed_meanwhile = NULL; }
     void *p = memory(a,n); if (!p) return -1; memcpy(p,src,n); return 0;
 }
 static void word(unsigned offset, uint32_t v) { v = GUINT32_TO_LE(v); memcpy(dram+offset,&v,4); }
@@ -184,9 +186,10 @@ int main(void) {
     amc_decode_publish(&s);
     assert(d->cursor == 4096); /* consumer still owns the first buffer */
     s.pending=0; /* second slot is free while the first remains owned */
+    freed_meanwhile = header+0xa;
     amc_decode_publish(&s);
     assert(d->cursor == 8192 && d->slot == 0 && s.pending == 4);
-    assert(lduw_le_p(header+0xe) == 1 && lduw_le_p(header+0xa) == 1);
+    assert(lduw_le_p(header+0xe) == 1 && !freed_meanwhile && lduw_le_p(header+0xa) == 0);
     assert(!memcmp(header+0x1100,d->pcm->data+4096,4096));
     word(0,0x08000001); /* malformed cyclic chain must terminate */
     assert(!amc_decode_dma(&s,0x08000001));
