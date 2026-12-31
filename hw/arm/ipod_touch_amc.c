@@ -546,7 +546,7 @@ static void amc_decode_publish(IPodTouchAMCState *s)
     uint8_t header[0x12];
     const hwaddr base = s->buf_base + s->result_offset;
     bool failed = d && d->failed && g_queue_is_empty(&d->output_sizes);
-    unsigned bytes = failed ? d->capacity :
+    unsigned bytes = failed ? d->capacity / (s->rev21 && d->channels == 1 ? 2 : 1) :
         d ? GPOINTER_TO_UINT(g_queue_peek_head(&d->output_sizes)) : 0;
     if (!bytes || d->error_reported || (!failed && d->pcm->len - d->cursor < bytes) ||
         address_space_read(&address_space_memory, base, MEMTXATTRS_UNSPECIFIED,
@@ -566,13 +566,16 @@ static void amc_decode_publish(IPodTouchAMCState *s)
      * enables 0x111000. So a frame goes by job unless the driver enabled
      * the DE's completion and not engine 0's. */
     bool jobs = s->rev21 && ((s->int_mask[0] & s->e0_done) || !(s->int_mask[0] & 4));
+    /* The AAC program of 5.x to 7.x gives 32-bit samples, 24-bit values sign-extended: its job is twice an S16 frame,
+     * and the driver plays the whole slot as 32 bits. S16 there played as full-scale noise; at 8.24 (<< 9) the
+     * ringtone clips at its peaks, at << 8 it matches a decode of the m4r. */
+    bool wide = jobs && s->xfer[0] == 2 * bytes;
     unsigned slot = d->slot, offset = slot * d->capacity;
     if (jobs) {
-        /* A slot holds the larger of a job and the program's capacity: an S16 mono frame's job (2 KiB,
-         * Voice Memos on n81ap-10B500) leaves its slots 4 KiB apart, a 32-bit stereo one's (8 KiB)
-         * fills them. */
+        /* A slot has room for a stereo frame whatever a job moves: a mono song's 4 KiB jobs (n90ap-11D257) leave
+         * from slots 8 KiB apart, an S16 mono recording's 2 KiB ones (n81ap-10B500) from slots 4 KiB apart. */
         uint32_t size = s->xfer[0], from = s->xfer[1] - (s->result_offset + 0x100);
-        uint32_t stride = MAX(size, d->capacity);
+        uint32_t stride = wide ? 2 * d->capacity : d->capacity;
         if (!s->xfers || size < bytes ||
             from % stride || from / stride >= d->buffers) {
             return;
@@ -595,13 +598,6 @@ static void amc_decode_publish(IPodTouchAMCState *s)
         memset(d->pcm->data, 0, bytes);
         d->cursor = 0;
     }
-    /* The AAC program of 5.x and 6.x (n90ap-9B206, 10A5316k and 10B329; n88ap-10B500)
-     * gives a frame 32-bit samples, 24-bit values sign-extended: its jobs' slots are
-     * twice an S16 frame, and the driver plays the whole slot as 32-bit stereo. S16
-     * there played as full-scale noise; at 8.24 (<< 9) the ringtone clips at its peaks,
-     * at << 8 it matches a decode of the m4r. iOS 7's slots (n90ap-11D257) are an S16
-     * frame's. */
-    bool wide = jobs && s->xfer[0] == 2 * d->capacity;
     g_autofree uint8_t *out = wide ? g_malloc(2 * bytes) : NULL;
     for (unsigned i = 0; wide && i < bytes / 2; i++) {
         stl_le_p(out + 4 * i, (int16_t)lduw_le_p(d->pcm->data + d->cursor + 2 * i) * 256);
