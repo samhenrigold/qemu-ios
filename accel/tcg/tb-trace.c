@@ -1,8 +1,7 @@
 /*
  * Working-set experiment (docs/spikes/wasm).
  *
- * IT_TB_RECORD=FILE writes one record per block translated (on the wasm
- * backend, only those that ran often enough to be compiled): where it starts,
+ * IT_TB_RECORD=FILE writes one record per block translated: where it starts,
  * the CPU state it was translated for, the guest-physical address of each
  * page it covers and a hash of its guest bytes.
  *
@@ -31,7 +30,8 @@
 
 typedef struct TBRecord {
     uint64_t pc, cs_base, phys[2], hash;
-    uint32_t flags, cflags, size, pad;
+    uint32_t flags, cflags, size;
+    uint32_t hot; /* it ran often enough for the wasm backend to compile it */
 } TBRecord;
 
 static GArray *records;
@@ -121,7 +121,6 @@ void tb_trace_gen(CPUState *cpu, TranslationBlock *tb, int64_t ns)
 void tb_trace_save(void)
 {
     const char *path = getenv("IT_TB_RECORD");
-    guint hot = 0;
 
     if (!path || !records) {
         return;
@@ -129,12 +128,10 @@ void tb_trace_save(void)
     for (guint i = 0; i < records->len; i++) {
         TranslationBlock *tb = g_ptr_array_index(recorded_tbs, i);
 
-        if (tcg_wasm_tb_is_hot(tb->tc.ptr)) {
-            g_array_index(records, TBRecord, hot++) =
-                g_array_index(records, TBRecord, i);
-        }
+        g_array_index(records, TBRecord, i).hot = tcg_wasm_tb_is_hot(tb->tc.ptr);
     }
-    if (!g_file_set_contents(path, records->data, hot * sizeof(TBRecord), NULL)) {
+    if (!g_file_set_contents(path, records->data,
+                             records->len * sizeof(TBRecord), NULL)) {
         error_report("tb-trace: cannot write %s", path);
     }
 }
@@ -181,7 +178,9 @@ static void preload_work(CPUState *cpu, run_on_cpu_data data)
         /* shortcut: a full code buffer longjmps out of here; size the buffer for the set. */
         tb = tb_gen_code(cpu, (TCGTBCPUState){ .pc = r->pc, .flags = r->flags,
                          .cflags = r->cflags, .cs_base = r->cs_base });
-        tcg_wasm_instantiate_tb(tb->tc.ptr);
+        if (r->hot) {
+            tcg_wasm_instantiate_tb(tb->tc.ptr);
+        }
         stats.preloaded++;
     }
     tcg_wasm_instantiate_tb(NULL);
