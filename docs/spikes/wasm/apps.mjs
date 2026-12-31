@@ -4,6 +4,7 @@ import { appStream } from './ipa.mjs';
 const PIECE = 256 << 10, AHEAD = 4 << 20;  // bytes of an app given at once, and given before the guest has read them
 const COLLECT_ABOVE = 32 << 20;  // the .ipa and its checked copy
 const TOOL = '/var/tmp/it_install';
+const NOT_INSTALLED = 7;  // SBSLaunchApplicationWithIdentifier's
 const pause = () => new Promise((done) => setTimeout(done, 10));
 
 export class Guest {
@@ -12,7 +13,7 @@ export class Guest {
   #streams = 0;
   #taken = 0;
   #hasTool = false;
-  #shown = false;
+  #installed = false;
 
   onAgent = (reply) => {
     const [, id, status, body] = /^(\S+) (-?\d+)\n(.*)$/s.exec(reply);
@@ -36,14 +37,14 @@ export class Guest {
     const id = `page${++this.#requests}`, answer = this.#answer(id);
     await this.#send('r', new TextEncoder().encode(`${id} ${op}\n${body.toBase64()}\0`));
     const { status, text } = await answer;
-    if (status) throw new Error(`${op}: ${status} ${text}`);
+    if (status) throw Object.assign(new Error(`${op}: ${status} ${text}`), { status });
     return text;
   }
 
-  // SpringBoard puts new icons on its second page, which the first of them makes, and stays where it is.
+  // SpringBoard puts new icons on its second page, which the first of them makes, and stays where it is. The page goes
+  // again with an install that fails.
   async showIcon() {
-    if (this.#shown || !(await this.agent('frontmost')).endsWith('\nHome Screen\n')) return;
-    this.#shown = true;
+    if (this.#installed || !(await this.agent('frontmost')).endsWith('\nHome Screen\n')) return;
     const touch = (op, x) => this.M._spike_live(op.charCodeAt(0), 0, x, 240);
     touch('d', 280);
     for (let x = 260; x >= 40; x -= 20) {
@@ -51,6 +52,17 @@ export class Guest {
       touch('m', x);
     }
     touch('u', 40);
+  }
+
+  // False if the app is gone: deleted on the Home screen.
+  async open(bundle) {
+    try {
+      await this.agent(`launch ${bundle}`);
+      return true;
+    } catch (e) {
+      if (e.status !== NOT_INSTALLED) throw e;
+      return this.#installed = false;
+    }
   }
 
   // The number of the next install, which its icon carries too.
@@ -100,6 +112,7 @@ export class Guest {
     // shortcut: waits for good if the guest kills the installer, give up once the agent's report says so if that is ever seen
     const { status, text } = await answer;
     if (status) throw new Error(`install: ${status} ${text}`);
+    this.#installed = true;
     return text;
   }
 }
@@ -181,6 +194,9 @@ export function listApps(guest, { apps, env }, log, collectGarbage) {
       button.disabled = false;
       if (size > COLLECT_ABOVE) collectGarbage();
     };
-    button.onclick = () => (button.textContent === 'Open' ? guest.agent(`launch ${bundle}`).catch((e) => log(`page: ${e.message}`)) : install());
+    const open = async () => {
+      if (!await guest.open(bundle)) button.textContent = 'Install';
+    };
+    button.onclick = () => (button.textContent === 'Open' ? open() : install()).catch((e) => log(`page: ${e.message}`));
   }
 }
