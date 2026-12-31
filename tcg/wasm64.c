@@ -381,16 +381,22 @@ static void tci_call(ffi_cif *cif, void *func, uint64_t *stack)
     ffi_call(cif, func, stack, call_slots);
 }
 
-static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
+/*
+ * A call that can switch coroutines keeps every value Asyncify may have to
+ * restore live across the whole function it is in: JavaScriptCore then moved
+ * some 100 of them for each op interpreted. So the interpreter's loop makes no
+ * such call and stays a function of its own, called by pointer because Binaryen
+ * inlines a function with one caller whatever its attributes.
+ */
+#define OUTLINED(fn) ({ static typeof(fn) *volatile outlined = fn; outlined; })
+
+/*
+ * Runs up to an op that calls out and returns where it ends; NULL at the end of
+ * the run, with its value in @ret.
+ */
+static uint32_t *tci_run(uint32_t *tb_ptr, tcg_target_ulong *regs,
+                         uintptr_t *ret)
 {
-    uint32_t *tb_ptr = get_tci_ptr(ctx.tb_ptr);
-    tcg_target_ulong regs[TCG_TARGET_NB_REGS];
-    uint64_t stack[(TCG_STATIC_CALL_ARGS_SIZE + TCG_STATIC_FRAME_SIZE)
-                   / sizeof(uint64_t)];
-
-    regs[TCG_AREG0] = (tcg_target_ulong)env;
-    regs[TCG_REG_CALL_STACK] = (uintptr_t)stack;
-
     for (;;) {
         uint32_t insn;
         TCGOpcode opc;
@@ -399,8 +405,6 @@ static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
         uint8_t pos, len;
         TCGCond condition;
         uint32_t tmp32;
-        uint64_t taddr;
-        MemOpIdx oi;
         int32_t ofs;
         void *ptr;
 
@@ -408,45 +412,6 @@ static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
         opc = extract32(insn, 0, 8);
 
         switch (opc) {
-        case INDEX_op_call:
-            {
-                ffi_cif *cif;
-                void *func;
-
-                tci_args_nl(insn, tb_ptr, &len, &ptr);
-                func = ((void **)ptr)[0];
-                cif = ((void **)ptr)[1];
-
-                /* Helper functions may need to access the "return address" */
-                tci_tb_ptr = (uintptr_t)tb_ptr;
-                tci_call(cif, func, stack);
-            }
-
-            switch (len) {
-            case 0: /* void */
-                break;
-            case 1: /* uint32_t */
-                /*
-                 * The result winds up "left-aligned" in the stack[0] slot.
-                 * Note that libffi has an odd special case in that it will
-                 * always widen an integral result to ffi_arg.
-                 */
-                if (sizeof(ffi_arg) == 8) {
-                    regs[TCG_REG_R0] = (uint32_t)stack[0];
-                } else {
-                    regs[TCG_REG_R0] = *(uint32_t *)stack;
-                }
-                break;
-            case 2: /* uint64_t */
-                memcpy(&regs[TCG_REG_R0], stack, 8);
-                break;
-            case 3: /* Int128 */
-                memcpy(&regs[TCG_REG_R0], stack, 16);
-                break;
-            default:
-                g_assert_not_reached();
-            }
-            break;
         case INDEX_op_and:
             tci_args_rrr(insn, &r0, &r1, &r2);
             regs[r0] = regs[r1] & regs[r2];
@@ -664,14 +629,15 @@ static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
         case INDEX_op_exit_tb:
             tci_args_l(insn, tb_ptr, &ptr);
             ctx.tb_ptr = 0;
-            return (uintptr_t)ptr;
+            *ret = (uintptr_t)ptr;
+            return NULL;
         case INDEX_op_goto_tb:
             tci_args_l(insn, tb_ptr, &ptr);
             if (tb_ptr != *(void **)ptr) {
                 tb_ptr = *(void **)ptr;
                 ctx.tb_ptr = tb_ptr;
                 if (inc_counter(tb_ptr)) {
-                    return 0; /* enter to wasm TB */
+                    return NULL; /* enter to wasm TB */
                 }
                 tb_ptr = get_tci_ptr(tb_ptr);
             }
@@ -681,14 +647,89 @@ static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
             ptr = (void *)regs[r0];
             if (!ptr) {
                 ctx.tb_ptr = 0;
-                return 0;
+                return NULL;
             }
             tb_ptr = ptr;
             ctx.tb_ptr = tb_ptr;
             if (inc_counter(tb_ptr)) {
-                return 0; /* enter to wasm TB */
+                return NULL; /* enter to wasm TB */
             }
             tb_ptr = get_tci_ptr(tb_ptr);
+            break;
+        case INDEX_op_mb:
+            /* Ensure ordering for all kinds */
+            smp_mb();
+            break;
+        default:
+            return tb_ptr; /* a call */
+        }
+    }
+}
+
+static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
+{
+    uint32_t *tb_ptr = get_tci_ptr(ctx.tb_ptr);
+    tcg_target_ulong regs[TCG_TARGET_NB_REGS];
+    uint64_t stack[(TCG_STATIC_CALL_ARGS_SIZE + TCG_STATIC_FRAME_SIZE)
+                   / sizeof(uint64_t)];
+
+    regs[TCG_AREG0] = (tcg_target_ulong)env;
+    regs[TCG_REG_CALL_STACK] = (uintptr_t)stack;
+
+    for (;;) {
+        uintptr_t ret = 0;
+        uint32_t insn;
+        TCGReg r0, r1, r2;
+        uint8_t len;
+        uint64_t taddr;
+        MemOpIdx oi;
+        void *ptr;
+
+        tb_ptr = OUTLINED(tci_run)(tb_ptr, regs, &ret);
+        if (!tb_ptr) {
+            return ret;
+        }
+        insn = tb_ptr[-1];
+
+        switch (extract32(insn, 0, 8)) {
+        case INDEX_op_call:
+            {
+                ffi_cif *cif;
+                void *func;
+
+                tci_args_nl(insn, tb_ptr, &len, &ptr);
+                func = ((void **)ptr)[0];
+                cif = ((void **)ptr)[1];
+
+                /* Helper functions may need to access the "return address" */
+                tci_tb_ptr = (uintptr_t)tb_ptr;
+                tci_call(cif, func, stack);
+            }
+
+            switch (len) {
+            case 0: /* void */
+                break;
+            case 1: /* uint32_t */
+                /*
+                 * The result winds up "left-aligned" in the stack[0] slot.
+                 * Note that libffi has an odd special case in that it will
+                 * always widen an integral result to ffi_arg.
+                 */
+                if (sizeof(ffi_arg) == 8) {
+                    regs[TCG_REG_R0] = (uint32_t)stack[0];
+                } else {
+                    regs[TCG_REG_R0] = *(uint32_t *)stack;
+                }
+                break;
+            case 2: /* uint64_t */
+                memcpy(&regs[TCG_REG_R0], stack, 8);
+                break;
+            case 3: /* Int128 */
+                memcpy(&regs[TCG_REG_R0], stack, 16);
+                break;
+            default:
+                g_assert_not_reached();
+            }
             break;
         case INDEX_op_qemu_ld:
             tci_args_rrm(insn, &r0, &r1, &oi);
@@ -711,9 +752,6 @@ static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
             taddr = regs[r1];
             oi = regs[r2];
             tci_qemu_st(env, taddr, regs[r0], oi, tb_ptr);
-        case INDEX_op_mb:
-            /* Ensure ordering for all kinds */
-            smp_mb();
             break;
         default:
             g_assert_not_reached();
@@ -1154,7 +1192,7 @@ uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
             insns = &wasm_stats.insns_wasm;
             res = ((wasm_tb_func)header->func)(&ctx);
         } else {
-            res = tcg_qemu_tb_exec_tci(env);
+            res = OUTLINED(tcg_qemu_tb_exec_tci)(env);
         }
         *insns += (uint16_t)(budget - insn_budget(env));
         if (!ctx.tb_ptr) {
