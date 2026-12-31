@@ -252,8 +252,9 @@ EMSCRIPTEN_KEEPALIVE void spike_live(int op, int op2, int x, int y)
 /* The page's way to the guest agent and to contrib/it-install (ipod-agent.h). A buffer from spike_buffer is given up to
  * spike_send: 'r', an agent request (a string); 'b', the next LENGTH bytes of the app being installed; 'n', without
  * a buffer, that LENGTH is the next one's stream (0: none). For hooks.mjs: 'g', tell the page what the guest does
- * (Module.onGuest); 'k', type the character LENGTH; 'v', a string for the guest's pasteboard; 'z', hold the machine (1)
- * or let it go on (0). False when there is no room now. Pointers are doubles, which JavaScript's numbers are. */
+ * (Module.onGuest), with 2 also taking the web links it opens; 'k', type the character LENGTH; 'v', a string for the
+ * guest's pasteboard; 'z', hold the machine (1) or let it go on (0). False when there is no room now. Pointers are
+ * doubles, which JavaScript's numbers are. */
 EMSCRIPTEN_KEEPALIVE double spike_buffer(int size);
 EMSCRIPTEN_KEEPALIVE double spike_buffer(int size)
 {
@@ -272,7 +273,8 @@ EMSCRIPTEN_KEEPALIVE bool spike_send(int op, double buffer, int length)
     return live_push((LiveInput){ .op = { op }, .x = length, .data = (uint8_t *)(uintptr_t)buffer });
 }
 
-static bool live_tells, live_held;
+static int live_tells;
+static bool live_held;
 static int64_t live_tells_from;
 
 static void live_hold(bool hold)
@@ -311,7 +313,7 @@ static void live_tell_guest(IPodAgent *agent)
     if ((text = guest_pb_guest_text(&copied))) {
         live_tell("copy", text);
     }
-    if ((text = ipod_agent_take_link(agent))) {
+    if (live_tells > 1 && (text = ipod_agent_take_link(agent))) {
         live_tell("link", text);
     }
     bool wants = ipod_agent_wants_text(agent, now);
@@ -337,7 +339,7 @@ static void live_agent(LiveInput *e, IPodAgent *agent)
 
         ipod_agent_stream(agent, bytes);
     } else if (e->op[0] == 'g') {
-        live_tells = true;
+        live_tells = e->x;
     } else if (e->op[0] == 'k') {
         ipod_touch_kbd_enqueue(nms, e->x);
     } else if (e->op[0] == 'v') {

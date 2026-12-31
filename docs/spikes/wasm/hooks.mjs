@@ -99,16 +99,18 @@ export function connect(guest, M, { env }, log) {
   typed.addEventListener('keydown', (e) => e.stopPropagation());
   const keyboard = add(box, 'button', { textContent: 'Keyboard', hidden: true, onclick: () => typed.focus() });
   const paste = add(box, 'button', { textContent: 'Paste', hidden: true });
+  const elsewhere = (element) => element !== typed && element?.matches?.('input, textarea');  // the page's own fields
   let wanted = false;
   const wantText = (wants) => {
     wanted = Boolean(wants);
     keyboard.hidden = paste.hidden = !wants;
     if (!wants) typed.blur();
-    else if (!coarse.matches) typed.focus({ preventScroll: true });
+    else if (!coarse.matches && !elsewhere(document.activeElement)) typed.focus({ preventScroll: true });
   };
 
   canvas.addEventListener('mousedown', (e) => {
     e.preventDefault();
+    if (elsewhere(document.activeElement)) document.activeElement.blur();
     if (wanted) wantText(true);
   });
 
@@ -119,6 +121,7 @@ export function connect(guest, M, { env }, log) {
     await guest.agent('type', bytes).catch(() => guest.send('v', utf8.encode(`${text.replaceAll('\0', '')}\0`)));
   };
   addEventListener('paste', (e) => {
+    if (elsewhere(e.target)) return;
     e.preventDefault();
     give(e.clipboardData.getData('text/plain')).catch(failed('paste'));
   });
@@ -171,7 +174,7 @@ export function connect(guest, M, { env }, log) {
   screen.orientation?.addEventListener('change', turn);
   let asked = 0;
   addEventListener('keydown', (e) => {
-    if (e.key === 'r' && !tilts && !e.repeat && !e.metaKey && !e.ctrlKey) hold(asked = asked ? 0 : 90);
+    if (e.key === 'r' && !elsewhere(e.target) && !tilts && !e.repeat && !e.metaKey && !e.ctrlKey) hold(asked = asked ? 0 : 90);
   });
   const report = (text) => {
     if (!text) return;
@@ -188,7 +191,7 @@ export function connect(guest, M, { env }, log) {
 
   const told = { report, link: showLink, text: wantText, copy: (text) => copied?.resolve(text) };
   M.onGuest = (kind, text) => told[kind](text);
-  tell('g', 1);
+  tell('g', 2);
 
   // The tab out of sight: the machine rests, and its sound with it. An install goes on after it.
   const rest = () => tell('z', document.hidden ? 1 : 0);
