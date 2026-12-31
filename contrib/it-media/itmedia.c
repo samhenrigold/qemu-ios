@@ -528,6 +528,9 @@ static sqlite3_int64 ml3_create(void *music, ID input, const char *folder, const
                              ml3_property(music,"ML3TrackPropertySyncID"));
     ID *mine = dlsym(music,"ML3TrackPropertyStoreSyncInMyLibrary");  /* 8.4 lists every synced track */
     if (mine) CALL(void,(ID,ID,ID,ID))(values,selector("setObject:forKey:"),number(1),*mine);
+    /* 10.x asks for a song's lyrics to play it and gets no song without a lyrics row, which this property makes. */
+    ID *lyrics = dlsym(music,"ML3TrackPropertyStoreLyricsAvailable");
+    if (lyrics) CALL(void,(ID,ID,ID,ID))(values,selector("setObject:forKey:"),number(0),*lyrics);
     ID none = string(""), title = field(input,"title"), artist = field(input,"artist"), album = field(input,"album");
     ID album_artist = field(input,"album_artist"), composer = field(input,"composer"), genre = field(input,"genre");
     if (!artist) artist = none;

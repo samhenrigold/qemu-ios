@@ -75,10 +75,10 @@ folder numbered below 0 is renumbered at the next import. 5.x and 6.x don't look
 From 10.0 the music library is behind TCC as Photos is: without `kTCCServiceMediaLibrary` in
 `com.apple.private.tcc.allow`, as medialibraryd has it, `newWithDictionary:inLibrary:` returns nil.
 
-Not finished on 10.3.3: Music lists a song with its tags and cover, its integrity verifies, and a tap doesn't play it.
-`MPModelQueueFeeder` gives the queue no item for it ("Failed to queue any items"), as a purchase or as a sync. An
-imported movie is in the library, and the app that would show it, TV, isn't on the device. Light Touch offers neither
-there.
+10.x's MediaPlayer asks for a song's lyrics to play it, and gets no song at all where the track has no `lyrics` row; the
+library's own migration gives every track one. A track without it is listed with its tags and cover, and a tap does
+nothing: the queue's feeder finds the track and `itemAtIndexPath:` returns nil for it ("Failed to queue any items").
+`ML3TrackPropertyStoreLyricsAvailable`, which 10.x is the first to have, in the track's dictionary makes the row.
 
 5.x covers are rendered by the importer under `iTunes_Control/iTunes/Artwork/NN/` (`artwork_info` lists them).
 
