@@ -3,19 +3,21 @@
 # with a fresh overlay and NOR clone in $RUN, and the spike probe on stderr.
 # usage: run.sh NAME SECONDS -- QEMU-COMMAND... [-- EXTRA QEMU ARGS]
 #   QEMU-COMMAND: e.g. build-native/qemu-system-arm, or "node --stack-size=... build-wasm/qemu-system-arm.js"
-# env: KEEP=1 reuses $RUN's overlay/NOR (for resume), BASE overrides the gate base.
+# env: KEEP=1 reuses $RUN's NAND clone and NOR (for resume), BASE overrides the unpacked base
+# (firmwarekit unpack-base of the app's built-in n72ap-7E18.itbase).
 set -euo pipefail
 NAME=$1 SECS=$2; shift 3
 CMD=(); while [ $# -gt 0 ] && [ "$1" != "--" ]; do CMD+=("$1"); shift; done; [ $# -gt 0 ] && shift
-BASE=${BASE:-$HOME/Developer/qemu-ios-files/m68/ltm-1x/n72-7E18}
+BASE=${BASE:-$HOME/Developer/ltm-scratch.noindex/wasm/n72}
 ROM=$HOME/Developer/qemu-ios-files/bootrom_240_4
-RUN=$HOME/Developer/wasm-spike-run/$NAME
+RUN=$HOME/Developer/ltm-scratch.noindex/wasm/run/$NAME
 if [ -z "${KEEP:-}" ]; then
-  rm -rf "$RUN"; mkdir -p "$RUN/overlay"
-  cp -c "$BASE/nor.bin" "$RUN/nor-rw.bin"; chmod u+w "$RUN/nor-rw.bin"
+  chmod -R u+w "$RUN" 2>/dev/null || true; rm -rf "$RUN"; mkdir -p "$RUN"
+  cp -c "$BASE/nor.bin" "$RUN/nor-rw.bin"; cp -cR "$BASE/nand" "$RUN/nand"; chmod -R u+w "$RUN"
 fi
 M="iPod-Touch,boot-args=amfi_allow_any_signature=1 cs_enforcement_disable=1,direct-iboot=$BASE/iBoot.bin,direct-llb="
-M+=",bootrom=$ROM,nand=$BASE/nand,nor=$BASE/nor.bin,nor-rw=$RUN/nor-rw.bin,nandrw=$RUN/overlay,gid-blobs=$BASE/gid-blobs.bin"
+M+=",bootrom=$ROM,nand=$RUN/nand,nor=$BASE/nor.bin,nor-rw=$RUN/nor-rw.bin,gid-blobs=$BASE/gid-blobs.bin"
+M+=$(python3 -c 'import json,sys; print("".join(f",{k}={v}" for k,v in sorted(json.load(open(sys.argv[1]))["machine"].items())))' "$BASE/device.lock.json")
 START=$(python3 -c 'import time;print(time.time())')
 IT_TVOUT_READY=1 SPIKE_PROBE=$SECS SPIKE_SHOT=$RUN/screen.ppm "${CMD[@]}" -M "$M" -m 128M -display none -no-shutdown \
   -audio none -serial "file:$RUN/serial.log" "$@" 2> "$RUN/stderr.log" || true

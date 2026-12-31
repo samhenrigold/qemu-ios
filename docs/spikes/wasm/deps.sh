@@ -1,9 +1,9 @@
 #!/bin/bash
-# Builds qemu-ios's wasm64 host dependencies with Homebrew's emcc, following
+# Builds qemu-ios's wasm64 host dependencies with emsdk's emcc (source $ROOT/emsdk/emsdk_env.sh first), following
 # qemu's tests/docker/dockerfiles/emsdk-wasm64-cross.docker (no Docker), plus
 # OpenSSL's libcrypto for the AES/PKE models. Output: $ROOT/target.
 set -euo pipefail
-ROOT=${ROOT:-$HOME/Developer/wasm-spike-deps}
+ROOT=${ROOT:-$HOME/Developer/wasm-deps.noindex}
 export TARGET=$ROOT/target SRC=$ROOT/src
 mkdir -p "$TARGET/lib" "$SRC"
 export CPATH="$TARGET/include" PKG_CONFIG_PATH="$TARGET/lib/pkgconfig" EM_PKG_CONFIG_PATH="$TARGET/lib/pkgconfig"

@@ -4,7 +4,7 @@
 # usage: build-native.sh QEMU_SRC BUILD_DIR [extra configure args, e.g. --enable-tcg-interpreter]
 set -euo pipefail
 SRC=$1 B=$2; shift 2
-PC=$HOME/Developer/wasm-spike-deps/native-pc   # Homebrew's .pc files minus libav*/libsw*
+PC=$HOME/Developer/wasm-deps.noindex/native-pc   # Homebrew's .pc files minus libav*/libsw*
 mkdir -p "$PC"
 for f in /opt/homebrew/lib/pkgconfig/*.pc /opt/homebrew/share/pkgconfig/*.pc /opt/homebrew/opt/libffi/lib/pkgconfig/*.pc; do
   case $(basename "$f") in libav* | libsw* | libpostproc*) ;; *) ln -sf "$f" "$PC/" ;; esac
@@ -14,6 +14,6 @@ mkdir -p "$B"; cd "$B"
   --target-list=arm-softmmu --disable-cocoa --disable-coreaudio --disable-sdl --disable-slirp --disable-capstone \
   --disable-pie --disable-fuse --disable-docs --disable-opengl --extra-cflags=-I/opt/homebrew/opt/openssl@3/include \
   "--extra-ldflags=-L/opt/homebrew/opt/openssl@3/lib -lcrypto" "$@"
-nice ninja -j8 qemu-system-arm
+nice ninja -j${J:-10} qemu-system-arm
 ! grep -q IT_HAVE_AVCODEC build.ninja
 grep -q gles-host-stub build.ninja

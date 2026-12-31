@@ -6,7 +6,7 @@ import os, sys
 
 for name in sys.argv[1:]:
     rows = []
-    for line in open(os.path.expanduser(f"~/Developer/wasm-spike-run/{name}/stderr.log")):
+    for line in open(os.path.expanduser(f"~/Developer/ltm-scratch.noindex/wasm/run/{name}/stderr.log")):
         if line.startswith("spike "):
             f = dict(kv.split("=") for kv in line.split()[1:])
             rows.append((float(f["t"]), int(f["icount"]), float(f["luma"])))

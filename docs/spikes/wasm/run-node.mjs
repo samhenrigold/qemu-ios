@@ -24,3 +24,5 @@ await factory({
   print: (s) => process.stdout.write(s + '\n'),
   printErr: (s) => process.stderr.write(s + '\n'),
 });
+// A hung run still writes its --cpu-prof profiles when interrupted.
+process.on('SIGINT', () => process.exit(130));
