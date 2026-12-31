@@ -4,7 +4,7 @@ usage: save-app.py FROM NAME QEMU-BINARY STEP... [-- QEMU ARGS, e.g. -icount shi
   -> ~/Developer/ltm-scratch.noindex/wasm/run/NAME/{state.bin,screen.ppm,nand,nor-rw.bin}
 A state saved with -icount needs it again, and STRETCH=2: a busy guest then runs behind the waits. Steps: tap:X:Y  hold:X:Y:SECONDS  drag:X:Y:X2:Y2  tilt:ROLL:PITCH
 land (from here on X and Y are those of a landscape screen, 480x320, its Home button to the right)
-pose:flat|upright  wait:SECONDS  home  shot:LABEL (LABEL.ppm beside the state)  put:FILE:MODE:GUEST-PATH
+pose:flat|upright  wait:SECONDS  home  shot:LABEL (LABEL.ppm beside the state)  put:FILE:MODE:GUEST-PATH  fetch:GUEST-PATH:FILE
 agent:OP (contrib/it-agent, its answer printed)
 run:GUEST-PATH (as root, its output printed)  nosave (only look, keep no state)."""
 import atexit, base64, json, os, shutil, signal, socket, subprocess, sys, time
@@ -122,6 +122,13 @@ def show(answer):
 
 
 numbers = lambda a: [float(v) for v in a]
+def fetch(remote, path):
+    data, part = b"", 1 << 19
+    while (got := agent(f"getrange {len(data)} {part} {remote}")):
+        data += got
+    open(path, "wb").write(data)
+
+
 def turn():
     global landscape
     landscape = True
@@ -138,6 +145,7 @@ OPS = {
     "land": turn,
     "shot": shot,
     "put": put,
+    "fetch": fetch,
     "agent": lambda *op: show(agent(":".join(op))),
     "run": lambda path: show(agent("spawn", path.encode() + b"\0")),
     "nosave": lambda: None,
