@@ -887,33 +887,39 @@ static void out_load(GByteArray *b, uint8_t op, uint32_t offset)
 }
 
 /*
- * The code of (tb) -> exit value: tail calls the TB if it is instantiated, else
- * returns to the dispatcher for it. No TB (0) ends the run.
+ * Tail calls TB @tb, a local, if it is instantiated, else returns to the
+ * dispatcher for it. @tmp is an i64 local. Ends the function.
  */
-static void out_goto(GByteArray *b)
+static void out_goto_tail(GByteArray *c, uint8_t tb, uint8_t tmp)
 {
-    g_autoptr(GByteArray) c = g_byte_array_new();
-
     QEMU_BUILD_BUG_ON(offsetof(struct WasmTBHeader, entry) !=
                       offsetof(struct WasmTBHeader, func) + 4);
-    g_byte_array_append(c, (uint8_t[]){
-        1, 1, 0x7e,             /* one local, i64 */
-        0x20, 0, 0x45,          /* (i32.eqz (local.get 0)) */
-        0x04, 0x40, 0x42, 0, 0x0f, 0x0b, /* if (return (i64.const 0)) end */
-        0x20, 0,                /* (local.get 0) */
-    }, 14);
+    g_byte_array_append(c, (uint8_t[]){ 0x20, tb }, 2);
     out_load(c, 0x29, offsetof(struct WasmTBHeader, func)); /* i64.load, and entry */
     g_byte_array_append(c, (uint8_t[]){
-        0x22, 1, 0xa7,          /* (i32.wrap_i64 (local.tee 1)) */
+        0x22, tmp, 0xa7,        /* (i32.wrap_i64 (local.tee tmp)) */
         0x04, 0x40,             /* if */
-        0x20, 1, 0x42, 32, 0x88, 0xa7, /* (i32.wrap_i64 (i64.shr_u (local.get 1) 32)) */
-        0x20, 1, 0xa7, 0x13, 0, 0, /*   return_call_indirect, type 0, (i32.wrap_i64 (local.get 1)) */
+        0x20, tmp, 0x42, 32, 0x88, 0xa7, /* (i32.wrap_i64 (i64.shr_u (local.get tmp) 32)) */
+        0x20, tmp, 0xa7, 0x13, 0, 0, /*   return_call_indirect, type 0, (i32.wrap_i64 (local.get tmp)) */
         0x0b,                   /* end */
-        0x41, 0, 0x20, 0, 0xad, /* (i32.const 0) (i64.extend_i32_u (local.get 0)) */
+        0x41, 0, 0x20, tb, 0xad, /* (i32.const 0) (i64.extend_i32_u (local.get tb)) */
     }, 23);
     out_load(c, 0x37, WASM_LOW_CTX + offsetof(struct WasmContext, tb_ptr)); /* i64.store */
     out_const(c, 0x42, WASM_EXIT_TO_TB);
     out8(c, 0x0b);
+}
+
+/* The code of (tb) -> exit value: goes to that TB. None (0) ends the run. */
+static void out_goto(GByteArray *b)
+{
+    g_autoptr(GByteArray) c = g_byte_array_new();
+
+    g_byte_array_append(c, (uint8_t[]){
+        1, 1, 0x7e,             /* one local, i64 */
+        0x20, 0, 0x45,          /* (i32.eqz (local.get 0)) */
+        0x04, 0x40, 0x42, 0, 0x0f, 0x0b, /* if (return (i64.const 0)) end */
+    }, 12);
+    out_goto_tail(c, 0, 1);
     out_leb128(b, c->len);
     g_byte_array_append(b, c->data, c->len);
 }
@@ -921,16 +927,16 @@ static void out_goto(GByteArray *b)
 int tcg_wasm_pc_offset;
 
 /*
- * The code of (to, pc, exit) -> exit value: goes to TB @to with the function @go
- * unless the goto_tb that @to was read from is not linked and that is where its
- * interpreted code goes on. Then stores @pc and leaves with @exit.
+ * The code of (to, pc, exit) -> exit value: goes to TB @to unless the goto_tb
+ * that was read from is not linked and @to is where its interpreted code goes
+ * on. Then stores @pc and leaves with @exit.
  */
-static void out_follow(GByteArray *b, uint32_t go)
+static void out_follow(GByteArray *b)
 {
-    enum { TO, PC, EXIT };
+    enum { TO, PC, EXIT, TMP };
     g_autoptr(GByteArray) c = g_byte_array_new();
 
-    g_byte_array_append(c, (uint8_t[]){ 0, 0x20, TO, 0x20, EXIT }, 5);
+    g_byte_array_append(c, (uint8_t[]){ 1, 1, 0x7e, 0x20, TO, 0x20, EXIT }, 7);
     out_const(c, 0x41, ~TB_EXIT_MASK);
     out8(c, 0x71);                      /* i32.and: the TB */
     out_load(c, 0x28, offsetof(TranslationBlock, tc.ptr));
@@ -940,11 +946,10 @@ static void out_follow(GByteArray *b, uint32_t go)
     out_const(c, 0x41, TB_EXIT_MASK);
     g_byte_array_append(c, (uint8_t[]){ 0x71, 0x41, 1, 0x74, 0x6a }, 5); /* i32.shl 1, i32.add */
     out_load(c, 0x2f, offsetof(TranslationBlock, jmp_reset_offset)); /* i32.load16_u */
-    g_byte_array_append(c, (uint8_t[]){ 0x6a, 0x47, 0x04, 0x40, 0x20, TO }, 6); /* i32.add, i32.ne, if */
-    out_op_leb128(c, 0x12, go);
-    g_byte_array_append(c, (uint8_t[]){ 0x0b, 0x41, 0, 0x20, PC }, 5);
+    g_byte_array_append(c, (uint8_t[]){ 0x6a, 0x46, 0x04, 0x40, 0x41, 0, 0x20, PC }, 8); /* i32.add, i32.eq, if */
     out_load(c, 0x36, (uintptr_t)tcg_wasm_env() + tcg_wasm_pc_offset); /* i32.store */
-    g_byte_array_append(c, (uint8_t[]){ 0x20, EXIT, 0xad, 0x0b }, 4);
+    g_byte_array_append(c, (uint8_t[]){ 0x20, EXIT, 0xad, 0x0f, 0x0b }, 5); /* return, end */
+    out_goto_tail(c, TO, TMP);
     out_leb128(b, c->len);
     g_byte_array_append(b, c->data, c->len);
 }
@@ -1067,13 +1072,19 @@ static void *access_key(const struct WasmHelper *h)
 /* A module's functions after those of its TBs, before those for accesses: goto, probe, follow. */
 #define OWN_FUNCTIONS 3
 
+/* The type of the block a TB leaves for its function's exit. */
+#define EXIT_TYPE 9
+
 /* What the functions of a module are numbered by. */
 typedef struct ModuleFuncs {
     GHashTable *index, *access_index;
     int first, regions; /* the TBs' functions; the module's own come after */
 } ModuleFuncs;
 
-/* TBs in one function, in the order they are in it. */
+/*
+ * TBs in one function, in the order they are in it. All have the same flags,
+ * cs_base and cflags, so one probe at the function's end does for all.
+ */
 typedef struct Region {
     struct WasmTBHeader **tbs;
     int num;
@@ -1081,6 +1092,12 @@ typedef struct Region {
 } Region;
 
 static int REGION = 16; /* TBs to a function, at most; IT_WASM_REGION */
+
+static bool same_state(const TranslationBlock *a, const TranslationBlock *b)
+{
+    return a->flags == b->flags && a->cs_base == b->cs_base &&
+           a->cflags == b->cflags;
+}
 
 /* Which of @tbs link @l leads to, or probably will: it is checked when it runs. */
 static int link_target(const struct WasmTBHeader *from, const struct WasmLink *l,
@@ -1092,8 +1109,7 @@ static int link_target(const struct WasmTBHeader *from, const struct WasmLink *l
         const TranslationBlock *b = tbs[i]->tb;
 
         if (*(struct WasmTBHeader **)l->slot == tbs[i] ||
-            (b->pc == l->pc && b->flags == a->flags && b->cs_base == a->cs_base &&
-             b->cflags == a->cflags)) {
+            (b->pc == l->pc && same_state(a, b))) {
             return i;
         }
     }
@@ -1130,7 +1146,8 @@ static int form_regions(Region *regions, struct WasmTBHeader **sorted,
             int to = l->to = link_target(tbs[i], l, tbs, num);
             int a = group[i], b = to < 0 ? a : group[to];
 
-            if (a != b && size[a] + size[b] <= REGION) {
+            if (a != b && size[a] + size[b] <= REGION &&
+                same_state(tbs[i]->tb, tbs[to]->tb)) {
                 size[a] += size[b];
                 for (int j = 0; j < num; j++) {
                     group[j] = group[j] == b ? a : group[j];
@@ -1156,33 +1173,36 @@ static int form_regions(Region *regions, struct WasmTBHeader **sorted,
     return n;
 }
 
-/* The code that goes to the TB link @l is for; none in this module: traps, and is never reached. */
-static void fill_link(uint8_t *p, const struct WasmLink *l, const ModuleFuncs *f,
-                      const Region *r, int from, const struct WasmTBHeader *to)
+/* The branch from TB @from of a function of @num to TB @to of it. */
+static void fill_link(uint8_t *p, const struct WasmLink *l, int from, int to,
+                      int num)
 {
     int depth = l->depth - from; /* and the blocks of the TBs after this one */
 
-    memset(p, 0x01, WASM_LINK_LEN); /* nop */
-    if (!to) {
-        p[0] = 0x00;                /* unreachable */
-    } else if (to->func != r->tbs[from]->func) {
-        *p++ = 0x41;                /* (i32.const entry) */
-        wasm_fill_leb128(p, to->entry, WASM_INDEX_LEN);
-        p += WASM_INDEX_LEN;
-        *p++ = 0x12;                /* return_call */
-        wasm_fill_leb128(p, f->first + to->func, WASM_INDEX_LEN);
-    } else if (to->entry > from) {
+    memset(p, 0x00, WASM_LINK_LEN); /* unreachable */
+    if (to > from) {
         *p++ = 0x0c;                /* br to where the TB starts */
-        wasm_fill_leb128(p, depth + to->entry - 1, WASM_INDEX_LEN);
+        wasm_fill_leb128(p, depth + to - 1, WASM_INDEX_LEN);
     } else {
-        *p++ = 0x41;                /* (local.set 0 (i32.const entry)) */
-        wasm_fill_leb128(p, to->entry, WASM_INDEX_LEN);
+        *p++ = 0x41;                /* (local.set 0 (i32.const to)) */
+        wasm_fill_leb128(p, to, WASM_INDEX_LEN);
         p += WASM_INDEX_LEN;
         *p++ = 0x21;
         *p++ = 0;
         *p++ = 0x0c;                /* br to the loop */
-        wasm_fill_leb128(p, depth + r->num - 1, WASM_INDEX_LEN);
+        wasm_fill_leb128(p, depth + num - 1, WASM_INDEX_LEN);
     }
+}
+
+/* Where byte @at of a TB's code is without the parts of it that are left out. */
+static uint32_t kept_at(const struct WasmTBHeader *h, const bool *keep, uint32_t at)
+{
+    uint32_t to = at;
+
+    for (int k = 0; k < ARRAY_SIZE(h->links); k++) {
+        to -= !keep[k] && h->links[k].end <= at ? h->links[k].end - h->links[k].start : 0;
+    }
+    return to;
 }
 
 /* The function of region @r; @hints gets its branch hints. */
@@ -1191,12 +1211,15 @@ static void out_region(GByteArray *b, GByteArray *hints, const ModuleFuncs *f,
 {
     g_autoptr(GByteArray) c = g_byte_array_new();
     int n32 = 0, n64 = 0, nhints = 0;
-    bool back = false;
+    bool back = false, exits = false;
+    const struct WasmTBHeader *probe = NULL;
 
     for (int i = 0; i < r->num; i++) {
         n32 = MAX(n32, r->tbs[i]->n32);
         n64 = MAX(n64, r->tbs[i]->n64);
         nhints += r->tbs[i]->nhints;
+        exits |= r->tbs[i]->exits;
+        probe = r->tbs[i]->probes ? r->tbs[i] : probe;
         for (int k = 0; k < ARRAY_SIZE(r->tbs[i]->links); k++) {
             int to = r->tbs[i]->links[k].to;
 
@@ -1206,8 +1229,14 @@ static void out_region(GByteArray *b, GByteArray *hints, const ModuleFuncs *f,
     }
     out_leb128(hints, nhints + r->tbs[0]->check_left);
     g_byte_array_append(c, (uint8_t[]){ 2, n32, 0x7f, n64, 0x7e }, 5);
+    if (probe) {
+        g_byte_array_append(c, (uint8_t[]){ 0x02, 0x7f }, 2); /* block, i32 */
+    }
+    if (exits) {
+        g_byte_array_append(c, (uint8_t[]){ 0x02, EXIT_TYPE }, 2); /* block, 3 i32 */
+    }
     if (back) {
-        g_byte_array_append(c, (uint8_t[]){ 0x03, 0x7e }, 2); /* loop */
+        g_byte_array_append(c, (uint8_t[]){ 0x03, 0x40 }, 2); /* loop */
     }
     if (r->tbs[0]->check_left) { /* the same for all: their cflags are */
         g_byte_array_append(c, (uint8_t[]){ 0x41, 0 }, 2);
@@ -1233,6 +1262,10 @@ static void out_region(GByteArray *b, GByteArray *hints, const ModuleFuncs *f,
     }
     for (int i = 0; i < r->num; i++) {
         const struct WasmTBHeader *h = r->tbs[i];
+        /* Around the TB: the blocks that end where others start, the loop */
+        int around = (r->num > 1 || back ? r->num - 1 - i : 0) + back;
+        bool keep[ARRAY_SIZE(h->links)];
+        uint32_t from = 0;
         guint body;
 
         if (r->num > 1 || back) {
@@ -1255,22 +1288,41 @@ static void out_region(GByteArray *b, GByteArray *hints, const ModuleFuncs *f,
             out8(c, 0x0b);
         }
         body = c->len;
-        g_byte_array_append(c, h->body, h->body_size);
+        for (int k = 0; k < ARRAY_SIZE(h->links); k++) {
+            const struct WasmLink *l = &h->links[k];
+
+            keep[k] = !l->slot || (l->to >= 0 && tbs[l->to]->func == h->func);
+        }
+        for (int k = 0; k < ARRAY_SIZE(h->links); k++) {
+            /* In the order they come in: a TB emits its goto_tb 1 first at times. */
+            const struct WasmLink *l =
+                &h->links[k ^ (h->links[1].slot && h->links[1].start < h->links[0].start)];
+
+            if (!keep[l - h->links]) {
+                g_byte_array_append(c, h->body + from, l->start - from);
+                from = l->end;
+            }
+        }
+        g_byte_array_append(c, h->body + from, h->body_size - from);
         for (int k = 0; k < h->nhints; k++) {
-            out_leb128(hints, body + (h->hints[k] >> 1));
+            out_leb128(hints, body + kept_at(h, keep, h->hints[k] >> 1));
             out8(hints, 1);
             out8(hints, h->hints[k] & 1);
         }
         for (int k = 0; k < h->nrelocs; k++) {
-            uint8_t *p = c->data + body + h->relocs[k].at;
+            uint8_t *p = c->data + body + kept_at(h, keep, h->relocs[k].at);
             uint32_t what = h->relocs[k].helper, to;
             const struct WasmHelper *helper = &h->helpers[what];
 
             if (what == WASM_LOCAL64) {
                 *p += 1 + n32;
                 continue;
-            } else if (what >= WASM_FOLLOW) {
-                to = f->first + f->regions + (WASM_GOTO - what);
+            } else if (what == WASM_GOTO) {
+                to = f->first + f->regions;
+            } else if (what >= WASM_TO_EXIT) {
+                to = what - WASM_TO_EXIT + around;
+            } else if (what >= WASM_TO_PROBE) {
+                to = what - WASM_TO_PROBE + around + exits;
             } else if (helper->access) {
                 to = f->first + f->regions + OWN_FUNCTIONS + GPOINTER_TO_UINT(
                     g_hash_table_lookup(f->access_index, access_key(helper)));
@@ -1282,16 +1334,13 @@ static void out_region(GByteArray *b, GByteArray *hints, const ModuleFuncs *f,
         }
         for (int k = 0; k < ARRAY_SIZE(h->links); k++) {
             const struct WasmLink *l = &h->links[k];
-            int to = l->to;
 
-            if (!l->slot) {
-                continue;
+            if (l->slot && keep[k]) {
+                wasm_fill_leb128(c->data + body + kept_at(h, keep, l->addr_at),
+                                 (int32_t)(uintptr_t)tbs[l->to], WASM_ADDRESS_LEN);
+                fill_link(c->data + body + kept_at(h, keep, l->code_at), l, i,
+                          tbs[l->to]->entry, r->num);
             }
-            wasm_fill_leb128(c->data + body + l->addr_at,
-                             to < 0 ? 0 : (int32_t)(uintptr_t)tbs[to],
-                             WASM_ADDRESS_LEN);
-            fill_link(c->data + body + l->code_at, l, f, r, i,
-                      to < 0 ? NULL : tbs[to]);
         }
         if (h->segment_local) {
             g_byte_array_append(c, (uint8_t[]){ 0x0b, 0x00 }, 2); /* end, unreachable */
@@ -1299,6 +1348,17 @@ static void out_region(GByteArray *b, GByteArray *hints, const ModuleFuncs *f,
     }
     if (back) {
         out8(c, 0x0b);
+    }
+    out8(c, 0x00);
+    if (exits) {
+        out8(c, 0x0b);
+        out_op_leb128(c, 0x12, f->first + f->regions + 2); /* return_call follow */
+    }
+    if (probe) {
+        g_byte_array_append(c, (uint8_t[]){ 0x0b, 0xad }, 2); /* end, i64.extend_i32_u */
+        out_const(c, 0x42, probe->probe_cs_base);
+        out_const(c, 0x42, probe->probe_key);
+        out_op_leb128(c, 0x12, f->first + f->regions + 1); /* return_call probe */
     }
     out8(c, 0x0b);
     out_leb128(b, c->len);
@@ -1319,13 +1379,14 @@ static int build_module(GByteArray *b, GArray *helpers, uintptr_t base,
      * TB up by, and for out_follow; then one for each kind of access from
      * WASM_LD_I32
      */
-    enum { OWN_TYPES = 9 };
+    enum { OWN_TYPES = EXIT_TYPE + 1 };
     static const uint8_t own_types[] = {
         0x60, 1, 0x7f, 1, 0x7e, 0x60, 3, 0x7e, 0x7e, 0x7e, 1, 0x7e,
         0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7e,
         0x60, 2, 0x7f, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 1, 0x7e,
         0x60, 3, 0x7f, 0x7f, 0x7f, 0, 0x60, 3, 0x7f, 0x7e, 0x7f, 0,
         0x60, 2, 0x7f, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 0,
+        0x60, 0, 3, 0x7f, 0x7f, 0x7f, /* EXIT_TYPE, of a block */
     };
     static const uint8_t memory[] = { 0x02, 0x03, 0, 0x80, 0x80, 0x04 };
     static const uint8_t table[] = { 0x01, 0x70, 0x00, 0 };
@@ -1435,7 +1496,7 @@ static int build_module(GByteArray *b, GArray *helpers, uintptr_t base,
     } else {
         g_byte_array_append(b, (uint8_t[]){ 3, 0, 0x00, 0x0b }, 4); /* unreachable */
     }
-    out_follow(b, f.first + f.regions);
+    out_follow(b);
     for (int i = 0; i < accesses->len; i++) {
         struct WasmHelper *h = g_ptr_array_index(accesses, i);
         out_access(b, h, GPOINTER_TO_UINT(g_hash_table_lookup(index, (void *)h->func)));

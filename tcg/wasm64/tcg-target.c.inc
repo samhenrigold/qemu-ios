@@ -289,12 +289,12 @@ static void tcg_wasm_out_leb128(TCGContext *s, uint32_t v)
 }
 
 /*
- * After a goto_tb comes what a TB does if that is not linked: it stores its PC
- * and leaves with an exit value. The module's own function does it all.
+ * After a goto_tb, which leaves the TB it is linked to on wasm's stack, comes
+ * what to do if there is none: store a PC and leave with an exit value. Those go
+ * on the stack too, and to the function's exit.
  */
 static __thread struct {
     bool on, has_pc;
-    int to; /* the local with the TB it is linked to */
     uint32_t pc;
 } unlinked;
 
@@ -343,6 +343,7 @@ static __thread Slot slots[NB_SLOTS];
 #define FIRST_I64 64
 static __thread int nb_i32, nb_i64;
 static __thread int segment_local; /* 0 without a loop */
+static __thread int cur_segment; /* see struct Branch */
 static __thread size_t last_set; /* the body's length after its last local.set */
 static __thread int last_set_local;
 
@@ -380,6 +381,7 @@ static int spare_local(WasmType type)
 
 typedef struct RelocInfo {
     struct WasmReloc val;
+    int segment;
     QSIMPLEQ_ENTRY(RelocInfo) entry;
 } RelocInfo;
 
@@ -391,6 +393,7 @@ static void add_reloc(uint32_t what)
     RelocInfo *r = tcg_malloc(sizeof(*r));
 
     r->val = (struct WasmReloc){ body.len, what };
+    r->segment = cur_segment;
     QSIMPLEQ_INSERT_TAIL(&relocs, r, entry);
 }
 
@@ -726,7 +729,6 @@ typedef struct Branch {
 } Branch;
 
 static __thread QSIMPLEQ_HEAD(, Branch) branches;
-static __thread int cur_segment;
 
 typedef struct HintInfo {
     int pos;
@@ -855,7 +857,7 @@ static uint32_t helper_index(intptr_t func, const uint8_t *type, int type_len,
     return idx;
 }
 
-/* A call whose function's index is filled in once the TB joins a module (tcg/wasm64.c). */
+/* A call or branch whose index or depth is filled in once the TB joins a module (tcg/wasm64.c). */
 static void tcg_wasm_out_call_reloc(TCGContext *s, WasmInsn opc, uint32_t helper)
 {
     tcg_wasm_out_op(s, opc);
@@ -865,18 +867,23 @@ static void tcg_wasm_out_call_reloc(TCGContext *s, WasmInsn opc, uint32_t helper
     }
 }
 
-/* The call before a goto_ptr was helper_lookup_tb_probe: one function does both. */
+/* The call before a goto_ptr was helper_lookup_tb_probe: the function's exit does both. */
 static __thread bool probe_pending;
 
 static void tcg_wasm_out_goto_ptr(TCGContext *s, TCGReg arg)
 {
+    struct WasmTBHeader *h = (struct WasmTBHeader *)s->code_buf;
+
     if (probe_pending) {
         tcg_debug_assert(arg == TCG_REG_R0);
+        g_assert(slots[ARG_SLOT + 2].kind == SLOT_CONST &&
+                 slots[ARG_SLOT + 3].kind == SLOT_CONST);
         probe_pending = false;
-        for (int i = 1; i <= 3; i++) {
-            tcg_wasm_out_get(s, ARG_SLOT + i, WASM_I64);
-        }
-        tcg_wasm_out_call_reloc(s, OPC_RETURN_CALL, WASM_PROBE);
+        h->probes = true;
+        h->probe_cs_base = slots[ARG_SLOT + 2].value;
+        h->probe_key = slots[ARG_SLOT + 3].value;
+        tcg_wasm_out_get(s, ARG_SLOT + 1, WASM_I32);
+        tcg_wasm_out_call_reloc(s, OPC_BR, WASM_TO_PROBE);
         return;
     }
     tcg_wasm_out_get(s, arg, WASM_I32);
@@ -885,37 +892,34 @@ static void tcg_wasm_out_goto_ptr(TCGContext *s, TCGReg arg)
 
 static void tcg_wasm_out_goto_tb(TCGContext *s, int which)
 {
-    struct WasmTBHeader *h = (struct WasmTBHeader *)s->code_buf;
+    struct WasmLink *l = &((struct WasmTBHeader *)s->code_buf)->links[which];
     int to = spare_local(WASM_I32);
 
-    tcg_wasm_out_const(s, WASM_I32, get_jmp_target_addr(s, which));
+    l->slot = get_jmp_target_addr(s, which);
+    l->pc = tcg_goto_tb_pc[which];
+    tcg_wasm_out_const(s, WASM_I32, l->slot);
     tcg_wasm_out_ldst(s, OPC_I32_LOAD, 0);
-    tcg_wasm_out_local(s, OPC_LOCAL_TEE, to);
 
-    /*
-     * If this and the target join the same module, its address and a branch or
-     * call to it go here (tcg/wasm64.c): no table, no type check. No TB has
-     * address 0.
-     */
+    l->start = body.len;
+    tcg_wasm_out_local(s, OPC_LOCAL_TEE, to);
     tcg_wasm_out_op(s, OPC_I32_CONST);
-    h->links[which].slot = get_jmp_target_addr(s, which);
-    h->links[which].addr_at = body.len;
+    l->addr_at = body.len;
     for (int i = 0; i < WASM_ADDRESS_LEN; i++) {
-        tcg_wasm_out8(s, i < WASM_ADDRESS_LEN - 1 ? 0x80 : 0);
+        tcg_wasm_out8(s, 0);
     }
     tcg_wasm_out_op(s, OPC_I32_EQ);
     tcg_wasm_out_op_block(s, OPC_IF, WASM_VOID);
-    h->links[which].pc = tcg_goto_tb_pc[which];
-    h->links[which].code_at = body.len;
-    h->links[which].depth = 1 - cur_segment; /* and what tcg_out_tb_end adds */
+    l->code_at = body.len;
+    l->depth = 1 - cur_segment; /* and what tcg_out_tb_end adds */
     for (int i = 0; i < WASM_LINK_LEN; i++) {
         tcg_wasm_out_op(s, OPC_UNREACHABLE);
     }
     tcg_wasm_out_op(s, OPC_END);
+    tcg_wasm_out_local(s, OPC_LOCAL_GET, to);
+    l->end = body.len;
 
     unlinked.on = true;
     unlinked.has_pc = false;
-    unlinked.to = to;
 }
 
 static void tcg_wasm_out_exit_tb(TCGContext *s, uintptr_t arg)
@@ -923,10 +927,10 @@ static void tcg_wasm_out_exit_tb(TCGContext *s, uintptr_t arg)
     if (unlinked.on) {
         g_assert(unlinked.has_pc);
         unlinked.on = false;
-        tcg_wasm_out_local(s, OPC_LOCAL_GET, unlinked.to);
+        ((struct WasmTBHeader *)s->code_buf)->exits = true;
         tcg_wasm_out_const(s, WASM_I32, unlinked.pc);
         tcg_wasm_out_const(s, WASM_I32, arg);
-        tcg_wasm_out_call_reloc(s, OPC_RETURN_CALL, WASM_FOLLOW);
+        tcg_wasm_out_call_reloc(s, OPC_BR, WASM_TO_EXIT);
         return;
     }
     tcg_wasm_out_const(s, WASM_I64, arg);
@@ -2228,6 +2232,7 @@ static void tcg_out_tb_start(TCGContext *s)
     h->queued = false;
     memset(h->links, 0, sizeof(h->links));
     h->func = 0;
+    h->exits = h->probes = false;
 
     /* Followed by TCI code */
     h->tci_ptr = s->code_ptr;
@@ -2297,7 +2302,11 @@ static int tcg_out_tb_end(TCGContext *s)
     h->relocs = (struct WasmReloc *)&h->helpers[h->nhelpers];
     size = 0;
     QSIMPLEQ_FOREACH(r, &relocs, entry) {
-        h->relocs[size++] = r->val;
+        h->relocs[size] = r->val;
+        if (r->val.helper >= WASM_TO_PROBE && r->val.helper < WASM_LOCAL64) {
+            h->relocs[size].helper += cur_segment - r->segment + (segment_local > 0);
+        }
+        size++;
     }
     h->hints = (uint32_t *)&h->relocs[h->nrelocs];
     size = 0;
