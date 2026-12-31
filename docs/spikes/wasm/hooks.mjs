@@ -4,6 +4,9 @@
 
 const TYPEIN = '/usr/lib/it_typein.dylib', REGION = '/var/tmp/it_region';
 const PASTE_MOST = 65535;   // bytes: it_agent's, for a text and for the pasteboard
+const PART = 128 << 10;     // bytes of a file given to it_agent at once
+const PHOTO_MOST = 1024;    // pixels on a photo's longer side: the iPod shows 480
+const SONG_MOST = 32 << 20;
 const COPY_WAIT = 2000;     // ms from the visitor's tap to the guest's copy
 const utf8 = new TextEncoder();
 
@@ -18,7 +21,7 @@ const STYLE = `
   @keyframes settle { from, to { pointer-events: none; } }
   @media (pointer: coarse) {
     #hooks { position: static; max-width: 100vw; box-sizing: border-box; padding: 0 1rem; text-align: center; }
-    #hooks button { display: inline-block; font: inherit; padding: .6rem 1rem; }
+    #hooks button { display: inline-block; font: inherit; padding: .6rem 1rem; margin: 0 .25rem; }
   }
 `;
 
@@ -38,23 +41,21 @@ export function webLink(text) {
   return { href: url.href, host: url.host, rest: url.pathname + url.search };
 }
 
-// Quarter turns of the picture that put the guest's interface the right way up for the visitor. `held` is how the phone
-// is held by its own tilt and `page` how far the browser has turned the page: they differ while rotation is locked.
-export function pictureTurn(interfaceDegrees, held, page) {
-  return ((interfaceDegrees - (held === null ? 0 : held - page)) % 360 + 360) % 360;
-}
-
-// The quarter the phone is held at, from gravity along its screen; the last one while it lies flat or between two.
-export function heldQuarter(x, y, last) {
-  if (Math.hypot(x, y) < 5) return last;
-  const degrees = Math.atan2(-x, -y) * 180 / Math.PI, quarter = Math.round(degrees / 90) * 90;
-  return Math.abs(degrees - quarter) > 30 ? last : (quarter + 360) % 360;
-}
-
 export function region({ timeZone, locale } = Intl.DateTimeFormat().resolvedOptions(), now = new Date()) {
   const { language, region = '' } = new Intl.Locale(locale);
   const { hourCycle } = new Intl.DateTimeFormat(locale, { hour: 'numeric' }).resolvedOptions();
   return [timeZone, `${-now.getTimezoneOffset() * 60}`, region ? `${language}_${region}` : language, /^h2/.test(hourCycle) ? '1' : '0'];
+}
+
+// contrib/it-media's description of a song. shortcut: its title is the file's name, read its tags when albums are missed
+export function songPlist(name, seconds) {
+  const [, title, extension] = /^(.*)\.(mp3|m4a|wav)$/is.exec(name) ?? [];
+  if (!title || !(seconds > 0)) return null;
+  const text = title.replace(/[&<>]/g, (c) => `&#${c.charCodeAt(0)};`).replace(/[\0-\x1f]/g, ' ');
+  const filename = `audio.${extension.toLowerCase()}`;
+  return { filename, plist: `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>filename</key><string>${filename}</string><key>title</key><string>${text}</string>
+<key>duration_ms</key><integer>${Math.round(seconds * 1000)}</integer></dict></plist>` };
 }
 
 function add(parent, tag, properties) {
@@ -150,25 +151,27 @@ export function connect(guest, M, { env }, log) {
     link.hidden = false;
   };
 
-  // Which way up: page.html's fitScreen turns the picture by data-turn. Without a tilt of its own a computer holds the
-  // iPod as its interface stands, as the Mac app does.
-  let interfaceDegrees = 0, held = null, front, started;
+  // Which way up: page.html's fitScreen turns the picture by data-turn. A phone that tells its tilt is the iPod: the
+  // picture stays put on it, also when the browser turns the page. Otherwise the picture turns as the guest's interface
+  // does, and the iPod is held that way too, as in the Mac app.
+  let interfaceDegrees = 0, tilts = false, front, started;
   const turn = () => {
-    const now = pictureTurn(interfaceDegrees, held, screen.orientation?.angle ?? 0);
+    const now = ((tilts ? screen.orientation?.angle ?? 0 : interfaceDegrees) + 360) % 360;
     if (`${now}` === (canvas.dataset.turn ?? '0')) return;
     canvas.dataset.turn = now;
     dispatchEvent(new Event('resize'));
   };
   const hold = (degrees) => M._spike_live(97, 0, degrees > 180 ? degrees - 360 : degrees, 0);
-  addEventListener('devicemotion', ({ accelerationIncludingGravity: { x, y } = {} }) => {
-    if (x == null) return;
-    held = heldQuarter(x, y, held ?? 0);
+  addEventListener('devicemotion', function told({ accelerationIncludingGravity: gravity }) {
+    if (gravity?.x == null) return;
+    removeEventListener('devicemotion', told);
+    tilts = true;
     turn();
   });
   screen.orientation?.addEventListener('change', turn);
   let asked = 0;
   addEventListener('keydown', (e) => {
-    if (e.key === 'r' && held === null && !e.repeat && !e.metaKey && !e.ctrlKey) hold(asked = asked ? 0 : 90);
+    if (e.key === 'r' && !tilts && !e.repeat && !e.metaKey && !e.ctrlKey) hold(asked = asked ? 0 : 90);
   });
   const report = (text) => {
     if (!text) return;
@@ -179,7 +182,7 @@ export function connect(guest, M, { env }, log) {
     const degrees = Number(state.uidegrees);
     if (![0, 90, 180, -90].includes(degrees) || degrees === interfaceDegrees) return;
     interfaceDegrees = degrees;
-    if (held === null) hold(asked = (degrees + 360) % 360);
+    if (!tilts) hold(asked = (degrees + 360) % 360);
     turn();
   };
 
@@ -193,6 +196,54 @@ export function connect(guest, M, { env }, log) {
   if (document.hidden) rest();
 
   const file = async (path) => (await fetch(`/f${path}`)).bytes();
+
+  // The visitor's photos and songs into the guest's libraries, by its own importers. shortcut: a second or more for each
+  // MB, as the agent takes four parts a second; use it-install's stream when songs are common
+  const run = (...argv) => guest.agent('spawn', utf8.encode([...argv, ''].join('\0')));
+  const tools = new Set();
+  const bring = async (tool, path, bytes, plist) => {
+    const at = `/var/tmp/${tool}`, id = crypto.randomUUID();
+    if (!tools.has(tool)) await guest.agent(`put ${at} 755`, await file(path));
+    tools.add(tool);
+    for (let from = 0; from < bytes.length; from += PART) {
+      await guest.agent(`putpart ${from} ${Number(from + PART >= bytes.length)} 644 ${at}.file`, bytes.subarray(from, from + PART));
+    }
+    await guest.agent(`chown 501 501 ${at}.file`);
+    if (plist) await guest.agent(`put ${at}.plist 644`, utf8.encode(plist));
+    log(`page: ${tool}: ${(await run(at, ...(plist ? [`${at}.plist`] : []), id, `${at}.file`)).trim()}`);
+  };
+  const photo = async (picture) => {
+    const bitmap = await createImageBitmap(picture), scale = Math.min(1, PHOTO_MOST / Math.max(bitmap.width, bitmap.height));
+    const small = new OffscreenCanvas(Math.max(1, Math.round(bitmap.width * scale)), Math.max(1, Math.round(bitmap.height * scale)));
+    small.getContext('2d').drawImage(bitmap, 0, 0, small.width, small.height);
+    await bring('itphoto', env.IT_PHOTO, await (await small.convertToBlob({ type: 'image/jpeg', quality: 0.85 })).bytes());
+  };
+  const song = async (sound) => {
+    const element = new Audio(URL.createObjectURL(sound));
+    const seconds = await new Promise((done) => {
+      element.onloadedmetadata = () => done(element.duration);
+      element.onerror = () => done(0);
+    });
+    URL.revokeObjectURL(element.src);
+    const described = songPlist(sound.name, seconds);
+    if (!described || sound.size > SONG_MOST) throw new Error(`cannot take ${sound.type}, ${sound.size} bytes`);
+    await bring('itmedia', env.IT_MEDIA, await sound.bytes(), described.plist);
+  };
+  const take = async (files) => {
+    media.disabled = true;
+    for (const f of files) await (f.type.startsWith('image/') ? photo(f) : song(f)).catch(failed('import'));
+    media.disabled = false;
+  };
+  const picker = document.createElement('input');
+  Object.assign(picker, { type: 'file', multiple: true, accept: 'image/*,audio/*' });
+  picker.onchange = () => take([...picker.files]).then(() => { picker.value = ''; });
+  const media = add(box, 'button', { textContent: 'Add Photos or Songs', hidden: !env.IT_PHOTO, onclick: () => picker.click() });
+  canvas.addEventListener('dragover', (e) => e.preventDefault());
+  canvas.addEventListener('drop', (e) => {
+    e.preventDefault();
+    if (env.IT_PHOTO) take([...e.dataTransfer.files]);
+  });
+
   // From the agent's first report on: what it is asked while the saved state loads is lost.
   const start = async () => {
     if (env.IT_TYPEIN) await guest.agent(`put ${TYPEIN} 755`, await file(env.IT_TYPEIN));
@@ -200,6 +251,6 @@ export function connect(guest, M, { env }, log) {
     if (bundle) await guest.open(bundle);
     if (!env.IT_REGION) return;
     await guest.agent(`put ${REGION} 755`, await file(env.IT_REGION));
-    log(`page: region ${(await guest.agent('spawn', utf8.encode([REGION, ...region(), ''].join('\0')))).trim()}`);
+    log(`page: region ${(await run(REGION, ...region())).trim()}`);
   };
 }
