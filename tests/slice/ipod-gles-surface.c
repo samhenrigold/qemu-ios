@@ -292,6 +292,7 @@ int main(void)
             { GLES_SURFACE_ARGB1555, 4, {0x00,0xfc, 0x1f,0x00}, {0,0,0xff,0xff, 0xff,0,0,0} },      /* 0xfc00 red, 0x001f blue, clear */
             { GLES_SURFACE_ARGB32,   8, {0x80,1,2,3, 0xff,9,8,7}, {3,2,1,0x80, 7,8,9,0xff} },
             { GLES_SURFACE_ABGR32,   8, {0x80,1,2,3, 0xff,9,8,7}, {1,2,3,0x80, 9,8,7,0xff} },
+            { GLES_SURFACE_2VUY,     4, {90,81,240,235},        {0,0,254,255, 178,179,255,255} },       /* red, then its chroma on white */
         };
         for (unsigned c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
             uint32_t b[] = { GL_TEXTURE_RECTANGLE_ARB, 0x10000000, cases[c].stride, 2, 1, cases[c].fmt, 0, 0 };

@@ -4239,6 +4239,7 @@ static unsigned gles_surface_bpp(uint32_t fmt)
 #if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
     case GLES_SURFACE_ARGB64: case GLES_SURFACE_RGBA16F:    return 8;
     case GLES_SURFACE_AG32:                               return 4;
+    case GLES_SURFACE_2VUY:                               return 2;
 #endif
     default:                                                return 0;
     }
@@ -4543,6 +4544,19 @@ static int gles_surface_upload(GLESSurface *s, uint32_t fmt, uint8_t *pixels)
     case GLES_SURFACE_LA88_IOS7: glfmt = GL_LUMINANCE_ALPHA; break;
     case GLES_SURFACE_RGBA32:   glfmt = GL_RGBA;      break;
 #if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
+    case GLES_SURFACE_2VUY: {
+        /* Backwards in place, each row as an NV12 picture of one. The bind checked that w is even. */
+        g_autofree uint8_t *in = g_malloc((size_t)w * 2);
+        for (unsigned y = h; y-- > 0;) {
+            const uint8_t *p = pixels + (size_t)y * w * 2;
+            for (unsigned x = 0; x < w; x++) {
+                in[x] = p[x * 2 + 1];
+                in[w + x] = p[x * 2];
+            }
+            gles_surface_nv12(w, 1, 0x34323076, in, pixels + (size_t)y * w * 4);
+        }
+        break;
+    }
     case GLES_SURFACE_RGBA16F:
         glfmt = GL_RGBA;
         type = GL_HALF_FLOAT_ARB;
@@ -4832,6 +4846,11 @@ static int64_t gles_bind_surface(CPUState *cpu, const uint32_t *a, uint32_t id, 
     /* ponytail: square twiddled surfaces only, the ones seen; a rectangle's order is unconfirmed */
     if (fmt == GLES_SURFACE_ARGB1555_TWIDDLED && (window || w != h || (w & (w - 1)) || a[2] != w * 2)) {
         gles_refuse("surface:%s:%ux%u/%u", gles_fourcc(fmt, fourcc), w, h, a[2]);
+        gles_debug_texture(target);
+        return -1;
+    }
+    if (fmt == GLES_SURFACE_2VUY && (w & 1)) {
+        gles_refuse("surface:%s:odd-size", gles_fourcc(fmt, fourcc));
         gles_debug_texture(target);
         return -1;
     }

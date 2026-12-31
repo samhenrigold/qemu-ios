@@ -102,10 +102,21 @@ static hwaddr lcd_s5l8900_offset(hwaddr addr)
     }
 }
 
+/* The S5L8900's windows, by LCDCON2's enable bits (AppleH1CLCD). While a 2.x movie plays, window 0 is the movie and
+ * the interface moves from window 1 to window 3, above it. */
+#define H1_LCDCON2   0x08
+#define H1_VIDEO     0x10
+#define H1_WINDOW1   0x40
+#define H1_WINDOW3   0x80
+#define H1_W3_BASE   0x90
+
 /* What the panel scans out: window 1, or on the S5L8900 iBoot's window 2
  * (base at 0x78) until the kernel programs window 1. */
 static uint32_t lcd_scanout_base(IPodTouchLCDState *s)
 {
+    if (s->s5l8900 && (s->plane_regs[H1_LCDCON2 / 4] & (H1_WINDOW1 | H1_WINDOW3)) == H1_WINDOW3) {
+        return s->plane_regs[H1_W3_BASE / 4];
+    }
     if (s->s5l8900 && !s->w1_framebuffer_base) {
         return s->plane_regs[0x78 / 4];
     }
@@ -744,6 +755,54 @@ static void lcd_refresh_composed(IPodTouchLCDState *lcd, DisplaySurface *surface
     dpy_gfx_update(lcd->con, 0, 0, sw, sh);
 }
 
+/*
+ * The S5L8900's window 0, a planar 4:2:0 picture scaled to its place on the panel, under the interface's window, whose
+ * alpha is premultiplied. shortcut: scaled between the nearest four pixels and colored as BT.601 video, not by the
+ * filter (+0xf0) and the matrix (+0x1c8) the driver loads; read them if a movie ever comes with others.
+ */
+static bool lcd_compose_h1_video(IPodTouchLCDState *s, const uint32_t *r, uint8_t *out)
+{
+    unsigned w = r[0x34 / 4] >> 16, h = r[0x34 / 4] & 0xffff;
+    unsigned x0 = r[0x50 / 4] >> 16, y0 = r[0x50 / 4] & 0xffff, dw = r[0x54 / 4] >> 16, dh = r[0x54 / 4] & 0xffff;
+    unsigned stride = (r[0x48 / 4] >> 16) * 4, cstride = (r[0x48 / 4] & 0xffff) * 4;
+
+    if (w < 2 || h < 2 || w > 1024 || h > 1024 || !dw || !dh || x0 + dw > s->pw || y0 + dh > s->ph ||
+        !lcd_plane_range(r[0x38 / 4], stride, h, w) || !lcd_plane_range(r[0x3c / 4], cstride, h / 2, w / 2) ||
+        !lcd_plane_range(r[0x44 / 4], cstride, h / 2, w / 2) ||
+        !lcd_plane_range(s->scanout_base, s->pw * 4, s->ph, s->pw * 4)) {
+        return false;
+    }
+    g_autofree uint8_t *luma = g_malloc((size_t)stride * h);
+    g_autofree uint8_t *cb = g_malloc((size_t)cstride * (h / 2));
+    g_autofree uint8_t *cr = g_malloc((size_t)cstride * (h / 2));
+    lcd_bus_read(s, s->scanout_base, out, s->pw * s->ph * 4);
+    lcd_bus_read(s, r[0x38 / 4], luma, stride * (h - 1) + w);
+    lcd_bus_read(s, r[0x3c / 4], cb, cstride * (h / 2 - 1) + w / 2);
+    lcd_bus_read(s, r[0x44 / 4], cr, cstride * (h / 2 - 1) + w / 2);
+    for (unsigned y = 0; y < dh; y++) {
+        uint32_t v = ((uint64_t)y * h << 8) / dh;
+        unsigned v0 = v >> 8, v1 = MIN(v0 + 1, h - 1), fv = v & 255;
+        const uint8_t *a = luma + v0 * stride, *b = luma + v1 * stride;
+        size_t c = (size_t)MIN(v0 / 2, h / 2 - 1) * cstride;
+        uint8_t *px = out + ((size_t)(y0 + y) * s->pw + x0) * 4;
+        for (unsigned x = 0; x < dw; x++, px += 4) {
+            uint32_t u = ((uint64_t)x * w << 8) / dw;
+            unsigned u0 = u >> 8, u1 = MIN(u0 + 1, w - 1), fu = u & 255, half = MIN(u0 / 2, w / 2 - 1);
+            int l = (a[u0] * (256 - fu) + a[u1] * fu) * (256 - fv) + (b[u0] * (256 - fu) + b[u1] * fu) * fv;
+            int d = cb[c + half] - 128, e = cr[c + half] - 128;
+            int bgr[3];
+            l = ((l >> 8) - (16 << 8)) * 298;
+            bgr[0] = (l + 132201 * d) >> 16;
+            bgr[1] = (l - 25675 * d - 53279 * e) >> 16;
+            bgr[2] = (l + 104597 * e) >> 16;
+            for (unsigned i = 0; i < 3; i++) {
+                px[i] = MIN(255, px[i] + MIN(255, MAX(0, bgr[i])) * (255 - px[3]) / 255);
+            }
+        }
+    }
+    return true;
+}
+
 static void lcd_refresh(void *opaque)
 {
     IPodTouchLCDState *lcd = (IPodTouchLCDState *) opaque;
@@ -804,6 +863,10 @@ static void lcd_refresh(void *opaque)
             static bool warned;
             if (!warned) { warned = true; fprintf(stderr, "[LCD] unsupported plane configuration\n"); }
         }
+    }
+    if (lcd->s5l8900 && (planes[H1_LCDCON2 / 4] & H1_VIDEO)) {
+        if (!lcd->rotbuf) lcd->rotbuf = g_malloc(lcd->pw * lcd->ph * 4);
+        composed = lcd_compose_h1_video(lcd, planes, lcd->rotbuf);
     }
     if (!composed && lcd->gather) {
         if (!lcd->rotbuf) lcd->rotbuf = g_malloc(lcd->pw * lcd->ph * 4);

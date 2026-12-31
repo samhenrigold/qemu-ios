@@ -964,11 +964,11 @@ static void n45_machine_init(MachineState *machine)
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, n45_irq(s, N45_AMC_IRQ));
     /*
      * The JPEG codec, the S5L8920's register map with physical addresses. This driver names no stream length, so every
-     * decode is refused as corrupt and Photos decodes in software. The block's own picture would go to the camera
-     * interface to be scaled (AppleH1CamIn, CoreSurface's accelerator here), which isn't modeled; unanswered, a photo
-     * in the Camera Roll stayed at its 160-pixel preview.
+     * decode is refused as corrupt and Photos decodes in software; unanswered, a photo in the Camera Roll stayed at
+     * its 160-pixel preview.
      */
     sysbus_create_simple("s5l8920.jpeg", N45_JPEG_BASE, n45_irq(s, N45_JPEG_IRQ));
+    sysbus_create_simple("s5l8900.camif", N45_CAMIF_BASE, n45_irq(s, N45_CAMIF_IRQ));
     allocate_ram(sysmem, "h264bpd", N45_H264BPD_BASE, 0x1000);     /* under the decoder: a saved state's block */
     dev = qdev_new("s5l8900.h264");
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);

@@ -150,6 +150,7 @@ the block does, P a documented quirk/patch, S stub.
 | Guest services | QEMU_CALL cp15 register: GL bridge, guest package | shared (`guest-gles.c`, `guest-package.c`) | H |
 | Spare I2S port, MPVD | RAM-backed windows | new | S |
 | H.264 decoder | `s5l8900.h264` (ipod_touch_h264.c): one job a picture, decoded by libavcodec from the guest's own reference planes | new | R (registers) / H (decoding) |
+| Camera interface | `s5l8900.camif`: a picture from memory scaled, turned and changed in format on its way back (2.x's movies); no camera, so capturing never ends | new | R (memory to memory) / S (camera) |
 | JPEG codec | `s5l8920.jpeg`: answers, and refuses every decode, so Photos decodes in software | shared | S |
 | Audio codec engine (AMC 1.0) | `s5l8900.amc`: MP3, AAC and ALAC decoded by libavcodec behind the DSP program's contract | new | R (registers) / H (DSP) |
 | Edge IC | shared | shared | H |
