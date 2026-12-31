@@ -8,7 +8,7 @@ export TARGET=$ROOT/target SRC=$ROOT/src
 mkdir -p "$TARGET/lib" "$SRC"
 export CPATH="$TARGET/include" PKG_CONFIG_PATH="$TARGET/lib/pkgconfig" EM_PKG_CONFIG_PATH="$TARGET/lib/pkgconfig"
 export CFLAGS="-O3 -pthread -DWASM_BIGINT -sMEMORY64=1" CXXFLAGS="-O3 -pthread -DWASM_BIGINT -sMEMORY64=1"
-export LDFLAGS="-sWASM_BIGINT -sASYNCIFY=1 -L$TARGET/lib -sMEMORY64=1"
+export LDFLAGS="-sWASM_BIGINT -L$TARGET/lib -sMEMORY64=1"
 J=$(sysctl -n hw.ncpu)
 q() { printf "'%s', " $1 | sed 's/, $//'; }
 cat > "$ROOT/cross.meson" <<EOT
