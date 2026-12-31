@@ -1,7 +1,7 @@
 /* Generated FTL allocation must not overlap any page in the GPT volume.
  *
  * SLICE hw/arm/ipod_touch_fmss.c typedef FMSSPackedRead
- * SLICE hw/arm/ipod_touch_fmss.c fn fmss_packed_page fmss_total_blocks fmss_fix_generated_free_pool
+ * SLICE hw/arm/ipod_touch_fmss.c fn fmss_packed_page fmss_total_blocks fmss_fix_generated_free_pool fmss_post_load
  */
 #include <assert.h>
 #include <stdbool.h>
@@ -24,9 +24,12 @@ typedef struct {
     uint32_t packed_num_cs, packed_pages_per_cs, total_blocks;
     size_t packed_record_count;
     const char *nand_path;
-    void *image;
+    void *image, *phys_pages, *erased_blocks;
     bool total_blocks_from_gpt;
 } IPodTouchFMSSState;
+#define g_tree_foreach(tree, fn, data) ((void)0)
+#define error_report(...) ((void)0)
+static void fmss_update_irq(IPodTouchFMSSState *s) {}
 /* The image store (nand-image.c) is not under test here: no state has one. */
 static int nand_image_read(void *n, unsigned chip, uint32_t page, uint8_t *record) { return -EIO; }
 static bool physical;
@@ -67,6 +70,10 @@ int main(void) {
     memcpy(before+14,data+14,40); assert(!memcmp(data,before,4096));
     fmss_fix_generated_free_pool(&s,3,255,data,spare);
     assert(!memcmp(data,before,4096)); /* idempotent */
+    /* A loaded state has the count but not where it came from: the pool must still move. */
+    s.total_blocks_from_gpt=false; assert(fmss_post_load(&s,0)==0);
+    context(data,spare); fmss_fix_generated_free_pool(&s,3,255,data,spare);
+    assert(errors==0 && lduw_le_p(data+14)==1794);
     context(data,spare); memcpy(before,data,4096);
     physical=true; fmss_fix_generated_free_pool(&s,3,255,data,spare);
     physical=false; assert(!memcmp(data,before,4096));
