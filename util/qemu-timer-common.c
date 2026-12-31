@@ -46,6 +46,40 @@ static void __attribute__((constructor)) init_get_clock(void)
     clock_start = get_clock();
 }
 
+#elif defined(__EMSCRIPTEN__)
+
+#include <emscripten.h>
+
+/*
+ * clock_gettime() adds performance.timeOrigin on every call. WebKit derives that from the wall clock anew each time,
+ * so it wanders by up to a millisecond, and a clock that stepped back lost the guest its timer interrupt.
+ */
+EM_JS(double, clock_ms, (void), {
+    return (Module.clockOrigin ??= performance.timeOrigin) + performance.now();
+});
+
+/* Each thread has its own origin, rounded: no thread may see less than another already did. */
+int64_t get_clock(void)
+{
+    static int64_t latest;
+    int64_t now = clock_ms() * SCALE_MS, seen = qatomic_read(&latest);
+
+    while (now > seen) {
+        int64_t was = qatomic_cmpxchg(&latest, seen, now);
+
+        if (was == seen) {
+            return now;
+        }
+        seen = was;
+    }
+    return seen;
+}
+
+static void __attribute__((constructor)) init_get_clock(void)
+{
+    clock_start = get_clock();
+}
+
 #else
 
 int use_rt_clock;
