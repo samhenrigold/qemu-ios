@@ -163,6 +163,12 @@ static AMCProgram amc_program(IPodTouchAMCState *s)
         AMC_REG(0x970) == 0xbf212e73 && AMC_REG(0x974) == 0xc013f7fb) {
         return AMC_HEAAC;
     }
+    /* 2.x's, from its AppleAMC's tables (5G77a, 5H11a, then 5F138); its other three are where 7E18's are. */
+    if (AMC_REG(0x940) == 0x84007e00 && AMC_REG(0x944) == 0xbe00b640 && AMC_REG(0x974) == 0xc013f7fb &&
+        ((AMC_REG(0x960) == 0xc6008000 && AMC_REG(0x970) == 0xbd212e73) ||
+         (AMC_REG(0x960) == 0xc6004000 && AMC_REG(0x970) == 0xbde10060))) {
+        return AMC_HEAAC;
+    }
     if (AMC_REG(0x968) != 0xc013f7fb) {
         return AMC_UNKNOWN;
     }
@@ -336,6 +342,14 @@ static bool amc_decode_dma(IPodTouchAMCState *s, uint32_t head)
         if (address_space_read(&address_space_memory, s->buf_base + s->result_offset + AMC_PARAMS,
             MEMTXATTRS_UNSPECIFIED, config, sizeof(config))) {
             goto done;
+        }
+        /* 2.x's driver sets its bits in this halfword without clearing it (5H11a c02b052c; 7E18's clears it first,
+         * c060cf10), so what else it holds is left there by the boot (a page table). */
+        static const uint16_t fields[] = {
+            [AMC_MP3] = 1, [AMC_AAC] = 7, [AMC_HEAAC] = 0x1f, [AMC_ALAC] = 0x1f,
+        };
+        if (program != AMC_UNKNOWN) {
+            stw_le_p(config, lduw_le_p(config) & fields[program]);
         }
         d->capacity = amc_output_capacity(program);
         /* ALAC aliases both client buffers to one hardware output region
