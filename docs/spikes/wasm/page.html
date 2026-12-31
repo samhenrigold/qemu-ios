@@ -100,7 +100,7 @@ function drawnTimes() {
 // From audio/webaudio.c, once: the ring in the emulator's memory that the worklet plays. The browser keeps the context
 // suspended until the user touches the page, and the guest does not wait for that.
 const audio = { blocks: [], samples: [] };
-const AUDIO_LEAD_MS = 40, AUDIO_MOST_MS = 100;
+const AUDIO_LEAD_MS = 25, AUDIO_MOST_MS = 70;
 async function onAudio(memory, at, frames, rate) {
   const lead = Math.round((man.env.SPIKE_AUDIO_LEAD ?? AUDIO_LEAD_MS) * rate / 1000);
   const most = lead + Math.round((AUDIO_MOST_MS - AUDIO_LEAD_MS) * rate / 1000);

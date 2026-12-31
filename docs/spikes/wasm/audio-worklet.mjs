@@ -12,6 +12,7 @@ export class Ring {
   // Fills both channels and returns how many frames came from the guest.
   pull(left, right) {
     const written = Atomics.load(this.state, 0), ending = !Atomics.load(this.state, 1);
+    this.ending = ending;
     this.level = (written - this.read) | 0;
     if (this.level > this.most) {
       this.skipped += this.level - this.lead;
@@ -49,7 +50,7 @@ registerProcessor('ring', class extends AudioWorkletProcessor {
     const { ring, report } = this;
     const n = ring.pull(left, right);
     if (report) {
-      report.blocks.push([Date.now(), ring.read, n, ring.level, ring.dropouts, ring.skipped]);
+      report.blocks.push([Date.now(), ring.read, n, ring.level, ring.dropouts, ring.skipped, ring.ending]);
       for (let i = 0; i < left.length; i++) report.samples.push(left[i] * 32768, right[i] * 32768);
       if (report.blocks.length === REPORT_BLOCKS) {
         this.port.postMessage({ blocks: report.blocks, samples: Int16Array.from(report.samples) });

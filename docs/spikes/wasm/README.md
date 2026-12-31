@@ -132,6 +132,20 @@ The wasm build draws the guest's GL with WebGL 2: gles-host.c as its ANGLE build
 - `compare.py` draws a scene natively and in Chrome and compares every refresh. `IT_WEBGL_CHECK=1` asks WebGL for an
   error after each command. What WebGL cannot do is logged once and counted as `webgl:...` among the bridge's refusals.
 
+## Sound
+
+`-audio webaudio,timer-period=5000` (run.sh: `AUDIO=`) plays through the page. audio/webaudio.c overwrites a ring in shared
+memory and never waits; audio-worklet.mjs stays 25 ms behind the newest frame, starts a stream again after it ran dry,
+and jumps ahead when more than 70 ms has gathered. The browser starts the page's audio at the first tap or key; what the
+guest played before that is not caught up on. The audio context runs at the guest's 44.1 kHz, so nothing resamples it here.
+- Compressed sound: deps.sh builds FFmpeg 9.0.1's AAC, MP3 and ALAC decoders alone, LGPL 2.1 or later as configured. A
+  release has to carry COPYING.LGPLv2.1 and contrib/ffmpeg/alac-several-frames.patch. No encoder (voice memos), no H.264.
+- States: this build loads states saved without FFmpeg, and its own load in a build without FFmpeg until a compressed
+  sound has played. States of a build with a whole FFmpeg (the Mac app's) still don't load: they carry H.264 fields.
+  `AVCODEC=1 build-native.sh` has the same decoders and fields as this one.
+- `audio.py` measures it, silently: samples against the native wav backend, delay, dropouts, touch to sound. it_play.c
+  plays a file in the guest. `node --test audio-worklet.test.mjs` checks the ring's reader.
+
 ## Recommendation
 
 **No-go for building on TCI.** About 22 guest MIPS (4% of the device, 25x slower than native) is a demo, not an
