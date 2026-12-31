@@ -39,6 +39,11 @@ const char *ipod_agent_submit_error(int error);
 bool ipod_agent_cancel(IPodAgent *a, const char *id);
 /* Owned result string; empty when none. */
 char *ipod_agent_take_result(IPodAgent *a);
+/* What contrib/it-install, started with ID, reads in the guest. Opening another, or 0, drops an unfinished one. taken
+ * counts what the guest has read. The outcome is the result "stream STATUS", which ends it. */
+void ipod_agent_stream_open(IPodAgent *a, uint32_t id);
+void ipod_agent_stream(IPodAgent *a, GBytes *bytes);
+uint64_t ipod_agent_stream_taken(IPodAgent *a);
 const char *ipod_agent_status(IPodAgent *a, int64_t now_ms);
 /* The agent's state report (contrib/it-agent/README.md, "State report") when it changed since *serial (0 at first),
  * which this updates: a malloc'd string, empty once the session that sent it ended (a reset, a new or cancelled

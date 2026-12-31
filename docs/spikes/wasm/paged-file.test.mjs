@@ -68,6 +68,24 @@ test('fetches only what is not there', () => {
   assert.deepEqual([...n.read], [[0, 0], [1, 300], [1, 0], [3, 129]].map((p) => placeOf(CHIPS, ...p)));
 });
 
+test('a written page is not fetched, and stays when its neighbours are', () => {
+  const fetched = [], page = CHUNK / 16;
+  const ops = pagedOps(size, (a, b) => (fetched.push(a / CHUNK), source.slice(a, b)));
+  const heap = new Int8Array(2 * page).fill(7);
+  ops.write(null, heap, 0, page, 2 * page);
+  ops.write(null, new Int8Array(page), 0, page, 4 * page);
+  ops.write(null, heap, 0, 1, 4 * page);
+  ops.read(null, heap, 0, 2, 4 * page);
+  assert.deepEqual([...heap.subarray(0, 2), fetched.length], [7, 0, 0]);
+  ops.read(null, heap, 0, 2 * page, 2 * page);
+  assert.deepEqual(fetched, [0]);
+  assert.ok(heap.subarray(0, page).every((b) => b === 7));
+  assert.deepEqual(Uint8Array.from(heap.subarray(page)), source.slice(3 * page, 4 * page));
+  ops.write(null, new Int8Array(page), 0, page, 5 * page);
+  ops.read(null, heap, 0, page, 5 * page);
+  assert.ok(heap.subarray(0, page).every((b) => b === 0));
+});
+
 test('drains a file read in order, and refuses to go back', () => {
   const chunks = [source.slice(0, 5), source.slice(5, 5000), source.slice(5000, 5001), source.slice(5001, 9000)];
   const ops = drainOps(chunks), heap = new Int8Array(new SharedArrayBuffer(9000));

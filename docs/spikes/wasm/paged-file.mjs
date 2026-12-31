@@ -1,5 +1,6 @@
 // The NAND, too big to load: a run of pages is fetched the first time one of them is read, and writes stay in memory.
 export const PAGE = 4096 + 64, RUN = 16;  // a page has its spare after it; RUN pages come at a time
+const ERASED = new Uint8Array(PAGE);
 
 // The guest's pages go round the chips, a page of each, first in one block and then in the next. The NAND is served in
 // that order, so that what the guest reads in a row is one range: a page's place in it, and what is at a place.
@@ -59,11 +60,14 @@ export class Nand {
         }),
       write: (stream, buffer, offset, length, position) =>
         transfer(position, length, (place, at, n, done) => {
-          if (!this.written.has(place)) {
-            this.written.set(place, n === PAGE ? new Uint8Array(PAGE) : this.page(place).slice());
-            this.held.delete(place);
+          const bytes = buffer.subarray(offset + done, offset + done + n);
+          if (n === PAGE) {
+            this.written.set(place, bytes.some((b) => b) ? bytes.slice() : ERASED);
+          } else {
+            if (!this.written.has(place) || this.written.get(place) === ERASED) this.written.set(place, this.page(place).slice());
+            this.written.get(place).set(bytes, at);
           }
-          this.written.get(place).set(buffer.subarray(offset + done, offset + done + n), at);
+          this.held.delete(place);
         }),
     };
   }
