@@ -2,8 +2,6 @@
 #ifndef TCG_WASM_H
 #define TCG_WASM_H
 
-#include "qemu/coroutine-tls.h"
-
 /*
  * WasmContext is a data shared among QEMU and wasm modules.
  */
@@ -32,28 +30,10 @@ struct WasmContext {
      * Pointer to a stack array.
      */
     uint64_t *stack;
-
-    /*
-     * Set by a TB that left because a helper switched coroutines (the stack is
-     * unwinding): the TB to re-enter, and its registers and segment.
-     */
-    uint32_t rewind_pending;
-
-    /* Nonzero while the stack unwinds for a coroutine switch. */
-    uint32_t switching;
-
-    void *resume_tb;
-    uint64_t save[17];
 };
 
 /* Instantiated Wasm function of a TB */
 typedef uintptr_t (*wasm_tb_func)(struct WasmContext *);
-
-/*
- * Where util/coroutine-wasm.c says, if anywhere, that this thread's stack
- * unwinds for a coroutine switch.
- */
-QEMU_DECLARE_CO_TLS(uint32_t *, qemu_coroutine_wasm_switching)
 
 /* A helper: its table index and its encoded function type. */
 struct WasmHelper {

@@ -721,14 +721,12 @@ static void add_label(int label, int block)
 }
 
 /*
- * A TB is a row of segments: a new one starts at each label and at each call
- * that may have to be made again (tcg_wasm_out_handle_unwinding). All are
- * inside as many nested blocks, of which each ends where a segment starts, so
- * one runs into the next, a branch forward is a br, and the prologue's br_table
- * enters any. Those blocks are in a loop if a branch goes back, and all in one
- * more that a call leaves to unwind.
+ * A TB is a row of segments: a new one starts at each label. All are inside as
+ * many nested blocks, of which each ends where a segment starts, so one runs
+ * into the next and a branch forward is a br. If a branch goes back, those
+ * blocks are in a loop, which starts with a br_table that enters any segment.
  */
-enum { TO_LABEL, TO_LOOP, TO_UNWIND };
+enum { TO_LABEL, TO_LOOP };
 
 typedef struct Branch {
     int to, label;
@@ -991,31 +989,6 @@ static void tcg_wasm_out_goto_tb(
     tcg_wasm_out_op(s, OPC_END);
 }
 
-/*
- * A helper that switched coroutines returns while Asyncify unwinds this
- * thread's stack (util/coroutine-wasm.c sets the flag). Leave through the
- * function's tail, which saves the registers for the re-entry.
- * @depth: the blocks opened in this segment that the call is in.
- */
-static void tcg_wasm_out_handle_unwinding(TCGContext *s, int depth)
-{
-    intptr_t ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(switching));
-
-    tcg_wasm_out_op_ldst(s, OPC_I32_LOAD, 0, ofs);
-    tcg_wasm_hint_unlikely();
-    tcg_wasm_out_branch(s, OPC_BR_IF, depth, TO_UNWIND, 0);
-}
-
-/*
- * A call that may switch coroutines starts a segment, because it is made again
- * when its thread's stack rewinds: this says which for the re-entry.
- */
-static void tcg_wasm_out_note_segment(TCGContext *s)
-{
-    tcg_wasm_out_op_const(s, OPC_I64_CONST, cur_segment);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, SEGMENT_IDX);
-}
-
 static void push_arg_i64(TCGContext *s, int *stack_offset)
 {
     intptr_t ofs;
@@ -1023,13 +996,6 @@ static void push_arg_i64(TCGContext *s, int *stack_offset)
     ofs = tcg_wasm_out_norm_ptr(s, *stack_offset);
     tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
     *stack_offset = *stack_offset + 8;
-}
-
-/* The lookups of an indirect branch only read the guest's page tables. */
-static bool may_switch(intptr_t func)
-{
-    return func != (intptr_t)helper_lookup_tb_ptr &&
-           func != (intptr_t)helper_lookup_tb_probe;
 }
 
 static void gen_call(TCGContext *s,
@@ -1074,9 +1040,6 @@ static void gen_call(TCGContext *s,
     }
 
     tcg_wasm_out_call_helper(s, func);
-    if (may_switch(func)) {
-        tcg_wasm_out_handle_unwinding(s, 0);
-    }
 
     switch (rettype) {
     case dh_typecode_void:
@@ -1195,10 +1158,6 @@ static void tcg_wasm_out_call(TCGContext *s, intptr_t func,
     tcg_wasm_out_op_const(s, OPC_I64_CONST, (uint64_t)s->code_ptr);
     tcg_wasm_out_op_ldst(s, OPC_I64_STORE, 0, ofs);
 
-    if (may_switch(func)) {
-        tcg_wasm_out_new_segment(s);
-        tcg_wasm_out_note_segment(s);
-    }
     gen_call(s, info, func);
 }
 
@@ -1408,12 +1367,6 @@ static void tcg_wasm_out_qemu_ld(TCGContext *s, TCGReg data_reg,
         gen_func_type_qemu_ld(s, oi);
     }
 
-    /*
-     * A re-entry after a coroutine switch starts from the lookup, which misses
-     * again: the page of an access that switched is never in the TLB as RAM.
-     */
-    tcg_wasm_out_new_segment(s);
-
     tcg_wasm_out_op_block(s, OPC_BLOCK, BLOCK_NORET);
     tcg_wasm_out_op_block(s, OPC_BLOCK, BLOCK_NORET);
     base_var = prepare_host_addr_wasm(s, addr_reg, oi, true);
@@ -1422,14 +1375,12 @@ static void tcg_wasm_out_qemu_ld(TCGContext *s, TCGReg data_reg,
     tcg_wasm_out_op(s, OPC_END);
 
     /* call the target helper */
-    tcg_wasm_out_note_segment(s);
     tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(TCG_AREG0));
     tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(addr_reg));
     tcg_wasm_out_op_const(s, OPC_I32_CONST, oi);
     tcg_wasm_out_op_const(s, OPC_I64_CONST, (intptr_t)s->code_ptr);
 
     tcg_wasm_out_call_helper(s, func);
-    tcg_wasm_out_handle_unwinding(s, 1);
     tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(data_reg));
 
     tcg_wasm_out_op(s, OPC_END);
@@ -1498,12 +1449,6 @@ static void tcg_wasm_out_qemu_st(TCGContext *s, TCGReg data_reg,
         gen_func_type_qemu_st(s, oi);
     }
 
-    /*
-     * A re-entry after a coroutine switch starts from the lookup, which misses
-     * again: the page of an access that switched is never in the TLB as RAM.
-     */
-    tcg_wasm_out_new_segment(s);
-
     tcg_wasm_out_op_block(s, OPC_BLOCK, BLOCK_NORET);
     tcg_wasm_out_op_block(s, OPC_BLOCK, BLOCK_NORET);
     base_var = prepare_host_addr_wasm(s, addr_reg, oi, false);
@@ -1512,7 +1457,6 @@ static void tcg_wasm_out_qemu_st(TCGContext *s, TCGReg data_reg,
     tcg_wasm_out_op(s, OPC_END);
 
     /* call the target helper */
-    tcg_wasm_out_note_segment(s);
     tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(TCG_AREG0));
     tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(addr_reg));
     switch (mop & MO_SSIZE) {
@@ -1528,7 +1472,6 @@ static void tcg_wasm_out_qemu_st(TCGContext *s, TCGReg data_reg,
     tcg_wasm_out_op_const(s, OPC_I64_CONST, (intptr_t)s->code_ptr);
 
     tcg_wasm_out_call_helper(s, func);
-    tcg_wasm_out_handle_unwinding(s, 1);
 
     tcg_wasm_out_op(s, OPC_END);
 }
@@ -2568,19 +2511,19 @@ static void tcg_out_tb_start(TCGContext *s)
     h->tci_ptr = s->code_ptr;
 }
 
-static void tcg_wasm_out_br_table(TCGContext *s, int depth)
+static void tcg_wasm_out_br_table(TCGContext *s)
 {
     tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, SEGMENT_IDX);
     tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
     tcg_wasm_out_op(s, OPC_BR_TABLE);
     tcg_wasm_out_leb128(s, cur_segment);
     for (int i = 0; i <= cur_segment; i++) {
-        tcg_wasm_out_leb128(s, depth + i);
+        tcg_wasm_out_leb128(s, i);
     }
 }
 
 /* Everything before the first segment. */
-static void tcg_wasm_out_prologue(TCGContext *s, struct WasmTBHeader *h)
+static void tcg_wasm_out_prologue(TCGContext *s)
 {
     static const struct { TCGReg reg; intptr_t ofs; } inputs[] = {
         { TCG_AREG0, CTX_OFFSET(env) },
@@ -2602,45 +2545,17 @@ static void tcg_wasm_out_prologue(TCGContext *s, struct WasmTBHeader *h)
     }
     used_regs = saved_regs;
 
-    tcg_wasm_out_op_block(s, OPC_BLOCK, BLOCK_NORET);
     if (has_loop) {
         tcg_wasm_out_op_block(s, OPC_LOOP, BLOCK_NORET);
-    }
-    for (int i = 0; i <= cur_segment; i++) {
         tcg_wasm_out_op_block(s, OPC_BLOCK, BLOCK_NORET);
     }
-    ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(rewind_pending));
-    tcg_wasm_out_op_ldst(s, OPC_I32_LOAD, 0, ofs);
-    tcg_wasm_hint_unlikely();
-    tcg_wasm_out_op_block(s, OPC_IF, BLOCK_NORET);
-
-    /* Re-entry after a coroutine switch: the TB that left, its state */
-    ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(resume_tb));
-    tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_TEE, TMP64_LOCAL_0_IDX);
-    tcg_wasm_out_op_const(s, OPC_I64_CONST, (intptr_t)h);
-    tcg_wasm_out_op(s, OPC_I64_NE);
-    tcg_wasm_out_op_block(s, OPC_IF, BLOCK_NORET);
-    tcg_wasm_out_goto(s, TMP64_LOCAL_0_IDX);
-    tcg_wasm_out_op(s, OPC_END);
-    for (int i = 0; i <= TCG_TARGET_NB_REGS; i++) {
-        if (i == TCG_TARGET_NB_REGS || (saved_regs & 1u << i)) {
-            ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(save) + i * 8);
-            tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
-            tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, FIRST_REG_IDX + i);
-        }
+    for (int i = 0; i < cur_segment; i++) {
+        tcg_wasm_out_op_block(s, OPC_BLOCK, BLOCK_NORET);
     }
-    ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(rewind_pending));
-    tcg_wasm_out_op_const(s, OPC_I32_CONST, 0);
-    tcg_wasm_out_op_ldst(s, OPC_I32_STORE, 0, ofs);
-    if (!has_loop) {
-        tcg_wasm_out_br_table(s, 1);
-    }
-    tcg_wasm_out_op(s, OPC_END);
     if (has_loop) {
-        tcg_wasm_out_br_table(s, 0);
+        tcg_wasm_out_br_table(s);
+        tcg_wasm_out_op(s, OPC_END); /* the first segment follows */
     }
-    tcg_wasm_out_op(s, OPC_END); /* the first segment follows */
     out_buf = &sub_buf;
 }
 
@@ -2651,32 +2566,14 @@ static int tcg_out_tb_end(TCGContext *s)
     HintInfo *t;
     Branch *b;
     int size, start;
-    intptr_t ofs;
     struct WasmTBHeader *h = (struct WasmTBHeader *)(s->code_buf);
 
-    tcg_wasm_out_prologue(s, h);
+    tcg_wasm_out_prologue(s);
 
-    tcg_wasm_out_op(s, OPC_UNREACHABLE); /* the last segment has left */
     if (has_loop) {
         tcg_wasm_out_op(s, OPC_END);
     }
-    tcg_wasm_out_op(s, OPC_END);
-
-    /* Unwinding: save the registers and the segment for the re-entry */
-    for (int i = 0; i <= TCG_TARGET_NB_REGS; i++) {
-        if (i == TCG_TARGET_NB_REGS || (used_regs & 1u << i)) {
-            ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(save) + i * 8);
-            tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, FIRST_REG_IDX + i);
-            tcg_wasm_out_op_ldst(s, OPC_I64_STORE, 0, ofs);
-        }
-    }
-    ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(resume_tb));
-    tcg_wasm_out_op_const(s, OPC_I64_CONST, (intptr_t)h);
-    tcg_wasm_out_op_ldst(s, OPC_I64_STORE, 0, ofs);
-    ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(rewind_pending));
-    tcg_wasm_out_op_const(s, OPC_I32_CONST, 1);
-    tcg_wasm_out_op_ldst(s, OPC_I32_STORE, 0, ofs);
-    tcg_wasm_out_op_const(s, OPC_I64_CONST, 0);
+    tcg_wasm_out_op(s, OPC_UNREACHABLE); /* the last segment has left */
     tcg_wasm_out_op(s, OPC_END); /* end func */
 
     /* The function's body, then the helpers it calls and where. */
@@ -2716,7 +2613,6 @@ static int tcg_out_tb_end(TCGContext *s)
             depth += segment - b->segment - 1;
         } else {
             depth += cur_segment - b->segment;
-            depth += b->to == TO_UNWIND && has_loop;
         }
         wasm_fill_leb128(h->body + start + b->pos, depth);
     }

@@ -896,6 +896,10 @@ void migration_start_incoming(void)
         return;
     }
 
+#ifdef EMSCRIPTEN
+    process_incoming_migration_co(NULL); /* one cannot yield: coroutine-wasm.c */
+    return;
+#endif
     Coroutine *co = qemu_coroutine_create(process_incoming_migration_co, NULL);
     qemu_coroutine_enter(co);
     /*

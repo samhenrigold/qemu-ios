@@ -141,10 +141,14 @@ Safari on an iPhone. Safari's page process may use 2 GB on an iPhone 15 Pro and 
   Beyond that new code stays interpreted, without a word. `footprint` shows it as "JS JIT Generated Code".
 - It counts the whole wasm memory in each thread's JavaScript heap, so it hardly ever collects by itself: free what is big
   by hand, and see collect_garbage() (tcg/wasm64.c).
-- Asyncify makes every local of a function that can switch coroutines live throughout it. JavaScriptCore then moves them
-  all: keep such calls out of hot loops.
 - A profile with names: `__XPC_JSC_useJITDump=1 __XPC_JSC_jitDumpDirectory=$TMPDIR` in the environment writes a jitdump
   with the address of each function, for the addresses `sample` leaves unnamed.
+
+## Coroutines
+
+There is no Asyncify: a coroutine runs on its caller's stack and has to end before that goes on (util/coroutine-wasm.c).
+One that yields aborts, and the stack in the page's log names it. So the page has no QMP monitor and no block jobs, and
+a thread that needs its event loop returns to it, as the vCPU's does (tcg_wasm_leave_thread).
 
 ## Archived apps
 
