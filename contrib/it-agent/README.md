@@ -123,6 +123,8 @@ caller holds or is (`hw/arm/ipod-agent.c`, `ipod_agent_allows`;
   process claim, as before.
 - **The pasteboard** (`QC_PB_*`): after a v7 claim, only a caller presenting the
   token in the args' token field (the clipboard worker reads the file).
+- **An app being installed** (`QC_AG_STREAM_*`, the iPod 2G): only a caller presenting the token, and only for the
+  stream it was started for (`../it-install`, which the agent spawns as root and which reads the file).
 - **The host's keys** (`QC_POLL_INPUT`, `QC_PEEK_INPUT`, the iPod 2G): after a v7
   claim, only the address space whose it_typein polls for the app the agent's
   poll names as in front (`QC_AG_POLL`'s offset; 0, SpringBoard, at Home and
