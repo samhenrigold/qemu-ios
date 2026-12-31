@@ -54,8 +54,8 @@ whose library nothing has opened yet has none, and `sharedLibrary` leaves it so:
 
 From 7.0 a track is on the device only where `item.base_location_id > 0`, and MusicLibrary numbers a folder it doesn't
 know at random, so half the imports are lost to it: an iPhone 4 on 7.1.2 lists the movie and won't play it, or doesn't
-list it. The staged folder gets its `base_location` row first, with a small positive number, and an earlier import's
-folder numbered below 0 is renumbered at the next import. 5.x and 6.x don't look at the number.
+list it. After an import, its folder and any earlier one's numbered below 0 get a small positive number. 5.x and 6.x don't
+look at the number.
 
 8.4, 9.x and 10.x dropped `ML3TrackImporter` and kept what it was made of, so the helper does its steps (read in 12F69's and
 13G36's shared caches):
@@ -75,10 +75,15 @@ folder numbered below 0 is renumbered at the next import. 5.x and 6.x don't look
 From 10.0 the music library is behind TCC as Photos is: without `kTCCServiceMediaLibrary` in
 `com.apple.private.tcc.allow`, as medialibraryd has it, `newWithDictionary:inLibrary:` returns nil.
 
-Not finished on 10.3.3: Music lists a song with its tags and cover, its integrity verifies, and a tap doesn't play it.
-`MPModelQueueFeeder` gives the queue no item for it ("Failed to queue any items"), as a purchase or as a sync. An
-imported movie is in the library, and the app that would show it, TV, isn't on the device. Light Touch offers neither
-there.
+10.x's MediaPlayer asks for a song's lyrics to play it, and gets no song at all where the track has no `lyrics` row; the
+library's own migration gives every track one. A track without it is listed with its tags and cover, and a tap does
+nothing: the queue's feeder finds the track and `itemAtIndexPath:` returns nil for it ("Failed to queue any items").
+`ML3TrackPropertyStoreLyricsAvailable`, which 10.x is the first to have, in the track's dictionary makes the row.
+
+From 10.2 an imported movie is in TV, which takes the place of Videos: both are on the system volume and one is hidden
+(WatchListKit's watchlistd decides; `TVAppEnabledOverride` in `com.apple.tv` overrides it). Launching `com.apple.videos`
+there only says that Videos needs TV, "which is no longer on your iPad", while TV is on the Home screen. TV waits for
+Apple's servers before it shows its Library: about 20 s offline.
 
 5.x covers are rendered by the importer under `iTunes_Control/iTunes/Artwork/NN/` (`artwork_info` lists them).
 
@@ -95,7 +100,11 @@ iTunes sync leaves. So before its first import the helper gives the library the 
 table or column the device's library lacks is added through `sharedLibrary`'s own connection (`executeSQL:`), with
 the locations in `Locations.itdb` as the library keeps them. Rows are never rewritten. It then imports as on 5.x
 and runs itdbprepserver's post-processing (`executeITunesCommands`, `executeITDBPostProcessing`, `updateSortMap`), as
-after a purchase. Photos save through AssetsLibrary as on 4.0 to 4.2.1.
+after a purchase. `ITDBPrepServerPostProcessRun` returns when itdbprepserver has queued the request, before the work
+is done, so the helper then waits until `ITDBPrepServerPostProcessIsRunning` says no (the server holds its lock file from
+before it takes requests until it exits). A Restart in between left `Library.itdb` and `Locations.itdb` half written,
+and MusicLibrary, unable to load them, replaced them with an empty library.
+Photos save through AssetsLibrary as on 4.0 to 4.2.1.
 
 On 3.1 to 3.1.3 on the iPhone 3GS and the iPod touch 3G, Music (MobileMusicPlayer, which serves MediaPlayer's
 library queries to other processes through `com.apple.mobileipod.MPMediaLibraryMigServer`) runs in the background

@@ -89,6 +89,7 @@ struct S5L8930PMGRState {
     S5L8930EventTimer evt[2];
     QEMUTimer *wdog_timer;
     uint64_t wdog_start;
+    qemu_irq timer_set;         /* "timer-set": raised at every event timer setting */
 };
 
 /*
@@ -356,6 +357,7 @@ static void s5l8930_pmgr_write(void *opaque, hwaddr off, uint64_t val64,
     case PMGR_EVT_STATE(0):
     case PMGR_EVT_STATE(1):
         evt_write_state(s, &s->evt[(off - PMGR_EVT_STATE(0)) / 4], val);
+        qemu_irq_raise(s->timer_set);
         return;
     case PMGR_WDOG_TMR:
     case PMGR_WDOG_RST:
@@ -469,6 +471,7 @@ static void s5l8930_pmgr_init(Object *obj)
         s->evt[i].timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, evt_expire,
                                        &s->evt[i]);
     }
+    qdev_init_gpio_out_named(DEVICE(obj), &s->timer_set, "timer-set", 1);
 }
 
 /* All times are QEMU_CLOCK_VIRTUAL, which migration carries, so the counter

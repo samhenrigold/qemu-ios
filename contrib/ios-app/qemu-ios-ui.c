@@ -23,6 +23,7 @@
 #include "ui/surface.h"
 #include "ui/input.h"
 #include "qapi/error.h"
+#include "hw/arm/ios-typist.h"
 #include "hw/arm/ipod_touch_buttons.h"
 #include "hw/core/boards.h"
 
@@ -478,12 +479,12 @@ static const QemuIosDeviceInfo ios_devices[] = {
     { "ipad1",         "k48ap", 1024,  768, 1, 1, false, true,  true,  true,  A4_PANEL },
     { "iPod-Touch-4G", "n81ap",  640,  960, 2, 0, false, true,  false, false, A4_PANEL },
     { "iPhone-4",      "n90ap",  640,  960, 2, 0, true,  true,  true,  false, A4_PANEL },
-    /* no compass or panel= modeled */
-    { "iPhone-4S",     "n94ap",  640,  960, 2, 0, false, true,  false, false, A5_PANEL },
+    /* no panel= modeled, nor the iPhone 5's compass */
+    { "iPhone-4S",     "n94ap",  640,  960, 2, 0, false, true,  true,  false, A5_PANEL },
     { "iPhone-5",      "n42ap",  640, 1136, 2, 0, true,  true,  false, false, A6_PANEL },
-    { "iPad-2",        "k93ap", 1024,  768, 1, 1, false, true,  false, false, 1024, 1024, 768, 16, 1024 * 768 },
-    { "iPad-3",        "j1ap",  2048, 1536, 2, 1, false, true,  false, false, RETINA_IPAD_PANEL },
-    { "iPad-4",        "p101ap", 2048, 1536, 2, 1, false, true,  false, false, RETINA_IPAD_PANEL },
+    { "iPad-2",        "k93ap", 1024,  768, 1, 1, false, true,  true,  false, 1024, 1024, 768, 16, 1024 * 768 },
+    { "iPad-3",        "j1ap",  2048, 1536, 2, 1, false, true,  true,  false, RETINA_IPAD_PANEL },
+    { "iPad-4",        "p101ap", 2048, 1536, 2, 1, false, true,  true,  false, RETINA_IPAD_PANEL },
 };
 
 const QemuIosDeviceInfo *qemu_ios_device_info(const char *machine)
@@ -675,6 +676,9 @@ static struct ios_button_hold {
 
 static void ios_press(IPodTouchButton button, bool down)
 {
+    if (down && (button == IPOD_TOUCH_BUTTON_HOME || button == IPOD_TOUCH_BUTTON_POWER)) {
+        ios_typist_stop();
+    }
     /* Each is a no-op unless its machine is the one running. */
     ipod_touch_press_button(button, down);
     ipad1_press_button(button, down);

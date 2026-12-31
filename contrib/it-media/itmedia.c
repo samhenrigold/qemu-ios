@@ -415,9 +415,9 @@ static ID ml3_writer(void) {
                                                   library,0,NULL);
 }
 /* 7.x on have a track on the device only where item.base_location_id > 0, and MusicLibrary numbers a folder it doesn't
- * know at random: half the imports were not played, or not listed. So the staged folder has
- * its row, with a small positive number, before the import names it, and one an earlier import left below 0 gets
- * such a number with its track. Apple's own folders are 100 to 400 and 3840 to 3889. 5.x and 6.x don't look. */
+ * know at random: half the imports were not played, or not listed. So after an import every staged folder numbered
+ * below 0, its own or an earlier one's, gets a small positive number with its track. Apple's own folders are 100 to
+ * 400 and 3840 to 3889. 5.x and 6.x don't look. */
 static int ml3_execute(ID writer, const char *sql, sqlite3_int64 number, ID other) {
     ID row[] = {CALL(ID,(ID,ID,long long))(getclass("NSNumber"),selector("numberWithLongLong:"),number), other};
     ID values = CALL(ID,(ID,ID,ID *,unsigned))(getclass("NSArray"),selector("arrayWithObjects:count:"),row,2);
@@ -427,27 +427,19 @@ static int ml3_execute(ID writer, const char *sql, sqlite3_int64 number, ID othe
     m1(writer,"checkInDatabaseConnection:",connection);
     return done;
 }
-static sqlite3_int64 ml3_next_location(void) {
-    sqlite3_int64 last = 0;
-    if (read_query("SELECT MAX(COALESCE(MAX(base_location_id),0),9999) FROM base_location "
-                   "WHERE base_location_id<2147483647",NULL,NULL,&last,NULL) != SQLITE_ROW) fail("cannot number the media's folder");
-    return last+1;
-}
-static void ml3_locate(ID writer, const char *folder) {
+static void ml3_locate(ID writer) {
     if (itlp_importer ||
         !CALL(int,(ID,ID,ID))(writer,selector("respondsToSelector:"),selector("checkoutWriterConnection"))) return;
-    sqlite3_int64 lost;
-    while (read_query("SELECT base_location_id FROM base_location "
-                      "WHERE base_location_id<0 AND path LIKE 'LightTouch/%' LIMIT 1",NULL,NULL,&lost,NULL) == SQLITE_ROW) {
-        sqlite3_int64 number = ml3_next_location();
+    sqlite3_int64 lost, last;
+    while (read_query("SELECT base_location_id, (SELECT MAX(COALESCE(MAX(base_location_id),0),9999) FROM base_location "
+                      "WHERE base_location_id<2147483647) FROM base_location "
+                      "WHERE base_location_id<0 AND path LIKE 'LightTouch/%' LIMIT 1",NULL,NULL,&lost,&last) == SQLITE_ROW) {
         ID old = CALL(ID,(ID,ID,long long))(getclass("NSNumber"),selector("numberWithLongLong:"),lost);
-        if (!ml3_execute(writer,"UPDATE item SET base_location_id=? WHERE base_location_id=?",number,old) ||
-            !ml3_execute(writer,"UPDATE base_location SET base_location_id=? WHERE base_location_id=?",number,old))
-            fail("MusicLibrary did not renumber an earlier import's folder");
+        if (!ml3_execute(writer,"UPDATE item SET base_location_id=? WHERE base_location_id=?",last+1,old) ||
+            !ml3_execute(writer,"UPDATE base_location SET base_location_id=? WHERE base_location_id=?",last+1,old))
+            fail("MusicLibrary did not renumber an import's folder");
     }
-    if (!ml3_execute(writer,"INSERT INTO base_location (base_location_id, path) VALUES (?, ?)",ml3_next_location(),
-                     string(folder)))
-        fail("MusicLibrary did not take the media's folder");
+    m0(writer,"notifyContentsDidChange");
 }
 
 /* The metadata under MusicLibrary's exported ML3TrackProperty names. ML3's media types are not MPMediaType's: 9B206
@@ -528,6 +520,9 @@ static sqlite3_int64 ml3_create(void *music, ID input, const char *folder, const
                              ml3_property(music,"ML3TrackPropertySyncID"));
     ID *mine = dlsym(music,"ML3TrackPropertyStoreSyncInMyLibrary");  /* 8.4 lists every synced track */
     if (mine) CALL(void,(ID,ID,ID,ID))(values,selector("setObject:forKey:"),number(1),*mine);
+    /* 10.x asks for a song's lyrics to play it and gets no song without a lyrics row, which this property makes. */
+    ID *lyrics = dlsym(music,"ML3TrackPropertyStoreLyricsAvailable");
+    if (lyrics) CALL(void,(ID,ID,ID,ID))(values,selector("setObject:forKey:"),number(0),*lyrics);
     ID none = string(""), title = field(input,"title"), artist = field(input,"artist"), album = field(input,"album");
     ID album_artist = field(input,"album_artist"), composer = field(input,"composer"), genre = field(input,"genre");
     if (!artist) artist = none;
@@ -556,7 +551,6 @@ static sqlite3_int64 ml3_create(void *music, ID input, const char *folder, const
     ID track = writer ? CALL(ID,(ID,ID,ID,ID))(getclass("ML3Track"),selector("newWithDictionary:inLibrary:"),values,writer)
                       : NULL;
     if (!track) fail("MusicLibrary declined import; retain staged media for reconciliation");
-    ml3_locate(writer,folder);
     char path[512];
     snprintf(path,sizeof(path),MEDIA "%s/%s",folder,filename);
     m1(track,"populateLocationPropertiesWithPath:",string(path));
@@ -571,7 +565,7 @@ static sqlite3_int64 ml3_create(void *music, ID input, const char *folder, const
     }
     m0(track,"updateIntegrity");
     m0(writer,"updateSortMap");
-    m0(writer,"notifyContentsDidChange");
+    ml3_locate(writer);
     return CALL(long long,(ID,ID))(track,selector("persistentID"));
 }
 
@@ -582,7 +576,6 @@ static sqlite3_int64 ml3_import(void *music, ID input, const char *folder, const
     ID writer = ml3_writer();
     ID importer = writer ? m1(m0(getclass("ML3TrackImporter"),"alloc"),"initWithMusicLibrary:",writer) : NULL;
     if (!global || !track || !importer) fail("ML3 importer unavailable");
-    ml3_locate(writer,folder);
     ID values = ml3_values(music,input), keys = m0(values,"allKeys");
     for (unsigned i=0, count=CALL(unsigned,(ID,ID))(keys,selector("count")); i<count; ++i) {
         ID key = CALL(ID,(ID,ID,unsigned))(keys,selector("objectAtIndex:"),i);
@@ -597,6 +590,7 @@ static sqlite3_int64 ml3_import(void *music, ID input, const char *folder, const
     CALL(void,(ID,ID,ID,void *))(importer,selector("importTrack:withCompletionBlock:"),track,&done);
     if (!ml3_result.done || !ml3_result.ok || !ml3_result.pid)
         fail("MusicLibrary declined import; retain staged media for reconciliation");
+    ml3_locate(writer);
     return ml3_result.pid;
 }
 
@@ -729,8 +723,15 @@ int main(int argc, char **argv) {
             /* As after a purchase: itdbprepserver runs ML3's post-processing (sort map, triggers) before Music. */
             void *sync = dlopen("/System/Library/PrivateFrameworks/ITSync.framework/ITSync",RTLD_NOW);
             int (*postprocess)(ID,int) = sync ? dlsym(sync,"ITDBPrepServerPostProcessRun") : NULL;
-            if (!postprocess || !postprocess(NULL,1))
+            int (*running)(void) = sync ? dlsym(sync,"ITDBPrepServerPostProcessIsRunning") : NULL;
+            if (!postprocess || !running || !postprocess(NULL,1))
                 fail("music post-processing did not finish; retain staging for reconciliation");
+            /* The server answers once it has the request and rewrites the library after that. A Restart then left the
+             * files half written, and MusicLibrary replaced them with an empty library. */
+            for (int i = 0; running(); ++i) {
+                if (i == 160) fail("music post-processing did not finish; retain staging for reconciliation");
+                usleep(250000);
+            }
             if (!existing(folder,filename,&artwork_id)) fail("the music library dropped the import");
         } else if (!ml3_has_integrity(pid))
             fail("MusicLibrary stored the track without its integrity; Music would list it but not play it");

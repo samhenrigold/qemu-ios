@@ -148,7 +148,11 @@ the block does, P a documented quirk/patch, S stub.
 | TVOut (mixer1/2, sdo) | `ipodtouch.tvout` | shared | S |
 | MBX (GPU) | the 2G's `ipodtouch.mbx` (ids, MMU handshake, interrupt mask/status/clear, the software interrupt), interrupt 0xC; no engine (GL goes to the host bridge) | shared | R (interrupt block) / H (idle, no engine) |
 | Guest services | QEMU_CALL cp15 register: GL bridge, guest package | shared (`guest-gles.c`, `guest-package.c`) | H |
-| Watchdog, I2S0-2, MPVD, H264 | RAM-backed windows | new | S |
+| Spare I2S port, MPVD | RAM-backed windows | new | S |
+| H.264 decoder | `s5l8900.h264` (ipod_touch_h264.c): one job a picture, decoded by libavcodec from the guest's own reference planes | new | R (registers) / H (decoding) |
+| Camera interface | `s5l8900.camif`: a picture from memory scaled, turned and changed in format on its way back (2.x's movies); no camera, so capturing never ends | new | R (memory to memory) / S (camera) |
+| JPEG codec | `s5l8920.jpeg`: answers, and refuses every decode, so Photos decodes in software | shared | S |
+| Audio codec engine (AMC 1.0) | `s5l8900.amc`: MP3, AAC and ALAC decoded by libavcodec behind the DSP program's contract | new | R (registers) / H (DSP) |
 | Edge IC | shared | shared | H |
 
 ## Debts (each also a row in LightTouchMac `docs/smoke.md`)
@@ -193,8 +197,8 @@ the block does, P a documented quirk/patch, S stub.
    against it; the real UID is unknown. Real-device keys would replace this.
 4. **CLCD VIDCON/blend registers (H)**: stored and echoed, not interpreted; the palette and window-2
    alpha are ignored. Window 2 shows only until window 1 has a base.
-5. **RAM-backed windows (S)**: watchdog, I2S0-2, MPVD, H264 accept and return whatever is written;
-   audio/video paths are not modeled.
+5. **RAM-backed windows (S)**: the spare I2S port and MPVD (MPEG-4 movies) accept and return whatever is written;
+   nothing plays through them. H.264 is `s5l8900.h264` (ipod_touch_h264.c), the audio codec engine `s5l8900.amc`.
 7. **Timers 0-3 (S)**: touched by the kernel, logged, never fire.
 9. **Deep sleep and resume (S)**. `pmu go hib` ends in `ml_arm_sleep` (a `b .` with IRQ/FIQ masked,
    0xc005a6d0 in 3A101a): on silicon the PMU removes AP power and a button brings it back through the

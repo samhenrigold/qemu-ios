@@ -105,6 +105,7 @@ static void wd(unsigned v) {}
 static void wx(unsigned v) {}
 #define CA_FOURCC_565L GLES_SURFACE_RGB565
 #define CA_FOURCC_BGRA GLES_SURFACE_BGRA32
+#define CA_FOURCC_Y420 GLES_SURFACE_Y420
 static unsigned abi_format = 0x34323076;
 static unsigned abi_plane_stride = 2;
 static unsigned surface_lock_flags = 1;       /* IOSurface's read-only lock (CoreSurface: 2) */
@@ -200,7 +201,7 @@ int main(void)
     for (int y=0;y<2;y++) for(int x=0;x<4;x++) {
         uint8_t *p=ram+y*20+x*4; p[0]=x*30;p[1]=y*80;p[2]=100;p[3]=255;
     }
-    assert(!gles_bind_surface(NULL,a,0));
+    assert(!gles_bind_surface(NULL,a,0,0));
     uint8_t got[32]; glGetTexImage(GL_TEXTURE_RECTANGLE_ARB,0,GL_BGRA,GL_UNSIGNED_BYTE,got);
     for(int y=0;y<2;y++) assert(!memcmp(got+y*16,ram+y*20,16));
     glGenFramebuffersEXT(1,&fb);glBindFramebufferEXT(GL_FRAMEBUFFER_EXT,fb);
@@ -237,7 +238,7 @@ int main(void)
     for(int y=0;y<2;y++) for(int x=0;x<4;x++) {
         uint8_t *p=ram+y*20+x*4;p[0]=30;p[1]=80;p[2]=100;p[3]=255;
     }
-    assert(!gles_bind_surface(NULL,a,0));
+    assert(!gles_bind_surface(NULL,a,0,0));
     glViewport(0,0,4,2);glMatrixMode(GL_PROJECTION);glLoadIdentity();glOrtho(0,4,0,2,-1,1);
     glMatrixMode(GL_MODELVIEW);glLoadIdentity();glColor4f(1,1,1,1);
     glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);
@@ -255,23 +256,30 @@ int main(void)
     assert(glGetError()==GL_NO_ERROR);
     glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT,GL_COLOR_ATTACHMENT0_EXT,GL_TEXTURE_RECTANGLE_ARB,tex,0);
     /* Detached storage must not overwrite a subsequently reused guest allocation. */
-    a[1]=0;assert(!gles_bind_surface(NULL,a,0));memset(ram,0x5a,40);
+    a[1]=0;assert(!gles_bind_surface(NULL,a,0,0));memset(ram,0x5a,40);
     glClearColor(1,0,0,1);glClear(GL_COLOR_BUFFER_BIT);assert(!gles_sync_surface(NULL)&&!gles_surface_flush(NULL,0));
     for(int i=0;i<40;i++) assert(ram[i]==0x5a);
-    a[1]=0xfffffff0;assert(gles_bind_surface(NULL,a,0)==-1);
-    a[1]=0x10000000;a[2]=15;assert(gles_bind_surface(NULL,a,0)==-1);
-    a[2]=20;a[3]=4097;assert(gles_bind_surface(NULL,a,0)==-1);
+    a[1]=0xfffffff0;assert(gles_bind_surface(NULL,a,0,0)==-1);
+    a[1]=0x10000000;a[2]=15;assert(gles_bind_surface(NULL,a,0,0)==-1);
+    a[2]=20;a[3]=4097;assert(gles_bind_surface(NULL,a,0,0)==-1);
     a[3]=2;a[4]=2;a[2]=2;a[5]=0x34323076;a[6]=0x10000100;a[7]=2;
-    memset(ram,16,4);ram[256]=ram[257]=128;assert(!gles_bind_surface(NULL,a,0));
+    memset(ram,16,4);ram[256]=ram[257]=128;assert(!gles_bind_surface(NULL,a,0,0));
     glGetTexImage(GL_TEXTURE_RECTANGLE_ARB,0,GL_BGRA,GL_UNSIGNED_BYTE,got);
     for(int i=0;i<4;i++) assert(!memcmp(got+i*4,"\0\0\0\xff",4));
-    memset(ram,235,4);assert(!gles_bind_surface(NULL,a,0));
+    memset(ram,235,4);assert(!gles_bind_surface(NULL,a,0,0));
     glGetTexImage(GL_TEXTURE_RECTANGLE_ARB,0,GL_BGRA,GL_UNSIGNED_BYTE,got);
     for(int i=0;i<16;i++) assert(got[i]==255);
-    a[5]=0x34323066;memset(ram,0,4);assert(!gles_bind_surface(NULL,a,0));
+    a[5]=0x34323066;memset(ram,0,4);assert(!gles_bind_surface(NULL,a,0,0));
     glGetTexImage(GL_TEXTURE_RECTANGLE_ARB,0,GL_BGRA,GL_UNSIGNED_BYTE,got);
     for(int i=0;i<4;i++) assert(!memcmp(got+i*4,"\0\0\0\xff",4));
-    a[3]=3;assert(gles_bind_surface(NULL,a,0)==-1);
+    /* 'y420', Cb and Cr apart: red, which either order of the two tells apart. */
+    a[5]=GLES_SURFACE_Y420;a[7]=1;memset(ram,81,4);ram[256]=90;ram[384]=240;
+    assert(!gles_bind_surface(NULL,a,0,0x10000180));
+    glGetTexImage(GL_TEXTURE_RECTANGLE_ARB,0,GL_BGRA,GL_UNSIGNED_BYTE,got);
+    for(int i=0;i<4;i++) assert(got[i*4]<4 && got[i*4+1]<4 && got[i*4+2]>250);
+    assert(gles_bind_surface(NULL,a,0,0)==-1);
+    a[5]=0x34323066;a[7]=2;
+    a[3]=3;assert(gles_bind_surface(NULL,a,0,0)==-1);
     /* The rest of what QuartzCore and IOSurface name, one 2x1 surface each, read back as BGRA bytes:
      * A008 and L008 sample (0,0,0,a) and (l,l,l,1); 4444 and 1555 are GL's own packed orders, 5551 A1R5G5B5; ARGB and
      * ABGR are the 32-bit orders byte-reversed. */
@@ -284,17 +292,18 @@ int main(void)
             { GLES_SURFACE_ARGB1555, 4, {0x00,0xfc, 0x1f,0x00}, {0,0,0xff,0xff, 0xff,0,0,0} },      /* 0xfc00 red, 0x001f blue, clear */
             { GLES_SURFACE_ARGB32,   8, {0x80,1,2,3, 0xff,9,8,7}, {3,2,1,0x80, 7,8,9,0xff} },
             { GLES_SURFACE_ABGR32,   8, {0x80,1,2,3, 0xff,9,8,7}, {1,2,3,0x80, 9,8,7,0xff} },
+            { GLES_SURFACE_2VUY,     4, {90,81,240,235},        {0,0,254,255, 178,179,255,255} },       /* red, then its chroma on white */
         };
         for (unsigned c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
             uint32_t b[] = { GL_TEXTURE_RECTANGLE_ARB, 0x10000000, cases[c].stride, 2, 1, cases[c].fmt, 0, 0 };
             memcpy(ram, cases[c].in, 8);
-            assert(!gles_bind_surface(NULL,b,0));
+            assert(!gles_bind_surface(NULL,b,0,0));
             glGetTexImage(GL_TEXTURE_RECTANGLE_ARB, 0, GL_BGRA, GL_UNSIGNED_BYTE, got);
             assert(!memcmp(got, cases[c].out, 8));
         }
         /* and one nobody produces: refused, counted by its four characters */
         uint32_t b[] = { GL_TEXTURE_RECTANGLE_ARB, 0x10000000, 8, 2, 1, 0x58595a30, 0, 0 };
-        assert(gles_bind_surface(NULL,b,0) == -1);
+        assert(gles_bind_surface(NULL,b,0,0) == -1);
         char *rejects = gles_host_rejects();
         assert(strstr(rejects, "surface:XYZ0\t1\n"));
         free(rejects);
@@ -306,7 +315,7 @@ int main(void)
         uint8_t texels[64];
         uint32_t b[] = { GL_TEXTURE_RECTANGLE_ARB, 0x10000000, 8, 4, 4, GLES_SURFACE_ARGB1555_TWIDDLED, 0, 0 };
         for (unsigned i = 0; i < 16; i++) { ram[i * 2] = i; ram[i * 2 + 1] = i == 15 ? 0 : 0x80; }
-        assert(!gles_bind_surface(NULL,b,0));
+        assert(!gles_bind_surface(NULL,b,0,0));
         glGetTexImage(GL_TEXTURE_RECTANGLE_ARB, 0, GL_BGRA, GL_UNSIGNED_BYTE, texels);
         for (unsigned p = 0; p < 16; p++) {
             unsigned i = index[p];
@@ -314,7 +323,7 @@ int main(void)
             assert(texels[p * 4 + 3] == (i == 15 ? 0 : 255));
         }
         b[3] = 8; b[2] = 16;                            /* not square: refused, counted */
-        assert(gles_bind_surface(NULL,b,0) == -1);
+        assert(gles_bind_surface(NULL,b,0,0) == -1);
         char *rejects = gles_host_rejects();
         assert(strstr(rejects, "surface:s551:8x4/16\t1\n"));
         free(rejects);
@@ -325,7 +334,7 @@ int main(void)
     const uint8_t expected[]={0,0,255,255, 0,255,0,255, 255,0,0,255, 255,255,255,255};
     memset(ram,0xa5,20);
     for(int y=0;y<2;y++) memcpy(ram+y*10,colors,8);
-    assert(!gles_bind_surface(NULL,a,0));
+    assert(!gles_bind_surface(NULL,a,0,0));
     glGetTexImage(GL_TEXTURE_RECTANGLE_ARB,0,GL_BGRA,GL_UNSIGNED_BYTE,got);
     for(int y=0;y<2;y++) assert(!memcmp(got+y*16,expected,16));
     glClearColor(1,0,1,0);glClear(GL_COLOR_BUFFER_BIT);assert(!gles_sync_surface(NULL)&&!gles_surface_flush(NULL,0));
@@ -355,11 +364,11 @@ int main(void)
         memset(ram + 8192, 0x11, 8192); memset(mark, 0x77, sizeof(mark));
         glGenTextures(2, two);
         for (int i = 0; i < 2; i++) {
-            glBindTexture(GL_TEXTURE_RECTANGLE_ARB, two[i]); assert(!gles_bind_surface(NULL,c,0));
+            glBindTexture(GL_TEXTURE_RECTANGLE_ARB, two[i]); assert(!gles_bind_surface(NULL,c,0,0));
             glTexSubImage2D(GL_TEXTURE_RECTANGLE_ARB, 0, 0, 0, 4, 2, GL_BGRA, GL_UNSIGNED_BYTE, mark);
         }
         glEnable(GL_TEXTURE_RECTANGLE_ARB);
-        assert(gles_refresh_surfaces(NULL) && !gles_bind_surface(NULL,c,0));
+        assert(gles_refresh_surfaces(NULL) && !gles_bind_surface(NULL,c,0,0));
         glGetTexImage(GL_TEXTURE_RECTANGLE_ARB,0,GL_BGRA,GL_UNSIGNED_BYTE,got);
         assert(!memcmp(got, mark, 32));
         unsigned clears = dirty_clears;
@@ -378,43 +387,43 @@ int main(void)
         GLuint third; glGenTextures(1, &third);
         glBindTexture(GL_TEXTURE_RECTANGLE_ARB, two[0]);
         glTexSubImage2D(GL_TEXTURE_RECTANGLE_ARB, 0, 0, 0, 4, 2, GL_BGRA, GL_UNSIGNED_BYTE, mark);
-        assert(!gles_bind_surface(NULL, none, 0) && !gles_bind_surface(NULL, c, 0));
+        assert(!gles_bind_surface(NULL, none, 0, 0) && !gles_bind_surface(NULL, c, 0, 0));
         glGetTexImage(GL_TEXTURE_RECTANGLE_ARB,0,GL_BGRA,GL_UNSIGNED_BYTE,got);
         assert(!memcmp(got, mark, 32));
-        assert(!gles_bind_surface(NULL, none, 0));
-        glBindTexture(GL_TEXTURE_RECTANGLE_ARB, third); assert(!gles_bind_surface(NULL, c, 0));
+        assert(!gles_bind_surface(NULL, none, 0, 0));
+        glBindTexture(GL_TEXTURE_RECTANGLE_ARB, third); assert(!gles_bind_surface(NULL, c, 0, 0));
         glGetTexImage(GL_TEXTURE_RECTANGLE_ARB,0,GL_BGRA,GL_UNSIGNED_BYTE,got);
         assert(!memcmp(got, mark, 32));
-        assert(!gles_bind_surface(NULL, none, 0));
+        assert(!gles_bind_surface(NULL, none, 0, 0));
         glBindTexture(GL_TEXTURE_RECTANGLE_ARB, two[0]); gles_surface_forget(GL_TEXTURE_RECTANGLE_ARB);
-        glBindTexture(GL_TEXTURE_RECTANGLE_ARB, two[1]); assert(!gles_bind_surface(NULL, none, 0));
+        glBindTexture(GL_TEXTURE_RECTANGLE_ARB, two[1]); assert(!gles_bind_surface(NULL, none, 0, 0));
         gles_surface_forget(GL_TEXTURE_RECTANGLE_ARB);
-        glBindTexture(GL_TEXTURE_RECTANGLE_ARB, third); assert(!gles_bind_surface(NULL, c, 0));
+        glBindTexture(GL_TEXTURE_RECTANGLE_ARB, third); assert(!gles_bind_surface(NULL, c, 0, 0));
         glGetTexImage(GL_TEXTURE_RECTANGLE_ARB,0,GL_BGRA,GL_UNSIGNED_BYTE,got);
         assert(!memcmp(got, mark, 32));                 /* third's own detached copy */
-        assert(!gles_bind_surface(NULL, none, 0)); gles_surface_forget(GL_TEXTURE_RECTANGLE_ARB);
-        assert(!gles_bind_surface(NULL, c, 0));
+        assert(!gles_bind_surface(NULL, none, 0, 0)); gles_surface_forget(GL_TEXTURE_RECTANGLE_ARB);
+        assert(!gles_bind_surface(NULL, c, 0, 0));
         glGetTexImage(GL_TEXTURE_RECTANGLE_ARB,0,GL_BGRA,GL_UNSIGNED_BYTE,got);
         assert(got[0] == 0x11 && got[16] == 0x22);      /* no copy left: the guest's pixels */
         /* With the IOSurface ID, the pages are the surface's own: an attach after the
          * process dropped its mapping of them (but the last) stays tracked. */
-        assert(!gles_bind_surface(NULL, none, 0)); gles_surface_forget(GL_TEXTURE_RECTANGLE_ARB);
-        assert(!gles_bind_surface(NULL, c, 77));
+        assert(!gles_bind_surface(NULL, none, 0, 0)); gles_surface_forget(GL_TEXTURE_RECTANGLE_ARB);
+        assert(!gles_bind_surface(NULL, c, 77, 0));
         unmapped_lo = 0x10000000 + 8192; unmapped_hi = unmapped_lo + 4096;
-        assert(!gles_bind_surface(NULL, none, 0)); gles_surface_forget(GL_TEXTURE_RECTANGLE_ARB);
-        assert(!gles_bind_surface(NULL, c, 77));
+        assert(!gles_bind_surface(NULL, none, 0, 0)); gles_surface_forget(GL_TEXTURE_RECTANGLE_ARB);
+        assert(!gles_bind_surface(NULL, c, 77, 0));
         GLESSurface *tracked = g_hash_table_lookup(gh.surfaces, GUINT_TO_POINTER(third));
         assert(tracked && tracked->npages == 2);
-        assert(!gles_bind_surface(NULL, none, 0)); gles_surface_forget(GL_TEXTURE_RECTANGLE_ARB);
-        assert(!gles_bind_surface(NULL, c, 0));         /* no ID: through the mapping, untracked */
+        assert(!gles_bind_surface(NULL, none, 0, 0)); gles_surface_forget(GL_TEXTURE_RECTANGLE_ARB);
+        assert(!gles_bind_surface(NULL, c, 0, 0));         /* no ID: through the mapping, untracked */
         tracked = g_hash_table_lookup(gh.surfaces, GUINT_TO_POINTER(third));
         assert(tracked && tracked->npages == 0);
         unmapped_lo = unmapped_hi = 0;
         /* Memory the process no longer maps is not the surface's: its next owner's writes
          * stay out of the texture, which keeps the surface's last pixels (issue 47). */
-        assert(!gles_bind_surface(NULL, none, 0)); gles_surface_forget(GL_TEXTURE_RECTANGLE_ARB);
+        assert(!gles_bind_surface(NULL, none, 0, 0)); gles_surface_forget(GL_TEXTURE_RECTANGLE_ARB);
         memset(ram + 8192, 0x33, 8192);
-        assert(!gles_bind_surface(NULL, c, 0) && gles_refresh_surfaces(NULL));
+        assert(!gles_bind_surface(NULL, c, 0, 0) && gles_refresh_surfaces(NULL));
         unmapped_lo = 0x10000000 + 8192; unmapped_hi = unmapped_lo + 8192;
         memset(ram + 8192, 0x44, 8192);
         assert(gles_refresh_surfaces(NULL));
@@ -424,7 +433,7 @@ int main(void)
         unmapped_lo = unmapped_hi = 0;
         /* So is a written page the process stopped mapping while it still maps the last one
          * (6.x under memory pressure: one wallpaper page in a hundred, issue 48). */
-        assert(!gles_bind_surface(NULL, c, 0) && gles_refresh_surfaces(NULL));
+        assert(!gles_bind_surface(NULL, c, 0, 0) && gles_refresh_surfaces(NULL));
         unmapped_lo = 0x10000000 + 8192; unmapped_hi = unmapped_lo + 4096;
         memset(ram + 8192, 0x55, 4096);
         assert(gles_refresh_surfaces(NULL));
@@ -439,11 +448,11 @@ int main(void)
          * old first page. */
         glBindTexture(GL_TEXTURE_RECTANGLE_ARB, third);
         memset(ram + 8192, 0x66, 8192);
-        assert(!gles_bind_surface(NULL, c, 78));
-        assert(!gles_bind_surface(NULL, none, 0)); gles_surface_forget(GL_TEXTURE_RECTANGLE_ARB);
+        assert(!gles_bind_surface(NULL, c, 78, 0));
+        assert(!gles_bind_surface(NULL, none, 0, 0)); gles_surface_forget(GL_TEXTURE_RECTANGLE_ARB);
         memset(ram + 8192 + MOVED_BY, 0x77, 4096);
         moved_lo = 0x10000000 + 8192; moved_hi = moved_lo + 4096;
-        assert(!gles_bind_surface(NULL, c, 78));
+        assert(!gles_bind_surface(NULL, c, 78, 0));
         glGetTexImage(GL_TEXTURE_RECTANGLE_ARB,0,GL_BGRA,GL_UNSIGNED_BYTE,got);
         assert(got[0] == 0x77 && got[16] == 0x66);
         moved_lo = moved_hi = 0;

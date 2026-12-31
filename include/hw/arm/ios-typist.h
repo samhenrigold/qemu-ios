@@ -20,6 +20,7 @@ typedef struct IosTypist {
 
 void ios_typist_init(IosTypist *t, void (*touch)(void *opaque, int x, int y, bool down), void *opaque);
 void ios_typist_type(IosTypist *t, uint16_t ch);
+void ios_typist_stop(void);
 /* The character a key types on a US keyboard, 0 for none (Q_KEY_CODE_*). */
 uint16_t ios_typist_char(int qcode, bool shift);
 

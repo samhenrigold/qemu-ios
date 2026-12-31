@@ -37,6 +37,7 @@
 #include "hw/dma/pl080.h"
 #include "hw/arm/exynos4210.h"
 #include "hw/arm/ipod_touch_1g.h"
+#include "hw/arm/ios-kernel.h"
 #include "hw/arm/ipod_touch_usb_otg.h"
 #include "hw/arm/ipod_touch_usb_phys.h"
 #include "hw/arm/ipod_touch_tvout.h"
@@ -88,7 +89,7 @@ static const S5L8900Board n45_board = {
     .pmu_i2c = 1,
     .als = "isl29003dl", .als_addr = 0x44, .als_irq = 0x4c,   /* "als,isl29003", interrupts <0x4c 1> */
     /* i2s1: dma-parent dmac1, TX config 0x884 (peripheral 2), interrupts <0xaa> */
-    .codec_i2s = { N45_IIS1_BASE, 1, N45_I2S1_DMA_REQ_ID, 0xaa, .host_output = false },
+    .codec_i2s = { N45_IIS1_BASE, 1, N45_I2S1_DMA_REQ_ID, 0xaa },
     .i2s_ram_bases = { N45_IIS0_BASE, N45_IIS2_BASE },
     .piezo = true,
     .touch = "multitouch", .touch_atn_irq = 0x9b, .touch_cs_gpio = -1,
@@ -109,7 +110,7 @@ static const S5L8900Board m68_board = {
     .name = "m68",
     .pmu_i2c = 0,
     .als = TYPE_S5L8930_TSL2561, .als_addr = 0x49, .als_irq = 0x49,   /* "als,tsl2561", interrupts <0x49 1> */
-    .codec_i2s = { N45_IIS2_BASE, 0, 0, 0x86, .host_output = true },
+    .codec_i2s = { N45_IIS2_BASE, 0, 0, 0x86 },
     /*
      * i2s1 (audio-data,baseband): dmac1, TX config 0x884 (peripheral 2), interrupts <0xaa>, the N45 codec's
      * wiring. The speaker's path: 1.0's mediaserverd routes every system sound (clicks, lock, ringer) here. And the
@@ -117,7 +118,7 @@ static const S5L8900Board m68_board = {
      * the left of a 32-bit frame. shortcut: CommCenter tells the modem so (at+xdrv=0,9,4); a firmware that asks for
      * another rate needs that read. (The WM8758 has a headset's microphone.)
      */
-    .bb_i2s = { N45_IIS1_BASE, 1, N45_I2S1_DMA_REQ_ID, 0xaa, .host_output = true, .input_rate = 8000 },
+    .bb_i2s = { N45_IIS1_BASE, 1, N45_I2S1_DMA_REQ_ID, 0xaa, .input_rate = 8000 },
     .i2s_ram_bases = { N45_IIS0_BASE },
     .piezo = false,
     .touch = TYPE_S5L8900_MULTITOUCH_Z1, .touch_atn_irq = 0xa3, .touch_cs_gpio = 0x0705,
@@ -358,6 +359,7 @@ static void n45_guest_patches(void *opaque)
         qemu_log_mask(LOG_UNIMP, "[n45] AppleWolfsonAudio message handler guarded at 0x%08" HWADDR_PRIx "\n",
                       (hwaddr)(N45_RAM_BASE + 4 * store));
     }
+    ios_ram_jetsam_after_domains(s->nsas, N45_RAM_BASE);
 }
 
 /* ---- boot images ------------------------------------------------------- */
@@ -854,7 +856,7 @@ static void m68_modem_battery(void *opaque)
 
 /* One S5L8900 I2S controller (the 2G's model, the same AppleS5L8900XI2SController driver) at its DT wiring. */
 static void n45_i2s_port(IPodTouch1GMachineState *s, MemoryRegion *sysmem, PL080State **dmac,
-                         const S5L8900I2SPort *port, Clock *lrclk)
+                         const S5L8900I2SPort *port, Clock *lrclk, DeviceState *codec)
 {
     DeviceState *dev = qdev_new(TYPE_IPOD_TOUCH_I2S);
 
@@ -863,11 +865,11 @@ static void n45_i2s_port(IPodTouch1GMachineState *s, MemoryRegion *sysmem, PL080
     }
 
     IPOD_TOUCH_I2S(dev)->sysic = s->sysic;
+    IPOD_TOUCH_I2S(dev)->wm8758 = codec;
     IPOD_TOUCH_I2S(dev)->dmac = dmac[port->dmac];
     IPOD_TOUCH_I2S(dev)->dma_req_id = port->dma_req;
     qdev_prop_set_uint32(dev, "ready-gpio-group", port->ready_irq / 32);
     qdev_prop_set_uint32(dev, "ready-gpio-bit", port->ready_irq % 32);
-    qdev_prop_set_bit(dev, "host-output", port->host_output);
     qdev_prop_set_bit(dev, "host-input", port->input_rate != 0);
     qdev_prop_set_uint32(dev, "input-rate", port->input_rate);
     IPOD_TOUCH_I2S(dev)->dma_rx_req_id = port->dma_req + 1;
@@ -954,7 +956,25 @@ static void n45_machine_init(MachineState *machine)
         allocate_ram(sysmem, b == N45_IIS0_BASE ? "iis0" : b == N45_IIS1_BASE ? "iis1" : "iis2", b, 0x10000);
     }
     allocate_ram(sysmem, "mpvd", N45_MPVD_BASE, 0x70000);
-    allocate_ram(sysmem, "h264bpd", N45_H264BPD_BASE, 0x1000);
+    /* The audio codec engine, its memory between the LLB's stubs and the SRAM that is the rest of it. */
+    allocate_ram(sysmem, "amc", N45_LLB_BASE + 0x1000, N45_SRAM1_BASE - N45_LLB_BASE - 0x1000);
+    dev = qdev_new("s5l8900.amc");
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, N45_AMC_BASE);
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, n45_irq(s, N45_AMC_IRQ));
+    /*
+     * The JPEG codec, the S5L8920's register map with physical addresses. This driver names no stream length, so every
+     * decode is refused as corrupt and Photos decodes in software; unanswered, a photo in the Camera Roll stayed at
+     * its 160-pixel preview.
+     */
+    sysbus_create_simple("s5l8920.jpeg", N45_JPEG_BASE, n45_irq(s, N45_JPEG_IRQ));
+    sysbus_create_simple("s5l8900.camif", N45_CAMIF_BASE, n45_irq(s, N45_CAMIF_IRQ));
+    allocate_ram(sysmem, "h264bpd", N45_H264BPD_BASE, 0x1000);     /* under the decoder: a saved state's block */
+    dev = qdev_new("s5l8900.h264");
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_mmio_map_overlap(SYS_BUS_DEVICE(dev), 0, N45_H264BPD_BASE, 1);
+    sysbus_mmio_map_overlap(SYS_BUS_DEVICE(dev), 1, N45_EDGEIC_BASE + 0xC, 1);
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, n45_irq(s, N45_H264BPD_IRQ));
 
     /* NOR: 1 MiB parallel CFI flash on -drive if=pflash */
     DriveInfo *dinfo = drive_get(IF_PFLASH, 0, 0);
@@ -1319,14 +1339,8 @@ static void n45_machine_init(MachineState *machine)
      * one Buzz per 10 s respawn.
      */
     const S5L8900Board *bd = s->board;
-    /*
-     * N45: no host voice. The WM8758's analog side (the headphone jack) is
-     * not modeled, and the guest's Beep PCM here replays the ring's tail every
-     * 0.37 s after a sound. The Mac hears the piezo (ipod_touch_piezo.c), what
-     * an N45 with nothing in the jack plays. The M68 has no piezo: its clicks
-     * and ringer are this PCM, so the host plays it.
-     */
-    n45_i2s_port(s, sysmem, dmac, &bd->codec_i2s, qdev_get_clock_out(DEVICE(codec), "lrclk"));
+    /* An N45 has no speaker: its music is here, at the codec's own level, and its clicks on the piezo too. */
+    n45_i2s_port(s, sysmem, dmac, &bd->codec_i2s, qdev_get_clock_out(DEVICE(codec), "lrclk"), DEVICE(codec));
     /*
      * The M68's baseband voice port, which carries what the speaker plays. With the window plain RAM,
      * AppleBasebandOutput's DMA start failed (device not ready), mediaserverd's StartIO with it, and the
@@ -1334,7 +1348,7 @@ static void n45_machine_init(MachineState *machine)
      * port); the modem drives none here, so the port stays at 44.1 kHz.
      */
     if (bd->bb_i2s.base) {
-        n45_i2s_port(s, sysmem, dmac, &bd->bb_i2s, NULL);
+        n45_i2s_port(s, sysmem, dmac, &bd->bb_i2s, NULL, NULL);
     }
 
     /*

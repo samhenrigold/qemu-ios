@@ -923,13 +923,11 @@ static const TypeInfo s5l8930_tca6408_info = {
  * keeps its last step, +-1, without trying it, so that one moves only the first
  * reading after it is set, which is all the later search takes with it.
  *
- * The field is the Earth's for a host-set heading: degrees clockwise from
- * magnetic north of the way the device faces, i.e. its top edge, or its
- * screen when the top edge points straight up (where CoreLocation's tilt
- * compensation has no top edge to go by; 3.1.3 reports the screen's way). The
- * pose is the accelerometer model's attitude in device axes (not its mounted
- * sensor's), because locationd tilt-compensates with it: a field computed for
- * a flat unit reads as nonsense while the accelerometer says upright.
+ * The field is the Earth's for the way the device faces (ipod_attitude_facing),
+ * in degrees clockwise from magnetic north. The pose is the accelerometer
+ * model's attitude in device axes (not its mounted sensor's), because locationd
+ * tilt-compensates with it: a field computed for a flat unit reads as nonsense
+ * while the accelerometer says upright.
  *
  * Its driver hands up the field turned 180 degrees about the device's y
  * (minus x, y, minus z), after undoing the board's mount: the DT compass
@@ -960,51 +958,19 @@ struct S5L8930AK8973State {
     uint8_t reg;
     bool addressing;
     bool dacs_set;          /* written since the last reading */
-    int32_t heading;        /* degrees, 0-359; QOM property, not guest state */
     uint8_t orientation;    /* the DT node's mount bits */
-    LIS302DLState *accel;   /* pose source; wired by the machine */
+    char *dt_orientation;   /* the AK8975's: the DT node's rows (ios_dt_mount) */
+    LIS302DLState *accel;   /* the pose and the heading; wired by the machine */
 };
 
-/* The field in uT as the driver hands it up (before the mount), for the heading
- * and the accelerometer's pose. */
-static void ak_field(S5L8930AK8973State *s, double out[3])
+/* The field in uT in device axes, for the way the device faces and its pose. */
+static void ak_field(S5L8930AK8973State *s, double b[3])
 {
-    double d[3] = { 0, 0, -1 };             /* down, device axes: flat by default */
-    double f[3], r[3], len, dot, h = s->heading * M_PI / 180.0;
-    int8_t g[3];
-    int i;
+    double d[3], n[3];
 
-    if (s->accel && ipod_attitude_vector(s->accel->pitch_mdeg / 1000.0, s->accel->roll_mdeg / 1000.0,
-                                         s->accel->flat_pose, g)) {
-        len = sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
-        for (i = 0; i < 3 && len > 0; i++) {
-            d[i] = g[i] / len;
-        }
-    }
-    /* Facing: the top edge (+y) made horizontal, or the screen (+z) when the
-     * top edge is (nearly) vertical. */
-    f[0] = 0; f[1] = 1; f[2] = 0;
-    if (fabs(d[1]) > 0.9) {
-        f[1] = 0; f[2] = 1;
-    }
-    dot = f[0] * d[0] + f[1] * d[1] + f[2] * d[2];
-    for (i = 0; i < 3; i++) {
-        f[i] -= dot * d[i];
-    }
-    len = sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
-    for (i = 0; i < 3; i++) {
-        f[i] /= len;
-    }
-    /* r: 90 degrees clockwise of f seen from above, east when f is north */
-    r[0] = d[1] * f[2] - d[2] * f[1];
-    r[1] = d[2] * f[0] - d[0] * f[2];
-    r[2] = d[0] * f[1] - d[1] * f[0];
-
-    for (i = 0; i < 3; i++) {
-        double north = cos(h) * f[i] - sin(h) * r[i];
-        double b = AK_H_UT * north + AK_V_UT * d[i];
-
-        out[i] = i == 1 ? b : -b;
+    lis302dl_down_and_north(s->accel, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), d, n);
+    for (int i = 0; i < 3; i++) {
+        b[i] = AK_H_UT * n[i] + AK_V_UT * d[i];
     }
 }
 
@@ -1016,7 +982,7 @@ static void ak8973_measure(S5L8930AK8973State *s)
     ak_field(s, b);
     s->regs[AK_TMPS] = 0x80;                /* ~30 C by the kext's scale */
     for (i = 0; i < 3; i++) {
-        long v = lround(b[i]);
+        long v = lround(i == 1 ? b[i] : -b[i]);
         int axis = s->orientation & 8 && i < 2 ? 1 - i : i;
         uint8_t dac = s->regs[AK_HXDA + axis], steps = dac & 0x7f;
 
@@ -1106,7 +1072,10 @@ static const VMStateDescription vmstate_s5l8930_ak8973 = {
 static void ak8973_get_heading(Object *obj, Visitor *v, const char *name,
                                void *opaque, Error **errp)
 {
-    visit_type_int32(v, name, &S5L8930_AK8973(obj)->heading, errp);
+    int32_t deg = lround(S5L8930_AK8973(obj)->accel->heading_mdeg / 1000.0);
+
+    deg = (deg % 360 + 360) % 360;
+    visit_type_int32(v, name, &deg, errp);
 }
 
 static void ak8973_set_heading(Object *obj, Visitor *v, const char *name,
@@ -1115,7 +1084,7 @@ static void ak8973_set_heading(Object *obj, Visitor *v, const char *name,
     int32_t deg;
 
     if (visit_type_int32(v, name, &deg, errp)) {
-        S5L8930_AK8973(obj)->heading = ((deg % 360) + 360) % 360;
+        lis302dl_set_heading(S5L8930_AK8973(obj)->accel, deg % 360);
     }
 }
 
@@ -1154,8 +1123,10 @@ static const TypeInfo s5l8930_ak8973_info = {
  * (0x03-0x08), signed 16-bit little endian at 0.3 uT/LSB, and applies the DT
  * node's "orientation" matrix. No offset DAC: the field reaches locationd as
  * measured, which 4.x-5.x locationd assumes only of the AK8973 (it adds its
- * 16 LSB per DAC step to that chip's readings alone). The model sits at 0x0C,
- * whose DT matrix is the identity; the field is the AK8973 model's.
+ * 16 LSB per DAC step to that chip's readings alone). The field is read
+ * through the board's mount: "dt-orientation", unset for the identity of the
+ * iPhone 4's node. It is the field in device axes, not turned as the AK8973's
+ * is: these boards have a gyro, which locationd calibrates against from 5.x.
  */
 
 #define AK75_WIA    0x00
@@ -1169,11 +1140,16 @@ static const TypeInfo s5l8930_ak8973_info = {
 static void ak8975_measure(S5L8930AK8973State *s)
 {
     double b[3];
+    int8_t m[3];
     int i;
 
     ak_field(s, b);
+    if (!ios_dt_mount(s->dt_orientation, false, m)) {
+        m[0] = 1, m[1] = 2, m[2] = 3;
+    }
     for (i = 0; i < 3; i++) {
-        int16_t v = lround(b[i] / AK75_UT_LSB);
+        double d = b[abs(m[i]) - 1];
+        int16_t v = lround((m[i] < 0 ? -d : d) / AK75_UT_LSB);
 
         s->regs[AK75_HXL + 2 * i] = v;
         s->regs[AK75_HXL + 2 * i + 1] = (uint16_t)v >> 8;
@@ -1185,8 +1161,13 @@ static void ak8975_measure(S5L8930AK8973State *s)
 static uint8_t ak8975_recv(I2CSlave *i2c)
 {
     S5L8930AK8973State *s = S5L8930_AK8973(i2c);
-    uint8_t v = s->regs[s->reg];            /* bounded: uint8_t reg, regs[256] */
+    uint8_t v;
 
+    /* Measured as the guest asks whether it is ready: it stamps the reading then, 7.5 ms after CNTL, 2 degrees on in a turn. */
+    if (s->reg == AK75_ST1 && s->regs[AK75_CNTL] == 1) {
+        ak8975_measure(s);
+    }
+    v = s->regs[s->reg];                    /* bounded: uint8_t reg, regs[256] */
     if (s->reg >= AK75_HXL && s->reg <= AK75_ST2) {
         s->regs[AK75_ST1] = 0;              /* data read out */
     }
@@ -1207,9 +1188,6 @@ static int ak8975_send(I2CSlave *i2c, uint8_t data)
     reg = s->reg++;
     if (reg == AK75_CNTL) {
         s->regs[reg] = data & 0xf;
-        if (s->regs[reg] == 1) {
-            ak8975_measure(s);
-        }
     }
     return 0;
 }
@@ -1226,11 +1204,16 @@ static void ak8975_reset(DeviceState *dev)
     s->addressing = true;
 }
 
+static const Property ak8975_properties[] = {
+    DEFINE_PROP_STRING("dt-orientation", S5L8930AK8973State, dt_orientation),
+};
+
 static void ak8975_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
     I2CSlaveClass *k = I2C_SLAVE_CLASS(klass);
 
+    device_class_set_props(dc, ak8975_properties);
     device_class_set_legacy_reset(dc, ak8975_reset);
     k->recv = ak8975_recv;
     k->send = ak8975_send;
@@ -1292,6 +1275,7 @@ struct S5L8930L3GState {
     int16_t fifo[L3G_FIFO_SLOTS * 3];    /* slot i is fifo[3 * i ..] */
     int16_t rate[3];                     /* counts; zero at rest */
     QEMUTimer *timer;
+    int64_t due;                         /* when the timer's sample is */
     qemu_irq pin[2];
     uint8_t whoami;
     char *dt_orientation;
@@ -1399,7 +1383,9 @@ static void l3g_pop(S5L8930L3GState *s)
     l3g_load_out(s);
 }
 
-static void l3g_schedule(S5L8930L3GState *s)
+/* The next sample a period after the last was due, not after it ran: the guest integrates them at the part's rate, and
+ * a late timer on a busy Mac took part of a turn from it. */
+static void l3g_schedule(S5L8930L3GState *s, int64_t last)
 {
     static const int gyro_hz[4] = { 100, 200, 400, 800 };
     static const int ap3dsh_hz[16] = { 0, 3, 6, 12, 25, 50, 100, 400, 800, 1600 };
@@ -1408,7 +1394,13 @@ static void l3g_schedule(S5L8930L3GState *s)
     int hz = s->whoami == AP3DSH_WHOAMI ? ap3dsh_hz[c1 >> 4] : c1 & 0x08 ? gyro_hz[c1 >> 6] : 0;
 
     if (hz) {
-        timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND / hz);
+        int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), period = NANOSECONDS_PER_SECOND / hz;
+
+        s->due = last + period;
+        if (now - s->due > L3G_FIFO_SLOTS * period) {
+            s->due = now;                /* more than the FIFO holds is lost on the part too */
+        }
+        timer_mod(s->timer, s->due);
     } else {
         timer_del(s->timer);
     }
@@ -1419,7 +1411,7 @@ static void l3g_sample(void *opaque)
     S5L8930L3GState *s = opaque;
     unsigned mode = l3g_mode(s);
 
-    l3g_measure(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    l3g_measure(s, s->due);
     if (mode) {
         if (s->level == L3G_FIFO_SLOTS) {
             s->ovrn = true;
@@ -1435,7 +1427,7 @@ static void l3g_sample(void *opaque)
     }
     l3g_load_out(s);
     l3g_update(s);
-    l3g_schedule(s);
+    l3g_schedule(s, s->due);
 }
 
 static int l3g_event(I2CSlave *i2c, enum i2c_event event)
@@ -1493,7 +1485,9 @@ static int l3g_send(I2CSlave *i2c, uint8_t data)
         l3g_load_out(s);
     }
     l3g_update(s);
-    l3g_schedule(s);
+    if (reg == L3G_CTRL1) {
+        l3g_schedule(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    }
     return 0;
 }
 
@@ -1526,7 +1520,7 @@ static int l3g_post_load(void *opaque, int version_id)
     if (((S5L8930L3GState *)opaque)->level > L3G_FIFO_SLOTS) {
         return -EINVAL;                         /* l3g_pop moves level slots of fifo[] */
     }
-    l3g_schedule(opaque);
+    l3g_schedule(opaque, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
     return 0;
 }
 

@@ -58,11 +58,16 @@ static void lis302dl_mounted(LIS302DLState *s, const double g[3], int out[3])
 
 /*
  * With motion set (a board whose gyro sees the turn), a new attitude is not a
- * jump: the device turns to it about one axis at 90 degrees per 350 ms, the
+ * jump: the device turns to it about one axis at 90 degrees per 350 ms, from
+ * rest to rest (at full speed from the start, an end that falls between two of
+ * the gyro's samples is 2 degrees of the turn that it misses), the
  * accelerometer reads the gravity of each moment, and lis302dl_motion_rate
  * gives the gyro the turn's rate. CoreMotion's sensor fusion trusts the gyro
  * over the accelerometer: fed a jump with no rotation, it took about 7 s to
- * follow a landscape flip and came round through the screen's axis.
+ * follow a landscape flip and came round through the screen's axis. A new
+ * heading is a turn too, about the vertical, and north turns with the device in
+ * every one: from 5.x locationd calibrates its compass against the gyro, and
+ * took a field that swung while the gyro stood still for the unit's own.
  */
 #define LIS_MOTION_NS_PER_RAD (350000000.0 / (M_PI / 2))
 
@@ -72,37 +77,89 @@ static bool lis302dl_moving(LIS302DLState *s, int64_t now)
            now < s->motion_start_ns + s->motion_ns;
 }
 
-/* The device's gravity vector (in g) at `now`: along the turn while moving. */
-static void lis302dl_gravity(LIS302DLState *s, int64_t now, double g[3])
+/* How much of the turn is done at `now`, and how fast it goes, in turns a second. */
+static double lis302dl_progress(LIS302DLState *s, int64_t now, double *speed)
 {
-    if (!lis302dl_moving(s, now)) {
-        ipod_attitude_gravity(s->pitch_mdeg / 1000.0, s->roll_mdeg / 1000.0, s->flat_pose, g);
-        return;
-    }
-    const double *v = s->motion_from, *k = s->motion_axis;
-    double t = s->motion_angle * (now - s->motion_start_ns) / s->motion_ns;
+    double u = (double)(now - s->motion_start_ns) / s->motion_ns;
+
+    *speed = 6 * u * (1 - u) * 1e9 / s->motion_ns;
+    return u * u * (3 - 2 * u);
+}
+
+/* v turned by t about k. */
+static void lis302dl_turned(const double v[3], const double k[3], double t, double out[3])
+{
     double c = cos(t), sn = sin(t), kv = k[0] * v[0] + k[1] * v[1] + k[2] * v[2];
     double kxv[3] = { k[1] * v[2] - k[2] * v[1], k[2] * v[0] - k[0] * v[2], k[0] * v[1] - k[1] * v[0] };
 
     for (int i = 0; i < 3; i++) {
-        g[i] = v[i] * c + kxv[i] * sn + k[i] * kv * (1 - c);
+        out[i] = v[i] * c + kxv[i] * sn + k[i] * kv * (1 - c);
     }
+}
+
+/* The device's gravity vector (in g) at `now`: along the turn while moving. */
+static void lis302dl_gravity(LIS302DLState *s, int64_t now, double g[3])
+{
+    double speed;
+
+    if (!lis302dl_moving(s, now)) {
+        ipod_attitude_gravity(s->pitch_mdeg / 1000.0, s->roll_mdeg / 1000.0, s->flat_pose, g);
+        return;
+    }
+    lis302dl_turned(s->motion_from, s->motion_axis, s->motion_angle * lis302dl_progress(s, now, &speed), g);
+}
+
+void lis302dl_down_and_north(LIS302DLState *s, int64_t now, double g[3], double n[3])
+{
+    double speed;
+
+    lis302dl_gravity(s, now, g);
+    if (!lis302dl_moving(s, now)) {
+        ipod_attitude_north(g, s->motion, s->heading_mdeg / 1000.0, n);
+        return;
+    }
+    lis302dl_turned(s->motion_north, s->motion_axis, s->motion_angle * lis302dl_progress(s, now, &speed), n);
+}
+
+void lis302dl_set_heading(LIS302DLState *s, double heading)
+{
+    int64_t now = s->motion ? qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) : 0;
+    double g[3], to[3], turn;
+
+    s->motion_start_ns = -1;    /* a turn in progress lands first */
+    lis302dl_down_and_north(s, now, g, s->motion_north);
+    s->heading_mdeg = lround(heading * 1000);
+    if (!s->motion) {
+        return;
+    }
+    ipod_attitude_north(g, true, heading, to);
+    turn = remainder(ipod_attitude_heading(g, true, to) - ipod_attitude_heading(g, true, s->motion_north), 360) * M_PI / 180;
+    for (int i = 0; i < 3; i++) {
+        s->motion_from[i] = g[i];
+        s->motion_axis[i] = turn < 0 ? g[i] : -g[i];    /* clockwise from above turns north the other way */
+    }
+    s->motion_angle = fabs(turn);
+    s->motion_ns = s->motion_angle * LIS_MOTION_NS_PER_RAD;
+    s->motion_start_ns = now;
 }
 
 bool lis302dl_motion_rate(LIS302DLState *s, int64_t now, double w[3])
 {
     bool moving = lis302dl_moving(s, now);
-    /* Gravity turns by +angle about k in the device's frame: the device turns by -angle. */
-    double r = moving ? -s->motion_angle * 1e9 / s->motion_ns : 0;
+    double speed = 0;
 
+    if (moving) {
+        lis302dl_progress(s, now, &speed);
+    }
+    /* Gravity turns by +angle about k in the device's frame: the device turns by -angle. */
     for (int i = 0; i < 3; i++) {
-        w[i] = r * s->motion_axis[i];
+        w[i] = -s->motion_angle * speed * s->motion_axis[i];
     }
     return moving;
 }
 
-/* Turn from gravity `from` to the current attitude's, about the axis between them. */
-static void lis302dl_start_motion(LIS302DLState *s, const double from[3], int64_t now)
+/* Turn from gravity `from` to the current attitude's, about the axis between them, and north with it. */
+static void lis302dl_start_motion(LIS302DLState *s, const double from[3], const double north[3], int64_t now)
 {
     double to[3], k[3], n, dot;
 
@@ -114,10 +171,11 @@ static void lis302dl_start_motion(LIS302DLState *s, const double from[3], int64_
     dot = from[0] * to[0] + from[1] * to[1] + from[2] * to[2];
     s->motion_angle = atan2(n, dot);
     s->motion_start_ns = -1;
-    if (s->motion_angle < M_PI / 180) {
-        return;
-    }
     if (n < 1e-6) {
+        if (dot > 0) {
+            s->heading_mdeg = lround(ipod_attitude_heading(to, true, north) * 1000);
+            return;
+        }
         /* Half a turn: about the screen's axis when upright, else the device's x. */
         double kv;
         k[0] = fabs(from[2]) < 0.7 ? 0 : 1;
@@ -132,6 +190,12 @@ static void lis302dl_start_motion(LIS302DLState *s, const double from[3], int64_
     for (int i = 0; i < 3; i++) {
         s->motion_axis[i] = k[i] / n;
         s->motion_from[i] = from[i];
+        s->motion_north[i] = north[i];
+    }
+    lis302dl_turned(north, s->motion_axis, s->motion_angle, k);
+    s->heading_mdeg = lround(ipod_attitude_heading(to, true, k) * 1000);
+    if (s->motion_angle < M_PI / 180) {
+        return;
     }
     s->motion_ns = s->motion_angle * LIS_MOTION_NS_PER_RAD;
     s->motion_start_ns = now;
@@ -139,7 +203,7 @@ static void lis302dl_start_motion(LIS302DLState *s, const double from[3], int64_
 
 bool lis302dl_apply_attitude(LIS302DLState *s, double pitch, double roll, bool flat)
 {
-    double g[3], from[3];
+    double g[3], from[3], north[3];
     int v[3];
     int64_t now = s->motion ? qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) : 0;
 
@@ -147,7 +211,7 @@ bool lis302dl_apply_attitude(LIS302DLState *s, double pitch, double roll, bool f
         return false;
     }
     if (s->motion) {
-        lis302dl_gravity(s, now, from);
+        lis302dl_down_and_north(s, now, from, north);
     }
     s->pitch_mdeg = lround(pitch * 1000);
     s->roll_mdeg = lround(roll * 1000);
@@ -157,7 +221,7 @@ bool lis302dl_apply_attitude(LIS302DLState *s, double pitch, double roll, bool f
     s->base_y = v[1];
     s->base_z = v[2];
     if (s->motion) {
-        lis302dl_start_motion(s, from, now);
+        lis302dl_start_motion(s, from, north, now);
     }
     return true;
 }
@@ -568,7 +632,7 @@ static int lis302dl_post_load(void *opaque, int version)
  * lands with the accelerometer at rest at its steady-state vector. */
 static const VMStateDescription vmstate_lis302dl = {
     .name = "lis302dl",
-    .version_id = 4,
+    .version_id = 5,
     .minimum_version_id = 1,
     .post_load = lis302dl_post_load,
     .fields = (const VMStateField[]) {
@@ -591,6 +655,7 @@ static const VMStateDescription vmstate_lis302dl = {
         VMSTATE_UNUSED_V(3, 4),     /* a sample rate override, always 0 */
         VMSTATE_UINT32_V(noise_state, LIS302DLState, 3),
         VMSTATE_UINT8_ARRAY_V(wake, LIS302DLState, 4, 4),
+        VMSTATE_INT32_V(heading_mdeg, LIS302DLState, 5),
         VMSTATE_END_OF_LIST()
     }
 };

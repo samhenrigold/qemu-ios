@@ -1309,7 +1309,7 @@ static void snap_get_pages(SnapR *r, GHashTable *surfaces)
             break;
         }
         if (!count) continue;
-        bool nv12 = s->format == 0x34323076 || s->format == 0x34323066;
+        bool nv12 = gles_surface_420(s->format);
         if (count != gles_surface_npages(s->base, s->stride, s->width, s->height,
                                          gles_surface_bpp(s->format), nv12)) {
             r->bad = true;
@@ -1343,7 +1343,7 @@ static void snap_put_tables(SnapW *w, GHashTable *buffers, GHashTable *surfaces,
  * v3 or v4 snapshot leaves it: re-read through the MMU until the next bind). */
 static bool snap_surface_ok(GLESSurface *s)
 {
-    bool nv12 = s->format == 0x34323076 || s->format == 0x34323066;
+    bool nv12 = gles_surface_420(s->format);
 
     s->window = s->window != 0;
     s->dirty = s->dirty != 0;

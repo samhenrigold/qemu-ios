@@ -50,6 +50,7 @@ typedef struct LIS302DLState {
 	int8_t base_y;
 	int8_t base_z;
 	int32_t pitch_mdeg, roll_mdeg;
+	int32_t heading_mdeg;  /* the way it faces (ipod_attitude_north), which a compass reads */
 	bool flat_pose;
 	uint32_t orientation;  /* last orientation applied via QMP */
 	uint16_t ctrl_reg1;
@@ -61,12 +62,12 @@ typedef struct LIS302DLState {
     /* "dt-orientation": the board DT accelerometer node's "orientation" bytes in hex, as the guest's driver
      * reads them; the part reads as that driver expects (ios_dt_mount). Empty: the device's own axes. */
     char *dt_orientation;
-    bool flip_z;            /* the mount reads device z the other way from ios_dt_mount's rule (the iPod touch 4G) */
+    bool flip_z;            /* the mount reads device z the other way from ios_dt_mount's rule (a board with a gyro) */
     int8_t axis[3];         /* derived: each sensor axis as a signed device axis (1-based), 0 until derived */
     /* set by a machine whose gyro sees the turn: an attitude change turns the device over time (lis302dl_motion_rate); transient, not migrated */
     bool motion;
     int64_t motion_start_ns, motion_ns;
-    double motion_from[3], motion_axis[3], motion_angle;
+    double motion_from[3], motion_north[3], motion_axis[3], motion_angle;
     uint32_t noise_state;
     int64_t last_sample_ns, shake_start_ns;
     int64_t trace_last_poll_ns, trace_last_report_ns;
@@ -82,6 +83,10 @@ void lis302dl_shake(LIS302DLState *s);
 void lis302dl_add_controls(LIS302DLState *s, Object *machine);
 /* The device's rotation rate (rad/s, device axes) at `now` while an attitude change turns it; false at rest. */
 bool lis302dl_motion_rate(LIS302DLState *s, int64_t now, double w[3]);
+/* The compass's part of the attitude: the way the device faces, in degrees clockwise from magnetic north, and gravity
+ * and north in device axes at `now`. With motion set, a new heading turns it, and a new pose keeps north where it is. */
+void lis302dl_set_heading(LIS302DLState *s, double heading);
+void lis302dl_down_and_north(LIS302DLState *s, int64_t now, double g[3], double n[3]);
 /* What the part reads at `now`, in its own counts: a LIS331DLH's, 64 to the g. */
 void lis302dl_read(LIS302DLState *s, int64_t now, int8_t v[3]);
 void lis302dl_set_axis_value(LIS302DLState *s, char axis, int v);

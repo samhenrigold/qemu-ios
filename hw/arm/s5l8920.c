@@ -15,6 +15,7 @@
 
 #include "qemu/osdep.h"
 #include "hw/arm/ios-boot-args.h"
+#include "hw/arm/ios-kernel.h"
 #include "hw/arm/machines-qom.h"
 #include "qapi/error.h"
 #include "qapi/visitor.h"
@@ -464,6 +465,7 @@ static void s5l8920_cpu_reset(void *opaque)
         a4_dt_edit((uint8_t *)data, image_len, load_pa, bootargs_pa,
                    &(A4DTEdit){ "isp", "compatible", "none", 5 });
     }
+    ios_jetsam_after_domains((uint8_t *)data, MIN(image_len, IOS_KERNEL_TEXT_MAX));
     address_space_write(&address_space_memory, load_pa, MEMTXATTRS_UNSPECIFIED,
                         data, image_len);
     for (gsize off = image_len; off + KBOOT_SEGMENT_LEN <= size - KBOOT_TRAILER_LEN;) {
