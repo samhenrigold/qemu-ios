@@ -153,6 +153,8 @@ CASES |= {
     "doodle": lambda: (segment("jumping", lambda: still(8)), segment("steered", lambda: tilts(12, 6))),
     "ibeer": lambda: (segment("at rest", lambda: still(5)), segment("rocked", lambda: tilts(20, 25))),
     "twitterfon": CASES["notes"],
+    "tabs": lambda: (segment("open New Tweet", lambda: (ev("d", 297, 42), wait(100), ev("u", 297, 42), wait(1500))),
+                     segment("typing", lambda: presses((KEYS * 2)[:N], hold=120, gap=280))),
     "taptap": lambda: segment("song", lambda: presses([(x, 440) for x in (60, 160, 260)] * 14, hold=100, gap=300)),
 }
 CASES_COLD = {"calculator": lambda: presses(DIGITS + DIGITS[:4]),
