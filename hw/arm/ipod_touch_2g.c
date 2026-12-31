@@ -2088,7 +2088,7 @@ void ipod_touch_kbd_enqueue(IPodTouchMachineState *nms, uint16_t ch)
 	if (next == nms->kbd_head) {
 		return; /* ring full - drop, rather than overwrite unread input */
 	}
-	nms->kbd_ring[nms->kbd_tail] = ch;
+	nms->kbd_ring[nms->kbd_tail] = ch; /* bounded: kbd_tail is stored modulo the ring */
 	nms->kbd_tail = next;
 }
 
