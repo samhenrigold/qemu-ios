@@ -90,7 +90,7 @@ export async function* appStream(ipa) {
   yield { bytes: encode('.\n') };
 }
 
-if (globalThis.process?.argv[1] === import.meta.filename) {
+if (globalThis.process && process.argv[1] === import.meta.filename) {
   const { openAsBlob, writeSync } = await import('node:fs');
   for await (const { bytes } of appStream(await openAsBlob(process.argv[2]))) for (let at = 0; at < bytes.length;) at += writeSync(1, bytes, at);
 }

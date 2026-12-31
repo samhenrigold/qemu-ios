@@ -102,7 +102,7 @@ static void probe_event(ProbeEvent e)
 
 void spike_probe_frame(QemuConsole *con, int64_t t0)
 {
-    static ProbeEvent last;
+    static ProbeEvent last = { .swaps = UINT32_MAX };   /* the first refresh is a new picture: what a restored state shows */
     ProbeEvent e = { .swaps = spike_probe_swaps, .picture = -1 };
 
     refreshes++;

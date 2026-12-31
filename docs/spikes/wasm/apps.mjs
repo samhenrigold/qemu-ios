@@ -11,6 +11,7 @@ export class Guest {
   #streams = 0;
   #taken = 0;
   #hasTool = false;
+  #shown = false;
 
   onAgent = (reply) => {
     const [, id, status, body] = /^(\S+) (-?\d+)\n(.*)$/s.exec(reply);
@@ -38,11 +39,31 @@ export class Guest {
     return text;
   }
 
-  async install(ipa, tool) {
+  // SpringBoard puts new icons on its second page, which the first of them makes, and stays where it is.
+  async showIcon() {
+    if (this.#shown || !(await this.agent('frontmost')).endsWith('\nHome Screen\n')) return;
+    this.#shown = true;
+    const touch = (op, x) => this.M._spike_live(op.charCodeAt(0), 0, x, 240);
+    touch('d', 280);
+    for (let x = 260; x >= 40; x -= 20) {
+      await new Promise((done) => setTimeout(done, 16));
+      touch('m', x);
+    }
+    touch('u', 40);
+  }
+
+  // The number of the next install, which its icon carries too.
+  newStream() {
+    return ++this.#streams;
+  }
+
+  // getApp(onProgress) downloads the .ipa: the installer is started first, for it is what fills the icon's bar.
+  async install(stream, getApp, tool) {
     if (!this.#hasTool) await this.agent(`put ${TOOL} 755`, tool);
     this.#hasTool = true;
-    const stream = ++this.#streams, answer = this.#answer('stream');
-    let outcome;
+    const answer = this.#answer('stream');
+    let outcome, shown = -1;
+    this.#taken = 0;
     answer.then((said) => { outcome = said; });
     await this.#send('n', null, stream);
     await this.agent('spawn', new TextEncoder().encode(`${TOOL}\0${stream}\0`));
@@ -55,6 +76,13 @@ export class Guest {
       filled = 0;
     };
     try {
+      const ipa = await getApp((part) => {
+        const percent = Math.floor(part * 100), line = new TextEncoder().encode(`% ${percent}\n`);
+        if (percent === shown) return;
+        shown = percent;
+        sent += line.length;
+        this.#send('b', line);
+      });
       for await (const { bytes } of appStream(ipa)) {
         for (let at = 0; at < bytes.length && !outcome;) {
           const n = Math.min(PIECE - filled, bytes.length - at);
@@ -108,7 +136,7 @@ export function listApps(guest, { apps, env }, log) {
   const tool = fetch(`/f${env.IT_INSTALL}`).then((r) => r.bytes());
   let last = Promise.resolve();
   list.hidden = false;
-  for (const [i, app] of apps.entries()) {
+  for (const app of apps) {
     const row = document.createElement('li'), icon = new Image(), button = document.createElement('button');
     icon.alt = '';
     icon.crossOrigin = 'anonymous';
@@ -119,22 +147,25 @@ export function listApps(guest, { apps, env }, log) {
     const file = app.copy ? null : { ...app, url: `/f${encodeURI(app.file)}` };
     let bundle = app.bundle;
     const install = async () => {
-      const times = [performance.now()], placeholder = `page-${i}`;
+      const times = [performance.now()], stream = guest.newStream();
       const lap = () => times.push(performance.now());
       button.disabled = true;
-      button.textContent = '0%';
-      const shown = guest.agent(`dlicon add ${placeholder}`).then(lap, (e) => log(`page: ${e.message}`));
-      try {
+      button.textContent = 'Waiting';
+      const shown = guest.agent(`dlicon add ${stream}`).then(lap).then(() => guest.showIcon()).catch((e) => log(`page: ${e.message}`));
+      const getApp = async (onProgress) => {
         const source = file ?? await lookUp(app.copy);
         bundle = source.bundle;
         if (!icon.src && source.icon) icon.src = source.icon;
-        const ipa = await download(source, (part) => { button.textContent = `${Math.floor(part * 100)}%`; });
-        lap();
-        button.textContent = 'Waiting';
-        const turn = last.then(async () => {
-          button.textContent = 'Installing';
-          return guest.install(ipa, await tool);
+        const ipa = await download(source, (part) => {
+          onProgress(part);
+          button.textContent = `${Math.floor(part * 100)}%`;
         });
+        lap();
+        button.textContent = 'Installing';
+        return ipa;
+      };
+      try {
+        const turn = last.then(async () => guest.install(stream, getApp, await tool));
         last = turn.catch(() => {});
         const said = await turn;
         lap();
@@ -145,7 +176,7 @@ export function listApps(guest, { apps, env }, log) {
         log(`page: ${app.name}: ${e.stack}`);
       }
       await shown;
-      await guest.agent(`dlicon cancel ${placeholder}`).catch((e) => log(`page: ${e.message}`));
+      await guest.agent(`dlicon cancel ${stream}`).catch((e) => log(`page: ${e.message}`));
       button.disabled = false;
     };
     button.onclick = () => (button.textContent === 'Open' ? guest.agent(`launch ${bundle}`).catch((e) => log(`page: ${e.message}`)) : install());

@@ -16,7 +16,10 @@ for app; do
     [ -f "$W/run/$better/state.bin" ] && STATE=$better BLOCKS=$W/apps/blocks/play-rt-$app.tbs
   done
   LIST=
-  [ "$app" = install ] && STATE=${HOME_STATE:-int-glrt-home} LIST=${APPS:-$W/install/apps.json} && export IT_INSTALL=${IT_INSTALL:-$W/install/it_install}
+  if [ "$app" = install ]; then
+    STATE=int-glrt-home BLOCKS=$W/install/blocks/home.tbs LIST=${APPS:-$W/install/apps.json}
+    export IT_INSTALL=$W/install/it_install
+  fi
   [ -f "$BLOCKS" ] && export IT_TB_PRELOAD=$BLOCKS || unset IT_TB_PRELOAD
   APPS=$LIST SERVE=$PORT FROM=$STATE SPIKE_CONT=1 SPIKE_LIVE=1 SPIKE_CANVAS=1 SPIKE_FRAMES=flip AUDIO=webaudio,timer-period=5000 \
     ./run.sh "play-$app" 0 -- node run-chrome.mjs "$BUILD/qemu-system-arm.mjs" -- -incoming "file:$W/run/$STATE/state.bin" > /dev/null &
