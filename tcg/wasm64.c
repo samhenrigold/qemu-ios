@@ -83,6 +83,22 @@ EM_JS_PRE(void, instantiate_wasm, (const void *wasm, int size,
     }
 });
 
+/*
+ * JavaScriptCore counts the whole wasm memory in each thread's heap and collects
+ * once that has grown up to fourfold, by gigabytes of garbage: 5 MB a second of
+ * longjmp's exceptions and calls' BigInts. Memories no one touches count too and
+ * cost nothing, so a few bring the next collection on.
+ */
+EM_JS(void, collect_garbage, (void), {
+    try {
+        for (let i = 0; i < 16; i++) {
+            new WebAssembly.Memory({ "initial": 16384, "maximum": 16384 });
+        }
+    } catch (e) {
+        /* No room for one: the engine collects by itself when it is short. */
+    }
+});
+
 __thread uintptr_t tci_tb_ptr;
 
 static void tci_args_l(uint32_t insn, const void *tb_ptr, void **l0)
@@ -1156,10 +1172,11 @@ void tcg_wasm_report(void)
     fprintf(stderr, " insns_wasm=%" PRIu64 " insns_tci_cold=%" PRIu64
             " instantiated=%" PRIu64
             " instantiate_ms=%.1f evicted=%" PRIu64 " modules=%" PRIu64
-            " module_bytes=%" PRIu64, wasm_stats.insns_wasm,
+            " module_bytes=%" PRIu64 " wasm_mb=%.0f", wasm_stats.insns_wasm,
             wasm_stats.insns_tci_cold,
             wasm_stats.instantiated, wasm_stats.instantiate_ms,
-            wasm_stats.evicted, wasm_stats.modules, wasm_stats.module_bytes);
+            wasm_stats.evicted, wasm_stats.modules, wasm_stats.module_bytes,
+            (uintptr_t)sbrk(0) / 1e6);
 }
 
 static inline uint16_t insn_budget(CPUArchState *env)
@@ -1167,9 +1184,17 @@ static inline uint16_t insn_budget(CPUArchState *env)
     return env_cpu(env)->neg.icount_decr.u16.low;
 }
 
+/* Some 10 s of an app that animates. */
+#define RUNS_PER_COLLECTION (1 << 19)
+
 uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
 {
+    static __thread unsigned runs;
+
     sync_instances();
+    if (++runs % RUNS_PER_COLLECTION == 0) {
+        collect_garbage();
+    }
     ctx.env = env;
     ctx.tb_ptr = (void *)v_tb_ptr;
     while (true) {
