@@ -32,6 +32,7 @@ const here = import.meta.dirname, build = path.dirname(path.resolve(modPath));
 const routes = new Map([
   ['/', path.join(here, 'page.html')],
   ['/paged-file.mjs', path.join(here, 'paged-file.mjs')],
+  ['/audio-worklet.mjs', path.join(here, 'audio-worklet.mjs')],
   ['/qemu-system-arm.js', path.join(build, 'qemu-system-arm.js')],
   ['/qemu-system-arm.wasm', path.join(build, 'qemu-system-arm.wasm')],
   ...[...files, ...Object.keys(paged)].map((f) => [`/f${f}`, f]),
