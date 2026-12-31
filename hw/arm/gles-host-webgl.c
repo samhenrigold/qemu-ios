@@ -1603,7 +1603,8 @@ void es1_glTexCoordPointer(GLint size, GLenum type, GLsizei stride, const void *
 }
 
 /* Elements 0 to n of an array into a field of the vertices, integers scaled to [-1, 1] or [0, 1] for `norm`; the
- * current value where there is no array. */
+ * current value where there is no array. Signed ones are divided by their maximum, as Apple's GL and ANGLE do: by
+ * ES 1.1's (2c + 1) / 255 Cube Runner's ground, whose normals are the bytes 0, 1, 0, was lit 25 degrees off. */
 static void fill(const Array *a, const GLfloat *constant, bool norm, GLfloat *out, unsigned parts, uint32_t n)
 {
     for (uint32_t i = 0; i < n; i++, out = (GLfloat *)((uint8_t *)out + sizeof(Vertex))) {
@@ -1619,8 +1620,8 @@ static void fill(const Array *a, const GLfloat *constant, bool norm, GLfloat *ou
         for (GLint c = 0; c < MIN(a->size, (GLint)parts); c++) {
             switch (a->type) {
             case GL_FLOAT: memcpy(&out[c], s + c * 4, 4); break;
-            case GL_SHORT: { int16_t v; memcpy(&v, s + c * 2, 2); out[c] = norm ? (2.0f * v + 1) / 65535 : v; break; }
-            case GL_BYTE: out[c] = norm ? (2.0f * (int8_t)s[c] + 1) / 255 : (int8_t)s[c]; break;
+            case GL_SHORT: { int16_t v; memcpy(&v, s + c * 2, 2); out[c] = norm ? MAX(v / 32767.0f, -1) : v; break; }
+            case GL_BYTE: out[c] = norm ? MAX((int8_t)s[c] / 127.0f, -1) : (int8_t)s[c]; break;
             default: out[c] = norm ? s[c] / 255.0f : s[c]; break;
             }
         }

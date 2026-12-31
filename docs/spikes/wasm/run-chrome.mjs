@@ -5,7 +5,8 @@
 // fetches its ranges as the guest reads them (paged-file.mjs). Nothing the guest writes reaches the disk.
 // WEBKIT=path/to/webkit-host runs the page in the system's WebKit instead (webkit-host.swift).
 // Uses Chrome for Testing, or the binary CHROME names: stock Chrome wakes the user's Google updater 20 s into a run.
-// The page's log goes to stderr, its final canvas next to SPIKE_SHOT as a .png. CHROME_SECS (900) is the time limit.
+// The page's log goes to stderr, its final canvas next to SPIKE_SHOT as a .png, the blocks of IT_TB_RECORD=/FILE as
+// FILE. CHROME_SECS (900) is the time limit.
 // MEM_EVERY=SECONDS logs the page process's memory footprint that often (WebKit: then each of page and GPU process).
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';

@@ -5,7 +5,7 @@
 #   QEMU-COMMAND: e.g. build-native/qemu-system-arm, or "node --stack-size=... build-wasm/qemu-system-arm.js"
 # env: KEEP=1 reuses $RUN's NAND clone and NOR, FROM=<run> clones another run's instead of the base's
 # (to resume its saved state), BASE overrides the unpacked base
-# (firmwarekit unpack-base of the app's built-in n72ap-7E18.itbase).
+# (firmwarekit unpack-base of the app's built-in n72ap-7E18.itbase), AUDIO is the audio backend (none).
 set -euo pipefail
 NAME=$1 SECS=$2; shift 3
 CMD=(); while [ $# -gt 0 ] && [ "$1" != "--" ]; do CMD+=("$1"); shift; done; [ $# -gt 0 ] && shift
@@ -23,7 +23,7 @@ M+=",bootrom=$ROM,nand=$RUN/nand,nor=$BASE/nor.bin,nor-rw=$RUN/nor-rw.bin,gid-bl
 M+=$(python3 -c 'import json,sys; print("".join(f",{k}={v}" for k,v in sorted(json.load(open(sys.argv[1]))["machine"].items())))' "$BASE/device.lock.json")
 START=$(python3 -c 'import time;print(time.time())')
 IT_TVOUT_READY=1 SPIKE_PROBE=$SECS SPIKE_SHOT=$RUN/screen.ppm "${CMD[@]}" -M "$M" -m 128M -display none -no-shutdown \
-  -audio none -serial "file:$RUN/serial.log" "$@" 2> "$RUN/stderr.log" || true
+  -audio "${AUDIO:-none}" -serial "file:$RUN/serial.log" "$@" 2> "$RUN/stderr.log" || true
 END=$(python3 -c 'import time;print(time.time())')
 # First lit second (luma > 0.03 after a dark spell) and the process's wall time.
 awk -v s="$START" -v e="$END" -v n="$NAME" '

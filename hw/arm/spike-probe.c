@@ -8,8 +8,9 @@
  * SPIKE_SCRIPT="MS:OP[:X:Y];..." injects input at guest-clock offsets from the
  * first tick that finds the machine running, so that with -icount every build
  * does the same guest work: d/m/u touch down/move/up at X,Y (320x480), hd/hu
- * Home down/up, p translate the IT_TB_PRELOAD set (accel/tcg/tb-trace.c; without a p it is done before the
- * machine runs), s write the screen to SPIKE_SHOT-MS.ppm, q quit.
+ * Home down/up, a tilt to X degrees of roll and Y of pitch, s write the screen
+ * to SPIKE_SHOT-MS.ppm, q quit, p translate the IT_TB_PRELOAD set
+ * (accel/tcg/tb-trace.c; without a p it is done before the machine runs).
  * Each prints a "spike-mark" line and a "spike-stat" line of translation
  * counters. SPIKE_SHIFT=N makes the scripted part run at 1000/2^N MIPS on the guest's clock
  * and skip idle time (with -icount shift=0). SPIKE_FRAMES=hash samples the scanned-out picture at every display refresh,
@@ -23,6 +24,7 @@
 #include "ui/console.h"
 #include "ui/input.h"
 #include "hw/core/cpu.h"
+#include "hw/core/qdev.h"
 #include "exec/translation-block.h"
 #include "accel/tcg/tb-trace.h"
 #include "exec/icount.h"
@@ -237,6 +239,10 @@ static void script_step(void *opaque)
             script_key(Q_KEY_CODE_META_L, down);
             script_key(Q_KEY_CODE_SHIFT, down);
             script_key(Q_KEY_CODE_H, down);
+        } else if (op[0] == 'a') {
+            g_autofree char *roll = g_strdup_printf("%d", x), *pitch = g_strdup_printf("%d", y);
+            object_property_parse(qdev_get_machine(), "accel-roll", roll, &error_fatal);
+            object_property_parse(qdev_get_machine(), "accel-pitch", pitch, &error_fatal);
         } else {
             qemu_input_queue_abs(NULL, INPUT_AXIS_X, x, 0, 320);
             qemu_input_queue_abs(NULL, INPUT_AXIS_Y, y, 0, 480);

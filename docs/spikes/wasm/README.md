@@ -132,6 +132,15 @@ The wasm build draws the guest's GL with WebGL 2: gles-host.c as its ANGLE build
 - `compare.py` draws a scene natively and in Chrome and compares every refresh. `IT_WEBGL_CHECK=1` asks WebGL for an
   error after each command. What WebGL cannot do is logged once and counted as `webgl:...` among the bridge's refusals.
 
+## Archived apps
+
+LightTouchMac's `sessions single BASE --no-install` with `LTM_APPS_LIST=FILE` installs a list of IPAs and leaves the
+device in its work directory; its NAND and NOR, as a run directory, are what `FROM=` starts from. Then `save-home.py`,
+`save-app.py` for each app (with and without `-icount shift=0`), `interact.py NAME PREFIX APP` and
+`STATES=PREFIX compare.py`. Record an app's blocks in the page with `IT_TB_RECORD` and give them back with
+`IT_TB_PRELOAD`: without them the first touch waits seconds for code the page has not compiled. An app whose music goes
+through the AMC must be saved by a build with FFmpeg, or it stays silent after the restore.
+
 ## Recommendation
 
 **No-go for building on TCI.** About 22 guest MIPS (4% of the device, 25x slower than native) is a demo, not an
