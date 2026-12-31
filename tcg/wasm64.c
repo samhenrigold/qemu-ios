@@ -57,7 +57,9 @@ EM_JS_PRE(uintptr_t, reserve_table, (int n),
 /* Empties table slots, so that nothing keeps their module alive. */
 EM_JS_PRE(void, clear_table, (uintptr_t first, int n),
 {
-    wasmTable.fill(null, ENC_WASM_TABLE_IDX(first), ENC_WASM_TABLE_IDX(ENC_PTR(n)));
+    for (let i = 0; i < n; i++) {
+        wasmTable.set(ENC_WASM_TABLE_IDX(first + ENC_PTR(i)), null);
+    }
 });
 
 /* The module puts its functions into the table itself. */
@@ -323,6 +325,62 @@ static __thread struct WasmContext ctx = {
     .buf128 = NULL,
 };
 
+/*
+ * libffi's port to wasm makes every call from JavaScript, which took a third of
+ * the interpreter's time: call the usual helper types directly.
+ */
+typedef uint32_t tci_arg_0;
+typedef uint64_t tci_arg_1;
+#define CALL_KEY(ret, n, wide) ((ret) << 8 | (n) << 4 | (wide))
+#define CALL_0(ret, R, SET) \
+    case CALL_KEY(ret, 0, 0): SET(((R (*)(void))func)()); return;
+#define CALL_1(ret, R, SET, a) \
+    case CALL_KEY(ret, 1, a): \
+        SET(((R (*)(tci_arg_##a))func)(stack[0])); return;
+#define CALL_2(ret, R, SET, a, b) \
+    case CALL_KEY(ret, 2, a | b << 1): \
+        SET(((R (*)(tci_arg_##a, tci_arg_##b))func)(stack[0], stack[1])); return;
+#define CALL_3(ret, R, SET, a, b, c) \
+    case CALL_KEY(ret, 3, a | b << 1 | c << 2): \
+        SET(((R (*)(tci_arg_##a, tci_arg_##b, tci_arg_##c))func) \
+            (stack[0], stack[1], stack[2])); return;
+#define CALL_4(ret, R, SET, a, b, c, d) \
+    case CALL_KEY(ret, 4, a | b << 1 | c << 2 | d << 3): \
+        SET(((R (*)(tci_arg_##a, tci_arg_##b, tci_arg_##c, tci_arg_##d))func) \
+            (stack[0], stack[1], stack[2], stack[3])); return;
+#define EACH_1(M, ...) M(__VA_ARGS__, 0) M(__VA_ARGS__, 1)
+#define EACH_2(M, ...) EACH_1(M, __VA_ARGS__, 0) EACH_1(M, __VA_ARGS__, 1)
+#define EACH_3(M, ...) EACH_2(M, __VA_ARGS__, 0) EACH_2(M, __VA_ARGS__, 1)
+#define EACH_4(M, ...) EACH_3(M, __VA_ARGS__, 0) EACH_3(M, __VA_ARGS__, 1)
+#define CALLS(...) CALL_0(__VA_ARGS__) EACH_1(CALL_1, __VA_ARGS__) \
+    EACH_2(CALL_2, __VA_ARGS__) EACH_3(CALL_3, __VA_ARGS__) \
+    EACH_4(CALL_4, __VA_ARGS__)
+#define SET_NONE(x) x
+#define SET_STACK(x) stack[0] = (x)
+
+static void tci_call(ffi_cif *cif, void *func, uint64_t *stack)
+{
+    void *call_slots[MAX_CALL_IARGS];
+    unsigned wide = 0, size = 0;
+
+    for (unsigned i = 0, s = 0; i < cif->nargs; ++i) {
+        size = MAX(size, cif->arg_types[i]->size);
+        wide |= (cif->arg_types[i]->size == 8) << i;
+        call_slots[i] = &stack[s];
+        s += DIV_ROUND_UP(cif->arg_types[i]->size, 8);
+    }
+    if (size <= 8 && cif->nargs <= 4) {
+        unsigned ret = cif->rtype == &ffi_type_void ? 0 : cif->rtype->size;
+
+        switch (CALL_KEY(ret, cif->nargs, wide)) {
+        CALLS(0, void, SET_NONE)
+        CALLS(4, uint32_t, SET_STACK)
+        CALLS(8, uint64_t, SET_STACK)
+        }
+    }
+    ffi_call(cif, func, stack, call_slots);
+}
+
 static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
 {
     uint32_t *tb_ptr = get_tci_ptr(ctx.tb_ptr);
@@ -352,25 +410,16 @@ static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
         switch (opc) {
         case INDEX_op_call:
             {
-                void *call_slots[MAX_CALL_IARGS];
                 ffi_cif *cif;
                 void *func;
-                unsigned i, s, n;
 
                 tci_args_nl(insn, tb_ptr, &len, &ptr);
                 func = ((void **)ptr)[0];
                 cif = ((void **)ptr)[1];
 
-                n = cif->nargs;
-                for (i = s = 0; i < n; ++i) {
-                    ffi_type *t = cif->arg_types[i];
-                    call_slots[i] = &stack[s];
-                    s += DIV_ROUND_UP(t->size, 8);
-                }
-
                 /* Helper functions may need to access the "return address" */
                 tci_tb_ptr = (uintptr_t)tb_ptr;
-                ffi_call(cif, func, stack, call_slots);
+                tci_call(cif, func, stack);
             }
 
             switch (len) {
@@ -852,6 +901,24 @@ static void build_module(GByteArray *b, GArray *helpers, uintptr_t base,
 
             wasm_fill_leb128(b->data + body + r->at, GPOINTER_TO_UINT(
                                  g_hash_table_lookup(index, func)));
+        }
+        for (int k = 0; k < ARRAY_SIZE(tbs[i]->links); k++) {
+            const struct WasmLink *l = &tbs[i]->links[k];
+            struct WasmTBHeader *to;
+
+            if (!l->slot) {
+                continue;
+            }
+            /* Where it is linked now, or the TB's own code if it is not. */
+            to = *(struct WasmTBHeader **)l->slot;
+            wasm_fill_leb128(b->data + body + l->func_at, uses->len + i);
+            for (int j = 0; j < num; j++) {
+                if (tbs[j] == to) {
+                    wasm_fill_leb128(b->data + body + l->addr_at, (uintptr_t)to);
+                    wasm_fill_leb128(b->data + body + l->func_at, uses->len + j);
+                    break;
+                }
+            }
         }
     }
     end_section(b, at);

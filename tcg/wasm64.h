@@ -59,9 +59,18 @@ struct WasmReloc {
     uint32_t at, helper;
 };
 
+/* A goto_tb: where its target's address and function index go, if @slot is set. */
+struct WasmLink {
+    uintptr_t slot; /* the target's address is read from here when it runs */
+    uint32_t addr_at, func_at;
+};
+
 #define WASM_RELOC_LEN 5
 
-/* An index in as many bytes whatever its value, to be filled in later. */
+/*
+ * An index in as many bytes whatever its value, to be filled in later. Good for
+ * a signed constant too: the sign bit is bit 34 (an address in the first 4 GB).
+ */
 static inline void wasm_fill_leb128(uint8_t *p, uint32_t v)
 {
     for (int i = 0; i < WASM_RELOC_LEN; i++, v >>= 7) {
@@ -86,6 +95,7 @@ struct WasmTBHeader {
     uint8_t *body;
     struct WasmHelper *helpers;
     struct WasmReloc *relocs;
+    struct WasmLink links[2];
     uint32_t body_size, nhelpers, nrelocs;
 
     /* How many times the TB ran before it was queued for a module, or since. */
