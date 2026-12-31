@@ -383,6 +383,9 @@ typedef struct CPUNegativeOffsetState {
     uint64_t plugin_mem_value_high;
     int32_t plugin_cb_flags;
 #endif
+#ifdef EMSCRIPTEN
+    uint32_t block_words[16]; /* helper_ld_block() */
+#endif
     IcountDecr icount_decr;
     bool can_do_io;
 } CPUNegativeOffsetState;

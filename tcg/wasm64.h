@@ -31,7 +31,9 @@ typedef uintptr_t (*wasm_tb_func)(uint32_t entry);
  * guest access calls one of the module's own functions for that helper and
  * @oi instead, (address, [value,] return address), so that it is short.
  */
-enum { WASM_NO_ACCESS, WASM_LD_I32, WASM_LD_I64, WASM_ST_I32, WASM_ST_I64 };
+enum { WASM_NO_ACCESS, WASM_LD_I32, WASM_LD_I64, WASM_ST_I32, WASM_ST_I64,
+       /* helper_ld_block, helper_st_block_done; @oi is their last argument */
+       WASM_LD_BLOCK, WASM_ST_BLOCK };
 struct WasmHelper {
     uintptr_t func;
     uint32_t oi;
@@ -44,23 +46,30 @@ struct WasmReloc {
 };
 
 /*
- * In place of a helper, one of the module's own functions: it goes to the TB it
- * is given, or to the one the jump cache has for a PC, cs_base and flags. Or not
- * a call but an i64 local, one byte: they come after the function's i32 ones.
+ * In place of a helper: the module's own function that goes to the TB it is
+ * given; or not a call but an i64 local, one byte, as they come after the
+ * function's i32 ones; or the depth of a branch to one of the two exits its TBs
+ * share, less that of the TB, which is added here.
  */
 #define WASM_GOTO UINT32_MAX
-#define WASM_PROBE (UINT32_MAX - 1)
-#define WASM_LOCAL64 (UINT32_MAX - 2)
+#define WASM_LOCAL64 (UINT32_MAX - 1)
+#define WASM_TO_EXIT 0xfffe0000u  /* with what out_follow() takes on the stack */
+#define WASM_TO_PROBE 0xfffd0000u /* with a PC */
+
+/* Where in env a TB that leaves by an unlinked goto_tb stores its PC. */
+extern int tcg_wasm_pc_offset;
 
 /*
- * A goto_tb, if @slot is set: where its target's address goes, and the
- * WASM_LINK_LEN bytes of code that go there if that is the one it is linked to.
+ * A goto_tb, if @slot is set. The code from @start to @end tests for a target in
+ * the same function and is left out if there is none: the target's address goes
+ * to @addr_at, a branch to it to the WASM_LINK_LEN bytes at @code_at.
  */
 struct WasmLink {
     uintptr_t slot; /* the target's address is read from here when it runs */
     uint32_t pc; /* the target's */
-    uint32_t addr_at, code_at;
+    uint32_t start, addr_at, code_at, end;
     uint32_t depth; /* the TB's own blocks around that code */
+    int to; /* which TB of a module being built it leads to, or -1 */
 };
 
 /* The bytes a function's index and a TB's address take, to be filled in later. */
@@ -94,6 +103,7 @@ struct WasmTBHeader {
      * module in batches, and those that lead to each other a function.
      */
     uint8_t *body;
+    uint64_t probe_cs_base, probe_key; /* the same for all TBs of a function */
     struct WasmHelper *helpers;
     struct WasmReloc *relocs;
     uint32_t *hints; /* where a branch is mostly taken or not: its place << 1 | taken */
@@ -107,6 +117,7 @@ struct WasmTBHeader {
     bool queued;
     bool checks_exit; /* first of all, so that it can be run for nothing */
     bool check_left; /* to its function, which does so for the TBs in it at once */
+    bool exits, probes; /* it branches to those of its function */
 
     /*
      * The instantiated function (its table index on the one thread that runs

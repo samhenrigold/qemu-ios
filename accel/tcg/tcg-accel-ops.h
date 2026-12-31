@@ -27,7 +27,13 @@ void tcg_kick_vcpu_thread(CPUState *cpu);
  */
 #if defined(EMSCRIPTEN) && !defined(CONFIG_TCG_INTERPRETER)
 bool tcg_wasm_leave_thread(void (*loop)(void *), CPUState *cpu);
+/* The guest is idle, with the BQL held: time to collect garbage if there is much. */
+void tcg_wasm_idle(void);
 #else
+static inline void tcg_wasm_idle(void)
+{
+}
+
 static inline bool tcg_wasm_leave_thread(void (*loop)(void *), CPUState *cpu)
 {
     return false;
