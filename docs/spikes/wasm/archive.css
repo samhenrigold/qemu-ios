@@ -36,10 +36,11 @@ body.with-archive {
   display: grid; grid-template-columns: 3rem minmax(0, 1fr) auto; gap: .75rem; align-items: center;
 }
 #list img { width: 3rem; height: 3rem; border-radius: 22%; background: color-mix(in srgb, CanvasText 10%, transparent); }
-#list img:not([src]) { visibility: hidden; }
+#list img[hidden] { display: block; visibility: hidden; }
 #list .name, #list .about { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #list .about { font-size: .8125rem; color: color-mix(in srgb, CanvasText 65%, transparent); }
 #list button { font: inherit; font-size: .9375rem; min-width: 5.75rem; min-height: 2.25rem; font-variant-numeric: tabular-nums; }
+#list button[aria-disabled=true] { color: GrayText; }
 #message { margin: 0; padding: 1.5rem 1rem; text-align: center; }
 #message:empty { display: none; }
 #said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

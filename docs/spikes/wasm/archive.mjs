@@ -4,7 +4,7 @@ import { download } from './apps.mjs';
 import { refusal } from './ipa.mjs';
 
 const IPOD = 'device=iPod2,1&os=3.1.3&limit=50';
-const TYPING_MS = 300, ICON_MS = 80;  // typing has stopped, and a row has not just flown past
+const TYPING_MS = 300, FLYING_MS = 100;  // typing has stopped, and the list has slowed down enough to look at
 const PAGES_KEPT = 6;
 const MOST = 512 << 20;  // bytes of an .ipa, which the page holds in memory
 const NOT_INSTALLED = 7;  // SBSLaunchApplicationWithIdentifier's
@@ -17,7 +17,7 @@ const MARKUP = `
       <select name="genre" aria-label="Genre"><option value="">All Genres</option></select>
     </form>
   </header>
-  <div id="list"><ul></ul><p id="message"></p></div>
+  <div id="list"><ul role="list"></ul><p id="message"></p></div>
   <p id="said" role="status"></p>`;
 
 export function showArchive(guest, { archive, symbols, env }, log, collectGarbage) {
@@ -44,6 +44,7 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
     const reply = await fetch(page.url, { signal: search.signal, cache: how });
     if (!reply.ok) throw new Error(`${page.url}: ${reply.status}`);
     const { apps, next_url } = await reply.json();
+    page.used = performance.now();
     page.apps = apps.map(({ name, developer, bundle_id, ipa_id, icon_url, size, sha1 }) => ({ name, developer, bundle_id, ipa_id, icon_url, size, sha1 }));
     return next_url;
   }
@@ -94,6 +95,7 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
   }
 
   const shown = new Map();
+  let slowing;
   function show() {
     const height = parseFloat(getComputedStyle(document.documentElement).fontSize) * 4;
     const first = Math.floor(list.scrollTop / height), end = list.clientHeight >= height ? Math.ceil((list.scrollTop + list.clientHeight) / height) : first;
@@ -111,6 +113,12 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
     const kept = pages.filter((p) => p.apps).sort((a, b) => b.used - a.used);
     for (const page of kept.slice(PAGES_KEPT)) page.apps = null;
     if (end > first && end >= count() && next && !loading) more();
+    slowing ??= setTimeout(showIcons, FLYING_MS, list.scrollTop);
+  }
+  function showIcons(from) {
+    slowing = null;
+    if (Math.abs(list.scrollTop - from) > list.clientHeight / 4) return show();
+    for (const { app, firstChild: icon } of shown.values()) if (app?.icon_url && !icon.src) icon.src = app.icon_url;
   }
   function newRow(index) {
     const row = document.createElement('li');
@@ -127,15 +135,18 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
     row.querySelector('.name').textContent = app.name;
     const button = row.querySelector('button'), icon = row.querySelector('img');
     button.hidden = false;
-    button.onclick = () => (stateOf(app).text === 'Open' ? open(app) : install(app)).catch(complain);
-    icon.onerror = () => icon.removeAttribute('src');
-    setTimeout(() => { if (row.isConnected && app.icon_url) icon.src = app.icon_url; }, ICON_MS);
+    button.onclick = () => {
+      const { text, busy } = stateOf(app);
+      if (!busy) (text === 'Open' ? open(app) : install(app)).catch(complain);
+    };
+    icon.onerror = () => { icon.hidden = true; };
     label(row);
   }
   function label(row) {
-    const { text, about, disabled } = stateOf(row.app), button = row.querySelector('button');
+    const { text, about, busy, disabled } = stateOf(row.app), button = row.querySelector('button');
     button.textContent = text;
     button.disabled = Boolean(disabled);
+    button.ariaDisabled = Boolean(busy);  // disabled would take the keyboard's focus away for as long as it installs
     button.setAttribute('aria-label', `${text} ${row.app.name}`);
     row.querySelector('.about').textContent = about ?? row.app.developer ?? '';
   }
@@ -150,16 +161,16 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
     if (app.size > MOST) return say(app, { text: 'Install', about: 'Too large', disabled: true });
     const stream = guest.newStream(), begun = performance.now(), seconds = () => ((performance.now() - begun) / 1000).toFixed(1);
     const first = ![...states.values()].some(({ text }) => text === 'Open');
-    say(app, { text: 'Waiting', disabled: true });
+    say(app, { text: 'Waiting', busy: true });
     const placed = guest.agent(`dlicon add ${stream}`).then(() => first && guest.showIcon()).catch(complain);
     let reason, got;
     const getApp = async (onProgress) => {
       const ipa = await download({ ...app, url: `${archive}/api/emulator/ipa/${app.ipa_id}` }, (part) => {
         onProgress(part);
-        say(app, { text: `${Math.floor(part * 100)}%`, disabled: true });
+        say(app, { text: `${Math.floor(part * 100)}%`, busy: true });
       });
       got = seconds();
-      say(app, { text: 'Installing', disabled: true });
+      say(app, { text: 'Installing', busy: true });
       system ??= symbols && new Set(new TextDecoder().decode(await read(symbols)).split('\n'));
       reason = await refusal(ipa, system).catch((e) => {
         complain(e);
