@@ -1108,7 +1108,8 @@ static bool amc_engine0_20(IPodTouchAMCState *s, uint32_t head)
         if (!bytes || from_space > 1 || to_space > 1 || from == -1 || to == -1) {
             return false;
         }
-        g_autofree uint8_t *data = g_malloc(bytes);
+        g_autofree uint8_t *data = g_malloc(bytes);        /* bounded: a halfword, both ends checked above */
+        /* bounded: the same */
         address_space_read(&address_space_memory, from, MEMTXATTRS_UNSPECIFIED, data, bytes);
         address_space_write(&address_space_memory, to, MEMTXATTRS_UNSPECIFIED, data, bytes);
         AMCT("engine 0: %u bytes %08x -> %08x", bytes, le32_to_cpu(w[2]), dst);
