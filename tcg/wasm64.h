@@ -38,6 +38,10 @@ struct WasmContext {
      * unwinding): the TB to re-enter, and its registers and block index.
      */
     uint32_t rewind_pending;
+
+    /* Nonzero while the stack unwinds for a coroutine switch. */
+    uint32_t switching;
+
     void *resume_tb;
     uint64_t save[17];
 };
@@ -45,8 +49,11 @@ struct WasmContext {
 /* Instantiated Wasm function of a TB */
 typedef uintptr_t (*wasm_tb_func)(struct WasmContext *);
 
-/* Set while this thread's stack unwinds for a coroutine switch (util/coroutine-wasm.c). */
-QEMU_DECLARE_CO_TLS(uint32_t, qemu_coroutine_wasm_switching)
+/*
+ * Where util/coroutine-wasm.c says, if anywhere, that this thread's stack
+ * unwinds for a coroutine switch.
+ */
+QEMU_DECLARE_CO_TLS(uint32_t *, qemu_coroutine_wasm_switching)
 
 /* A helper: its table index and its encoded function type. */
 struct WasmHelper {
@@ -58,6 +65,9 @@ struct WasmHelper {
 struct WasmReloc {
     uint32_t at, helper;
 };
+
+/* In place of a helper: the module's function that goes to the TB it is given. */
+#define WASM_GOTO UINT32_MAX
 
 /* A goto_tb: where its target's address and function index go, if @slot is set. */
 struct WasmLink {
@@ -95,8 +105,9 @@ struct WasmTBHeader {
     uint8_t *body;
     struct WasmHelper *helpers;
     struct WasmReloc *relocs;
+    uint32_t *hints; /* the body's branches that are seldom taken */
     struct WasmLink links[2];
-    uint32_t body_size, nhelpers, nrelocs;
+    uint32_t body_size, nhelpers, nrelocs, nhints;
 
     /* How many times the TB ran before it was queued for a module, or since. */
     int32_t counter;

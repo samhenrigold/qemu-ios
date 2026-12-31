@@ -801,12 +801,53 @@ static void end_section(GByteArray *b, guint start)
     wasm_fill_leb128(b->data + start - WASM_RELOC_LEN, b->len - start);
 }
 
+/*
+ * The code of (ctx, tb) -> exit value: tail calls the TB if it is instantiated,
+ * else returns to the dispatcher for it. No TB (0) ends the run.
+ */
+static void out_goto(GByteArray *b)
+{
+#if defined(WASM64_MEMORY64_2)
+#define ADDRESS 0xa7,           /* i32.wrap_i64 */
+#else
+#define ADDRESS
+#endif
+    g_autoptr(GByteArray) c = g_byte_array_new();
+    static const uint8_t head[] = {
+        1, 1, 0x7e,             /* one local, i64 */
+        0x02, 0x40,             /* block */
+        0x20, 1, 0x50, 0x0d, 0, /*   br_if 0 (i64.eqz (local.get 1)) */
+        0x20, 1, ADDRESS 0x29, 0, /* (i64.load (local.get 1)) at: */
+    }, middle[] = {
+        0x22, 2, 0x50, 0x0d, 0, /*   br_if 0 (i64.eqz (local.tee 2)) */
+        0x20, 0, 0x20, 2, ADDRESS /* (local.get 0) (local.get 2) */
+        0x13, 0, 0,             /*   return_call_indirect, type 0 */
+        0x0b,                   /* end */
+        0x20, 0, ADDRESS 0x20, 1, /* (local.get 0) (local.get 1) */
+        0x37, 0,                /* i64.store at: */
+    }, tail[] = {
+        0x42, 0, 0x0b,          /* (i64.const 0) */
+    };
+
+#undef ADDRESS
+    g_byte_array_append(c, head, sizeof(head));
+    out_leb128(c, offsetof(struct WasmTBHeader, func));
+    g_byte_array_append(c, middle, sizeof(middle));
+    out_leb128(c, offsetof(struct WasmContext, tb_ptr));
+    g_byte_array_append(c, tail, sizeof(tail));
+    out_leb128(b, c->len);
+    g_byte_array_append(b, c->data, c->len);
+}
+
 /* One module of @num TBs' functions, which it puts in the table from @base. */
 static void build_module(GByteArray *b, GArray *helpers, uintptr_t base,
                          struct WasmTBHeader **tbs, int num)
 {
     static const uint8_t magic[] = { 0, 'a', 's', 'm', 1, 0, 0, 0 };
-    static const uint8_t tb_type[] = { 0x60, 1, 0x7e, 1, 0x7e };
+    /* (ctx) -> exit value, and the same with a TB to go to */
+    static const uint8_t own_types[] = {
+        0x60, 1, 0x7e, 1, 0x7e, 0x60, 2, 0x7e, 0x7e, 1, 0x7e
+    };
 #if defined(WASM64_MEMORY64_2)
     static const uint8_t memory[] = { 0x02, 0x03, 0, 0x80, 0x80, 0x04 };
     static const uint8_t table[] = { 0x01, 0x70, 0x00, 0 };
@@ -833,9 +874,9 @@ static void build_module(GByteArray *b, GArray *helpers, uintptr_t base,
 
     g_byte_array_append(b, magic, sizeof(magic));
 
-    at = begin_section(b, 1);  /* types: a TB's, then one for each helper */
-    out_leb128(b, 1 + uses->len);
-    g_byte_array_append(b, tb_type, sizeof(tb_type));
+    at = begin_section(b, 1);  /* types: our two, then one for each helper */
+    out_leb128(b, 2 + uses->len);
+    g_byte_array_append(b, own_types, sizeof(own_types));
     for (int i = 0; i < uses->len; i++) {
         struct WasmHelper *h = g_ptr_array_index(uses, i);
         g_byte_array_append(b, h->type, h->type_len);
@@ -857,14 +898,14 @@ static void build_module(GByteArray *b, GArray *helpers, uintptr_t base,
         out_name(b, "h");
         out_name(b, name);
         out8(b, 0);
-        out_leb128(b, 1 + i);
+        out_leb128(b, 2 + i);
     }
     end_section(b, at);
 
     at = begin_section(b, 3);  /* functions */
-    out_leb128(b, num);
-    for (int i = 0; i < num; i++) {
-        out8(b, 0);
+    out_leb128(b, num + 1);
+    for (int i = 0; i <= num; i++) {
+        out8(b, i == num);
     }
     end_section(b, at);
 
@@ -887,8 +928,22 @@ static void build_module(GByteArray *b, GArray *helpers, uintptr_t base,
     }
     end_section(b, at);
 
-    at = begin_section(b, 10);  /* code */
+    at = begin_section(b, 0);
+    out_name(b, "metadata.code.branch_hint");
     out_leb128(b, num);
+    for (int i = 0; i < num; i++) {
+        out_leb128(b, uses->len + i);
+        out_leb128(b, tbs[i]->nhints);
+        for (int k = 0; k < tbs[i]->nhints; k++) {
+            out_leb128(b, tbs[i]->hints[k]);
+            out8(b, 1);
+            out8(b, 0);
+        }
+    }
+    end_section(b, at);
+
+    at = begin_section(b, 10);  /* code */
+    out_leb128(b, num + 1);
     for (int i = 0; i < num; i++) {
         guint body;
 
@@ -897,10 +952,11 @@ static void build_module(GByteArray *b, GArray *helpers, uintptr_t base,
         g_byte_array_append(b, tbs[i]->body, tbs[i]->body_size);
         for (int k = 0; k < tbs[i]->nrelocs; k++) {
             struct WasmReloc *r = &tbs[i]->relocs[k];
-            void *func = (void *)tbs[i]->helpers[r->helper].func;
+            uint32_t to = r->helper == WASM_GOTO ? uses->len + num :
+                GPOINTER_TO_UINT(g_hash_table_lookup(
+                    index, (void *)tbs[i]->helpers[r->helper].func));
 
-            wasm_fill_leb128(b->data + body + r->at, GPOINTER_TO_UINT(
-                                 g_hash_table_lookup(index, func)));
+            wasm_fill_leb128(b->data + body + r->at, to);
         }
         for (int k = 0; k < ARRAY_SIZE(tbs[i]->links); k++) {
             const struct WasmLink *l = &tbs[i]->links[k];
@@ -921,6 +977,7 @@ static void build_module(GByteArray *b, GArray *helpers, uintptr_t base,
             }
         }
     }
+    out_goto(b);
     end_section(b, at);
 }
 
@@ -979,6 +1036,7 @@ static void init_wasm(void)
     ctx.stack = g_malloc(TCG_STATIC_CALL_ARGS_SIZE + TCG_STATIC_FRAME_SIZE);
     ctx.buf128 = g_malloc(16);
     ctx.tci_tb_ptr = (uint32_t *)&tci_tb_ptr;
+    set_qemu_coroutine_wasm_switching(&ctx.switching);
     jit_thread = !qatomic_xchg(&jit_thread_claimed, 1);
     if (getenv("IT_WASM_THRESHOLD")) {
         INSTANTIATE_NUM = atoi(getenv("IT_WASM_THRESHOLD"));
