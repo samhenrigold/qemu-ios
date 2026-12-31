@@ -486,6 +486,8 @@ static void lcd_commit(IPodTouchLCDState *s)
     if (!s->front) {
         s->front = g_malloc(s->pw * s->ph * 4);
     }
+    /* shortcut: a frame on the GPU is read back here, about 1 ms, for each repeated commit; copy it to a second texture
+     * if that shows. It cannot stay where it is: the guest already draws the next frame there. */
     gles_scanout_flush(base);
     lcd_bus_read(s, base, s->front, s->pw * s->ph * 4);
     s->front_valid = true;
