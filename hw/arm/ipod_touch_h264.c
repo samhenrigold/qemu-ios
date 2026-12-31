@@ -348,20 +348,11 @@ static bool h264_slice_nals(IPodH264State *s, GByteArray **sps,
     return true;
 }
 
-static GByteArray *h264_reference_pixels(IPodH264State *s, uint32_t y,
-                                        uint32_t uv, unsigned frame)
+/* `pixels`: the picture as NV12, `width` bytes a row. */
+static GByteArray *h264_pcm_picture(IPodH264State *s, const uint8_t *pixels,
+                                    unsigned width, unsigned height, unsigned frame)
 {
-    if (!h264_size_ok(s)) {
-        return NULL;
-    }
-    unsigned width = MIN(s->regs[0x1030 / 4], 128) * 16, height = MIN(s->regs[0x1034 / 4], 128) * 16;
     unsigned bytes = width * height;
-    g_autofree uint8_t *pixels = g_malloc(bytes * 3 / 2);
-    if (address_space_read(&address_space_memory, y, MEMTXATTRS_UNSPECIFIED, pixels, bytes) ||
-        address_space_read(&address_space_memory, uv, MEMTXATTRS_UNSPECIFIED,
-                           pixels + bytes, bytes / 2)) {
-        return NULL;
-    }
     /* Native decoders hide their reference-picture buffers. Seed them with
      * lossless I_PCM pictures from the actual guest DMA planes, in L0 order.
      * This avoids an invented second DPB with stale guest ownership. P frames
@@ -396,6 +387,23 @@ static GByteArray *h264_reference_pixels(IPodH264State *s, uint32_t y,
     }
     h264_put(picture, &bit, 1, 1);
     return h264_escape(picture, bit);
+}
+
+static GByteArray *h264_reference_pixels(IPodH264State *s, uint32_t y,
+                                        uint32_t uv, unsigned frame)
+{
+    if (!h264_size_ok(s)) {
+        return NULL;
+    }
+    unsigned width = MIN(s->regs[0x1030 / 4], 128) * 16, height = MIN(s->regs[0x1034 / 4], 128) * 16;
+    unsigned bytes = width * height;
+    g_autofree uint8_t *pixels = g_malloc(bytes * 3 / 2);
+    if (address_space_read(&address_space_memory, y, MEMTXATTRS_UNSPECIFIED, pixels, bytes) ||
+        address_space_read(&address_space_memory, uv, MEMTXATTRS_UNSPECIFIED,
+                           pixels + bytes, bytes / 2)) {
+        return NULL;
+    }
+    return h264_pcm_picture(s, pixels, width, height, frame);
 }
 
 /* One hardware job is one slice. libavcodec's chunk mode retains a partial
@@ -439,6 +447,22 @@ static GByteArray *h264_replay_slice(IPodH264State *s, H264SoftwareSlice *job,
     if (!h264_slice_nals(&saved, &sps, &pps, &slice, &references,
                          pcm_bit_offset)) return NULL;
     return slice;
+}
+
+static bool h264_codec_open(IPodH264State *s)
+{
+    const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+    if (!codec) return false;
+    s->codec = avcodec_alloc_context3(codec);
+    s->frame = av_frame_alloc();
+    if (!s->codec || !s->frame) return false;
+    s->codec->thread_count = 1;
+    s->codec->flags2 |= AV_CODEC_FLAG2_CHUNKS;
+    s->codec->err_recognition = AV_EF_EXPLODE;
+    /* Keep macroblock coverage checks. The packaged FFmpeg chunk fix
+     * defers concealment until picture completion, not each slice. */
+    return av_opt_set_int(s->codec->priv_data, "enable_er", 1, 0) >= 0 &&
+           avcodec_open2(s->codec, codec, NULL) >= 0;
 }
 
 static bool h264_decode_software(IPodH264State *s)
@@ -503,20 +527,7 @@ static bool h264_decode_software(IPodH264State *s)
     g_ptr_array_add(s->partial_slices, job);
     s->partial_bytes += retained;
     bool recreate = !s->codec;
-    if (recreate) {
-        const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_H264);
-        if (!codec) goto fail;
-        s->codec = avcodec_alloc_context3(codec);
-        s->frame = av_frame_alloc();
-        if (!s->codec || !s->frame) goto fail;
-        s->codec->thread_count = 1;
-        s->codec->flags2 |= AV_CODEC_FLAG2_CHUNKS;
-        s->codec->err_recognition = AV_EF_EXPLODE;
-        /* Keep macroblock coverage checks. The packaged FFmpeg chunk fix
-         * defers concealment until picture completion, not each slice. */
-        if (av_opt_set_int(s->codec->priv_data, "enable_er", 1, 0) < 0 ||
-            avcodec_open2(s->codec, codec, NULL) < 0) goto fail;
-    }
+    if (recreate && !h264_codec_open(s)) goto fail;
     if (recreate || !first || references.count != previous_count) {
         avcodec_flush_buffers(s->codec);
         av_frame_unref(s->frame);
@@ -842,8 +853,286 @@ static const TypeInfo h264_type = {
     .class_init = h264_class_init,
 };
 
+/*
+ * The S5L8900's decoder ("h264bpd,s5l8900x", the first iPhone and iPod touch; AppleH264BPD 9.0.5, 4A102 c03911b0). The
+ * driver parses the slice headers itself. One job is one Baseline picture: its slices in a table in memory, planar
+ * 4:2:0 surfaces, up to sixteen references as Y, Cb, Cr addresses from offset 0, the latest first.
+ */
+#define BPD_OUT         0xcc    /* Y, Cb, Cr */
+#define BPD_SLICES      0xdc    /* the table, 32 bytes a slice */
+#define BPD_SIZE        0xe0    /* macroblocks: width, height << 8 */
+#define BPD_STRIDE      0xe4    /* luma, chroma << 16 */
+#define BPD_CTRL        0xe8    /* bit 0 starts, slices << 16 */
+#define BPD_DONE        0xf0
+#define BPD_ERROR       0xf4    /* bit 29 the engine stopped, bit 28 a decoding error */
+#define BPD_CLEAR       0x118
+#define BPD_EDGE_LINE   (1u << 3)   /* interrupt 0x23 in the edge controller's second acknowledge word */
+
+typedef struct S5L8900H264State {
+    SysBusDevice parent_obj;
+    MemoryRegion iomem, edge;
+    uint32_t regs[0x1000 / 4];
+    qemu_irq irq;
+    bool irq_level;
+    IPodH264State *decoder;     /* the bitstream code's registers; nothing of it outlives a job */
+} S5L8900H264State;
+
+#ifdef IT_HAVE_AVCODEC
+static bool bpd_plane(uint32_t base, unsigned stride, unsigned width, unsigned height)
+{
+    return base >= 0x08000000 && stride >= width &&
+           (uint64_t)base + (uint64_t)stride * (height - 1) + width <= 0x10000000;
+}
+
+static bool bpd_planes(const uint32_t *base, const unsigned *stride, unsigned width, unsigned height)
+{
+    return bpd_plane(base[0], stride[0], width, height) &&
+           bpd_plane(base[1], stride[1], width / 2, height / 2) &&
+           bpd_plane(base[2], stride[1], width / 2, height / 2);
+}
+
+/* The slice's bytes from its first macroblock on, without the emulation prevention bytes. */
+static bool bpd_slice_data(IPodH264State *d, uint32_t start, uint32_t length)
+{
+    if (!length || length > 4 * 1024 * 1024 || !bpd_plane(start - 2, length + 2, length + 2, 1)) return false;
+    g_autofree uint8_t *input = g_malloc(length + 2);
+    if (address_space_read(&address_space_memory, start - 2, MEMTXATTRS_UNSPECIFIED, input, length + 2)) return false;
+    unsigned zeros = input[1] ? 0 : input[0] ? 1 : 2;
+    g_byte_array_set_size(d->rbsp, 0);
+    for (unsigned i = 2; i < length + 2; i++) {
+        if (zeros == 2 && input[i] == 3) {
+            zeros = 0;
+            continue;
+        }
+        g_byte_array_append(d->rbsp, input + i, 1);
+        zeros = input[i] ? 0 : MIN(zeros + 1, 2);
+    }
+    return true;
+}
+
+static bool bpd_seed_reference(IPodH264State *d, const uint32_t *base, const unsigned *stride,
+                               unsigned width, unsigned height, unsigned frame)
+{
+    unsigned bytes = width * height;
+    g_autofree uint8_t *pixels = g_malloc(bytes * 3 / 2), *row = g_malloc(width / 2);
+    for (unsigned y = 0; y < height; y++) {
+        if (address_space_read(&address_space_memory, base[0] + y * stride[0], MEMTXATTRS_UNSPECIFIED,
+                               pixels + y * width, width)) return false;
+    }
+    for (unsigned y = 0; y < height; y++) {
+        unsigned c = y & 1;
+        if (address_space_read(&address_space_memory, base[1 + c] + y / 2 * stride[1], MEMTXATTRS_UNSPECIFIED,
+                               row, width / 2)) return false;
+        for (unsigned x = 0; x < width / 2; x++) {
+            pixels[bytes + y / 2 * width + x * 2 + c] = row[x];
+        }
+    }
+    g_autoptr(GByteArray) nal = h264_pcm_picture(d, pixels, width, height, frame);
+    if (h264_software_packet(d, nal, 0) != 1) return false;
+    av_frame_unref(d->frame);
+    return true;
+}
+
+static bool bpd_decode(S5L8900H264State *s)
+{
+    const uint32_t *r = s->regs;
+    IPodH264State *d = s->decoder;
+    unsigned mw = r[BPD_SIZE / 4] & 0x3f, mh = r[BPD_SIZE / 4] >> 8 & 0x3f;
+    unsigned width = mw * 16, height = mh * 16, count = r[BPD_CTRL / 4] >> 16 & 0x7ff;
+    unsigned stride[2] = { r[BPD_STRIDE / 4] & 0x3ff, r[BPD_STRIDE / 4] >> 16 & 0x1ff };
+    uint32_t table[64][8];
+    H264References references = {0};
+    if (!mw || !mh || !count || count > G_N_ELEMENTS(table) ||
+        !bpd_planes(r + BPD_OUT / 4, stride, width, height) ||
+        address_space_read(&address_space_memory, r[BPD_SLICES / 4], MEMTXATTRS_UNSPECIFIED, table, count * 32)) {
+        return false;
+    }
+    for (unsigned i = 0; i < count; i++) {
+        for (unsigned j = 0; j < 8; j++) table[i][j] = le32_to_cpu(table[i][j]);
+        if (!(table[i][0] >> 6 & 15)) references.count = MAX(references.count, (table[i][1] >> 10 & 15) + 1);
+        if ((table[i][1] ^ table[0][1]) & 0xfc000) return false;    /* one picture parameter set a picture */
+    }
+    for (unsigned i = 0; i < references.count; i++) {
+        /* A list longer than the pictures there are (after a key frame): the oldest again, which no slice uses. */
+        if (!r[i * 3]) {
+            references.count = i;
+            break;
+        }
+        if (!bpd_planes(r + i * 3, stride, width, height)) return false;
+    }
+    for (unsigned i = 0; i < 16; i++) references.list[i] = MIN(i, MAX(references.count, 1) - 1);
+    if (!d->codec && !h264_codec_open(d)) return false;
+    avcodec_flush_buffers(d->codec);
+    av_frame_unref(d->frame);
+    int complete = 0;
+    for (unsigned i = 0, first = 0; i < count; i++) {
+        const uint32_t *slice = table[i];
+        unsigned type = slice[0] >> 6 & 15, pcm_bit_offset;
+        g_autoptr(GByteArray) sps = NULL, pps = NULL, nal = NULL;
+        if (complete || (type == 0 && !references.count) || first >= mw * mh ||
+            !bpd_slice_data(d, slice[5] + slice[4] / 8, slice[6])) return false;
+        memset(d->regs + 0x1000 / 4, 0, 0x100);
+        d->regs[0x100c / 4] = 1;
+        d->regs[0x1018 / 4] = slice[1] >> 14 & 1;
+        d->regs[0x1024 / 4] = slice[1] >> 15 & 31;
+        d->regs[0x1028 / 4] = slice[0] & 63;
+        d->regs[0x102c / 4] = type;
+        d->regs[0x1030 / 4] = mw;
+        d->regs[0x1034 / 4] = mh;
+        d->regs[0x1038 / 4] = first / mw;
+        d->regs[0x103c / 4] = first % mw;
+        d->regs[0x1040 / 4] = slice[1] >> 10 & 15;
+        d->regs[0x105c / 4] = slice[1] >> 8 & 3;
+        d->regs[0x1060 / 4] = (((slice[1] >> 4 & 15) ^ 8) - 8) * 2;
+        d->regs[0x1064 / 4] = (((slice[1] & 15) ^ 8) - 8) * 2;
+        d->regs[0x10d4 / 4] = 2;
+        d->bit = slice[4] & 7;
+        d->exhausted = false;
+        if (!h264_slice_nals(d, &sps, &pps, &nal, &references, &pcm_bit_offset)) return false;
+        if (!i) {
+            if (h264_software_packet(d, sps, 0) || h264_software_packet(d, pps, 0)) return false;
+            for (unsigned j = 0; j < references.count; j++) {
+                if (!bpd_seed_reference(d, r + (references.count - 1 - j) * 3, stride, width, height, j)) return false;
+            }
+        }
+        complete = h264_software_packet(d, nal, pcm_bit_offset);
+        if (complete < 0) return false;
+        first += slice[0] >> 10 & 0x7ff;
+    }
+    const AVFrame *frame = d->frame;
+    if (!complete || frame->format != AV_PIX_FMT_YUV420P || frame->width != width || frame->height != height) {
+        return false;
+    }
+    for (unsigned plane = 0; plane < 3; plane++) {
+        for (unsigned y = 0; y < (plane ? height / 2 : height); y++) {
+            if (address_space_write(&address_space_memory, r[BPD_OUT / 4 + plane] + y * stride[!!plane],
+                                    MEMTXATTRS_UNSPECIFIED, frame->data[plane] + y * frame->linesize[plane],
+                                    plane ? width / 2 : width)) return false;
+        }
+    }
+    av_frame_unref(d->frame);
+    return true;
+}
+#endif
+
+static void bpd_set_irq(S5L8900H264State *s, bool level)
+{
+    s->irq_level = level;
+    qemu_set_irq(s->irq, level);
+}
+
+static uint64_t bpd_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return ((S5L8900H264State *)opaque)->regs[addr / 4];
+}
+
+static void bpd_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
+{
+    S5L8900H264State *s = opaque;
+    s->regs[addr / 4] = value;
+    if (addr == BPD_CTRL && (value & 1)) {
+        bool ok = false;
+#ifdef IT_HAVE_AVCODEC
+        ok = bpd_decode(s);
+        if (!ok) h264_host_decoder_close(s->decoder);
+#endif
+        trace_s5l8900_h264_job(s->regs[BPD_SIZE / 4], s->regs[BPD_CTRL / 4], s->regs[BPD_OUT / 4], ok);
+        s->regs[BPD_CTRL / 4] &= ~1u;
+        s->regs[BPD_DONE / 4] = 1;
+        s->regs[BPD_ERROR / 4] = ok ? 0 : 1u << 28;
+        bpd_set_irq(s, true);
+    } else if (addr == BPD_CLEAR) {
+        s->regs[BPD_DONE / 4] = s->regs[BPD_ERROR / 4] = 0;
+        bpd_set_irq(s, false);
+    }
+}
+
+/* The edge controller drops its latch when the driver acknowledges the line there (4A102 c04957b4), before it runs the
+ * handler; the engine itself is only cleared once the waiting thread is back. */
+static void bpd_edge_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
+{
+    if (value & BPD_EDGE_LINE) bpd_set_irq(opaque, false);
+}
+
+static uint64_t bpd_edge_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return 0;
+}
+
+static const MemoryRegionOps bpd_ops = {
+    .read = bpd_read, .write = bpd_write, .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 4, .valid.max_access_size = 4,
+};
+static const MemoryRegionOps bpd_edge_ops = {
+    .read = bpd_edge_read, .write = bpd_edge_write, .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 4, .valid.max_access_size = 4,
+};
+
+static void bpd_reset(DeviceState *dev)
+{
+    S5L8900H264State *s = (S5L8900H264State *)dev;
+    memset(s->regs, 0, sizeof(s->regs));
+    bpd_set_irq(s, false);
+}
+
+static void bpd_init(Object *obj)
+{
+    S5L8900H264State *s = (S5L8900H264State *)obj;
+    s->decoder = g_new0(IPodH264State, 1);
+    s->decoder->rbsp = g_byte_array_new();
+    memory_region_init_io(&s->iomem, obj, &bpd_ops, s, "s5l8900-h264", 0x1000);
+    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->iomem);
+    memory_region_init_io(&s->edge, obj, &bpd_edge_ops, s, "s5l8900-h264-edge", 4);
+    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->edge);
+    sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq);
+}
+
+static void bpd_finalize(Object *obj)
+{
+    S5L8900H264State *s = (S5L8900H264State *)obj;
+    h264_host_decoder_close(s->decoder);
+    g_byte_array_unref(s->decoder->rbsp);
+    g_free(s->decoder);
+}
+
+static int bpd_post_load(void *opaque, int version_id)
+{
+    S5L8900H264State *s = opaque;
+    bpd_set_irq(s, s->irq_level);
+    return 0;
+}
+
+static const VMStateDescription bpd_vmstate = {
+    .name = "s5l8900-h264",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .post_load = bpd_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32_ARRAY(regs, S5L8900H264State, 0x1000 / 4),
+        VMSTATE_BOOL(irq_level, S5L8900H264State),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+static void bpd_class_init(ObjectClass *klass, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    dc->vmsd = &bpd_vmstate;
+    device_class_set_legacy_reset(dc, bpd_reset);
+}
+
+static const TypeInfo bpd_type = {
+    .name = "s5l8900.h264",
+    .parent = TYPE_SYS_BUS_DEVICE,
+    .instance_size = sizeof(S5L8900H264State),
+    .instance_init = bpd_init,
+    .instance_finalize = bpd_finalize,
+    .class_init = bpd_class_init,
+};
+
 static void h264_register(void)
 {
     type_register_static(&h264_type);
+    type_register_static(&bpd_type);
 }
 type_init(h264_register)

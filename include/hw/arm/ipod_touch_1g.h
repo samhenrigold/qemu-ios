@@ -52,6 +52,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(IPodTouch1GMachineState, IPOD_TOUCH_1G_MACHINE)
 #define N45_UART0_IRQ       0x18
 #define N45_TVOUT_SDO_IRQ   0x1E
 #define N45_AMC_IRQ           0x12
+#define N45_H264BPD_IRQ       0x23
 #define N45_ADM_IRQ         0x25
 #define N45_TVOUT_MIXER_IRQ 0x26
 #define N45_AES_IRQ         0x27

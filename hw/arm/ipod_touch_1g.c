@@ -962,7 +962,12 @@ static void n45_machine_init(MachineState *machine)
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, N45_AMC_BASE);
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, n45_irq(s, N45_AMC_IRQ));
-    allocate_ram(sysmem, "h264bpd", N45_H264BPD_BASE, 0x1000);
+    allocate_ram(sysmem, "h264bpd", N45_H264BPD_BASE, 0x1000);     /* under the decoder: a saved state's block */
+    dev = qdev_new("s5l8900.h264");
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_mmio_map_overlap(SYS_BUS_DEVICE(dev), 0, N45_H264BPD_BASE, 1);
+    sysbus_mmio_map_overlap(SYS_BUS_DEVICE(dev), 1, N45_EDGEIC_BASE + 0xC, 1);
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, n45_irq(s, N45_H264BPD_IRQ));
 
     /* NOR: 1 MiB parallel CFI flash on -drive if=pflash */
     DriveInfo *dinfo = drive_get(IF_PFLASH, 0, 0);
