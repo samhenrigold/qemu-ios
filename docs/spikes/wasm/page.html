@@ -25,6 +25,7 @@
 <script type="module">
 import { drainOps, Nand, PAGE, RUN } from './paged-file.mjs';
 import { Guest, listApps } from './apps.mjs';
+import { connect } from './hooks.mjs';
 
 const queue = [];
 let sending;
@@ -373,6 +374,9 @@ ready = true;
 log(`page: module ready ${since()}`);
 collectGarbage();
 guest.M = M;
-if (man.env.SPIKE_LIVE) playLive(M);
+if (man.env.SPIKE_LIVE) {
+  playLive(M);
+  connect(guest, M, man, log);
+}
 if (man.apps) listApps(guest, man, log, collectGarbage);
 </script>

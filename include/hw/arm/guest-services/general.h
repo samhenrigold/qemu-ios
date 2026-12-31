@@ -106,13 +106,14 @@ typedef enum {
     QC_AG_WRITE = 0x163,
     QC_AG_DONE = 0x164,
     QC_AG_HOSTTIME = 0x165,
-    QC_UI_POLL = 0x166,  // offset = process id; retval = request cookie or zero
+    QC_UI_POLL = 0x166,  // offset = process id, length = 1 with a focused text field; retval = request cookie or zero
     QC_UI_READ = 0x167,  // token = cookie, same bounded window ABI
     QC_UI_WRITE = 0x168,
     QC_UI_DONE = 0x169,
     QC_AG_UI_ROUTE = 0x16a, // root daemon hands current request to offset = pid
     QC_AG_STREAM_READ = 0x16b, // it_install, with the daemon's token, offset = stream: its next bytes; retval 0: none yet
     QC_AG_STREAM_DONE = 0x16c, // offset = status, window = text
+    QC_UI_LINK = 0x16d, // it_typein in the app in front, window = a web address it opens; retval 1: the host takes it
 
     // Guest packages: offer, payload windows, it_boot's report
     // (hw/arm/guest-package.h, contrib/it-boot).
