@@ -3965,6 +3965,9 @@ static void mdm_update_power(MDM9x15State *s)
     s->link_started = ready && s->host_ready;
     mdm_log(s, "power", s->powered, s->reset_asserted, ready);
     if (ready) {
+        /* It powers up in low power mode, and iOS sets it online. Online at once, CommCenter's first question about
+         * the mode could be answered while it still made the object the answer needs, and both waited for good. */
+        ios_bb_set_radio_mode(&s->baseband->bb, 4);
         if (s->managed_power) {
             mdm_link_update(s);
         } else if (!dev->attached) {
