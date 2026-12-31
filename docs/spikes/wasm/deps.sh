@@ -3,7 +3,7 @@
 # qemu's tests/docker/dockerfiles/emsdk-wasm64-cross.docker (no Docker), plus
 # OpenSSL's libcrypto for the AES/PKE models. Output: $ROOT/target.
 set -euo pipefail
-ROOT=${ROOT:-$HOME/Developer/wasm-deps.noindex}
+ROOT=${ROOT:-$HOME/Developer/wasm-deps.noindex} HERE=$(cd "$(dirname "$0")" && pwd)
 export TARGET=$ROOT/target SRC=$ROOT/src
 mkdir -p "$TARGET/lib" "$SRC"
 export CPATH="$TARGET/include" PKG_CONFIG_PATH="$TARGET/lib/pkgconfig" EM_PKG_CONFIG_PATH="$TARGET/lib/pkgconfig"
@@ -77,6 +77,7 @@ ffmpeg() {
   [ -f "$prefix/lib/libavcodec.a" ] && return
   fetch ffmpeg https://ffmpeg.org/releases/ffmpeg-9.0.1.tar.xz
   echo "cf38e0e28c7e5605942c4a77755349b0145804a397af37eb1fb4c77cb237f635  $SRC/ffmpeg.tar" | shasum -a 256 -c -
+  grep -q 'several frames' "$SRC/ffmpeg/libavcodec/alac.c" || (cd "$SRC/ffmpeg" && patch -p1 < "$HERE/../../../contrib/ffmpeg/alac-several-frames.patch")
   mkdir -p "$SRC/ffmpeg-build-$(basename "$prefix")"
   (cd "$SRC/ffmpeg-build-$(basename "$prefix")" && "$SRC/ffmpeg/configure" --prefix="$prefix" --disable-everything --disable-autodetect \
     --disable-programs --disable-doc --disable-avdevice --disable-avformat --disable-avfilter --disable-swscale \
