@@ -1,6 +1,7 @@
 // A page in the system's WebKit, without a visible window, Dock icon or focus: run-chrome.mjs starts it when WEBKIT names it.
 //   swiftc -O webkit-host.swift -o webkit-host; webkit-host URL
 // On an iPhone simulator it is an app that fills the screen: webkit-sim.sh builds and starts it.
+// On an iPhone (webkit-phone.sh) it also relays the page's server: see Relay.
 // Prints "pid N" for the page's process and its GPU process as they appear, and says why the page's process ended.
 // Private API, so for tests only: _setWindowOcclusionDetectionEnabled: and _setHiddenPageDOMTimerThrottlingEnabled:,
 // _setPageVisibilityBasedProcessSuppressionEnabled: keep a page nobody sees at full speed; _webProcessIdentifier and
@@ -78,15 +79,79 @@ app.delegate = host
 app.setActivationPolicy(.prohibited)
 app.run()
 #else
+import Network
 import UIKit
 
 final class Host: PageWatcher {
     let processes = Processes()
 }
 
+/// Serves the page's address on the phone itself, so that WebKit counts it as secure and isolates it. The bytes come
+/// from the Mac, which can only connect to the phone and not the other way: usb-relay.mjs keeps some connections open to
+/// `macPort`, and each connection the page makes takes one.
+final class Relay {
+    static let macPort: NWEndpoint.Port = 8124
+    private var listeners: [NWListener] = []
+    private var idle: [NWConnection] = []
+    private var waiting: [NWConnection] = []
+
+    init(pagePort: UInt16) throws {
+        try listen(on: Self.macPort) { [self] in
+            idle.append($0)
+            pair()
+        }
+        try listen(on: NWEndpoint.Port(rawValue: pagePort)!) { [self] in
+            waiting.append($0)
+            pair()
+        }
+    }
+
+    private func listen(on port: NWEndpoint.Port, accept: @escaping (NWConnection) -> Void) throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: port)
+        parameters.allowLocalEndpointReuse = true
+        let listener = try NWListener(using: parameters)
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .main)
+            accept(connection)
+        }
+        listener.start(queue: .main)
+        listeners.append(listener)
+    }
+
+    private func pair() {
+        while !idle.isEmpty, !waiting.isEmpty {
+            let mac = idle.removeFirst(), page = waiting.removeFirst()
+            copy(from: page, to: mac)
+            copy(from: mac, to: page)
+        }
+    }
+
+    private func copy(from source: NWConnection, to sink: NWConnection) {
+        source.receive(minimumIncompleteLength: 1, maximumLength: 1 << 18) { [self] data, _, done, error in
+            guard let data, !data.isEmpty else {
+                source.cancel()
+                sink.cancel()
+                return
+            }
+            sink.send(content: data, completion: .contentProcessed { [self] failed in
+                if done || error != nil || failed != nil {
+                    source.cancel()
+                    sink.cancel()
+                } else {
+                    copy(from: source, to: sink)
+                }
+            })
+        }
+    }
+}
+
 final class Scene: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     private let host = Host()
+    #if !targetEnvironment(simulator)
+    private let relay = try! Relay(pagePort: UInt16(URL(string: CommandLine.arguments[1])!.port!))
+    #endif
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         let web = WKWebView()
@@ -96,6 +161,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         window = UIWindow(windowScene: scene as! UIWindowScene)
         window?.rootViewController = controller
         window?.makeKeyAndVisible()
+        UIApplication.shared.isIdleTimerDisabled = true
         web.load(URLRequest(url: URL(string: CommandLine.arguments[1])!))
         host.processes.watch(web)
     }
