@@ -223,7 +223,8 @@ static void probe_input(const char *op, int x, int y)
 
 #ifdef __EMSCRIPTEN__
 /* SPIKE_LIVE: input from the page's own thread, which must not wait for this one. */
-static struct { char op[4]; int x, y; } live[256];
+typedef struct LiveInput { char op[4]; int x, y; } LiveInput;
+static LiveInput live[256];
 static uint32_t live_put, live_got;
 static QEMUTimer *live_timer;
 
@@ -233,7 +234,9 @@ EMSCRIPTEN_KEEPALIVE void spike_live(int op, int op2, int x, int y)
     uint32_t put = live_put;
 
     if (put - qatomic_load_acquire(&live_got) < ARRAY_SIZE(live)) {
-        live[put % ARRAY_SIZE(live)] = (typeof(live[0])){ { op, op2 }, CLAMP(x, -320, 319), CLAMP(y, -480, 479) };
+        LiveInput e = { .op = { op, op2 }, .x = MIN(MAX(x, -320), 319), .y = MIN(MAX(y, -480), 479) };
+
+        live[put % ARRAY_SIZE(live)] = e;
         qatomic_store_release(&live_put, put + 1);
     }
 }
@@ -241,7 +244,7 @@ EMSCRIPTEN_KEEPALIVE void spike_live(int op, int op2, int x, int y)
 static void live_poll(void *opaque)
 {
     for (; live_got != qatomic_load_acquire(&live_put); qatomic_store_release(&live_got, live_got + 1)) {
-        typeof(live[0]) *e = &live[live_got % ARRAY_SIZE(live)];
+        LiveInput *e = &live[live_got % ARRAY_SIZE(live)];
 
         probe_input(e->op, e->x, e->y);
     }
