@@ -35,8 +35,7 @@
 #include "accel/tcg/tcg-accel-ops.h"
 
 /* TBs executed more than this value will be compiled to wasm (IT_WASM_THRESHOLD) */
-#define HOT_RUNS 200
-static int INSTANTIATE_NUM = HOT_RUNS;
+static int INSTANTIATE_NUM = 200;
 
 /* Guest instructions by how they ran, counted from the -icount budget. */
 static struct {
@@ -1565,34 +1564,12 @@ void tcg_wasm_instantiate_tb(const void *tc_ptr)
     }
 }
 
-/*
- * An engine compiles a function when it has been entered often enough, whatever
- * the run did. A TB asked to exit does so before anything else.
- */
-void tcg_wasm_enter_tb(CPUState *cpu, const void *tc_ptr, int times);
-void tcg_wasm_enter_tb(CPUState *cpu, const void *tc_ptr, int times)
-{
-    const struct WasmTBHeader *header = tc_ptr;
-    uint16_t was = qatomic_xchg(&cpu->neg.icount_decr.u16.high, -1);
-
-    ctx.env = cpu_env(cpu);
-    ctx.tb_ptr = (void *)tc_ptr;
-    for (int i = 0; header->func && i < times; i++) {
-        ((wasm_tb_func)header->func)(&ctx);
-    }
-    qatomic_set(&cpu->neg.icount_decr.u16.high, was);
-}
-
-/* How often a TB ran, as far as it was counted: 0 if too seldom to compile it. */
-uint32_t tcg_wasm_tb_runs(const void *tc_ptr);
-uint32_t tcg_wasm_tb_runs(const void *tc_ptr)
+bool tcg_wasm_tb_is_hot(const void *tc_ptr);
+bool tcg_wasm_tb_is_hot(const void *tc_ptr)
 {
     const struct WasmTBHeader *header = tc_ptr;
 
-    if (header->func || header->queued) {
-        return HOT_RUNS;
-    }
-    return header->counter >= HOT_RUNS ? header->counter : 0;
+    return header->func || header->queued || header->counter >= INSTANTIATE_NUM;
 }
 
 void tcg_wasm_report(void);
