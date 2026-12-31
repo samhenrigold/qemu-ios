@@ -194,17 +194,14 @@ function drawnTimes() {
   }).join(', ');
 }
 
-// As collect_garbage() in tcg/wasm64.c does on the vCPU's thread: here it is what the state and NAND reads leave. It
-// stops the page for up to 0.4 s in Safari, so it runs once the state is read, and then only after many NAND reads.
-const COLLECT_AFTER = 64 << 20;
-let collectedAt = 0;
+// As collect_garbage() in tcg/wasm64.c does on the vCPU's thread: here it is what the state's reads and then each picture
+// leave, 1.6 MB a second in a game. Doing it when the state has been read stops the page for up to 0.4 s in Safari.
 function collectGarbage() {
-  collectedAt = fetches.bytes;
   try {
     for (let i = 0; i < 16; i++) new WebAssembly.Memory({ initial: 16384, maximum: 16384 });
   } catch {}
 }
-setInterval(() => { if (fetches.bytes - collectedAt > COLLECT_AFTER) collectGarbage(); }, 1000);
+setInterval(collectGarbage, 30000);
 
 // A phone whose screen goes off stops the page with it. When and how long the page stood still goes to the log.
 const stayAwake = () => navigator.wakeLock?.request('screen').then(() => log(`page: screen kept on ${since()}`), (e) => log(`page: screen may go off: ${e}`));
