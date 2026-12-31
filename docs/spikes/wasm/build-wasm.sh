@@ -13,6 +13,9 @@ PY=/opt/homebrew/opt/python@3.12/libexec/bin/python3
 export PKG_CONFIG="pkg-config --static" PKG_CONFIG_LIBDIR=$DEPS/lib/pkgconfig PKG_CONFIG_PATH=$DEPS/lib/pkgconfig EM_PKG_CONFIG_PATH=$DEPS/lib/pkgconfig CPATH=$DEPS/include
 export CFLAGS="-O3 -pthread -DWASM_BIGINT" LDFLAGS="-sWASM_BIGINT -L$DEPS/lib"
 mkdir -p "$B"; cd "$B"
+# Meson reads emscripten.txt once. Compiled blocks need its -sGLOBAL_BASE, and without it write over the program's data.
+[ ! -f config.status ] || [ config.status -nt "$SRC/configs/meson/emscripten.txt" ] ||
+  { echo "configs/meson/emscripten.txt is newer than $B: build in an empty directory"; exit 1; }
 [ -f build.ninja ] || emconfigure "$SRC/configure" --python=$PY \
   --cross-prefix=em --cc=emcc --cxx=em++ --static --cpu=wasm64 --target-list=arm-softmmu --disable-tools --disable-docs \
   --disable-slirp --disable-sdl --disable-cocoa --disable-coreaudio --disable-capstone --disable-fuse --disable-vnc \

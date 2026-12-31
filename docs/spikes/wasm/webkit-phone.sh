@@ -37,12 +37,12 @@ PBX
   xcrun devicectl device install app --device "$PHONE" "$P/dd/Build/Products/Release-iphoneos/WebKitHost.app"
   exit
 fi
-PORT=${1##*:}
+# The app comes to the front once and stays behind Safari from then on.
+PAGE=http://127.0.0.1:8125/ PORT=${1##*:}
+xcrun devicectl device info processes --device "$PHONE" 2>/dev/null | grep -q WebKitHost ||
+  { xcrun devicectl device process launch --device "$PHONE" $ID $PAGE > /dev/null; sleep 2; }
 node "$HERE/usb-relay.mjs" "$PHONE" "${PORT%/}" & RELAY=$!
-trap 'kill $RELAY 2>/dev/null; xcrun devicectl device process launch --terminate-existing --start-stopped --device "$PHONE" $ID > /dev/null 2>&1 || true' EXIT
+trap 'kill $RELAY 2>/dev/null' EXIT
 trap 'exit 143' TERM INT
-xcrun devicectl device process launch --console --terminate-existing --device "$PHONE" $ID "$1" &
-APP=$!
-sleep 2
-xcrun devicectl device process launch --terminate-existing --device "$PHONE" --payload-url "$1" com.apple.mobilesafari > /dev/null
-wait $APP
+xcrun devicectl device process launch --terminate-existing --device "$PHONE" --payload-url "$PAGE" com.apple.mobilesafari > /dev/null
+wait $RELAY
