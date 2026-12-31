@@ -110,6 +110,9 @@ static int lcd_vsync_divisor(void)
 /* True while refresh_timer_tick is driving a frame out; see lcd_refresh(). */
 static bool lcd_in_vsync_present;
 
+/* The last frame went from the GPU to the page (gles_scanout_present), past the console's surface. */
+static bool lcd_console_behind;
+
 static int lcd_vsync_legacy(void)
 {
     static int on = -1;
@@ -483,6 +486,7 @@ static void lcd_commit(IPodTouchLCDState *s)
     if (!s->front) {
         s->front = g_malloc(s->pw * s->ph * 4);
     }
+    gles_scanout_flush(base);
     lcd_bus_read(s, base, s->front, s->pw * s->ph * 4);
     s->front_valid = true;
     s->front_gen++;
@@ -883,7 +887,7 @@ static void lcd_refresh(void *opaque)
      * The frame is only a duplicate if nothing outside guest memory has changed
      * either.
      */
-    if (!lcd_in_vsync_present && !lcd->invalidate &&
+    if (!lcd_in_vsync_present && !lcd->invalidate && !lcd_console_behind &&
         lcd_bright_effective() == lcd->last_bright &&
         lcd->last_present_ns &&
         qemu_clock_get_ns(QEMU_CLOCK_REALTIME) - lcd->last_present_ns <
@@ -919,6 +923,8 @@ static void lcd_refresh(void *opaque)
      * window 2); the S5L8720 plane test would misread them as a composition. */
     if (!composed && !lcd->s5l8900 && lcd_needs_plane_composition(planes, lcd->pw, lcd->ph)) {
         if (!lcd->rotbuf) lcd->rotbuf = g_malloc(lcd->pw * lcd->ph * 4);
+        gles_scanout_flush(planes[0x24 / 4]);
+        gles_scanout_flush(planes[0x44 / 4]);
         composed = lcd_compose_planes(lcd, planes, lcd->rotbuf);
         if (!composed) {
             static bool warned;
@@ -946,6 +952,24 @@ static void lcd_refresh(void *opaque)
 
     int64_t t_blit = lcd_frametrace() ? qemu_clock_get_ns(QEMU_CLOCK_REALTIME) : 0;
     int bri = lcd_bright_effective();
+
+#ifdef __EMSCRIPTEN__
+    if (lcd_in_vsync_present) {
+        lcd_bright_lut_sync(lcd, bri);
+        if (gles_scanout_present(lcd->scanout_base, bri == 255 && lcd->gamma_identity ? NULL : lcd_bright_lut,
+                                 lcd->invalidate || bri != lcd->last_bright)) {
+            lcd->last_bright = bri;
+            lcd->last_present_ns = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
+            lcd->invalidate = 0;
+            lcd_console_behind = true;
+            return;
+        }
+    } else {
+        gles_scanout_flush(lcd->scanout_base);
+    }
+    lcd->invalidate |= lcd_console_behind;
+    lcd_console_behind = false;
+#endif
 
     dest_width = 4;
     draw_line = draw_line32_32;

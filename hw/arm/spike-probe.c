@@ -8,7 +8,7 @@
  * SPIKE_SCRIPT="MS:OP[:X:Y];..." injects input at guest-clock offsets from the
  * first tick that finds the machine running, so that with -icount every build
  * does the same guest work: d/m/u touch down/move/up at X,Y (320x480), hd/hu
- * Home down/up, p translate the IT_TB_PRELOAD set (accel/tcg/tb-trace.c), q quit.
+ * Home down/up, p translate the IT_TB_PRELOAD set (accel/tcg/tb-trace.c), s write the screen to SPIKE_SHOT-MS.ppm, q quit.
  * Each prints a "spike-mark" line and a "spike-stat" line of translation
  * counters. SPIKE_SHIFT=N makes the scripted part run at 1000/2^N MIPS on the guest's clock
  * and skip idle time (with -icount shift=0). SPIKE_FRAMES=hash samples the scanned-out picture at every display refresh,
@@ -81,6 +81,7 @@ uint32_t spike_probe_swaps;
 typedef struct ProbeEvent {
     int64_t t, vt, icount, at;  /* host us; guest ns; instructions; an input's due time, guest ns */
     uint32_t swaps, hash[2];    /* the picture's upper and lower half */
+    int32_t picture;            /* its number among those the page was given, or -1: its hash is known at the end */
     char op[4];
 } ProbeEvent;
 
@@ -98,9 +99,20 @@ static void probe_event(ProbeEvent e)
 void spike_probe_frame(QemuConsole *con, int64_t t0)
 {
     static ProbeEvent last;
-    ProbeEvent e = { .swaps = spike_probe_swaps };
+    ProbeEvent e = { .swaps = spike_probe_swaps, .picture = -1 };
 
     refreshes++;
+#ifdef __EMSCRIPTEN__
+    static uint32_t given;
+
+    if (webgl_presents() != given) {        /* this refresh went from the GPU to the page */
+        given = webgl_presents();
+        e.picture = given - 1;
+        probe_event(e);
+        last.swaps = e.swaps;
+        return;
+    }
+#endif
     if (spike_probe_frames == 'h') {
         DisplaySurface *s = qemu_console_surface(con);
         uint64_t *p = surface_data(s);
@@ -117,25 +129,39 @@ void spike_probe_frame(QemuConsole *con, int64_t t0)
     }
     sample_ns += qemu_clock_get_ns(QEMU_CLOCK_REALTIME) - t0;
     if (memcmp(e.hash, last.hash, sizeof(e.hash)) || e.swaps != last.swaps) {
-        probe_event(e);
         last = e;
 #ifdef __EMSCRIPTEN__
-        if (getenv("SPIKE_CANVAS")) {
-            DisplaySurface *s = qemu_console_surface(con);
+        DisplaySurface *s = qemu_console_surface(con);
 
+        if (getenv("SPIKE_CANVAS") && webgl_present_pixels(surface_data(s), surface_width(s), surface_height(s))) {
+            given = webgl_presents();
+            e.picture = given - 1;
+        }
+        probe_event(e);
+        if (getenv("SPIKE_CANVAS") && e.picture < 0) {
             MAIN_THREAD_ASYNC_EM_ASM({
                 Module.onFrame(HEAPU8.slice($0, $0 + $1 * $2 * 4), $1, $2, $3);
             }, (double)(uintptr_t)surface_data(s), surface_width(s), surface_height(s), emscripten_get_now());
         }
+#else
+        probe_event(e);
 #endif
     }
 }
 
 static void probe_dump(void)
 {
+#ifdef __EMSCRIPTEN__
+    webgl_report();
+#endif
     for (guint i = 0; i < events->len; i++) {
         ProbeEvent *e = &g_array_index(events, ProbeEvent, i);
 
+#ifdef __EMSCRIPTEN__
+        if (!e->op[0] && e->picture >= 0) {
+            webgl_picture_hash(e->picture, e->hash);
+        }
+#endif
         if (e->op[0]) {
             fprintf(stderr, "input op=%s t=%.6f vt=%.6f at=%.6f icount=%" PRId64 "\n", e->op,
                     e->t / 1e6, e->vt / 1e9, e->at / 1e9, e->icount);
@@ -199,6 +225,9 @@ static void script_step(void *opaque)
         if (!strcmp(op, "q")) {
             tb_trace_save();
             probe_quit();
+        } else if (op[0] == 's') {
+            g_autofree char *shot = g_strdup_printf("%s-%d.ppm", getenv("SPIKE_SHOT"), ms);
+            probe_screen(shot);
         } else if (op[0] == 'p') {
             tb_trace_preload(first_cpu);
         } else if (op[0] == 'h') {
@@ -242,6 +271,9 @@ static void probe_tick(void *opaque)
             icount_set_speed(atoi(getenv("SPIKE_SHIFT")));
         }
         qc_gles_reset_stats();
+#ifdef __EMSCRIPTEN__
+        webgl_reset_report();
+#endif
         script_base = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
         script_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, script_step, NULL);
         script_step(NULL);
@@ -261,6 +293,11 @@ void spike_probe_init(void)
     if (getenv("SPIKE_FRAMES")) {
         spike_probe_frames = getenv("SPIKE_FRAMES")[0];
         events = g_array_new(false, false, sizeof(ProbeEvent));
+#ifdef __EMSCRIPTEN__
+        if (spike_probe_frames == 'h') {
+            webgl_hash_pictures();
+        }
+#endif
     }
     if (getenv("SPIKE_EVERY_MS")) {
         probe_every_ms = MAX(atoi(getenv("SPIKE_EVERY_MS")), 10);

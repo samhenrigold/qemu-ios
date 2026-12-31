@@ -39,10 +39,23 @@ function fetchRange(path, start, end) {
   return bytes;
 }
 
+// What the page shows, as a PPM.
+function shownPicture() {
+  const { width, height } = document.getElementById('screen');
+  const ctx = new OffscreenCanvas(width, height).getContext('2d');
+  ctx.drawImage(document.getElementById('screen'), 0, 0);
+  const { data } = ctx.getImageData(0, 0, width, height);
+  return new Blob([`P6\n${width} ${height}\n255\n`, data.filter((_, i) => i % 4 !== 3)]);
+}
 async function saveScreen(FS) {
+  const dir = man.env.SPIKE_SHOT.replace(/[^/]*$/, '');
+  for (const name of FS.readdir(dir).filter((n) => n.endsWith('.ppm'))) {
+    await fetch(`/save/${name}`, { method: 'POST', body: FS.readFile(dir + name) });
+  }
+  if (drawn.copied.length) await fetch('/save/canvas.ppm', { method: 'POST', body: shownPicture() });
   const ppm = FS.readFile(man.env.SPIKE_SHOT);
   const head = /^P6\n(\d+) (\d+)\n255\n/.exec(new TextDecoder().decode(ppm.subarray(0, 32)));
-  const canvas = document.getElementById('screen');
+  const canvas = document.createElement('canvas');
   [canvas.width, canvas.height] = [+head[1], +head[2]];
   const ctx = canvas.getContext('2d');
   const img = ctx.createImageData(canvas.width, canvas.height);
@@ -53,8 +66,16 @@ async function saveScreen(FS) {
 
 // SPIKE_CANVAS=1: every new picture is drawn, and the time from the guest's refresh to the next animation frame kept.
 const drawn = { copied: [], shown: [] };
+const now = () => performance.timeOrigin + performance.now();
+// From gles-host-webgl.c: a picture already on the GPU.
+function onPicture(picture, refreshed) {
+  const canvas = document.getElementById('screen');
+  if (canvas.width !== picture.width) [canvas.width, canvas.height] = [picture.width, picture.height];
+  canvas.getContext('bitmaprenderer').transferFromImageBitmap(picture);
+  drawn.copied.push(now() - refreshed);
+  requestAnimationFrame(() => drawn.shown.push(now() - refreshed));
+}
 function onFrame(bgrx, w, h, refreshed) {
-  const now = () => performance.timeOrigin + performance.now();
   const canvas = document.getElementById('screen');
   if (canvas.width !== w || canvas.height !== h) [canvas.width, canvas.height] = [w, h];
   const pixels = new Uint32Array(bgrx.buffer);
@@ -78,6 +99,7 @@ const { default: factory } = await import('/qemu-system-arm.js');
 await factory({
   arguments: man.args,
   onFrame,
+  onPicture,
   preRun: [(M) => {
     FS = M.FS;
     for (const d of man.dirs) FS.mkdirTree(d);

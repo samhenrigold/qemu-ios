@@ -3,6 +3,11 @@
  * for the shared namespace. No window/swap or second transport is involved.
  * A guest ES 2.0 context is an ANGLE ES 2.0 (or later) context, the rest ES 1.1:
  * ANGLE runs no fixed function in a programmable context, nor shaders in an ES1 one. */
+#ifdef GLES_HOST_WEBGL
+#include "gles-host-webgl.h"
+typedef Es1Context *EGLContext;
+typedef void *EGLSurface;
+#else
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #ifdef _WIN32
@@ -38,6 +43,7 @@
 #ifndef EGL_PLATFORM_ANGLE_DEVICE_TYPE_SWIFTSHADER_ANGLE
 #define EGL_PLATFORM_ANGLE_DEVICE_TYPE_SWIFTSHADER_ANGLE 0x3487
 #endif
+#endif
 #define CGLContextObj GLESAngleContextRef
 #define CGLSetCurrentContext gles_angle_set_current
 #define CGLRetainContext gles_angle_retain
@@ -62,9 +68,35 @@ typedef struct GLESAngleContext {
     GHashTable *rect_size;
     GHashTable *tex_meta;   /* (name << 4) | lvl -> GLESAngleTexMeta*, for ES snapshot readback */
 } *CGLContextObj;
+static __thread CGLContextObj angle_current;
+
+#ifdef GLES_HOST_WEBGL
+/* A browser: each context is gles-host-webgl.c's. ES 2.0 is refused, as an MBX has none. */
+static bool gles_angle_load(void) { return es1_available(); }
+static bool gles_angle_create(CGLContextObj share, bool es2, CGLContextObj *out)
+{
+    CGLContextObj c;
+
+    if (es2 || !gles_angle_load()) return false;
+    c = g_new0(struct GLESAngleContext, 1);
+    c->refs = 1;
+    c->rect_size = share ? g_hash_table_ref(share->rect_size) : g_hash_table_new(g_direct_hash, g_direct_equal);
+    c->tex_meta = share ? g_hash_table_ref(share->tex_meta)
+                        : g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
+    c->context = es1_create(share ? share->context : NULL);
+    *out = c;
+    return true;
+}
+static int CGLSetCurrentContext(CGLContextObj c)
+{
+    es1_make_current(c ? c->context : NULL);
+    angle_current = c;
+    return 0;
+}
+static void gles_angle_destroy(CGLContextObj c) { es1_destroy(c->context); }
+#else
 static EGLDisplay angle_display = EGL_NO_DISPLAY;
 static EGLConfig angle_config;
-static __thread CGLContextObj angle_current;
 
 #ifdef _WIN32
 typedef HMODULE GLESAngleLib;
@@ -230,13 +262,18 @@ static int CGLSetCurrentContext(CGLContextObj c)
     angle_current = c;
     return 0;
 }
+static void gles_angle_destroy(CGLContextObj c)
+{
+    eglDestroyContext(angle_display, c->context);
+    eglDestroySurface(angle_display, c->surface);
+}
+#endif
 static CGLContextObj CGLRetainContext(CGLContextObj c) { c->refs++; return c; }
 static void CGLReleaseContext(CGLContextObj c)
 {
     if (--c->refs) return;
     if (angle_current == c) CGLSetCurrentContext(NULL);
-    eglDestroyContext(angle_display, c->context);
-    eglDestroySurface(angle_display, c->surface);
+    gles_angle_destroy(c);
     g_free(c->unpack_buf);
     g_hash_table_unref(c->rect_size);
     g_hash_table_unref(c->tex_meta);
@@ -570,7 +607,11 @@ static void gles_angle_CopyTexSubImage2D(GLenum target, GLint level, GLint xo, G
  * or glGenerateMipmap that set it), and needs none: an ES1 context disables an incomplete texture's unit, as the
  * devices did. There it is dropped and reads as GL's default, 1000 (a guest's own APPLE_texture_max_level in an ES1
  * context with it: kept per texture would be the next step, should an app need it). */
+#ifdef GLES_HOST_WEBGL
+static bool gles_angle_es1_max_level(GLenum p) { return false; }    /* gles-host-webgl.c has it */
+#else
 static bool gles_angle_es1_max_level(GLenum p) { return p == GL_TEXTURE_MAX_LEVEL && angle_current && !angle_current->es2; }
+#endif
 static void gles_angle_TexParameteri(GLenum target, GLenum p, GLint v)
 {
     if (!gles_angle_es1_max_level(p)) GLES_ANGLE_ON_RECT(target, glTexParameteri(t_, p, v));

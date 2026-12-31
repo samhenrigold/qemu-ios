@@ -46,6 +46,7 @@ const server = http.createServer(async (req, res) => {
     const body = Buffer.concat(await req.toArray());
     res.end();
     if (url === '/log') process.stderr.write(body);
+    if (url.startsWith('/save/')) fs.writeFileSync(path.join(path.dirname(env.SPIKE_SHOT), path.basename(url)), body);
     if (url === '/shot') fs.writeFileSync(env.SPIKE_SHOT.replace(/\.ppm$/, '') + '.png', body);
     if (url === '/done') stop(Number(body));
     return;

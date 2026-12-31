@@ -477,6 +477,23 @@ uint64_t gles_host_ram_gen(uint64_t addr, uint64_t len);
 void gles_host_class_init(struct ObjectClass *oc);
 /* The A6's renderer features, on the machine that calls it (s5l8950.c) */
 void gles_host_set_a6(bool on);
+#ifdef __EMSCRIPTEN__
+/* The panel's frame at physical address @pa straight from the GPU to the page, if it is there (gles_scanout_keep):
+ * at a refresh, with the panel's lookup table (NULL: as it is) and whether that changed. False: read the memory. */
+bool gles_scanout_present(hwaddr pa, const uint8_t (*lut)[256], bool changed);
+/* Writes that frame to its memory, before something here reads it. */
+void gles_scanout_flush(hwaddr pa);
+/* gles-host-webgl.c: a picture from memory (BGRX rows) to the page, in order with those from the GPU; the pictures so
+ * far; a hash of each, if asked for; and the thread's counters. */
+bool webgl_present_pixels(const void *bgrx, int w, int h);
+uint32_t webgl_presents(void);
+void webgl_hash_pictures(void);
+bool webgl_picture_hash(uint32_t n, uint32_t out[2]);
+void webgl_report(void);
+void webgl_reset_report(void);
+#else
+static inline void gles_scanout_flush(hwaddr pa) {}
+#endif
 #endif
 
 #endif /* HW_ARM_GUEST_SERVICES_GLES_H */

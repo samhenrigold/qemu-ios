@@ -82,7 +82,7 @@ python = import('python').find_installation()
 cc = meson.get_compiler('c')
 all_languages = ['c']
 # The guest GL executor uses Imagination's reference PVRTC decoder.
-enable_cpp = host_os in ['windows', 'darwin'] or get_option('ltm_angle_prefix') != '' or get_option('plugins')
+enable_cpp = host_os in ['windows', 'darwin', 'emscripten'] or get_option('ltm_angle_prefix') != '' or get_option('plugins')
 if enable_cpp and add_languages('cpp', required: host_os == 'darwin', native: false)
   all_languages += ['cpp']
   cxx = meson.get_compiler('cpp')
@@ -1260,7 +1260,14 @@ endif
 angle_prefix = get_option('ltm_angle_prefix')
 angle_only = angle_prefix != '' and (get_option('ltm_angle_only') or (not host_opengl.found() and not host_gles.found()))
 host_angle = declare_dependency()
-if angle_prefix != ''
+# A browser: the ANGLE build of the renderer over gles-host-webgl.c, OpenGL ES 1.1 on WebGL 2.
+host_webgl = host_os == 'emscripten' and not get_option('opengl').disabled()
+if host_webgl
+  angle_only = true
+  host_angle = declare_dependency(compile_args: ['-DGLES_HOST_WEBGL=1', '-DGLES_HOST_WITH_ANGLE=1', '-DGLES_HOST_ANGLE=1',
+                                                 '-DGLES_HOST_ANGLE_ONLY=1'],
+    link_args: ['-sMIN_WEBGL_VERSION=2', '-sMAX_WEBGL_VERSION=2'])
+elif angle_prefix != ''
   angle_compile_args = ['-DGLES_HOST_WITH_ANGLE=1', '-I' + angle_prefix / 'include']
   if angle_only
     angle_compile_args += ['-DGLES_HOST_ANGLE=1', '-DGLES_HOST_ANGLE_ONLY=1']
