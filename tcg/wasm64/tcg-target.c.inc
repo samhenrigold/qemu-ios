@@ -233,6 +233,7 @@ typedef enum {
     OPC_I32_DIV_U = 0x6e,
     OPC_I32_REM_S = 0x6f,
     OPC_I32_REM_U = 0x70,
+    OPC_I32_AND = 0x71,
     OPC_I32_SHR_S = 0x75,
     OPC_I32_SHR_U = 0x76,
     OPC_I32_ROTL = 0x77,
@@ -1729,7 +1730,11 @@ static void tgen_and(TCGContext *s, TCGType type,
                      TCGReg a0, TCGReg a1, TCGReg a2)
 {
     tcg_out_op_rrr(s, INDEX_op_and, a0, a1, a2);
-    tcg_wasm_out_o1_i2(s, OPC_I64_AND, a0, a1, a2);
+    /*
+     * Not an i64.and for 32 bits: V8's optimizing compiler on arm64 (13.6 and
+     * 14.6) tests all 64 bits when a branch depends on i32.wrap_i64(i64.and).
+     */
+    tcg_wasm_out_o1_i2_type(s, type, OPC_I32_AND, OPC_I64_AND, a0, a1, a2);
 }
 
 static const TCGOutOpBinary outop_and = {
