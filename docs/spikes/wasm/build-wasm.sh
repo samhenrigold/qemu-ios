@@ -11,7 +11,7 @@ DEPS=$ROOT/target FFMPEG=$ROOT/ffmpeg-wasm
 source "$ROOT/emsdk/emsdk_env.sh" > /dev/null 2>&1
 PY=/opt/homebrew/opt/python@3.12/libexec/bin/python3
 export PKG_CONFIG="pkg-config --static" PKG_CONFIG_LIBDIR=$DEPS/lib/pkgconfig:$FFMPEG/lib/pkgconfig PKG_CONFIG_PATH=$DEPS/lib/pkgconfig EM_PKG_CONFIG_PATH=$DEPS/lib/pkgconfig:$FFMPEG/lib/pkgconfig CPATH=$DEPS/include
-export CFLAGS="-O3 -pthread -DWASM_BIGINT" LDFLAGS="-sWASM_BIGINT -sASYNCIFY=1 -L$DEPS/lib"
+export CFLAGS="-O3 -pthread -DWASM_BIGINT" LDFLAGS="-sWASM_BIGINT -L$DEPS/lib"
 mkdir -p "$B"; cd "$B"
 [ -f build.ninja ] || emconfigure "$SRC/configure" --python=$PY \
   --cross-prefix=em --cc=emcc --cxx=em++ --static --cpu=wasm64 --target-list=arm-softmmu --disable-tools --disable-docs \

@@ -1,8 +1,11 @@
 [built-in options]
-c_args = ['-pthread']
-cpp_args = ['-pthread']
+# SUPPORT_LONGJMP: a longjmp by wasm exceptions, not by a throw and a catch in JavaScript.
+c_args = ['-pthread','-sSUPPORT_LONGJMP=wasm']
+cpp_args = ['-pthread','-sSUPPORT_LONGJMP=wasm']
 objc_args = ['-pthread']
 # -sPROXY_TO_PTHREAD link time flag always requires -pthread even during
 # configuration so explicitly add the flag here.
-c_link_args = ['-pthread','-sASYNCIFY=1','-sPROXY_TO_PTHREAD=1','-sFORCE_FILESYSTEM','-sALLOW_TABLE_GROWTH','-sTOTAL_MEMORY=2GB','-sWASM_BIGINT','-sEXPORT_ES6=1','-sASYNCIFY_IMPORTS=ffi_call_js','-sEXPORTED_RUNTIME_METHODS=addFunction,removeFunction,TTY,FS']
-cpp_link_args = ['-pthread','-sASYNCIFY=1','-sPROXY_TO_PTHREAD=1','-sFORCE_FILESYSTEM','-sALLOW_TABLE_GROWTH','-sTOTAL_MEMORY=2GB','-sWASM_BIGINT','-sEXPORT_ES6=1','-sASYNCIFY_IMPORTS=ffi_call_js','-sEXPORTED_RUNTIME_METHODS=addFunction,removeFunction,TTY,FS']
+# GLOBAL_BASE: include/tcg/wasm64-low.h.
+# STACK_SIZE: Emscripten's 64 KB is too little, and an overflow goes unnoticed.
+c_link_args = ['-pthread','-sSUPPORT_LONGJMP=wasm','-sPROXY_TO_PTHREAD=1','-sFORCE_FILESYSTEM','-sALLOW_TABLE_GROWTH','-sTOTAL_MEMORY=2GB','-sGLOBAL_BASE=98560','-sWASM_BIGINT','-sEXPORT_ES6=1','-sSTACK_SIZE=1MB','-sEXPORTED_RUNTIME_METHODS=addFunction,removeFunction,TTY,FS']
+cpp_link_args = ['-pthread','-sSUPPORT_LONGJMP=wasm','-sPROXY_TO_PTHREAD=1','-sFORCE_FILESYSTEM','-sALLOW_TABLE_GROWTH','-sTOTAL_MEMORY=2GB','-sGLOBAL_BASE=98560','-sWASM_BIGINT','-sEXPORT_ES6=1','-sSTACK_SIZE=1MB','-sEXPORTED_RUNTIME_METHODS=addFunction,removeFunction,TTY,FS']

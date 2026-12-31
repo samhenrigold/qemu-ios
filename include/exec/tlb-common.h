@@ -19,6 +19,32 @@
 #ifndef EXEC_TLB_COMMON_H
 #define EXEC_TLB_COMMON_H 1
 
+/*
+ * With 32-bit memory addresses in wasm (-sMEMORY64=2) an entry is half as big,
+ * one 64-bit load gets a comparator and the addend, and the tables stay where
+ * they are at one size, so a block has their addresses as constants.
+ */
+#ifdef WASM64_MEMORY64_2
+#define CPU_TLB_ENTRY_BITS 4
+#define CPU_TLB_FIXED_BITS 10
+
+typedef struct CPUTLBEntry {
+    uint32_t addr_read;
+    uint32_t addend;
+    uint32_t addr_write;
+    uint32_t addr_code;
+} CPUTLBEntry;
+
+/*
+ * The addend of each page of the guest's 4 GB that the TLB holds without flags
+ * to be read (or written) at @mmu_idx, 0 for any other: what a compiled block
+ * looks its page up in. Returns the table's address. Entry i is for page i, and
+ * the 3 times 1 M entries after the last page stay 0: a misaligned address has
+ * its low bits rotated to there.
+ */
+#define TLB_FLAT_PAGES (1u << 20)
+uint32_t tlb_flat_table(int mmu_idx, bool write);
+#else
 #define CPU_TLB_ENTRY_BITS (HOST_LONG_BITS == 32 ? 4 : 5)
 
 /* Minimalized TLB entry for use by TCG fast path. */
@@ -39,6 +65,7 @@ typedef union CPUTLBEntry {
      */
     uintptr_t addr_idx[(1 << CPU_TLB_ENTRY_BITS) / sizeof(uintptr_t)];
 } CPUTLBEntry;
+#endif
 
 QEMU_BUILD_BUG_ON(sizeof(CPUTLBEntry) != (1 << CPU_TLB_ENTRY_BITS));
 

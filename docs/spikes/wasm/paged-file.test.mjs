@@ -1,7 +1,7 @@
 // node --test paged-file.test.mjs: random reads and writes match a plain buffer, and whole-chunk writes don't fetch.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CHUNK, pagedOps } from './paged-file.mjs';
+import { CHUNK, drainOps, pagedOps } from './paged-file.mjs';
 
 const size = CHUNK * 3 + 4160;
 const source = Uint8Array.from({ length: size }, (_, i) => (i >= CHUNK && i < 2 * CHUNK ? 0 : i * 31 + (i >> 8)));
@@ -33,4 +33,18 @@ test('fetches each chunk once, and none that is overwritten whole', () => {
   ops.read(null, heap, 0, 2 * CHUNK, CHUNK);
   ops.read(null, heap, 0, 10, 2 * CHUNK);
   assert.deepEqual(fetched, [2]);
+});
+
+test('drains a file read in order, and refuses to go back', () => {
+  const chunks = [source.slice(0, 5), source.slice(5, 5000), source.slice(5000, 5001), source.slice(5001, 9000)];
+  const ops = drainOps(chunks), heap = new Int8Array(new SharedArrayBuffer(9000));
+  assert.equal(ops.read(null, heap, 0, 3, 0), 3);
+  assert.equal(chunks.length, 4);
+  assert.equal(ops.read(null, heap, 3, 4998, 3), 4998);
+  assert.equal(chunks.length, 1);
+  assert.throws(() => ops.read(null, heap, 0, 1, 0));
+  assert.equal(ops.read(null, heap, 5001, 9000, 5001), 3999);
+  assert.equal(ops.read(null, heap, 0, 10, 9000), 0);
+  assert.deepEqual(Uint8Array.from(heap), source.slice(0, 9000));
+  assert.equal(chunks.length, 0);
 });

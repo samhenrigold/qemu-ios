@@ -567,7 +567,12 @@ static int alloc_code_gen_buffer_anon(size_t size, int prot,
 {
     void *buf;
 
+#ifdef EMSCRIPTEN
+    /* Its mmap() writes zeroes, and then all of the buffer takes memory. */
+    buf = qemu_try_memalign(qemu_real_host_page_size(), size) ?: MAP_FAILED;
+#else
     buf = mmap(NULL, size, prot, flags, -1, 0);
+#endif
     if (buf == MAP_FAILED) {
         /* prot/flags matter: on Apple platforms the same size succeeds or
          * fails purely on whether PROT_EXEC or MAP_JIT was asked for, and

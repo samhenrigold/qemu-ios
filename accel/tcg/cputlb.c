@@ -102,6 +102,126 @@ static inline size_t sizeof_tlb(CPUTLBDescFast *fast)
     return fast->mask + (1 << CPU_TLB_ENTRY_BITS);
 }
 
+#ifdef CPU_TLB_FIXED_BITS
+static CPUTLBEntry fixed_tables[NB_MMU_MODES][1 << CPU_TLB_FIXED_BITS]
+    QEMU_ALIGNED(4096);
+
+static bool is_fixed_table(const CPUTLBEntry *table)
+{
+    return table >= fixed_tables[0] && table <= fixed_tables[NB_MMU_MODES - 1];
+}
+
+static inline uint32_t *tlb_entry_idx(CPUTLBEntry *entry,
+                                      MMUAccessType access_type)
+{
+    return access_type == MMU_DATA_LOAD ? &entry->addr_read :
+           access_type == MMU_DATA_STORE ? &entry->addr_write : &entry->addr_code;
+}
+
+static inline uint64_t tlb_read_idx(const CPUTLBEntry *entry,
+                                    MMUAccessType access_type)
+{
+    return qatomic_read(tlb_entry_idx((CPUTLBEntry *)entry, access_type));
+}
+
+static inline void *tlb_host_addr(const CPUTLBEntry *entry, vaddr addr)
+{
+    return (void *)(uintptr_t)(uint32_t)(addr + entry->addend);
+}
+
+/*
+ * The flat tables of one mmu_idx, and which pages have an entry (or had one).
+ * Every entry is that of a CPUTLBEntry the TLB still holds or has evicted, not
+ * flushed: whatever flushes one or sets a flag in it clears the page here.
+ * Protected by tlb_c.lock.
+ */
+#define FLAT_USED_MAX 4096
+static struct TLBFlat {
+    uint32_t *read, *write;
+    unsigned used;
+    uint32_t page[FLAT_USED_MAX];
+} flat[NB_MMU_MODES];
+
+uint32_t tlb_flat_table(int mmu_idx, bool write)
+{
+    struct TLBFlat *f = &flat[mmu_idx];
+
+    assert(TARGET_PAGE_BITS == 12);
+    if (!f->read) {
+        /* From sbrk(): fresh memory is 0 and takes no room until it is touched. */
+        size_t size = 4 * TLB_FLAT_PAGES * sizeof(uint32_t);
+        char *p = sbrk(2 * size + 65536);
+
+        assert(p != (void *)-1);
+        f->read = (uint32_t *)QEMU_ALIGN_PTR_UP(p, 65536); /* one arm64 instruction to load */
+        f->write = f->read + 4 * TLB_FLAT_PAGES;
+    }
+    return (uintptr_t)(write ? f->write : f->read);
+}
+
+static void tlb_flat_flush(int mmu_idx)
+{
+    struct TLBFlat *f = &flat[mmu_idx];
+
+    for (unsigned i = 0; i < f->used; i++) {
+        f->read[f->page[i]] = f->write[f->page[i]] = 0;
+    }
+    f->used = 0;
+}
+
+static void tlb_flat_flush_page(int mmu_idx, vaddr addr)
+{
+    struct TLBFlat *f = &flat[mmu_idx];
+
+    if (f->used) {
+        f->read[(uint32_t)addr >> 12] = f->write[(uint32_t)addr >> 12] = 0;
+    }
+}
+
+/* @te is a current entry of the first CPU's TLB. */
+static void tlb_flat_fill(int mmu_idx, vaddr addr, const CPUTLBEntry *te)
+{
+    struct TLBFlat *f = &flat[mmu_idx];
+    uint32_t page = addr & TARGET_PAGE_MASK, i = page >> 12;
+
+    if (!f->read) {
+        return;
+    }
+    if (!f->read[i] && !f->write[i]) {
+        if (f->used == FLAT_USED_MAX) {
+            tlb_flat_flush(mmu_idx);
+        }
+        f->page[f->used++] = i;
+    }
+    f->read[i] = te->addr_read == page ? te->addend : 0;
+    f->write[i] = te->addr_write == page ? te->addend : 0;
+}
+
+/* The pages of host memory from @start are clean: a write to them has to say so. */
+static void tlb_flat_reset_dirty(int mmu_idx, uintptr_t start, uintptr_t length)
+{
+    struct TLBFlat *f = &flat[mmu_idx];
+
+    for (unsigned i = 0; i < f->used; i++) {
+        uint32_t *e = &f->write[f->page[i]];
+
+        if (*e && (uint32_t)((f->page[i] << 12) + *e) - start < length) {
+            *e = 0;
+        }
+    }
+}
+#else
+static inline uintptr_t *tlb_entry_idx(CPUTLBEntry *entry,
+                                       MMUAccessType access_type)
+{
+    return &entry->addr_idx[access_type];
+}
+
+static inline void *tlb_host_addr(const CPUTLBEntry *entry, vaddr addr)
+{
+    return (void *)((uintptr_t)addr + entry->addend);
+}
+
 static inline uint64_t tlb_read_idx(const CPUTLBEntry *entry,
                                     MMUAccessType access_type)
 {
@@ -117,6 +237,7 @@ static inline uint64_t tlb_read_idx(const CPUTLBEntry *entry,
     /* ofs might correspond to .addr_write, so use qatomic_read */
     return qatomic_read(ptr);
 }
+#endif
 
 static inline uint64_t tlb_addr_write(const CPUTLBEntry *entry)
 {
@@ -219,6 +340,9 @@ static void tlb_mmu_resize_locked(CPUTLBDesc *desc, CPUTLBDescFast *fast,
     size_t old_size = tlb_n_entries(fast);
     size_t rate;
     size_t new_size = old_size;
+#ifdef CPU_TLB_FIXED_BITS
+    return;
+#endif
     int64_t window_len_ms = 100;
     int64_t window_len_ns = window_len_ms * 1000 * 1000;
     bool window_expired = now > desc->window_begin_ns + window_len_ns;
@@ -290,6 +414,11 @@ static void tlb_mmu_resize_locked(CPUTLBDesc *desc, CPUTLBDescFast *fast,
 
 static void tlb_mmu_flush_locked(CPUTLBDesc *desc, CPUTLBDescFast *fast)
 {
+#ifdef CPU_TLB_FIXED_BITS
+    if (is_fixed_table(fast->table)) {
+        tlb_flat_flush((CPUTLBEntry (*)[1 << CPU_TLB_FIXED_BITS])fast->table - fixed_tables);
+    }
+#endif
     desc->n_used_entries = 0;
     desc->large_page_addr = -1;
     desc->large_page_mask = -1;
@@ -309,14 +438,20 @@ static void tlb_flush_one_mmuidx_locked(CPUState *cpu, int mmu_idx,
     tlb_mmu_flush_locked(desc, fast);
 }
 
-static void tlb_mmu_init(CPUTLBDesc *desc, CPUTLBDescFast *fast, int64_t now)
+/* @table: where the entries go, or NULL to allocate them */
+static void tlb_mmu_init(CPUTLBDesc *desc, CPUTLBDescFast *fast, int64_t now,
+                         CPUTLBEntry *table)
 {
+#ifdef CPU_TLB_FIXED_BITS
+    size_t n_entries = 1 << CPU_TLB_FIXED_BITS;
+#else
     size_t n_entries = 1 << CPU_TLB_DYN_DEFAULT_BITS;
+#endif
 
     tlb_window_reset(desc, now, 0);
     desc->n_used_entries = 0;
     fast->mask = (n_entries - 1) << CPU_TLB_ENTRY_BITS;
-    fast->table = g_new(CPUTLBEntry, n_entries);
+    fast->table = table ?: g_new(CPUTLBEntry, n_entries);
     desc->fulltlb = g_new(CPUTLBEntryFull, n_entries);
     tlb_mmu_flush_locked(desc, fast);
 }
@@ -359,15 +494,27 @@ void tlb_init(CPUState *cpu)
 
     cpu->tlb_parked = g_new0(CPUTLBParked, 1);
     cpu->tlb_parked->mmu_idx = -1;
-    tlb_mmu_init(&cpu->tlb_parked->d, &cpu->tlb_parked->f, now);
+    tlb_mmu_init(&cpu->tlb_parked->d, &cpu->tlb_parked->f, now, NULL);
 
     qemu_spin_init(&cpu->neg.tlb.c.lock);
 
     /* All tlbs are initialized flushed. */
     cpu->neg.tlb.c.dirty = 0;
 
+#ifdef CPU_TLB_FIXED_BITS
+    static CPUState *owner; /* the first CPU, whose tables blocks have the addresses of */
+
+    owner = owner ?: cpu;
+    cpu->neg.tlb.d = g_new0(CPUTLBDesc, NB_MMU_MODES);
+#endif
     for (i = 0; i < NB_MMU_MODES; i++) {
-        tlb_mmu_init(&cpu->neg.tlb.d[i], cpu_tlb_fast(cpu, i), now);
+        tlb_mmu_init(&cpu->neg.tlb.d[i], cpu_tlb_fast(cpu, i), now,
+#ifdef CPU_TLB_FIXED_BITS
+                     owner == cpu ? fixed_tables[i] : NULL
+#else
+                     NULL
+#endif
+                     );
     }
 }
 
@@ -378,9 +525,10 @@ void tlb_destroy(CPUState *cpu)
     qemu_spin_destroy(&cpu->neg.tlb.c.lock);
     for (i = 0; i < NB_MMU_MODES; i++) {
         CPUTLBDesc *desc = &cpu->neg.tlb.d[i];
-        CPUTLBDescFast *fast = cpu_tlb_fast(cpu, i);
 
-        g_free(fast->table);
+#ifndef CPU_TLB_FIXED_BITS
+        g_free(cpu_tlb_fast(cpu, i)->table);
+#endif
         g_free(desc->fulltlb);
     }
     g_free(cpu->tlb_parked->f.table);
@@ -475,7 +623,9 @@ void tlb_invalidate_self(CPUState *cpu)
 {
     assert_cpu_is_self(cpu);
     qemu_spin_lock(&cpu->neg.tlb.c.lock);
-    for (int mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
+    for (MMUIdxMap work = cpu->neg.tlb.c.dirty; work; work &= work - 1) {
+        int mmu_idx = ctz32(work);
+
         tlb_mmu_flush_locked(&cpu->neg.tlb.d[mmu_idx], cpu_tlb_fast(cpu, mmu_idx));
     }
     cpu->tlb_parked->valid = false;
@@ -649,6 +799,14 @@ static void tlb_flush_page_locked(CPUState *cpu, int midx, vaddr page)
 {
     CPUTLBParked *p = tlb_parked(cpu, midx);
 
+#ifdef CPU_TLB_FIXED_BITS
+    if ((page & cpu->neg.tlb.d[midx].large_page_mask) ==
+        cpu->neg.tlb.d[midx].large_page_addr) {
+        tlb_flat_flush(midx);
+    } else {
+        tlb_flat_flush_page(midx, page);
+    }
+#endif
     if (p && !tlb_flush_page_desc_locked(&p->d, &p->f, page)) {
         p->valid = false;
     }
@@ -709,9 +867,23 @@ static void tlb_park_locked(CPUState *cpu, int idx, uint64_t from, uint64_t key)
     bool hit = p->valid && p->mmu_idx == idx && p->key == key;
 
     cpu->neg.tlb.d[idx] = p->d;
-    *cpu_tlb_fast(cpu, idx) = p->f;
     p->d = d;
+#ifdef CPU_TLB_FIXED_BITS
+    tlb_flat_flush(idx);
+    if (hit) {
+        for (size_t i = 0; i < tlb_n_entries(&f); i++) {
+            CPUTLBEntry e = f.table[i];
+
+            f.table[i] = p->f.table[i];
+            p->f.table[i] = e;
+        }
+    } else {
+        memcpy(p->f.table, f.table, sizeof_tlb(&f));
+    }
+#else
+    *cpu_tlb_fast(cpu, idx) = p->f;
     p->f = f;
+#endif
     p->mmu_idx = idx;
     p->key = from;
     p->valid = true;
@@ -898,6 +1070,9 @@ static void tlb_flush_range_locked(CPUState *cpu, int midx,
         return;
     }
 
+#ifdef CPU_TLB_FIXED_BITS
+    tlb_flat_flush(midx);
+#endif
     for (vaddr i = 0; i < len; i += TARGET_PAGE_SIZE) {
         vaddr page = addr + i;
         CPUTLBEntry *entry = tlb_entry(cpu, midx, page);
@@ -1098,7 +1273,7 @@ static void tlb_reset_dirty_range_locked(CPUTLBEntryFull *full, CPUTLBEntry *ent
 
     flags &= TLB_INVALID_MASK | TLB_MMIO | TLB_DISCARD_WRITE | TLB_NOTDIRTY;
     if (flags == 0) {
-        uintptr_t host = (addr & TARGET_PAGE_MASK) + ent->addend;
+        uintptr_t host = (uintptr_t)tlb_host_addr(ent, addr & TARGET_PAGE_MASK);
         if ((host - start) < length) {
             qatomic_set(&ent->addr_write, addr | TLB_NOTDIRTY);
         }
@@ -1130,6 +1305,12 @@ void tlb_reset_dirty(CPUState *cpu, uintptr_t start, uintptr_t length)
         unsigned int n = tlb_n_entries(fast);
         unsigned int i;
 
+        if (!(cpu->neg.tlb.c.dirty >> mmu_idx & 1)) {
+            continue; /* flushed and not filled since */
+        }
+#ifdef CPU_TLB_FIXED_BITS
+        tlb_flat_reset_dirty(mmu_idx, start, length);
+#endif
         for (i = 0; i < n; i++) {
             tlb_reset_dirty_range_locked(&desc->fulltlb[i], &fast->table[i],
                                          start, length);
@@ -1226,7 +1407,7 @@ static inline void tlb_set_compare(CPUTLBEntryFull *full, CPUTLBEntry *ent,
         address = -1;
         flags = 0;
     }
-    ent->addr_idx[access_type] = address;
+    *tlb_entry_idx(ent, access_type) = address;
     full->slow_flags[access_type] = flags;
 }
 
@@ -1397,6 +1578,11 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
 
     copy_tlb_helper_locked(te, &tn);
     tlb_n_used_entries_inc(cpu, mmu_idx);
+#ifdef CPU_TLB_FIXED_BITS
+    if (is_fixed_table(cpu_tlb_fast(cpu, mmu_idx)->table)) {
+        tlb_flat_fill(mmu_idx, addr_page, te);
+    }
+#endif
     qemu_spin_unlock(&tlb->c.lock);
 }
 
@@ -1620,7 +1806,7 @@ static int probe_access_internal(CPUState *cpu, vaddr addr,
 
     *phost = (flags & ~(TLB_WATCHPOINT | TLB_NOTDIRTY | TLB_CHECK_ALIGNED)
               ? NULL
-              : (void *)((uintptr_t)addr + entry->addend));
+              : tlb_host_addr(entry, addr));
     return flags;
 }
 
@@ -1886,10 +2072,18 @@ static bool mmu_lookup1(CPUState *cpu, MMULookupPageData *data, MemOp memop,
         }
     }
 
+#ifdef CPU_TLB_FIXED_BITS
+    if (!flags && !maybe_resized && is_fixed_table(cpu_tlb_fast(cpu, mmu_idx)->table)) {
+        qemu_spin_lock(&cpu->neg.tlb.c.lock);
+        tlb_flat_fill(mmu_idx, addr, entry);
+        qemu_spin_unlock(&cpu->neg.tlb.c.lock);
+    }
+#endif
+
     data->full = full;
     data->flags = flags;
     /* Compute haddr speculatively; depending on flags it might be invalid. */
-    data->haddr = (void *)((uintptr_t)addr + entry->addend);
+    data->haddr = tlb_host_addr(entry, addr);
 
     return maybe_resized;
 }
@@ -2090,7 +2284,7 @@ static void *atomic_mmu_lookup(CPUState *cpu, vaddr addr, MemOpIdx oi,
         goto stop_the_world;
     }
 
-    hostaddr = (void *)((uintptr_t)addr + tlbe->addend);
+    hostaddr = tlb_host_addr(tlbe, addr);
 
     if (unlikely(tlb_addr & TLB_NOTDIRTY)) {
         notdirty_write(cpu, addr, size, full, retaddr);

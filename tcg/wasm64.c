@@ -22,11 +22,17 @@
 #include "tcg/tcg.h"
 #include "tcg/tcg-ldst.h"
 #include "tcg/helper-info.h"
+#include "exec/helper-proto-common.h"
 #include "exec/cpu-common.h"
+#include "hw/core/cpu.h"
+#include "qemu/main-loop.h"
 #include <ffi.h>
 #include <emscripten.h>
+#include <emscripten/eventloop.h>
 #include "wasm64.h"
 #include "accel/tcg/tb-context.h"
+#include "../accel/tcg/tb-hash.h"
+#include "accel/tcg/tcg-accel-ops.h"
 
 /* TBs executed more than this value will be compiled to wasm (IT_WASM_THRESHOLD) */
 static int INSTANTIATE_NUM = 200;
@@ -34,7 +40,8 @@ static int INSTANTIATE_NUM = 200;
 /* Guest instructions by how they ran, counted from the -icount budget. */
 static struct {
     uint64_t insns_wasm, insns_tci_cold;
-    uint64_t instantiated, evicted, modules, module_bytes;
+    uint64_t runs_wasm, runs_tci; /* how often the dispatcher started either */
+    uint64_t instantiated, functions, evicted, modules, module_bytes;
     double instantiate_ms;
 } wasm_stats;
 
@@ -42,11 +49,7 @@ static struct {
 
 #define DEC_PTR(p) bigintToI53Checked(p)
 #define ENC_PTR(p) BigInt(p)
-#if defined(WASM64_MEMORY64_2)
 #define ENC_WASM_TABLE_IDX(i) Number(i)
-#else
-#define ENC_WASM_TABLE_IDX(i) i
-#endif
 
 /* Room for the functions of @n TBs in this thread's table; returns the first index. */
 EM_JS_PRE(uintptr_t, reserve_table, (int n),
@@ -83,7 +86,28 @@ EM_JS_PRE(void, instantiate_wasm, (const void *wasm, int size,
     }
 });
 
-__thread uintptr_t tci_tb_ptr;
+/* IT_WASM_DUMP=DIR: keeps each module as DIR/N.wasm, under Node only. */
+EM_JS_PRE(void, dump_module, (const void *wasm, int size, const char *path),
+{
+    require("fs").writeFileSync(UTF8ToString(DEC_PTR(path)),
+                                HEAPU8.slice(DEC_PTR(wasm), DEC_PTR(wasm) + size));
+});
+
+/*
+ * JavaScriptCore counts the whole wasm memory in each thread's heap and collects
+ * once that has grown up to fourfold, by gigabytes of garbage: 5 MB a second of
+ * longjmp's exceptions and calls' BigInts. Memories no one touches count too and
+ * cost nothing, so a few bring the next collection on.
+ */
+EM_JS(void, collect_garbage, (void), {
+    try {
+        for (let i = 0; i < 16; i++) {
+            new WebAssembly.Memory({ "initial": 16384, "maximum": 16384 });
+        }
+    } catch (e) {
+        /* No room for one: the engine collects by itself when it is short. */
+    }
+});
 
 static void tci_args_l(uint32_t insn, const void *tb_ptr, void **l0)
 {
@@ -319,11 +343,10 @@ static inline bool inc_counter(void *tb_ptr)
     return false;
 }
 
-static __thread struct WasmContext ctx = {
-    .tb_ptr = 0,
-    .stack = NULL,
-    .buf128 = NULL,
-};
+static __thread struct WasmContext *thread_ctx;
+#define ctx (*thread_ctx)
+
+__thread uint32_t *tcg_wasm_ra;
 
 /*
  * libffi's port to wasm makes every call from JavaScript, which took a third of
@@ -381,16 +404,13 @@ static void tci_call(ffi_cif *cif, void *func, uint64_t *stack)
     ffi_call(cif, func, stack, call_slots);
 }
 
-static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
+/*
+ * Runs up to an op that calls out and returns where it ends; NULL at the end of
+ * the run, with its value in @ret.
+ */
+static uint32_t *tci_run(uint32_t *tb_ptr, tcg_target_ulong *regs,
+                         uintptr_t *ret)
 {
-    uint32_t *tb_ptr = get_tci_ptr(ctx.tb_ptr);
-    tcg_target_ulong regs[TCG_TARGET_NB_REGS];
-    uint64_t stack[(TCG_STATIC_CALL_ARGS_SIZE + TCG_STATIC_FRAME_SIZE)
-                   / sizeof(uint64_t)];
-
-    regs[TCG_AREG0] = (tcg_target_ulong)env;
-    regs[TCG_REG_CALL_STACK] = (uintptr_t)stack;
-
     for (;;) {
         uint32_t insn;
         TCGOpcode opc;
@@ -399,8 +419,6 @@ static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
         uint8_t pos, len;
         TCGCond condition;
         uint32_t tmp32;
-        uint64_t taddr;
-        MemOpIdx oi;
         int32_t ofs;
         void *ptr;
 
@@ -408,45 +426,6 @@ static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
         opc = extract32(insn, 0, 8);
 
         switch (opc) {
-        case INDEX_op_call:
-            {
-                ffi_cif *cif;
-                void *func;
-
-                tci_args_nl(insn, tb_ptr, &len, &ptr);
-                func = ((void **)ptr)[0];
-                cif = ((void **)ptr)[1];
-
-                /* Helper functions may need to access the "return address" */
-                tci_tb_ptr = (uintptr_t)tb_ptr;
-                tci_call(cif, func, stack);
-            }
-
-            switch (len) {
-            case 0: /* void */
-                break;
-            case 1: /* uint32_t */
-                /*
-                 * The result winds up "left-aligned" in the stack[0] slot.
-                 * Note that libffi has an odd special case in that it will
-                 * always widen an integral result to ffi_arg.
-                 */
-                if (sizeof(ffi_arg) == 8) {
-                    regs[TCG_REG_R0] = (uint32_t)stack[0];
-                } else {
-                    regs[TCG_REG_R0] = *(uint32_t *)stack;
-                }
-                break;
-            case 2: /* uint64_t */
-                memcpy(&regs[TCG_REG_R0], stack, 8);
-                break;
-            case 3: /* Int128 */
-                memcpy(&regs[TCG_REG_R0], stack, 16);
-                break;
-            default:
-                g_assert_not_reached();
-            }
-            break;
         case INDEX_op_and:
             tci_args_rrr(insn, &r0, &r1, &r2);
             regs[r0] = regs[r1] & regs[r2];
@@ -664,14 +643,15 @@ static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
         case INDEX_op_exit_tb:
             tci_args_l(insn, tb_ptr, &ptr);
             ctx.tb_ptr = 0;
-            return (uintptr_t)ptr;
+            *ret = (uintptr_t)ptr;
+            return NULL;
         case INDEX_op_goto_tb:
             tci_args_l(insn, tb_ptr, &ptr);
             if (tb_ptr != *(void **)ptr) {
                 tb_ptr = *(void **)ptr;
                 ctx.tb_ptr = tb_ptr;
                 if (inc_counter(tb_ptr)) {
-                    return 0; /* enter to wasm TB */
+                    return NULL; /* enter to wasm TB */
                 }
                 tb_ptr = get_tci_ptr(tb_ptr);
             }
@@ -681,39 +661,111 @@ static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
             ptr = (void *)regs[r0];
             if (!ptr) {
                 ctx.tb_ptr = 0;
-                return 0;
+                return NULL;
             }
             tb_ptr = ptr;
             ctx.tb_ptr = tb_ptr;
             if (inc_counter(tb_ptr)) {
-                return 0; /* enter to wasm TB */
+                return NULL; /* enter to wasm TB */
             }
             tb_ptr = get_tci_ptr(tb_ptr);
             break;
+        case INDEX_op_mb:
+            /* Ensure ordering for all kinds */
+            smp_mb();
+            break;
+        default:
+            return tb_ptr; /* a call */
+        }
+    }
+}
+
+static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
+{
+    uint32_t *tb_ptr = get_tci_ptr(ctx.tb_ptr);
+    tcg_target_ulong regs[TCG_TARGET_NB_REGS];
+    uint64_t stack[(TCG_STATIC_CALL_ARGS_SIZE + TCG_STATIC_FRAME_SIZE)
+                   / sizeof(uint64_t)];
+
+    regs[TCG_AREG0] = (tcg_target_ulong)env;
+    regs[TCG_REG_CALL_STACK] = (uintptr_t)stack;
+
+    for (;;) {
+        uintptr_t ret = 0;
+        uint32_t insn;
+        TCGReg r0, r1, r2;
+        uint8_t len;
+        uint64_t taddr;
+        MemOpIdx oi;
+        void *ptr;
+
+        tb_ptr = tci_run(tb_ptr, regs, &ret);
+        if (!tb_ptr) {
+            return ret;
+        }
+        insn = tb_ptr[-1];
+
+        switch (extract32(insn, 0, 8)) {
+        case INDEX_op_call:
+            {
+                ffi_cif *cif;
+                void *func;
+
+                tci_args_nl(insn, tb_ptr, &len, &ptr);
+                func = ((void **)ptr)[0];
+                cif = ((void **)ptr)[1];
+
+                /* Helper functions may need to access the "return address" */
+                ctx.ra = (uintptr_t)tb_ptr;
+                tci_call(cif, func, stack);
+            }
+
+            switch (len) {
+            case 0: /* void */
+                break;
+            case 1: /* uint32_t */
+                /*
+                 * The result winds up "left-aligned" in the stack[0] slot.
+                 * Note that libffi has an odd special case in that it will
+                 * always widen an integral result to ffi_arg.
+                 */
+                if (sizeof(ffi_arg) == 8) {
+                    regs[TCG_REG_R0] = (uint32_t)stack[0];
+                } else {
+                    regs[TCG_REG_R0] = *(uint32_t *)stack;
+                }
+                break;
+            case 2: /* uint64_t */
+                memcpy(&regs[TCG_REG_R0], stack, 8);
+                break;
+            case 3: /* Int128 */
+                memcpy(&regs[TCG_REG_R0], stack, 16);
+                break;
+            default:
+                g_assert_not_reached();
+            }
+            break;
         case INDEX_op_qemu_ld:
             tci_args_rrm(insn, &r0, &r1, &oi);
-            taddr = regs[r1];
+            taddr = (uint32_t)regs[r1];
             regs[r0] = tci_qemu_ld(env, taddr, oi, tb_ptr);
             break;
         case INDEX_op_tci_qemu_ld_rrr:
             tci_args_rrr(insn, &r0, &r1, &r2);
-            taddr = regs[r1];
+            taddr = (uint32_t)regs[r1];
             oi = regs[r2];
             regs[r0] = tci_qemu_ld(env, taddr, oi, tb_ptr);
             break;
         case INDEX_op_qemu_st:
             tci_args_rrm(insn, &r0, &r1, &oi);
-            taddr = regs[r1];
+            taddr = (uint32_t)regs[r1];
             tci_qemu_st(env, taddr, regs[r0], oi, tb_ptr);
             break;
         case INDEX_op_tci_qemu_st_rrr:
             tci_args_rrr(insn, &r0, &r1, &r2);
-            taddr = regs[r1];
+            taddr = (uint32_t)regs[r1];
             oi = regs[r2];
             tci_qemu_st(env, taddr, regs[r0], oi, tb_ptr);
-        case INDEX_op_mb:
-            /* Ensure ordering for all kinds */
-            smp_mb();
             break;
         default:
             g_assert_not_reached();
@@ -722,11 +774,15 @@ static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
 }
 
 /*
- * shortcut: one thread runs TBs as wasm (a function's table index is its
- * thread's), any other interprets them; give each thread its own header
- * slots and instances for a machine with more than one vCPU thread.
+ * shortcut: only the first CPU runs TBs as wasm, as they have its addresses and
+ * its thread's table indexes as constants, any other interprets them; give each
+ * CPU its own TBs for a machine whose second one matters.
  */
-static int jit_thread_claimed;
+CPUArchState *tcg_wasm_env(void)
+{
+    return cpu_env(first_cpu);
+}
+
 static __thread bool jit_thread;
 
 /*
@@ -746,6 +802,7 @@ static int MODULES = 1024; /* IT_WASM_MODULES */
  */
 static struct WasmModule {
     struct WasmTBHeader *tbs[BATCH_MAX];
+    uint32_t exits[BATCH_MAX];
     int num;
 } modules[MODULES_MAX];
 static unsigned modules_next;
@@ -788,77 +845,446 @@ static void out_name(GByteArray *b, const char *name)
     g_byte_array_append(b, (const uint8_t *)name, strlen(name));
 }
 
+#define WASM_SECTION_LEN 5
+
 /* A section's size goes in front of it; returns where. */
 static guint begin_section(GByteArray *b, uint8_t id)
 {
     out8(b, id);
-    g_byte_array_set_size(b, b->len + WASM_RELOC_LEN);
+    g_byte_array_set_size(b, b->len + WASM_SECTION_LEN);
     return b->len;
 }
 
 static void end_section(GByteArray *b, guint start)
 {
-    wasm_fill_leb128(b->data + start - WASM_RELOC_LEN, b->len - start);
+    wasm_fill_leb128(b->data + start - WASM_SECTION_LEN, b->len - start,
+                     WASM_SECTION_LEN);
+}
+
+/* An i32.const or i64.const: signed, so bit 6 of the last byte is the sign. */
+static void out_const(GByteArray *b, uint8_t op, int64_t v)
+{
+    out8(b, op);
+    for (; v < -0x40 || v >= 0x40; v >>= 7) {
+        out8(b, v | 0x80);
+    }
+    out8(b, v & 0x7f);
+}
+
+static void out_op_leb128(GByteArray *b, uint8_t op, uint64_t v)
+{
+    out8(b, op);
+    out_leb128(b, v);
+}
+
+static void out_load(GByteArray *b, uint8_t op, uint32_t offset)
+{
+    out8(b, op);
+    out8(b, 0);
+    out_leb128(b, offset);
 }
 
 /*
- * The code of (ctx, tb) -> exit value: tail calls the TB if it is instantiated,
- * else returns to the dispatcher for it. No TB (0) ends the run.
+ * The code of (tb) -> exit value: tail calls the TB if it is instantiated, else
+ * returns to the dispatcher for it. No TB (0) ends the run.
  */
 static void out_goto(GByteArray *b)
 {
-#if defined(WASM64_MEMORY64_2)
-#define ADDRESS 0xa7,           /* i32.wrap_i64 */
-#else
-#define ADDRESS
-#endif
     g_autoptr(GByteArray) c = g_byte_array_new();
-    static const uint8_t head[] = {
-        1, 1, 0x7e,             /* one local, i64 */
-        0x02, 0x40,             /* block */
-        0x20, 1, 0x50, 0x0d, 0, /*   br_if 0 (i64.eqz (local.get 1)) */
-        0x20, 1, ADDRESS 0x29, 0, /* (i64.load (local.get 1)) at: */
-    }, middle[] = {
-        0x22, 2, 0x50, 0x0d, 0, /*   br_if 0 (i64.eqz (local.tee 2)) */
-        0x20, 0, 0x20, 2, ADDRESS /* (local.get 0) (local.get 2) */
-        0x13, 0, 0,             /*   return_call_indirect, type 0 */
-        0x0b,                   /* end */
-        0x20, 0, ADDRESS 0x20, 1, /* (local.get 0) (local.get 1) */
-        0x37, 0,                /* i64.store at: */
-    }, tail[] = {
-        0x42, 0, 0x0b,          /* (i64.const 0) */
-    };
 
-#undef ADDRESS
-    g_byte_array_append(c, head, sizeof(head));
-    out_leb128(c, offsetof(struct WasmTBHeader, func));
-    g_byte_array_append(c, middle, sizeof(middle));
-    out_leb128(c, offsetof(struct WasmContext, tb_ptr));
-    g_byte_array_append(c, tail, sizeof(tail));
+    QEMU_BUILD_BUG_ON(offsetof(struct WasmTBHeader, entry) !=
+                      offsetof(struct WasmTBHeader, func) + 4);
+    g_byte_array_append(c, (uint8_t[]){
+        1, 1, 0x7e,             /* one local, i64 */
+        0x20, 0, 0x45,          /* (i32.eqz (local.get 0)) */
+        0x04, 0x40, 0x42, 0, 0x0f, 0x0b, /* if (return (i64.const 0)) end */
+        0x20, 0,                /* (local.get 0) */
+    }, 14);
+    out_load(c, 0x29, offsetof(struct WasmTBHeader, func)); /* i64.load, and entry */
+    g_byte_array_append(c, (uint8_t[]){
+        0x22, 1, 0xa7,          /* (i32.wrap_i64 (local.tee 1)) */
+        0x04, 0x40,             /* if */
+        0x20, 1, 0x42, 32, 0x88, 0xa7, /* (i32.wrap_i64 (i64.shr_u (local.get 1) 32)) */
+        0x20, 1, 0xa7, 0x13, 0, 0, /*   return_call_indirect, type 0, (i32.wrap_i64 (local.get 1)) */
+        0x0b,                   /* end */
+        0x41, 0, 0x20, 0, 0xad, /* (i32.const 0) (i64.extend_i32_u (local.get 0)) */
+    }, 23);
+    out_load(c, 0x37, WASM_LOW_CTX + offsetof(struct WasmContext, tb_ptr)); /* i64.store */
+    out_const(c, 0x42, WASM_EXIT_TO_TB);
+    out8(c, 0x0b);
     out_leb128(b, c->len);
     g_byte_array_append(b, c->data, c->len);
 }
 
-/* One module of @num TBs' functions, which it puts in the table from @base. */
-static void build_module(GByteArray *b, GArray *helpers, uintptr_t base,
-                         struct WasmTBHeader **tbs, int num)
+/*
+ * The code of (pc, cs_base, flags | cflags << 32) -> exit value:
+ * helper_lookup_tb_probe (accel/tcg/cpu-exec.c), then the function @go to with
+ * what it found. @lookup is helper_lookup_tb_ptr's function here.
+ */
+static void out_probe(GByteArray *b, uint32_t go, uint32_t lookup)
+{
+    enum { PC, CS, KEY, E, TB }; /* E: the address of the set, TB: a block's */
+    unsigned shift = TARGET_PAGE_BITS - TB_JMP_PAGE_BITS;
+    const size_t array = offsetof(CPUJumpCache, array);
+    g_autoptr(GByteArray) c = g_byte_array_new();
+
+    QEMU_BUILD_BUG_ON(sizeof(((CPUJumpCache *)0)->array[0]) != 16);
+    QEMU_BUILD_BUG_ON(offsetof(TranslationBlock, cflags) !=
+                      offsetof(TranslationBlock, flags) + 4);
+    g_byte_array_append(c, (uint8_t[]){ 1, 2, 0x7f }, 3); /* two locals, i32 */
+
+    g_byte_array_append(c, (uint8_t[]){ 0x20, CS }, 2);
+    for (int i = 0; i < ARRAY_SIZE(tcg_probe_fields); i++) {
+        const TCGProbeField *f = &tcg_probe_fields[i];
+
+        g_byte_array_append(c, (uint8_t[]){ 0x41, 0 }, 2);
+        out_load(c, f->size == 1 ? 0x31 : 0x35, /* i64.load8_u, i64.load32_u */
+                 (uintptr_t)tcg_wasm_env() + f->offset);
+        out_const(c, 0x42, f->shift);
+        g_byte_array_append(c, (uint8_t[]){ 0x86, 0x84 }, 2); /* i64.shl, i64.or */
+    }
+    g_byte_array_append(c, (uint8_t[]){ 0x21, CS }, 2);
+
+    /* E = tb_jmp_cache_hash_func(PC, CS) & ~1, as an offset */
+    g_byte_array_append(c, (uint8_t[]){ 0x20, PC, 0xa7, 0x22, TB, 0x20, TB }, 7);
+    out_const(c, 0x41, shift);
+    g_byte_array_append(c, (uint8_t[]){ 0x76, 0x73, 0x20, CS, 0xa7 }, 5); /* i32.shr_u, i32.xor */
+    out_const(c, 0x41, (int32_t)0x9e3779b1);
+    out8(c, 0x6c);                      /* i32.mul */
+    out_const(c, 0x41, 32 - TB_JMP_PAGE_BITS);
+    g_byte_array_append(c, (uint8_t[]){ 0x76, 0x73, 0x22, TB }, 4);
+    out_const(c, 0x41, shift);
+    out8(c, 0x76);
+    out_const(c, 0x41, TB_JMP_PAGE_MASK);
+    g_byte_array_append(c, (uint8_t[]){ 0x71, 0x20, TB }, 3);     /* i32.and */
+    out_const(c, 0x41, TB_JMP_ADDR_MASK & ~1);
+    g_byte_array_append(c, (uint8_t[]){ 0x71, 0x72 }, 2);         /* i32.or */
+    out_const(c, 0x41, 4);
+    g_byte_array_append(c, (uint8_t[]){ 0x74, 0x41, 0 }, 3);      /* i32.shl */
+    out_load(c, 0x28, (uintptr_t)&first_cpu->tb_jmp_cache); /* i32.load */
+    g_byte_array_append(c, (uint8_t[]){ 0x6a, 0x21, E }, 3); /* i32.add */
+
+    for (int way = 0; way < 2; way++) {
+        g_byte_array_append(c, (uint8_t[]){ 0x02, 0x40, 0x20, E }, 4); /* block */
+        out_load(c, 0x28, array + 16 * way);
+        g_byte_array_append(c, (uint8_t[]){ 0x22, TB, 0x45, 0x0d, 0, 0x20, E }, 7);
+        out_load(c, 0x29, array + 16 * way + 8);
+        g_byte_array_append(c, (uint8_t[]){ 0x20, PC, 0x52, 0x0d, 0, 0x20, TB }, 7);
+        out_load(c, 0x29, offsetof(TranslationBlock, cs_base));
+        g_byte_array_append(c, (uint8_t[]){ 0x20, CS, 0x52, 0x0d, 0, 0x20, TB }, 7);
+        out_load(c, 0x29, offsetof(TranslationBlock, flags));
+        g_byte_array_append(c, (uint8_t[]){ 0x20, KEY, 0x52, 0x0d, 0, 0x20, TB }, 7);
+        out_load(c, 0x28, offsetof(TranslationBlock, tc.ptr));
+        out_op_leb128(c, 0x12, go);     /* return_call */
+        out8(c, 0x0b);                  /* end */
+    }
+    out_const(c, 0x42, (uintptr_t)cpu_env(first_cpu));
+    out_op_leb128(c, 0x10, lookup);
+    out8(c, 0xa7);                      /* i32.wrap_i64 */
+    out_op_leb128(c, 0x12, go);
+    out8(c, 0x0b);
+    out_leb128(b, c->len);
+    g_byte_array_append(b, c->data, c->len);
+}
+
+/* The code of a guest access's slow path (struct WasmHelper): calls its helper, function @to. */
+static void out_access(GByteArray *b, const struct WasmHelper *h, uint32_t to)
+{
+    bool store = h->access == WASM_ST_I32 || h->access == WASM_ST_I64;
+    g_autoptr(GByteArray) c = g_byte_array_new();
+
+    out8(c, 0);
+    out_const(c, 0x42, (uintptr_t)tcg_wasm_env());
+    g_byte_array_append(c, (uint8_t[]){ 0x20, 0, 0xad }, 3); /* i64.extend_i32_u */
+    if (store) {
+        g_byte_array_append(c, (uint8_t[]){ 0x20, 1 }, 2);
+    }
+    out_const(c, 0x41, h->oi);
+    g_byte_array_append(c, (uint8_t[]){ 0x20, 1 + store, 0xad }, 3);
+    out_op_leb128(c, 0x10, to);
+    if (h->access == WASM_LD_I32) {
+        out8(c, 0xa7);                  /* i32.wrap_i64 */
+    }
+    out8(c, 0x0b);
+    out_leb128(b, c->len);
+    g_byte_array_append(b, c->data, c->len);
+}
+
+static void *access_key(const struct WasmHelper *h)
+{
+    return (void *)((uintptr_t)h->func << 32 | h->oi);
+}
+
+/* What the functions of a module are numbered by. */
+typedef struct ModuleFuncs {
+    GHashTable *index, *access_index;
+    int first, regions; /* the TBs' functions; the module's own come after */
+} ModuleFuncs;
+
+/* TBs in one function, in the order they are in it. */
+typedef struct Region {
+    struct WasmTBHeader **tbs;
+    int num;
+    uint32_t *exits; /* the exit value of each if an exit is requested */
+} Region;
+
+static int REGION = 16; /* TBs to a function, at most; IT_WASM_REGION */
+
+/* Which of @tbs link @l leads to, or probably will: it is checked when it runs. */
+static int link_target(const struct WasmTBHeader *from, const struct WasmLink *l,
+                       struct WasmTBHeader **tbs, int num)
+{
+    const TranslationBlock *a = from->tb;
+
+    for (int i = 0; l->slot && i < num; i++) {
+        const TranslationBlock *b = tbs[i]->tb;
+
+        if (*(struct WasmTBHeader **)l->slot == tbs[i] ||
+            (b->pc == l->pc && b->flags == a->flags && b->cs_base == a->cs_base &&
+             b->cflags == a->cflags)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int by_pc(const void *a, const void *b)
+{
+    const TranslationBlock *x = (*(struct WasmTBHeader **)a)->tb;
+    const TranslationBlock *y = (*(struct WasmTBHeader **)b)->tb;
+
+    return x->pc < y->pc ? -1 : x->pc > y->pc;
+}
+
+/*
+ * Splits @tbs, which it sorts, into the TBs that lead to each other: a branch
+ * between two in one function needs no call. By address, most branches go
+ * forward and are direct. Gives each its function and entry; returns how many
+ * functions there are.
+ */
+static int form_regions(Region *regions, struct WasmTBHeader **sorted,
+                        uint32_t *exits, struct WasmTBHeader **tbs, int num)
+{
+    int group[BATCH_MAX], size[BATCH_MAX], n = 0, at = 0;
+
+    qsort(tbs, num, sizeof(*tbs), by_pc);
+    for (int i = 0; i < num; i++) {
+        group[i] = i;
+        size[i] = 1;
+    }
+    for (int i = 0; i < num; i++) {
+        for (int k = 0; k < ARRAY_SIZE(tbs[i]->links); k++) {
+            int to = link_target(tbs[i], &tbs[i]->links[k], tbs, num);
+            int a = group[i], b = to < 0 ? a : group[to];
+
+            if (a != b && size[a] + size[b] <= REGION) {
+                size[a] += size[b];
+                for (int j = 0; j < num; j++) {
+                    group[j] = group[j] == b ? a : group[j];
+                }
+            }
+        }
+    }
+    for (int g = 0; g < num; g++) {
+        Region *r = &regions[n];
+
+        *r = (Region){ .tbs = &sorted[at], .exits = &exits[at] };
+        for (int i = 0; i < num; i++) {
+            if (group[i] == g) {
+                tbs[i]->func = n;
+                tbs[i]->entry = r->num;
+                r->exits[r->num] = (uintptr_t)tbs[i]->tb | TB_EXIT_REQUESTED;
+                r->tbs[r->num++] = tbs[i];
+            }
+        }
+        at += r->num;
+        n += r->num > 0;
+    }
+    return n;
+}
+
+/* The code that goes to the TB link @l is for; none in this module: traps, and is never reached. */
+static void fill_link(uint8_t *p, const struct WasmLink *l, const ModuleFuncs *f,
+                      const Region *r, int from, const struct WasmTBHeader *to)
+{
+    int depth = l->depth - from; /* and the blocks of the TBs after this one */
+
+    memset(p, 0x01, WASM_LINK_LEN); /* nop */
+    if (!to) {
+        p[0] = 0x00;                /* unreachable */
+    } else if (to->func != r->tbs[from]->func) {
+        *p++ = 0x41;                /* (i32.const entry) */
+        wasm_fill_leb128(p, to->entry, WASM_INDEX_LEN);
+        p += WASM_INDEX_LEN;
+        *p++ = 0x12;                /* return_call */
+        wasm_fill_leb128(p, f->first + to->func, WASM_INDEX_LEN);
+    } else if (to->entry > from) {
+        *p++ = 0x0c;                /* br to where the TB starts */
+        wasm_fill_leb128(p, depth + to->entry - 1, WASM_INDEX_LEN);
+    } else {
+        *p++ = 0x41;                /* (local.set 0 (i32.const entry)) */
+        wasm_fill_leb128(p, to->entry, WASM_INDEX_LEN);
+        p += WASM_INDEX_LEN;
+        *p++ = 0x21;
+        *p++ = 0;
+        *p++ = 0x0c;                /* br to the loop */
+        wasm_fill_leb128(p, depth + r->num - 1, WASM_INDEX_LEN);
+    }
+}
+
+/* The function of region @r; @hints gets its branch hints. */
+static void out_region(GByteArray *b, GByteArray *hints, const ModuleFuncs *f,
+                       const Region *r, struct WasmTBHeader **tbs, int num)
+{
+    g_autoptr(GByteArray) c = g_byte_array_new();
+    int n32 = 0, n64 = 0, nhints = 0;
+    bool back = false;
+
+    for (int i = 0; i < r->num; i++) {
+        n32 = MAX(n32, r->tbs[i]->n32);
+        n64 = MAX(n64, r->tbs[i]->n64);
+        nhints += r->tbs[i]->nhints;
+        for (int k = 0; k < ARRAY_SIZE(r->tbs[i]->links); k++) {
+            int to = link_target(r->tbs[i], &r->tbs[i]->links[k], tbs, num);
+
+            back |= to >= 0 && tbs[to]->func == r->tbs[i]->func &&
+                    tbs[to]->entry <= i;
+        }
+    }
+    out_leb128(hints, nhints + r->tbs[0]->check_left);
+    g_byte_array_append(c, (uint8_t[]){ 2, n32, 0x7f, n64, 0x7e }, 5);
+    if (back) {
+        g_byte_array_append(c, (uint8_t[]){ 0x03, 0x7e }, 2); /* loop */
+    }
+    if (r->tbs[0]->check_left) { /* the same for all: their cflags are */
+        g_byte_array_append(c, (uint8_t[]){ 0x41, 0 }, 2);
+        out_load(c, 0x28, (uintptr_t)&env_cpu(tcg_wasm_env())->neg.icount_decr.u32);
+        g_byte_array_append(c, (uint8_t[]){ 0x41, 0, 0x48 }, 3); /* i32.lt_s 0 */
+        out_leb128(hints, c->len);
+        out8(hints, 1);
+        out8(hints, 0);
+        g_byte_array_append(c, (uint8_t[]){ 0x04, 0x40, 0x20, 0, 0x41, 2, 0x74 }, 7);
+        out_const(c, 0x41, (int32_t)(uintptr_t)r->exits);
+        g_byte_array_append(c, (uint8_t[]){ /* i32.add i64.load32_u return end */
+            0x6a, 0x35, 0, 0, 0x0f, 0x0b
+        }, 6);
+    }
+    if (r->num > 1 || back) {
+        for (int i = 0; i < r->num; i++) {
+            g_byte_array_append(c, (uint8_t[]){ 0x02, 0x40 }, 2); /* block */
+        }
+        g_byte_array_append(c, (uint8_t[]){ 0x20, 0, 0x0e, r->num - 1 }, 4); /* br_table */
+        for (int i = 0; i < r->num; i++) {
+            out8(c, i);
+        }
+    }
+    for (int i = 0; i < r->num; i++) {
+        const struct WasmTBHeader *h = r->tbs[i];
+        guint body;
+
+        if (r->num > 1 || back) {
+            out8(c, 0x0b); /* end: where a branch to this TB leads */
+        }
+        if (h->segment_local) {
+            g_byte_array_append(c, (uint8_t[]){
+                0x41, 0, 0x21, h->segment_local, 0x03, 0x40, 0x02, 0x40
+            }, 8);
+        }
+        for (int k = 0; k < h->nsegments; k++) {
+            g_byte_array_append(c, (uint8_t[]){ 0x02, 0x40 }, 2);
+        }
+        if (h->segment_local) {
+            g_byte_array_append(c, (uint8_t[]){ 0x20, h->segment_local, 0x0e }, 3);
+            out_leb128(c, h->nsegments);
+            for (int k = 0; k <= h->nsegments; k++) {
+                out_leb128(c, k);
+            }
+            out8(c, 0x0b);
+        }
+        body = c->len;
+        g_byte_array_append(c, h->body, h->body_size);
+        for (int k = 0; k < h->nhints; k++) {
+            out_leb128(hints, body + (h->hints[k] >> 1));
+            out8(hints, 1);
+            out8(hints, h->hints[k] & 1);
+        }
+        for (int k = 0; k < h->nrelocs; k++) {
+            uint8_t *p = c->data + body + h->relocs[k].at;
+            uint32_t what = h->relocs[k].helper, to;
+            const struct WasmHelper *helper = &h->helpers[what];
+
+            if (what == WASM_LOCAL64) {
+                *p += 1 + n32;
+                continue;
+            } else if (what >= WASM_PROBE) {
+                to = f->first + f->regions + (what == WASM_PROBE);
+            } else if (helper->access) {
+                to = f->first + f->regions + 2 + GPOINTER_TO_UINT(
+                    g_hash_table_lookup(f->access_index, access_key(helper)));
+            } else {
+                to = GPOINTER_TO_UINT(g_hash_table_lookup(
+                    f->index, (void *)helper->func));
+            }
+            wasm_fill_leb128(p, to, WASM_INDEX_LEN);
+        }
+        for (int k = 0; k < ARRAY_SIZE(h->links); k++) {
+            const struct WasmLink *l = &h->links[k];
+            int to = link_target(h, l, tbs, num);
+
+            if (!l->slot) {
+                continue;
+            }
+            wasm_fill_leb128(c->data + body + l->addr_at,
+                             to < 0 ? 0 : (int32_t)(uintptr_t)tbs[to],
+                             WASM_ADDRESS_LEN);
+            fill_link(c->data + body + l->code_at, l, f, r, i,
+                      to < 0 ? NULL : tbs[to]);
+        }
+        if (h->segment_local) {
+            g_byte_array_append(c, (uint8_t[]){ 0x0b, 0x00 }, 2); /* end, unreachable */
+        }
+    }
+    if (back) {
+        out8(c, 0x0b);
+    }
+    out8(c, 0x0b);
+    out_leb128(b, c->len);
+    g_byte_array_append(b, c->data, c->len);
+}
+
+/*
+ * One module of @num TBs, whose functions it puts in the table from @base.
+ * Leaves in each TB's func which of those it is in; returns how many there are.
+ * They read @exits when they run.
+ */
+static int build_module(GByteArray *b, GArray *helpers, uintptr_t base,
+                        uint32_t *exits, struct WasmTBHeader **tbs, int num)
 {
     static const uint8_t magic[] = { 0, 'a', 's', 'm', 1, 0, 0, 0 };
-    /* (ctx) -> exit value, and the same with a TB to go to */
+    /*
+     * An entry, or a TB to go to, -> exit value; the same with what to look a
+     * TB up by; then one for each kind of access from WASM_LD_I32
+     */
+    enum { OWN_TYPES = 6 };
     static const uint8_t own_types[] = {
-        0x60, 1, 0x7e, 1, 0x7e, 0x60, 2, 0x7e, 0x7e, 1, 0x7e
+        0x60, 1, 0x7f, 1, 0x7e, 0x60, 3, 0x7e, 0x7e, 0x7e, 1, 0x7e,
+        0x60, 2, 0x7f, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 1, 0x7e,
+        0x60, 3, 0x7f, 0x7f, 0x7f, 0, 0x60, 3, 0x7f, 0x7e, 0x7f, 0,
     };
-#if defined(WASM64_MEMORY64_2)
     static const uint8_t memory[] = { 0x02, 0x03, 0, 0x80, 0x80, 0x04 };
     static const uint8_t table[] = { 0x01, 0x70, 0x00, 0 };
-#else
-    static const uint8_t memory[] = { 0x02, 0x07, 0, 0x80, 0x80, 0x10 };
-    static const uint8_t table[] = { 0x01, 0x70, 0x04, 0 };
-#endif
     g_autoptr(GHashTable) index = g_hash_table_new(NULL, NULL);
     g_autoptr(GPtrArray) uses = g_ptr_array_new();
+    g_autoptr(GHashTable) access_index = g_hash_table_new(NULL, NULL);
+    g_autoptr(GPtrArray) accesses = g_ptr_array_new();
+    g_autoptr(GByteArray) code = g_byte_array_new();
+    g_autoptr(GByteArray) hints = g_byte_array_new();
+    struct WasmTBHeader *sorted[BATCH_MAX];
+    Region regions[BATCH_MAX];
+    ModuleFuncs f = { .index = index, .access_index = access_index };
     guint at;
 
+    f.regions = form_regions(regions, sorted, exits, tbs, num);
     for (int i = 0; i < num; i++) {
         for (int k = 0; k < tbs[i]->nhelpers; k++) {
             struct WasmHelper *h = &tbs[i]->helpers[k];
@@ -869,13 +1295,19 @@ static void build_module(GByteArray *b, GArray *helpers, uintptr_t base,
                 g_ptr_array_add(uses, h);
                 g_array_append_val(helpers, h->func);
             }
+            if (h->access && !g_hash_table_contains(access_index, access_key(h))) {
+                g_hash_table_insert(access_index, access_key(h),
+                                    GUINT_TO_POINTER(accesses->len));
+                g_ptr_array_add(accesses, h);
+            }
         }
     }
+    f.first = uses->len;
 
     g_byte_array_append(b, magic, sizeof(magic));
 
-    at = begin_section(b, 1);  /* types: our two, then one for each helper */
-    out_leb128(b, 2 + uses->len);
+    at = begin_section(b, 1);  /* types: our own, then one for each helper */
+    out_leb128(b, OWN_TYPES + uses->len);
     g_byte_array_append(b, own_types, sizeof(own_types));
     for (int i = 0; i < uses->len; i++) {
         struct WasmHelper *h = g_ptr_array_index(uses, i);
@@ -898,87 +1330,95 @@ static void build_module(GByteArray *b, GArray *helpers, uintptr_t base,
         out_name(b, "h");
         out_name(b, name);
         out8(b, 0);
-        out_leb128(b, 2 + i);
+        out_leb128(b, OWN_TYPES + i);
     }
     end_section(b, at);
 
     at = begin_section(b, 3);  /* functions */
-    out_leb128(b, num + 1);
-    for (int i = 0; i <= num; i++) {
-        out8(b, i == num);
+    out_leb128(b, f.regions + 2 + accesses->len);
+    for (int i = 0; i < f.regions + 1; i++) {
+        out8(b, 0);
+    }
+    out8(b, 1);
+    for (int i = 0; i < accesses->len; i++) {
+        struct WasmHelper *h = g_ptr_array_index(accesses, i);
+        out8(b, 2 + h->access - WASM_LD_I32);
     }
     end_section(b, at);
 
     at = begin_section(b, 9);  /* elements: the table slots from @base */
     out8(b, 1);
     out8(b, 0);
-#if defined(WASM64_MEMORY64_2)
-    out8(b, 0x41);
-#else
-    out8(b, 0x42);
-#endif
-    for (; base >= 0x40; base >>= 7) {  /* signed: bit 6 of the last byte is the sign */
-        out8(b, base | 0x80);
-    }
-    out8(b, base);
+    out_const(b, 0x41, base);
     out8(b, 0x0b);
-    out_leb128(b, num);
-    for (int i = 0; i < num; i++) {
-        out_leb128(b, uses->len + i);
+    out_leb128(b, f.regions);
+    for (int i = 0; i < f.regions; i++) {
+        out_leb128(b, f.first + i);
     }
     end_section(b, at);
+
+    for (int i = 0; i < f.regions; i++) {
+        out_leb128(hints, f.first + i);
+        out_region(code, hints, &f, &regions[i], tbs, num);
+    }
 
     at = begin_section(b, 0);
     out_name(b, "metadata.code.branch_hint");
-    out_leb128(b, num);
-    for (int i = 0; i < num; i++) {
-        out_leb128(b, uses->len + i);
-        out_leb128(b, tbs[i]->nhints);
-        for (int k = 0; k < tbs[i]->nhints; k++) {
-            out_leb128(b, tbs[i]->hints[k]);
-            out8(b, 1);
-            out8(b, 0);
-        }
-    }
+    out_leb128(b, f.regions);
+    g_byte_array_append(b, hints->data, hints->len);
     end_section(b, at);
 
     at = begin_section(b, 10);  /* code */
-    out_leb128(b, num + 1);
-    for (int i = 0; i < num; i++) {
-        guint body;
+    out_leb128(b, f.regions + 2 + accesses->len);
+    g_byte_array_append(b, code->data, code->len);
+    out_goto(b);
+    if (g_hash_table_contains(index, helper_lookup_tb_ptr)) {
+        out_probe(b, f.first + f.regions, GPOINTER_TO_UINT(
+            g_hash_table_lookup(index, helper_lookup_tb_ptr)));
+    } else {
+        g_byte_array_append(b, (uint8_t[]){ 3, 0, 0x00, 0x0b }, 4); /* unreachable */
+    }
+    for (int i = 0; i < accesses->len; i++) {
+        struct WasmHelper *h = g_ptr_array_index(accesses, i);
+        out_access(b, h, GPOINTER_TO_UINT(g_hash_table_lookup(index, (void *)h->func)));
+    }
+    end_section(b, at);
+    return f.regions;
+}
 
-        out_leb128(b, tbs[i]->body_size);
-        body = b->len;
-        g_byte_array_append(b, tbs[i]->body, tbs[i]->body_size);
-        for (int k = 0; k < tbs[i]->nrelocs; k++) {
-            struct WasmReloc *r = &tbs[i]->relocs[k];
-            uint32_t to = r->helper == WASM_GOTO ? uses->len + num :
-                GPOINTER_TO_UINT(g_hash_table_lookup(
-                    index, (void *)tbs[i]->helpers[r->helper].func));
+/*
+ * The engine frees a collected module only from this thread's event loop: visit
+ * it once every this many modules.
+ */
+#define MODULES_PER_VISIT 64
 
-            wasm_fill_leb128(b->data + body + r->at, to);
-        }
-        for (int k = 0; k < ARRAY_SIZE(tbs[i]->links); k++) {
-            const struct WasmLink *l = &tbs[i]->links[k];
-            struct WasmTBHeader *to;
+static bool visit_due;
+static void (*vcpu_loop)(void *);
 
-            if (!l->slot) {
-                continue;
-            }
-            /* Where it is linked now, or the TB's own code if it is not. */
-            to = *(struct WasmTBHeader **)l->slot;
-            wasm_fill_leb128(b->data + body + l->func_at, uses->len + i);
-            for (int j = 0; j < num; j++) {
-                if (tbs[j] == to) {
-                    wasm_fill_leb128(b->data + body + l->addr_at, (uintptr_t)to);
-                    wasm_fill_leb128(b->data + body + l->func_at, uses->len + j);
-                    break;
-                }
-            }
+/*
+ * An engine compiles a function once it has been called a number of times: call
+ * the TBs of a new module that often now, not while the guest waits for them.
+ * With an exit requested a TB returns at its first check and does nothing.
+ * JavaScriptCore's baseline tier takes 10 calls in iOS 26.
+ */
+static int WARM = 20; /* IT_WASM_WARM */
+
+static void warm_module(const struct WasmModule *m)
+{
+    CPUState *cpu = current_cpu;
+
+    qatomic_set(&cpu->neg.icount_decr.u16.high, -1);
+    for (int i = 0; i < m->num; i++) {
+        for (int k = 0; k < WARM && m->tbs[i]->checks_exit; k++) {
+            ((wasm_tb_func)(uintptr_t)m->tbs[i]->func)(m->tbs[i]->entry);
         }
     }
-    out_goto(b);
-    end_section(b, at);
+    qatomic_set(&cpu->neg.icount_decr.u16.high, 0);
+    /* Not to lose a request made meanwhile: cpu_exit() sets its flag first. */
+    smp_mb();
+    if (qatomic_read(&cpu->exit_request) || qatomic_read(&cpu->interrupt_request)) {
+        qatomic_set(&cpu->neg.icount_decr.u16.high, -1);
+    }
 }
 
 static void instantiate_waiting(void)
@@ -999,47 +1439,67 @@ static void instantiate_waiting(void)
     drop_module(m);
     g_byte_array_set_size(wasm, 0);
     g_array_set_size(helpers, 0);
-    build_module(wasm, helpers, module_table_base(m), waiting, waiting_num);
+    wasm_stats.functions += build_module(wasm, helpers, module_table_base(m),
+                                         m->exits, waiting, waiting_num);
+    if (getenv("IT_WASM_DUMP")) {
+        g_autofree char *path = g_strdup_printf("%s/%" PRIu64 ".wasm",
+                                                getenv("IT_WASM_DUMP"),
+                                                wasm_stats.modules);
+        dump_module(wasm->data, wasm->len, path);
+    }
     instantiate_wasm(wasm->data, wasm->len, (uintptr_t *)helpers->data,
                      helpers->len);
     for (int i = 0; i < waiting_num; i++) {
         m->tbs[i] = waiting[i];
-        waiting[i]->func = module_table_base(m) + i;
+        m->tbs[i]->func += module_table_base(m);
         waiting[i]->queued = false;
     }
     m->num = waiting_num;
     waiting_num = 0;
-    wasm_stats.modules++;
+    warm_module(m);
+    if (++wasm_stats.modules % MODULES_PER_VISIT == 0) {
+        visit_due = true;
+        cpu_exit(current_cpu);
+    }
     wasm_stats.module_bytes += wasm->len;
     wasm_stats.instantiated += m->num;
     wasm_stats.instantiate_ms += emscripten_get_now() - t0;
 }
 
-/*
- * The engine frees a collected module only from this thread's event loop, which
- * a vCPU never gets back to by itself: visit it once every this many modules.
- */
-#define MODULES_PER_VISIT 64
-
-static inline void visit_event_loop(void)
+static void enter_vcpu_loop(void *cpu)
 {
-    static uint64_t next_visit = MODULES_PER_VISIT;
+    bql_lock();
+    vcpu_loop(cpu);
+}
 
-    if (wasm_stats.modules >= next_visit) {
-        next_visit = wasm_stats.modules + MODULES_PER_VISIT;
-        emscripten_sleep(0);
+bool tcg_wasm_leave_thread(void (*loop)(void *), CPUState *cpu)
+{
+    if (!jit_thread || !visit_due) {
+        return false;
     }
+    visit_due = false;
+    vcpu_loop = loop;
+    bql_unlock();
+    emscripten_set_timeout(enter_vcpu_loop, 0, cpu);
+    return true;
 }
 
 static void init_wasm(void)
 {
-    ctx.stack = g_malloc(TCG_STATIC_CALL_ARGS_SIZE + TCG_STATIC_FRAME_SIZE);
-    ctx.buf128 = g_malloc(16);
-    ctx.tci_tb_ptr = (uint32_t *)&tci_tb_ptr;
-    set_qemu_coroutine_wasm_switching(&ctx.switching);
-    jit_thread = !qatomic_xchg(&jit_thread_claimed, 1);
+    QEMU_BUILD_BUG_ON(WASM_LOW_STACK + TCG_STATIC_CALL_ARGS_SIZE
+                      + TCG_STATIC_FRAME_SIZE > WASM_LOW_END);
+    jit_thread = current_cpu == first_cpu;
+    thread_ctx = jit_thread ? (struct WasmContext *)WASM_LOW_CTX
+                            : g_new0(struct WasmContext, 1);
+    tcg_wasm_ra = &ctx.ra;
     if (getenv("IT_WASM_THRESHOLD")) {
         INSTANTIATE_NUM = atoi(getenv("IT_WASM_THRESHOLD"));
+    }
+    if (getenv("IT_WASM_WARM")) {
+        WARM = atoi(getenv("IT_WASM_WARM"));
+    }
+    if (getenv("IT_WASM_REGION")) {
+        REGION = MIN(MAX(atoi(getenv("IT_WASM_REGION")), 1), BATCH_MAX);
     }
     if (getenv("IT_WASM_BATCH")) {
         BATCH = MIN(atoi(getenv("IT_WASM_BATCH")), BATCH_MAX);
@@ -1116,12 +1576,15 @@ void tcg_wasm_report(void);
 void tcg_wasm_report(void)
 {
     fprintf(stderr, " insns_wasm=%" PRIu64 " insns_tci_cold=%" PRIu64
-            " instantiated=%" PRIu64
+            " runs_wasm=%" PRIu64 " runs_tci=%" PRIu64
+            " instantiated=%" PRIu64 " functions=%" PRIu64
             " instantiate_ms=%.1f evicted=%" PRIu64 " modules=%" PRIu64
-            " module_bytes=%" PRIu64, wasm_stats.insns_wasm,
-            wasm_stats.insns_tci_cold,
-            wasm_stats.instantiated, wasm_stats.instantiate_ms,
-            wasm_stats.evicted, wasm_stats.modules, wasm_stats.module_bytes);
+            " module_bytes=%" PRIu64 " wasm_mb=%.0f", wasm_stats.insns_wasm,
+            wasm_stats.insns_tci_cold, wasm_stats.runs_wasm,
+            wasm_stats.runs_tci,
+            wasm_stats.instantiated, wasm_stats.functions, wasm_stats.instantiate_ms,
+            wasm_stats.evicted, wasm_stats.modules, wasm_stats.module_bytes,
+            (uintptr_t)sbrk(0) / 1e6);
 }
 
 static inline uint16_t insn_budget(CPUArchState *env)
@@ -1129,10 +1592,17 @@ static inline uint16_t insn_budget(CPUArchState *env)
     return env_cpu(env)->neg.icount_decr.u16.low;
 }
 
+/* Some 10 s of an app that animates. */
+#define RUNS_PER_COLLECTION (1 << 19)
+
 uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
 {
+    static __thread unsigned runs;
+
     sync_instances();
-    ctx.env = env;
+    if (++runs % RUNS_PER_COLLECTION == 0) {
+        collect_garbage();
+    }
     ctx.tb_ptr = (void *)v_tb_ptr;
     while (true) {
         struct WasmTBHeader *header = ctx.tb_ptr;
@@ -1141,7 +1611,6 @@ uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
         uint64_t *insns = &wasm_stats.insns_tci_cold;
         uintptr_t res;
 
-        visit_event_loop();
         if (jit_thread && !header->func && inc_counter(header)) {
             if (header->queued) {
                 instantiate_waiting();
@@ -1149,15 +1618,18 @@ uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
                 wait_for_module(header);
             }
         }
-        if (jit_thread && header->func) {
+        bool compiled = jit_thread && header->func;
+        if (compiled) {
             /* Runs this TB and those it reaches that are instantiated too. */
             insns = &wasm_stats.insns_wasm;
-            res = ((wasm_tb_func)header->func)(&ctx);
+            wasm_stats.runs_wasm++;
+            res = ((wasm_tb_func)(uintptr_t)header->func)(header->entry);
         } else {
+            wasm_stats.runs_tci++;
             res = tcg_qemu_tb_exec_tci(env);
         }
         *insns += (uint16_t)(budget - insn_budget(env));
-        if (!ctx.tb_ptr) {
+        if (compiled ? res != WASM_EXIT_TO_TB : !ctx.tb_ptr) {
             return res;
         }
     }

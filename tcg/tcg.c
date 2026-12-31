@@ -268,6 +268,10 @@ unsigned int tcg_max_ctxs;
 TCGv_env tcg_env;
 const void *tcg_code_gen_epilogue;
 const void *tcg_lookup_tb_probe_stub;
+#ifdef EMSCRIPTEN
+TCGProbeField tcg_probe_fields[2];
+__thread uint32_t tcg_goto_tb_pc[2];
+#endif
 uintptr_t tcg_splitwx_diff;
 
 #if !defined(CONFIG_TCG_INTERPRETER) && !defined(EMSCRIPTEN)

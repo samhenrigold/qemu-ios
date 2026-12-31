@@ -2,63 +2,40 @@
 #ifndef TCG_WASM_H
 #define TCG_WASM_H
 
-#include "qemu/coroutine-tls.h"
+#include "tcg/wasm64-low.h"
 
-/*
- * WasmContext is a data shared among QEMU and wasm modules.
- */
+/* What compiled TBs and the dispatcher share, at WASM_LOW_CTX. */
 struct WasmContext {
-    /*
-     * Pointer to the TB to be executed.
-     */
+    /* GETPC(): where in its TB the last helper call was */
+    uint32_t ra;
+
+    /* The TB to be executed */
     void *tb_ptr;
 
-    /*
-     * Pointer to the tci_tb_ptr variable.
-     */
-    void *tci_tb_ptr;
-
-    /*
-     * Buffer to store 128bit return value on call.
-     */
-    void *buf128;
-
-    /*
-     * Pointer to the CPUArchState struct.
-     */
-    CPUArchState *env;
-
-    /*
-     * Pointer to a stack array.
-     */
-    uint64_t *stack;
-
-    /*
-     * Set by a TB that left because a helper switched coroutines (the stack is
-     * unwinding): the TB to re-enter, and its registers and segment.
-     */
-    uint32_t rewind_pending;
-
-    /* Nonzero while the stack unwinds for a coroutine switch. */
-    uint32_t switching;
-
-    void *resume_tb;
-    uint64_t save[17];
+    /* Where a helper stores the 128 bits it returns */
+    uint64_t buf128[2];
 };
+QEMU_BUILD_BUG_ON(WASM_LOW_CTX + sizeof(struct WasmContext) > WASM_LOW_CPU);
 
-/* Instantiated Wasm function of a TB */
-typedef uintptr_t (*wasm_tb_func)(struct WasmContext *);
+/* A TB's exit value when it left for ctx.tb_ptr, which is not compiled. */
+#define WASM_EXIT_TO_TB UINT64_MAX
+
+/* The CPU state TBs run on: they have its address as a constant. */
+CPUArchState *tcg_wasm_env(void);
+
+/* The function a TB is in, and which of those in it the TB is */
+typedef uintptr_t (*wasm_tb_func)(uint32_t entry);
 
 /*
- * Where util/coroutine-wasm.c says, if anywhere, that this thread's stack
- * unwinds for a coroutine switch.
+ * A helper: its table index and its encoded function type. The slow path of a
+ * guest access calls one of the module's own functions for that helper and
+ * @oi instead, (address, [value,] return address), so that it is short.
  */
-QEMU_DECLARE_CO_TLS(uint32_t *, qemu_coroutine_wasm_switching)
-
-/* A helper: its table index and its encoded function type. */
+enum { WASM_NO_ACCESS, WASM_LD_I32, WASM_LD_I64, WASM_ST_I32, WASM_ST_I64 };
 struct WasmHelper {
     uintptr_t func;
-    uint8_t type_len, type[15];
+    uint32_t oi;
+    uint8_t access, type_len, type[18];
 };
 
 /* A call in a TB's body: where its function index goes, which helper it is. */
@@ -66,25 +43,36 @@ struct WasmReloc {
     uint32_t at, helper;
 };
 
-/* In place of a helper: the module's function that goes to the TB it is given. */
+/*
+ * In place of a helper, one of the module's own functions: it goes to the TB it
+ * is given, or to the one the jump cache has for a PC, cs_base and flags. Or not
+ * a call but an i64 local, one byte: they come after the function's i32 ones.
+ */
 #define WASM_GOTO UINT32_MAX
-
-/* A goto_tb: where its target's address and function index go, if @slot is set. */
-struct WasmLink {
-    uintptr_t slot; /* the target's address is read from here when it runs */
-    uint32_t addr_at, func_at;
-};
-
-#define WASM_RELOC_LEN 5
+#define WASM_PROBE (UINT32_MAX - 1)
+#define WASM_LOCAL64 (UINT32_MAX - 2)
 
 /*
- * An index in as many bytes whatever its value, to be filled in later. Good for
- * a signed constant too: the sign bit is bit 34 (an address in the first 4 GB).
+ * A goto_tb, if @slot is set: where its target's address goes, and the
+ * WASM_LINK_LEN bytes of code that go there if that is the one it is linked to.
  */
-static inline void wasm_fill_leb128(uint8_t *p, uint32_t v)
+struct WasmLink {
+    uintptr_t slot; /* the target's address is read from here when it runs */
+    uint32_t pc; /* the target's */
+    uint32_t addr_at, code_at;
+    uint32_t depth; /* the TB's own blocks around that code */
+};
+
+/* The bytes a function's index and a TB's address take, to be filled in later. */
+#define WASM_INDEX_LEN 2
+#define WASM_ADDRESS_LEN 5
+#define WASM_LINK_LEN 8
+
+/* @v, or for an i32.const its value as an int32_t, in @len bytes whatever it is. */
+static inline void wasm_fill_leb128(uint8_t *p, int64_t v, int len)
 {
-    for (int i = 0; i < WASM_RELOC_LEN; i++, v >>= 7) {
-        p[i] = (v & 0x7f) | (i < WASM_RELOC_LEN - 1 ? 0x80 : 0);
+    for (int i = 0; i < len; i++, v >>= 7) {
+        p[i] = (v & 0x7f) | (i < len - 1 ? 0x80 : 0);
     }
 }
 
@@ -98,26 +86,34 @@ struct WasmTBHeader {
      */
     void *tci_ptr;
 
+    const TranslationBlock *tb;
+
     /*
-     * The TB's wasm function: its body, the helpers it imports, and where the
-     * body calls them. TBs join a module in batches.
+     * The TB's wasm code: what goes between the blocks its segments are in and
+     * their end, the helpers it imports, and where it calls them. TBs join a
+     * module in batches, and those that lead to each other a function.
      */
     uint8_t *body;
     struct WasmHelper *helpers;
     struct WasmReloc *relocs;
-    uint32_t *hints; /* the body's branches that are seldom taken */
+    uint32_t *hints; /* where a branch is mostly taken or not: its place << 1 | taken */
     struct WasmLink links[2];
     uint32_t body_size, nhelpers, nrelocs, nhints;
+    uint8_t nsegments, segment_local; /* labels; the local for a branch back, or 0 */
+    uint8_t n32, n64; /* the locals it uses; local 0 is the function's argument */
 
     /* How many times the TB ran before it was queued for a module, or since. */
     int32_t counter;
     bool queued;
+    bool checks_exit; /* first of all, so that it can be run for nothing */
+    bool check_left; /* to its function, which does so for the TBs in it at once */
 
     /*
      * The instantiated function (its table index on the one thread that runs
-     * TBs), 0 before that. TBs tail call each other through it.
+     * TBs), 0 before that, and its argument for this TB. TBs tail call each
+     * other through them.
      */
-    uintptr_t func;
+    uint32_t func, entry;
 };
 
 static inline void *get_tci_ptr(void *tb_ptr)

@@ -831,6 +831,10 @@ static inline int64_t get_clock(void)
     return muldiv64(ti.QuadPart, NANOSECONDS_PER_SECOND, clock_freq);
 }
 
+#elif defined(__EMSCRIPTEN__)
+
+int64_t get_clock(void);
+
 #else
 
 extern int use_rt_clock;
