@@ -1332,10 +1332,7 @@ static void n45_machine_init(MachineState *machine)
      * one Buzz per 10 s respawn.
      */
     const S5L8900Board *bd = s->board;
-    /*
-     * What the headphones play, at the codec's own level: after a sound the driver mutes them and leaves the DMA going
-     * round the ring's tail, every 0.37 s. An N45 has no speaker: its music is here, its clicks on the piezo too.
-     */
+    /* An N45 has no speaker: its music is here, at the codec's own level, and its clicks on the piezo too. */
     n45_i2s_port(s, sysmem, dmac, &bd->codec_i2s, qdev_get_clock_out(DEVICE(codec), "lrclk"), DEVICE(codec));
     /*
      * The M68's baseband voice port, which carries what the speaker plays. With the window plain RAM,
