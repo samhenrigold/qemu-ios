@@ -505,7 +505,8 @@ int main(void) {
     assert(amc_aac_rate(alac_block) == -1);
     block[0] = 1; assert(amc_aac_rate(block) == -1);                             /* MP3's */
     /* iOS 6's AAC program (n90ap-10B329, n88ap-10B500): its own windows, the rate in Hz, 8 KiB slots
-     * that a frame of 32-bit samples fills. It decodes, and a frame goes to the slot its job names. */
+     * that a stereo frame of 32-bit samples fills. A mono one's job is 4 KiB, and the second slot's still leaves from
+     * +0x2000 (a mono song on n90ap-11D257, which stopped after its first frame). */
     memset(aperture, 0, sizeof(aperture));
     IPodTouchAMCState b = {.buf_base = AMC_BUF_BASE, .rev21 = true, .codec_decode = true,
                            .result_offset = AMC_RESULT_OFFSET_21, .dma_done = AMC_DMA_DONE_21, .e0_done = AMC_E0_DONE_21};
@@ -524,16 +525,16 @@ int main(void) {
     assert(!b.port_len);                                        /* no frame without a job */
     static const uint32_t list6[] = { 0x34420,0x00140101,0x3448c,0x303060, 0,0x00040001,0x344a0,0x303060 };
     for (unsigned i=0;i<8;i++) stl_le_p(aperture+0x34404+(i/4)*0x1c+(i%4)*4,list6[i]);
-    static const uint32_t job6[] = { 0, 0x2000, 0x1a100, 0, AMC_PORT_LOCAL_21, 3 };
+    static const uint32_t job6[] = { 0, 0x1000, 0x1a100, 0, AMC_PORT_LOCAL_21, 3 };
     for (unsigned i=0;i<6;i++) stl_le_p(aperture+0x3448c+i*4,job6[i]);
     ipod_touch_amc_write(&b, AMC_E0_HEAD, 0x34406, 4);
     assert(b.xfers == 1);
     unsigned frame = GPOINTER_TO_UINT(g_queue_peek_head(&d->output_sizes));
     amc_decode_tick(&b);
-    assert(!b.xfers && b.port_len == 0x2000);                  /* the whole second slot */
+    assert(!b.xfers && b.port_len == 0x1000 && frame == 0x800);
     assert(lduw_le_p(aperture+0x18000+0x10) == frame/2);       /* its count: one frame */
-    assert(!memcmp(b.port, aperture+0x1a100, 0x2000) && d->cursor == frame);
-    /* The program's samples are 32 bits, 24-bit values sign-extended: the frame fills the slot. */
+    assert(!memcmp(b.port, aperture+0x1a100, 0x1000) && d->cursor == frame);
+    /* The program's samples are 32 bits, 24-bit values sign-extended. */
     unsigned loud6=0;
     for (unsigned i=0;i<frame/2;i++) {
         int16_t v = (int16_t)lduw_le_p(d->pcm->data+2*i);

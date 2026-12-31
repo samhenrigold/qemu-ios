@@ -6,7 +6,7 @@
  * SLICE hw/arm/gles-host.c define GLES_PRIVATE_NAME
  * SLICE hw/arm/gles-host.c define GLES_MAX_ATTRIBS
  * SLICE hw/arm/gles-host.c define GLES_MAX_STRING
- * SLICE hw/arm/gles-host.c fn gles_private_name gles_es2_glsl gles_reject gles_texture_begin
+ * SLICE hw/arm/gles-host.c fn gles_private_name gles_es2_glsl gles_reject gles_texture_begin gles_index
  * SLICE:fetch hw/arm/gles-framebuffer-fetch.h file
  * SLICE:clip hw/arm/gles-clip-distance.h file
  * SLICE:link hw/arm/gles-host.c fn gles_bind_layout_locations gles_link_program
@@ -16,12 +16,13 @@
  * VARIANT -DTEST_FETCH_BARRIERS=1
  */
 #include "ipod-gles.h"
-#include "slice.h"
 static uint16_t lduw_le_p(const void *p)
 {
     const uint8_t *b = p;
     return b[0] | (unsigned)b[1] << 8;
 }
+static uint32_t ldl_le_p(const void *p) { return lduw_le_p(p) | (uint32_t)lduw_le_p((const uint8_t *)p + 2) << 16; }
+#include "slice.h"
 static unsigned copy_allocations, copy_updates;
 static void counted_copy_image(GLenum target, GLint level, GLenum format,
                                GLint x, GLint y, GLsizei width, GLsizei height,

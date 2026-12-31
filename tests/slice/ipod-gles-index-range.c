@@ -7,13 +7,15 @@
  *
  * SLICE:gles-prelude hw/arm/gles-host.c range /* TargetConditionals.h is Apple-only | /* Old guest engines retain
  * SLICE:gles-refusals hw/arm/gles-host.c range /* ---------------------------------------------------------------- refusals | /* Only expose formats our decoder accepts
- * SLICE hw/arm/gles-host.c fn gles_rebase_indices
+ * SLICE hw/arm/gles-host.c fn gles_index gles_rebase_indices
  * CFLAGS -I$ROOT/include -Wno-pointer-to-int-cast -Wno-pointer-bool-conversion -framework OpenGL -framework VideoToolbox -framework CoreVideo -framework CoreMedia -framework CoreFoundation
  * PKG glib-2.0
  */
 #include "ipod-gles.h"
 static inline int lduw_le_p(const void *p) { const uint8_t *b = p; return b[0] | b[1] << 8; }
+static inline uint32_t ldl_le_p(const void *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 static inline void stw_he_p(void *p, uint16_t v) { memcpy(p, &v, 2); }
+static inline void stl_he_p(void *p, uint32_t v) { memcpy(p, &v, 4); }
 #include "slice.h"
 int gles_guest_rw(CPUState *cpu, vaddr addr, void *data, size_t n, bool write) { return -1; }
 

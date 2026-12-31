@@ -17,9 +17,10 @@ certificate or host name is changed.
 The guest reaches the server at 10.0.2.102 on its user network, and nobody else
 can: it listens on loopback. **Put `restrict=on` on that netdev while trying
 preferences**: a guest whose server preference is missing or refused falls back
-to Apple's. It is for trying only: names get no answer there either, and iOS 9
-on, which looks one up before it connects, is up to half a minute late to some
-questions.
+to Apple's. Names get "no such name" there at once, `ipv4only.arpa` on every
+netdev (libslirp-restricted-dns.patch): iOS 9 on looks that one up, for NAT64,
+before it connects to 10.0.2.102, and while it had no answer iOS 9.1 said it was
+"having trouble with the connection".
 
 `/var/mobile/Library/Preferences/` (mobile, 0600), the same two files for every
 version:

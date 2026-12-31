@@ -1,53 +1,60 @@
 --- a/src/udp.c
 +++ b/src/udp.c
-@@ -60,6 +60,69 @@
+@@ -60,6 +60,71 @@
      }
  }
  
 +/*
-+ * With egress restricted (guest networking off, or only forwards allowed), a
-+ * query to the virtual nameserver gets an immediate "no such name" instead of
-+ * silence, so guest apps fail at once rather than waiting out their resolver's
-+ * timeout. The SOA's zero TTL keeps the answer out of negative caches, so names
-+ * resolve again as soon as egress opens. `len` is the UDP length.
++ * The answer "no such name" to a query to the virtual nameserver, with room for
++ * `headers` bytes before it, or NULL when the query isn't refused. Refused are:
++ * - every name with egress restricted (guest networking off, or only forwards
++ *   allowed), so guest apps fail at once rather than waiting out their
++ *   resolver's timeout;
++ * - ipv4only.arpa always (RFC 7050): this network has IPv4 and no NAT64. iOS
++ *   9.1 waits for its answer before it connects to an IPv4 address, a forward's
++ *   included, and a host that is offline has none.
++ * The SOA's zero TTL keeps the answer out of negative caches, so names resolve
++ * again as soon as egress opens.
 + */
-+static void udp_refuse_dns(Slirp *slirp, const struct ip *ip,
-+                           const struct udphdr *uh, int len)
++struct mbuf *udp_refuse_dns(Slirp *slirp, const uint8_t *q, int qlen,
++                            int headers)
 +{
 +    /* Root SOA: type 6, class IN, TTL 0, empty names, every timer 0. */
 +    static const uint8_t soa[] = { 0, 0, 6, 0, 1, 0, 0, 0, 0, 0, 22, 0, 0,
 +                                   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 +                                   0, 0, 0, 0, 0, 0, 0, 0 };
-+    const uint8_t *q = (const uint8_t *)(uh + 1);
-+    int qlen = len - (int)sizeof(struct udphdr);
++    static const char ipv4only[] = "\10ipv4only\4arpa";
 +    int end = 12;
-+    struct sockaddr_in saddr, daddr;
 +    struct mbuf *m;
 +    uint8_t *r;
 +
 +    /* One standard query (QR 0, opcode 0) with a plain, uncompressed name. */
 +    if (qlen < 12 + 5 || (q[2] & 0xf8) != 0 || q[4] != 0 || q[5] != 1) {
-+        return;
++        return NULL;
 +    }
 +    while (end < qlen && q[end] != 0) {
 +        if (q[end] & 0xc0) {
-+            return;
++            return NULL;
 +        }
 +        end += q[end] + 1;
 +    }
 +    end += 1 + 4; /* the root label, then QTYPE and QCLASS */
 +    if (end > qlen) {
-+        return;
++        return NULL;
++    }
++    if (!slirp->restricted && (end != 12 + (int)sizeof(ipv4only) + 4 ||
++                               memcmp(q + 12, ipv4only, sizeof(ipv4only)))) {
++        return NULL;
 +    }
 +
 +    m = m_get(slirp);
 +    if (!m) {
-+        return;
++        return NULL;
 +    }
-+    m->m_data += IF_MAXLINKHDR + sizeof(struct ip) + sizeof(struct udphdr);
++    m->m_data += IF_MAXLINKHDR + headers;
 +    if (end + (int)sizeof(soa) > M_FREEROOM(m)) {
 +        m_free(m);
-+        return;
++        return NULL;
 +    }
 +    r = (uint8_t *)m->m_data;
 +    memcpy(r, q, end);
@@ -59,25 +66,84 @@
 +    r[10] = r[11] = 0;
 +    memcpy(r + end, soa, sizeof(soa));
 +    m->m_len = end + sizeof(soa);
-+
-+    saddr.sin_addr = ip->ip_dst;
-+    saddr.sin_port = uh->uh_dport;
-+    daddr.sin_addr = ip->ip_src;
-+    daddr.sin_port = uh->uh_sport;
-+    udp_output(NULL, m, &saddr, &daddr, IPTOS_LOWDELAY);
++    return m;
 +}
 +
  /* m->m_data  points at ip packet header
   * m->m_len   length ip packet
   * ip->ip_len length data (IPDU)
-@@ -164,6 +227,10 @@
-     }
- 
-     if (slirp->restricted) {
-+        if (ntohs(uh->uh_dport) == 53 && !slirp->disable_dns &&
-+            ip->ip_dst.s_addr == slirp->vnameserver_addr.s_addr) {
-+            udp_refuse_dns(slirp, ip, uh, len);
-+        }
+@@ -163,6 +228,22 @@
          goto bad;
      }
  
++    if (ntohs(uh->uh_dport) == 53 && !slirp->disable_dns &&
++        ip->ip_dst.s_addr == slirp->vnameserver_addr.s_addr) {
++        struct mbuf *answer =
++            udp_refuse_dns(slirp, (const uint8_t *)(uh + 1),
++                           len - (int)sizeof(struct udphdr),
++                           sizeof(struct ip) + sizeof(struct udphdr));
++        if (answer) {
++            struct sockaddr_in saddr = { .sin_addr = ip->ip_dst,
++                                         .sin_port = uh->uh_dport };
++            struct sockaddr_in daddr = { .sin_addr = ip->ip_src,
++                                         .sin_port = uh->uh_sport };
++            udp_output(NULL, answer, &saddr, &daddr, IPTOS_LOWDELAY);
++            goto bad;
++        }
++    }
++
+     if (slirp->restricted) {
+         goto bad;
+     }
+--- a/src/udp.h
++++ b/src/udp.h
+@@ -97,6 +97,9 @@
+ int udp_output(struct socket *so, struct mbuf *m, const struct sockaddr_in *saddr,
+                const struct sockaddr_in *daddr, int iptos);
+ 
++/* The refusal of a query to the virtual nameserver, or NULL */
++struct mbuf *udp_refuse_dns(Slirp *, const uint8_t *q, int qlen, int headers);
++
+ /* Process UDPv6 datagram coming from the guest */
+ void udp6_input(register struct mbuf *);
+ /* Send UDPv6 datagram to the guest */
+--- a/src/udp6.c
++++ b/src/udp6.c
+@@ -24,10 +24,6 @@
+     DEBUG_CALL("udp6_input");
+     DEBUG_ARG("m = %p", m);
+ 
+-    if (slirp->restricted) {
+-        goto bad;
+-    }
+-
+     ip = mtod(m, struct ip6 *);
+     m->m_len -= iphlen;
+     m->m_data += iphlen;
+@@ -56,6 +52,26 @@
+         ip->ip_pl = htons(len);
+     }
+ 
++    if (ntohs(uh->uh_dport) == 53 && !slirp->disable_dns &&
++        in6_equal(&ip->ip_dst, &slirp->vnameserver_addr6)) {
++        struct mbuf *answer =
++            udp_refuse_dns(slirp, (const uint8_t *)(uh + 1),
++                           len - (int)sizeof(struct udphdr),
++                           sizeof(struct ip6) + sizeof(struct udphdr));
++        if (answer) {
++            struct sockaddr_in6 saddr = { .sin6_addr = ip->ip_dst,
++                                          .sin6_port = uh->uh_dport };
++            struct sockaddr_in6 daddr = { .sin6_addr = ip->ip_src,
++                                          .sin6_port = uh->uh_sport };
++            udp6_output(NULL, answer, &saddr, &daddr);
++            goto bad;
++        }
++    }
++
++    if (slirp->restricted) {
++        goto bad;
++    }
++
+     /*
+      * Save a copy of the IP header in case we want restore it
+      * for sending an ICMP error message in response.

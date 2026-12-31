@@ -29,10 +29,11 @@ static void fail(const char *reason) {
     fprintf(stderr,"itphoto: %s\n",reason);
     _exit(1);
 }
-static void complete(void) {
-    /* A repeated content import may have staged the JPEG again. */
+static void complete(const char *outcome) {
+    /* Photos owns its own copy, and the receipt is enough for a later retry. */
     unlink(photo_path);
-    puts("already-imported");
+    sync();    /* a Force Stop right after the import cuts the power */
+    puts(outcome);
     fflush(stdout);
     _exit(0);
 }
@@ -159,11 +160,7 @@ static void saved(ID self, ID cmd, ID image, ID error, void *context) {
     if (!asset_exists(saved_path))
         fail("Photos asset is not readable; outcome may be unknown");
     receipt(0);
-    /* Photos now owns its own copy. A receipt is sufficient for later retries. */
-    unlink(photo_path);
-    puts("imported");
-    fflush(stdout);
-    _exit(0);
+    complete("imported");
 }
 /* 4.0 on: ALAssetsLibrary's completion blocks, as global block literals; it calls them on the main run loop. */
 struct block_descriptor { unsigned long reserved, size; };
@@ -184,10 +181,7 @@ static void written(struct block *b, ID url, ID error) {
     if (!asset_url(identity)) fail("Photos returned no valid asset identity; outcome may be unknown");
     snprintf(saved_path,sizeof(saved_path),"%s",identity);
     receipt(0);
-    unlink(photo_path);
-    puts("imported");
-    fflush(stdout);
-    _exit(0);
+    complete("imported");
 }
 static int lookup;  /* 0 pending, 1 the asset exists, 2 deleted, 3 the library refused the lookup */
 static void looked_up(struct block *b, ID asset) { (void)b; lookup = asset ? 1 : 2; }
@@ -220,7 +214,7 @@ int main(int argc, char **argv) {
         if (fstat(fd,&st) || !S_ISREG(st.st_mode)) fail("invalid import receipt");
         ssize_t count = read(fd,state,sizeof(state));
         close(fd);
-        if (count == 5 && !memcmp(state,"done\n",5)) complete(); /* Legacy receipt: no asset identity. */
+        if (count == 5 && !memcmp(state,"done\n",5)) complete("already-imported"); /* Legacy receipt: no asset identity. */
         if (count <= 6 || count >= (ssize_t)sizeof(state) || memcmp(state,"done\n",5) || state[count-1]!='\n')
             fail("previous photo import has an uncertain outcome; inspect Saved Photos before importing again");
         state[count-1] = 0;
@@ -229,7 +223,7 @@ int main(int argc, char **argv) {
         /* An asset URL is checked through the library once it is loaded, below. */
         if (asset_url(state+5)) snprintf(saved_path,sizeof(saved_path),"%s",state+5);
         else {
-            if (asset_exists(state+5)) complete();
+            if (asset_exists(state+5)) complete("already-imported");
             /* Only a confirmed completed import whose original is gone may replay. */
             if (unlink(receipt_path)) fail("cannot replace deleted photo receipt");
         }
@@ -263,7 +257,7 @@ int main(int argc, char **argv) {
             ID url = m1(getclass("NSURL"),"URLWithString:",string(saved_path));
             CALL(void,(ID,ID,ID,void *,void *))(library,selector("assetForURL:resultBlock:failureBlock:"),url,&found,&refused);
             run_until(&lookup,20);
-            if (lookup == 1) complete();
+            if (lookup == 1) complete("already-imported");
             if (lookup != 2) fail("cannot inspect the saved photo; inspect Saved Photos before importing again");
             if (unlink(receipt_path)) fail("cannot replace deleted photo receipt");
             staged_photo();

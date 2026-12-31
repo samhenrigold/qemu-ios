@@ -1403,6 +1403,7 @@ static void l3g_schedule(S5L8930L3GState *s)
 {
     static const int gyro_hz[4] = { 100, 200, 400, 800 };
     static const int ap3dsh_hz[16] = { 0, 3, 6, 12, 25, 50, 100, 400, 800, 1600 };
+    /* bounded: a uint8_t's top 4 bits into 16 entries, its top 2 into 4 */
     uint8_t c1 = s->regs[L3G_CTRL1];
     int hz = s->whoami == AP3DSH_WHOAMI ? ap3dsh_hz[c1 >> 4] : c1 & 0x08 ? gyro_hz[c1 >> 6] : 0;
 

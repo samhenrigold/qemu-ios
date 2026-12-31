@@ -1,4 +1,4 @@
-# Native media import (3.1 to 7.1.2)
+# Native media import (3.1 to 10.3.3)
 
 `itmedia` adds one staged song or movie through the guest's own MusicLibrary framework.
 It preserves existing songs and lets iOS write its SQLite tables, indexes,
@@ -48,6 +48,37 @@ whether Music shows and plays the row:
 
 The completion block is a global block literal whose isa is `_NSConcreteGlobalBlock` itself: 7.x's importer retains
 it, and the class's first word in its place crashed there (5.x and 6.x never looked).
+
+8.x keeps the importer; its `item_extra` has no `artwork_cache_id` (the retry query doesn't ask for it). On 7.x a device
+whose library nothing has opened yet has none, and `sharedLibrary` leaves it so: the importer's own writer creates it.
+
+From 7.0 a track is on the device only where `item.base_location_id > 0`, and MusicLibrary numbers a folder it doesn't
+know at random, so half the imports are lost to it: an iPhone 4 on 7.1.2 lists the movie and won't play it, or doesn't
+list it. The staged folder gets its `base_location` row first, with a small positive number, and an earlier import's
+folder numbered below 0 is renumbered at the next import. 5.x and 6.x don't look at the number.
+
+8.4, 9.x and 10.x dropped `ML3TrackImporter` and kept what it was made of, so the helper does its steps (read in 12F69's and
+13G36's shared caches):
+
+- the names go into the sort map (`insertStringsIntoSortMap:`; a name given twice, and it takes none of them), or the
+  track has no `title_order`;
+- the album, artist, album artist, composer and genre are found or created (`+[ML3Entity newWithDictionary:inLibrary:]`
+  on their classes), and the track's dictionary carries their persistent IDs. Without them Music shows no song;
+- `item.in_my_library` decides what Music lists. `item_store`'s triggers set it from where the track came from: a sync, a
+  purchase, Home Sharing or the cloud. The helper says a sync (`ML3TrackPropertySyncID`,
+  `ML3TrackPropertyStoreSyncInMyLibrary`), which MusicLibrary's own migrations call everything outside Purchases and
+  CloudAssets; `ML3TrackPropertyIsInMyLibrary` is read only;
+- the location (`populateLocationPropertiesWithPath:`), the cover and the integrity (`updateIntegrity`) follow.
+  `populateArtworkCacheWithArtworkData:` stores a cover only under a token the track already has, for source 500 and
+  type 1: `importArtworkTokenForEntityPersistentID:entityType:artworkToken:artworkType:sourceType:` gives it one.
+
+From 10.0 the music library is behind TCC as Photos is: without `kTCCServiceMediaLibrary` in
+`com.apple.private.tcc.allow`, as medialibraryd has it, `newWithDictionary:inLibrary:` returns nil.
+
+Not finished on 10.3.3: Music lists a song with its tags and cover, its integrity verifies, and a tap doesn't play it.
+`MPModelQueueFeeder` gives the queue no item for it ("Failed to queue any items"), as a purchase or as a sync. An
+imported movie is in the library, and the app that would show it, TV, isn't on the device. Light Touch offers neither
+there.
 
 5.x covers are rendered by the importer under `iTunes_Control/iTunes/Artwork/NN/` (`artwork_info` lists them).
 
