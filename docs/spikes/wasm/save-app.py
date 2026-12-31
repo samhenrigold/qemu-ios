@@ -3,6 +3,7 @@
 usage: save-app.py FROM NAME QEMU-BINARY STEP... [-- QEMU ARGS, e.g. -icount shift=0]
   -> ~/Developer/ltm-scratch.noindex/wasm/run/NAME/{state.bin,screen.ppm,nand,nor-rw.bin}
 A state saved with -icount needs it again, and STRETCH=2: a busy guest then runs behind the waits. Steps: tap:X:Y  hold:X:Y:SECONDS  drag:X:Y:X2:Y2  tilt:ROLL:PITCH
+land (from here on X and Y are those of a landscape screen, 480x320, its Home button to the right)
 pose:flat|upright  wait:SECONDS  home  shot:LABEL (LABEL.ppm beside the state)  put:FILE:MODE:GUEST-PATH
 agent:OP (contrib/it-agent, its answer printed)
 run:GUEST-PATH (as root, its output printed)  nosave (only look, keep no state)."""
@@ -53,7 +54,12 @@ qmp("qmp_capabilities")
 qmp("cont")  # not SPIKE_CONT, which would run it again after the stop below
 
 
+landscape = False
+
+
 def touch(x, y, down=None):
+    if landscape:
+        x, y = 320 - y, x
     events = [{"type": "abs", "data": {"axis": a, "value": int(v * 32767 / size)}} for a, v, size in (("x", x, 320), ("y", y, 480))]
     if down is not None:
         events.append({"type": "btn", "data": {"button": "left", "down": down}})
@@ -115,6 +121,11 @@ def show(answer):
 
 
 numbers = lambda a: [float(v) for v in a]
+def turn():
+    global landscape
+    landscape = True
+
+
 OPS = {
     "tap": lambda x, y: hold(float(x), float(y), 0.1),
     "hold": lambda *a: hold(*numbers(a)),
@@ -123,6 +134,7 @@ OPS = {
     "pose": lambda pose: qmp("qom-set", path="/machine", property="accel-pose", value=pose),
     "wait": lambda seconds: time.sleep(float(seconds) * float(os.environ.get("STRETCH", 1))),
     "home": home,
+    "land": turn,
     "shot": shot,
     "put": put,
     "agent": lambda *op: show(agent(":".join(op))),

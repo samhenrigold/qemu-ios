@@ -121,6 +121,18 @@ def cube_game():
     tilts(12, 12)
 
 
+def strokes(n, seconds):
+    """Long brush strokes back and forth over the canvas, sampled at 60 Hz; each stroke's first movement is timed."""
+    for i in range(n):
+        ev("d", 40, 120 + 20 * (i % 8))
+        for k in range(1, int(seconds * 60) + 1):
+            wait(1000 / 60)
+            ev("m", 160 - round(120 * math.cos(2 * math.pi * k / 90)), 120 + 20 * (i % 8) + round(60 * math.sin(2 * math.pi * k / 70)),
+               "drag" if k == 1 else None)
+        ev("u", 160, 160)
+        wait(500)
+
+
 def still(seconds):
     ev("a", 0, 0)
     wait(1000 * seconds)
@@ -155,6 +167,7 @@ CASES |= {
     "twitterfon": CASES["notes"],
     "tabs": lambda: (segment("open New Tweet", lambda: (ev("d", 297, 42), wait(100), ev("u", 297, 42), wait(1500))),
                      segment("typing", lambda: presses((KEYS * 2)[:N], hold=120, gap=280))),
+    "sketchbook": lambda: segment("strokes", lambda: strokes(6, 3)),
     "taptap": lambda: segment("song", lambda: presses([(x, 440) for x in (60, 160, 260)] * 14, hold=100, gap=300)),
 }
 CASES_COLD = {"calculator": lambda: presses(DIGITS + DIGITS[:4]),
