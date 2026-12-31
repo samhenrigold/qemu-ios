@@ -46,6 +46,9 @@ void icount_update(CPUState *cpu);
 /* get raw icount value */
 int64_t icount_get_raw(void);
 
+/* From now on an instruction takes 2^shift ns and idle time is skipped (sleep=off); the virtual clock doesn't jump. */
+void icount_set_speed(int shift);
+
 /* return the virtual CPU time in ns, based on the instruction counter. */
 int64_t icount_get(void);
 /*

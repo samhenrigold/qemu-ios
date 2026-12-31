@@ -146,6 +146,7 @@ bool guest_rw_ram(CPUState *cpu, vaddr va, uint8_t *buf, size_t len, bool write)
 
 int gles_guest_rw(CPUState *cpu, vaddr va, void *buf, size_t len, bool write)
 {
+    qc_gles_count(len, write);
     if (len && !gf.pending && guest_rw_ram(cpu, va, buf, len, write)) {
         return 0;
     }
@@ -229,8 +230,15 @@ static bool gles_null_render(void)
 #define GLES_MAX_ARGS 12
 
 static uint64_t gles_slot_calls[GLES_MAX_SLOTS];
+static uint64_t gles_slot_in[GLES_MAX_SLOTS], gles_slot_out[GLES_MAX_SLOTS]; /* guest bytes read and written */
+static unsigned gles_slot_now;
 static uint64_t gles_total_calls;
 static uint64_t gles_bad_slots;
+
+void qc_gles_count(size_t bytes, bool to_guest)
+{
+    (to_guest ? gles_slot_out : gles_slot_in)[gles_slot_now] += bytes;
+}
 
 /* GLES_OP_BATCH: run a guest command buffer, one record per queued call. */
 static int64_t gles_run_batch(CPUState *cpu, qc_gles_args_t *a)
@@ -238,6 +246,7 @@ static int64_t gles_run_batch(CPUState *cpu, qc_gles_args_t *a)
     static uint32_t buf[GLES_BATCH_MAX_WORDS];
     uint32_t n = a->args[1], i = 0;
 
+    gles_slot_calls[gles_slot_now = GLES_OP_BATCH]++;
     if (a->argc != 2 || n > GLES_BATCH_MAX_WORDS ||
         gles_guest_rw(cpu, a->args[0], (uint8_t *)buf, n * 4, 0) != 0) {
         gles_bad_slots++;
@@ -254,7 +263,7 @@ static int64_t gles_run_batch(CPUState *cpu, qc_gles_args_t *a)
             return -1;
         }
         memcpy(args, &buf[i + 1], argc * sizeof(uint32_t));
-        gles_slot_calls[slot]++;
+        gles_slot_calls[gles_slot_now = slot]++;
         gles_total_calls++;
         if (!gles_null_render()) {
             gles_host_call(cpu, slot, a->ctx, argc, args);
@@ -275,7 +284,7 @@ static int64_t gles_handle_call(CPUState *cpu, qc_gles_args_t *a)
         return -1;
     }
 
-    gles_slot_calls[a->slot]++;
+    gles_slot_calls[gles_slot_now = a->slot]++;
     gles_total_calls++;
 
     /* Trace only the first sighting of each slot. A GL stream is tens of
@@ -362,8 +371,16 @@ void qc_gles_dump_stats(void)
             gles_total_calls, gles_bad_slots);
     for (i = 0; i < GLES_MAX_SLOTS; i++) {
         if (gles_slot_calls[i]) {
-            fprintf(stderr, "[gles]   slot %4u: %" PRIu64 "\n",
-                    i, gles_slot_calls[i]);
+            fprintf(stderr, "[gles]   slot %4u: %" PRIu64 " in %" PRIu64 " out %" PRIu64 "\n",
+                    i, gles_slot_calls[i], gles_slot_in[i], gles_slot_out[i]);
         }
     }
+}
+
+void qc_gles_reset_stats(void)
+{
+    gles_total_calls = gles_bad_slots = 0;
+    memset(gles_slot_calls, 0, sizeof(gles_slot_calls));
+    memset(gles_slot_in, 0, sizeof(gles_slot_in));
+    memset(gles_slot_out, 0, sizeof(gles_slot_out));
 }

@@ -51,10 +51,33 @@ async function saveScreen(FS) {
   await fetch('/shot', { method: 'POST', body: await new Promise((done) => canvas.toBlob(done)) });
 }
 
+// SPIKE_CANVAS=1: every new picture is drawn, and the time from the guest's refresh to the next animation frame kept.
+const drawn = { copied: [], shown: [] };
+function onFrame(bgrx, w, h, refreshed) {
+  const now = () => performance.timeOrigin + performance.now();
+  const canvas = document.getElementById('screen');
+  if (canvas.width !== w || canvas.height !== h) [canvas.width, canvas.height] = [w, h];
+  const pixels = new Uint32Array(bgrx.buffer);
+  for (let i = 0; i < pixels.length; i++) {
+    const p = pixels[i];
+    pixels[i] = 0xff000000 | (p & 0xff) << 16 | p & 0xff00 | p >> 16 & 0xff;
+  }
+  canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(bgrx.buffer), w, h), 0, 0);
+  drawn.copied.push(now() - refreshed);
+  requestAnimationFrame(() => drawn.shown.push(now() - refreshed));
+}
+function drawnTimes() {
+  return Object.entries(drawn).map(([k, v]) => {
+    v.sort((a, b) => a - b);
+    return `${k} p50 ${v[v.length >> 1]?.toFixed(1)} p95 ${v[Math.floor(v.length * 0.95)]?.toFixed(1)} max ${v.at(-1)?.toFixed(1)} ms`;
+  }).join(', ');
+}
+
 let lit = false, FS;
 const { default: factory } = await import('/qemu-system-arm.js');
 await factory({
   arguments: man.args,
+  onFrame,
   preRun: [(M) => {
     FS = M.FS;
     for (const d of man.dirs) FS.mkdirTree(d);
@@ -77,6 +100,7 @@ await factory({
     }
   },
   onExit: async (code) => {
+    if (drawn.copied.length) log(`page: ${drawn.copied.length} pictures from refresh to canvas: ${drawnTimes()}`);
     if (man.env.SPIKE_SHOT) await saveScreen(FS).catch((e) => log(`page: no screenshot: ${e}`));
     finish(code);
   },

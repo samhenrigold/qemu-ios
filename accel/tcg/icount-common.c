@@ -153,6 +153,19 @@ int64_t icount_get(void)
     return icount;
 }
 
+void icount_set_speed(int shift)
+{
+    int64_t now;
+
+    seqlock_write_lock(&timers_state.vm_clock_seqlock, &timers_state.vm_clock_lock);
+    now = icount_get_locked();
+    qatomic_set(&timers_state.icount_time_shift, shift);
+    qatomic_set(&timers_state.qemu_icount_bias, now - icount_to_ns(timers_state.qemu_icount));
+    timers_state.vm_clock_warp_start = -1;
+    icount_sleep = false;
+    seqlock_write_unlock(&timers_state.vm_clock_seqlock, &timers_state.vm_clock_lock);
+}
+
 int64_t icount_to_ns(int64_t icount)
 {
     return icount << qatomic_read(&timers_state.icount_time_shift);
