@@ -5,7 +5,8 @@
 // fetches its ranges as the guest reads them (paged-file.mjs). Nothing the guest writes reaches the disk.
 // Uses Chrome for Testing, or the binary CHROME names: stock Chrome wakes the user's Google updater 20 s into a run.
 // The page's log goes to stderr, its final canvas next to SPIKE_SHOT as a .png. CHROME_SECS (900) is the time limit.
-import { spawn } from 'node:child_process';
+// MEM_EVERY=SECONDS logs the page process's memory footprint that often.
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -79,6 +80,16 @@ const chrome = spawn(binary, [
   `http://127.0.0.1:${server.address().port}/`,
 ], { stdio: ['ignore', 'ignore', 'inherit'] });
 
+async function logMemory() {
+  const run = (cmd, args) => new Promise((done) => execFile(cmd, args, (_, out) => done(out ?? '')));
+  const pages = (await run('ps', ['-axo', 'pid=,ppid=,command='])).split('\n').map((l) => l.trim().split(/\s+/))
+    .filter(([, ppid, ...cmd]) => Number(ppid) === chrome.pid && cmd.includes('--type=renderer')).map(([pid]) => pid);
+  const sizes = await Promise.all(pages.map((pid) => run('top', ['-l', '1', '-pid', pid, '-stats', 'mem'])));
+  const mb = sizes.map((out) => /(\d+)([KMG])\S*\s*$/.exec(out)).filter(Boolean).map(([, n, u]) => n * { K: 1 / 1024, M: 1, G: 1024 }[u]);
+  if (mb.length) process.stderr.write(`page: memory t=${Math.round(performance.now() / 1000)} s ${Math.round(Math.max(...mb))} MB\n`);
+}
+const memory = process.env.MEM_EVERY && setInterval(logMemory, process.env.MEM_EVERY * 1000);
+
 let stopping = false;
 function stop(code, why) {
   if (stopping) return;
@@ -93,6 +104,7 @@ function stop(code, why) {
 chrome.on('exit', (code, signal) => {
   stop(1, `Chrome exited (${code ?? signal})`);
   clearTimeout(limit);
+  clearInterval(memory);
   fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
 const limit = setTimeout(() => stop(1, 'time limit'), (process.env.CHROME_SECS ?? 900) * 1000);

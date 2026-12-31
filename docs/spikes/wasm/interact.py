@@ -223,9 +223,17 @@ for label, start, end in segments:
             print(f"    {kind}: n={len(guest)} missed={missed} busy={busy} guest p50/p95/max {row[kind]['guest_ms']} ms, host {row[kind]['host_ms']} ms")
     out.write(json.dumps(row) + "\n")
 print(f"    {tail} load={load:.1f}")
+memory = []
 for line in open(f"{runs}/{name}/stderr.log"):
     if "refresh to canvas" in line:
         print("    " + line.strip())
+    elif line.startswith("page: memory"):
+        memory.append(line.split()[4])
+    elif line.startswith("spike-stat"):
+        stat = line
+if memory:
+    print(f"    page process MB every {os.environ.get('MEM_EVERY')} s: {' '.join(memory)}")
+print("    " + stat.strip())
 if gl:
     header = open(f"{here}/../../../include/hw/arm/guest-services/gles-names.h").read()
     names = {int(n): fn for fn, n in re.findall(r"^GLES_FN\((\w+),\s*\w+,\s*(\d+),", header, re.M)}
