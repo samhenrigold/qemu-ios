@@ -72,8 +72,6 @@ EM_JS_PRE(void*, instantiate_wasm, (void *wasm_begin,
             "helper" : helper,
     });
 
-    Module.__wasm_tb.inst_gc_registry.register(inst, "tbinstance");
-
     return ENC_PTR(addFunction(inst.exports.start, 'ii'));
 });
 
@@ -695,15 +693,13 @@ static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
 }
 
 /*
- * The maximum number of instances that can exist simultaneously
- *
- * If this limit is reached and a new instance is required, older instances are
- * removed to allow creation of new ones without exceeding the browser's limit.
+ * The most instances at once. At the limit the older half is dropped, and a
+ * dropped TB that runs again is instantiated again at once.
  */
 static int MAX_INSTANCES = 12000; /* IT_WASM_MAX_INSTANCES */
 #define INSTANCES_CAPACITY 200000
 
-static int instances_global;
+static int instances_num;
 
 /* Avoid overwrapping of begin/end pointers */
 #define INSTANCES_BUF_MAX (INSTANCES_CAPACITY + 1)
@@ -719,37 +715,26 @@ static void add_instance(wasm_tb_func tb_func, void *tb_ptr)
     set_info_local(tb_ptr, &(instances[instances_end]));
     instances_end  = (instances_end + 1) % INSTANCES_BUF_MAX;
 
-    qatomic_inc(&instances_global);
+    qatomic_inc(&instances_num);
 }
-
-static __thread int instance_pending_gc;
-static __thread int instance_done_gc;
 
 static void remove_old_instances(void)
 {
-    int num;
-    if (instance_pending_gc > 0) {
-        return;
-    }
-    if (instances_begin <= instances_end) {
-        num = instances_end - instances_begin;
-    } else {
-        num = instances_end + (INSTANCES_BUF_MAX - instances_begin);
-    }
-    /* removes the half of the oldest instances in the buffer */
-    num /= 2;
-    wasm_stats.evicted += num;
+    int num = (instances_end - instances_begin + INSTANCES_BUF_MAX)
+              % INSTANCES_BUF_MAX / 2;
+
     for (int i = 0; i < num; i++) {
         EM_ASM({ removeFunction($0); }, instances[instances_begin].tb_func);
         instances[instances_begin].tb_ptr = NULL;
         instances_begin = (instances_begin + 1) % INSTANCES_BUF_MAX;
     }
-    instance_pending_gc += num;
+    qatomic_sub(&instances_num, num);
+    wasm_stats.evicted += num;
 }
 
 static bool can_add_instance(void)
 {
-    return qatomic_read(&instances_global) < MAX_INSTANCES;
+    return qatomic_read(&instances_num) < MAX_INSTANCES;
 }
 
 static wasm_tb_func get_instance_from_tb(void *tb_ptr)
@@ -770,42 +755,19 @@ static wasm_tb_func get_instance_from_tb(void *tb_ptr)
     return elm->tb_func;
 }
 
-static void check_gc_completion(void)
-{
-    if (instance_done_gc > 0) {
-        qatomic_sub(&instances_global, instance_done_gc);
-        instance_pending_gc -= instance_done_gc;
-        instance_done_gc = 0;
-    }
-}
+/*
+ * The engine frees a collected module only from this thread's event loop, which
+ * a vCPU never gets back to by itself: visit it once every this many instances.
+ */
+#define INSTANCES_PER_VISIT 1000
 
-EM_JS_PRE(void, init_wasm_js, (void *instance_done_gc),
+static inline void visit_event_loop(void)
 {
-    Module.__wasm_tb = {
-        inst_gc_registry: new FinalizationRegistry((i) => {
-            if (i == "tbinstance") {
-                const memory_v = new DataView(HEAP8.buffer);
-                let v = memory_v.getInt32(DEC_PTR(instance_done_gc), true);
-                memory_v.setInt32(DEC_PTR(instance_done_gc), v + 1, true);
-            }
-        })
-    };
-});
+    static __thread uint64_t next_visit = INSTANCES_PER_VISIT;
 
-#define MAX_EXEC_NUM 50000
-static __thread int exec_cnt = MAX_EXEC_NUM;
-static inline void trysleep(void)
-{
-    /*
-     * Even during running TBs continuously, try to return the control
-     * to the browser periodically and allow browsers doing tasks.
-     */
-    if (--exec_cnt == 0) {
-        if (!can_add_instance()) {
-            emscripten_sleep(0);
-            check_gc_completion();
-        }
-        exec_cnt = MAX_EXEC_NUM;
+    if (wasm_stats.instantiated >= next_visit) {
+        next_visit = wasm_stats.instantiated + INSTANCES_PER_VISIT;
+        emscripten_sleep(0);
     }
 }
 
@@ -817,7 +779,6 @@ static void init_wasm(void)
     ctx.stack = g_malloc(TCG_STATIC_CALL_ARGS_SIZE + TCG_STATIC_FRAME_SIZE);
     ctx.buf128 = g_malloc(16);
     ctx.tci_tb_ptr = (uint32_t *)&tci_tb_ptr;
-    init_wasm_js(&instance_done_gc);
     if (getenv("IT_WASM_THRESHOLD")) {
         INSTANTIATE_NUM = atoi(getenv("IT_WASM_THRESHOLD"));
     }
@@ -884,7 +845,7 @@ uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
     ctx.env = env;
     ctx.tb_ptr = (void *)v_tb_ptr;
     while (true) {
-        trysleep();
+        visit_event_loop();
         uintptr_t res;
         /* A block that leaves by longjmp is not counted: at most one per exception. */
         uint16_t budget = insn_budget(env);
@@ -901,19 +862,13 @@ uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
              */
             res = tcg_qemu_tb_exec_tci(env);
             wasm_stats.insns_tci_cold += (uint16_t)(budget - insn_budget(env));
-        } else if (!can_add_instance()) {
-            /*
-             * Too many instances has been created, try removing older
-             * instances and keep running this TB on TCI
-             */
-            remove_old_instances();
-            check_gc_completion();
-            res = tcg_qemu_tb_exec_tci(env);
-            wasm_stats.insns_tci_cap += (uint16_t)(budget - insn_budget(env));
         } else {
             /*
              * Instantiate and run the Wasm module
              */
+            if (!can_add_instance()) {
+                remove_old_instances();
+            }
             res = call_wasm_tb(instantiate_tb(ctx.tb_ptr), &ctx);
             wasm_stats.insns_wasm += (uint16_t)(budget - insn_budget(env));
         }
