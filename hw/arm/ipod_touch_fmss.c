@@ -2014,6 +2014,8 @@ static int fmss_post_load(void *opaque, int version_id)
         error_report("FMSS snapshot has invalid physical coordinates or markers");
         return -EINVAL;
     }
+    /* Whether the count came from a GPT is not in the stream: read both from the image again. */
+    s->total_blocks = 0;
     fmss_update_irq(s);
     return 0;
 }
