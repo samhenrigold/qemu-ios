@@ -255,7 +255,8 @@ static void probe_tick(void *opaque)
     int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
     double t = (now - probe_start) / 1000.0;
     bool quit = probe_quit_at > 0 && t >= probe_quit_at;
-    bool look = !script_timer || quit || getenv("SPIKE_SHOT_EVERY");    /* a look reads the frame back from the GPU */
+    /* A look reads the frame back from the GPU: not while a script's frames are timed. bench.py needs the luma. */
+    bool look = !script_timer || quit || getenv("SPIKE_SHOT_EVERY") || !getenv("SPIKE_FRAMES");
     double luma = look ? probe_screen(quit || getenv("SPIKE_SHOT_EVERY") ? getenv("SPIKE_SHOT") : NULL) : -1;
 
     fprintf(stderr, "spike t=%.2f icount=%" PRId64 " vt=%.3f luma=%.3f\n", t,
