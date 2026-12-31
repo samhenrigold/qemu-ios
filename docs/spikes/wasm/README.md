@@ -93,7 +93,10 @@ Sizes:
 7. Browser: `bench.py launch NAME -- node run-chrome.mjs build-wasm/qemu-system-arm.mjs` runs `page.html` in
    headless Chrome with the Node runner's command line. A server on 127.0.0.1 sends COOP and COEP and serves only
    the files the command line names. The page loads the state and boot files into MEMFS first. It fetches the NAND
-   image store in 66,560-byte ranges as the guest reads them, with synchronous requests, and keeps writes in the tab.
+   as the guest reads it, 16 pages at a time with synchronous requests, and keeps writes in the tab.
+8. The NAND over a slow line: every run leaves the pages its guest read in `nand.json`. `SPIKE_NAND=FILE` fetches those
+   in the background from the start, and the run adds its own; give it two or three runs of a scene, for no two read
+   the same. `NET=50:20` serves the NAND with a 50 ms round trip at 20 Mbit/s.
 
 ## The wasm TCG backend (qemu-wasm)
 

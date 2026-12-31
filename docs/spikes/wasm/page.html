@@ -4,7 +4,7 @@
 <canvas id="screen"></canvas>
 <p id="failed" role="alert" hidden><span></span> <button onclick="location.reload()">Reload</button></p>
 <script type="module">
-import { drainOps, pagedOps } from './paged-file.mjs';
+import { drainOps, Nand, PAGE, RUN } from './paged-file.mjs';
 
 const queue = [];
 let sending;
@@ -71,23 +71,52 @@ for (let at = 0; at < man.stateSize; at += STATE_CHUNK) {
 }
 log(`page: ${man.files.length} files fetched ${since()}`);
 
-const nand = { requests: 0, bytes: 0, ms: 0 };
-function fetchRange(path, start, end) {
-  const t = performance.now();
+// The NAND. What the guest reads was recorded (SPIKE_NAND, a run's nand.json) and comes in one piece in the background;
+// for what was not, the guest waits. A run adds what it reads to the recording it was given: two runs differ.
+const chips = Object.entries(man.paged);
+const NAND_KEPT = 16 << 20;  // shortcut: a longer recording loses pages before they are read, raise it when one is
+let recorded = [];
+const fetches = { requests: 0, bytes: 0, ms: 0, ahead: 0 };
+function fetchRun(place) {
+  const t = performance.now(), start = place * PAGE, end = start + RUN * PAGE;
   const xhr = new XMLHttpRequest();
-  xhr.open('GET', `/f${path}`, false);
+  xhr.open('GET', '/nand', false);
   xhr.setRequestHeader('Range', `bytes=${start}-${end - 1}`);
   xhr.overrideMimeType('text/plain; charset=x-user-defined');  // a window's synchronous XHR can't return an ArrayBuffer
   xhr.send();
   const text = xhr.responseText;
-  if (xhr.status !== 206 || text.length !== end - start) throw new Error(`${path} ${start}-${end}: ${xhr.status}, ${text.length} bytes`);
+  if (xhr.status !== 206 || text.length !== end - start) throw new Error(`NAND ${start}-${end}: ${xhr.status}, ${text.length} bytes`);
   const bytes = new Uint8Array(text.length);
   for (let i = 0; i < bytes.length; i++) bytes[i] = text.charCodeAt(i);
-  nand.requests++;
-  nand.bytes += bytes.length;
-  nand.ms += performance.now() - t;
+  fetches.requests++;
+  fetches.bytes += bytes.length;
+  fetches.ms += performance.now() - t;
   return bytes;
 }
+const nand = new Nand(chips.length, chips[0]?.[1], NAND_KEPT / PAGE, fetchRun);
+async function fetchAhead() {
+  const pages = fetch('/nand-ahead', { priority: 'low' });
+  recorded = await (await fetch(`/f${man.env.SPIKE_NAND}`)).json();
+  const reply = await pages;
+  if (!reply.ok) throw new Error(`${reply.status}`);
+  let page = new Uint8Array(PAGE), at = 0;
+  for (const reader = reply.body.getReader(); ;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    for (let p = 0; p < value.length;) {
+      const part = value.subarray(p, p + PAGE - at);
+      page.set(part, at);
+      p += part.length;
+      at += part.length;
+      if (at < PAGE) continue;
+      nand.hold(recorded[fetches.ahead++], page);
+      page = new Uint8Array(PAGE);
+      at = 0;
+    }
+  }
+  log(`page: ${fetches.ahead} NAND pages fetched ahead ${since()}`);
+}
+if (man.env.SPIKE_NAND) fetchAhead().catch((e) => log(`page: NAND not fetched ahead: ${e}`));
 
 // What the page shows, as a PPM.
 function shownPicture() {
@@ -104,6 +133,7 @@ async function saveScreen(FS) {
   }
   const blocks = man.env.IT_TB_RECORD;
   if (blocks) await fetch(`/save/${blocks.replace(/.*\//, '')}`, { method: 'POST', body: FS.readFile(blocks) });
+  await fetch('/save/nand.json', { method: 'POST', body: JSON.stringify([...new Set([...recorded, ...nand.read])]) });
   if (drawn.copied.length) await fetch('/save/canvas.ppm', { method: 'POST', body: shownPicture() });
   const ppm = FS.readFile(man.env.SPIKE_SHOT);
   const head = /^P6\n(\d+) (\d+)\n255\n/.exec(new TextDecoder().decode(ppm.subarray(0, 32)));
@@ -169,12 +199,12 @@ function drawnTimes() {
 const COLLECT_AFTER = 64 << 20;
 let collectedAt = 0;
 function collectGarbage() {
-  collectedAt = nand.bytes;
+  collectedAt = fetches.bytes;
   try {
     for (let i = 0; i < 16; i++) new WebAssembly.Memory({ initial: 16384, maximum: 16384 });
   } catch {}
 }
-setInterval(() => { if (nand.bytes - collectedAt > COLLECT_AFTER) collectGarbage(); }, 1000);
+setInterval(() => { if (fetches.bytes - collectedAt > COLLECT_AFTER) collectGarbage(); }, 1000);
 
 // A phone whose screen goes off stops the page with it. When and how long the page stood still goes to the log.
 const stayAwake = () => navigator.wakeLock?.request('screen').then(() => log(`page: screen kept on ${since()}`), (e) => log(`page: screen may go off: ${e}`));
@@ -206,13 +236,13 @@ await factory({
       node.usedBytes = size;
       node.stream_ops = { ...node.stream_ops, ...ops };
     };
-    for (const [p, size] of Object.entries(man.paged)) withOps(p, size, pagedOps(size, (a, b) => fetchRange(p, a, b)));
+    chips.forEach(([p, size], chip) => withOps(p, size, nand.ops(chip)));
     if (man.state) withOps(man.state, man.stateSize, drainOps(state));
     Object.assign(M.ENV, man.env);
   }],
   print: () => {},
   printErr: (s) => {
-    if (s.startsWith('spike-stat')) s += ` nand_requests=${nand.requests} nand_bytes=${nand.bytes} nand_ms=${nand.ms.toFixed(1)}`;
+    if (s.startsWith('spike-stat')) s += ` nand_requests=${fetches.requests} nand_bytes=${fetches.bytes} nand_ms=${fetches.ms.toFixed(1)} nand_ahead=${fetches.ahead}`;
     log(s);
     if (s.includes('CONTEXT LOST')) fail(STOPPED, s);
     if (!lit && +/^spike .*luma=(\S+)/.exec(s)?.[1] > 0.1) {
