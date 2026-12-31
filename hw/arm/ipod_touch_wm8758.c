@@ -81,6 +81,7 @@ double wm8758_output_gain(DeviceState *dev, unsigned channel)
 {
     const uint16_t *reg = WM8758(dev)->reg;
 
+    /* bounded: channel is the caller's 0 or 1 */
     return MAX(wm8758_gain(reg[WM8758_LOUT1 + channel]), wm8758_gain(reg[WM8758_LOUT2 + channel]));
 }
 

@@ -3,9 +3,7 @@
  *
  * SLICE hw/arm/s5l8900_amc.c range #define AMC1_APERTURE | #define TYPE_S5L8900_AMC
  * SLICE hw/arm/s5l8900_amc.c range typedef enum { AMC1_NONE | static void amc1_timer
- * PKG glib-2.0 $ROOT/build/ffmpeg-pkgconfig/libavcodec.pc $ROOT/build/ffmpeg-pkgconfig/libavutil.pc
- * CFLAGS -Xlinker -rpath -Xlinker
- * PKG --variable=libdir $ROOT/build/ffmpeg-pkgconfig/libavcodec.pc
+ * PKG glib-2.0 libavcodec libavutil
  */
 #define IT_HAVE_AVCODEC 1
 #include <libavcodec/avcodec.h>
