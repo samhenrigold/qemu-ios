@@ -402,15 +402,6 @@ static void tci_call(ffi_cif *cif, void *func, uint64_t *stack)
 }
 
 /*
- * A call that can switch coroutines keeps every value Asyncify may have to
- * restore live across the whole function it is in: JavaScriptCore then moved
- * some 100 of them for each op interpreted. So the interpreter's loop makes no
- * such call and stays a function of its own, called by pointer because Binaryen
- * inlines a function with one caller whatever its attributes.
- */
-#define OUTLINED(fn) ({ static typeof(fn) *volatile outlined = fn; outlined; })
-
-/*
  * Runs up to an op that calls out and returns where it ends; NULL at the end of
  * the run, with its value in @ret.
  */
@@ -705,7 +696,7 @@ static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
         MemOpIdx oi;
         void *ptr;
 
-        tb_ptr = OUTLINED(tci_run)(tb_ptr, regs, &ret);
+        tb_ptr = tci_run(tb_ptr, regs, &ret);
         if (!tb_ptr) {
             return ret;
         }
@@ -1233,7 +1224,7 @@ uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
             insns = &wasm_stats.insns_wasm;
             res = ((wasm_tb_func)header->func)(&ctx);
         } else {
-            res = OUTLINED(tcg_qemu_tb_exec_tci)(env);
+            res = tcg_qemu_tb_exec_tci(env);
         }
         *insns += (uint16_t)(budget - insn_budget(env));
         if (!ctx.tb_ptr) {
