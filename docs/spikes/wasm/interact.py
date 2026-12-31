@@ -225,10 +225,13 @@ for label, start, end in segments:
     row = {"name": name, "prefix": prefix, "case": case, "mode": mode, "frames": frames, "load": round(load, 1), "segment": label,
            "guest_s": round(v1 - v0, 2), "wall_s": round(wall, 2), "Minsn": None if rt else round(insns / 1e6, 1),
            "unique": len(inside), "fps": round(len(inside) / (v1 - v0), 1), "gap_ms": [round(g, 1) for g in gaps]}
+    if not rt:
+        marks = [at(v0 + i, "icount") for i in range(int(v1 - v0) + 1)]
+        row["worst_Minsn"] = round(max((b - a for a, b in zip(marks, marks[1:])), default=0) / 1e6, 1)
     print(f"{name} [{mode}] {label}: {row['guest_s']} guest s in {row['wall_s']} s; {row['unique']} unique frames, {row['fps']} fps,"
           f" gaps p50 {gaps[0]:.0f} p95 {gaps[1]:.0f} max {gaps[2]:.0f} ms", end="")
     if not rt:
-        print(f"; {insns / 1e6 / (v1 - v0):.0f} M insns per guest s, {insns / 1e6 / max(1, len(inside)):.2f} M per frame", end="")
+        print(f"; {insns / 1e6 / (v1 - v0):.0f} M insns per guest s, {row['worst_Minsn']:.0f} in the worst, {insns / 1e6 / max(1, len(inside)):.2f} M per frame", end="")
     print()
     for kind in ("down", "up", "drag"):
         times = [ms for ms, k in probes if k == kind and start <= ms < end]
