@@ -206,7 +206,7 @@ int main(int argc, char **argv) {
     if (getuid() == 0 && (setgid(501) || setuid(501))) fail("cannot become mobile");
     if (getuid() != 501) fail("must run as root or mobile");
     setenv("HOME","/var/mobile",1);
-    if (argc == 3) stage(argv[2],argv[1],"image.jpg");
+    if (argc == 3) stage(argv[2],ROOT,argv[1],"image.jpg");
     char folder[224];
     snprintf(folder,sizeof(folder),ROOT "/%s",argv[1]);
     directory(ROOT);
