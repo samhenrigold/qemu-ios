@@ -53,6 +53,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(IPodTouch1GMachineState, IPOD_TOUCH_1G_MACHINE)
 #define N45_TVOUT_SDO_IRQ   0x1E
 #define N45_AMC_IRQ           0x12
 #define N45_H264BPD_IRQ       0x23
+#define N45_JPEG_IRQ          0x32
 #define N45_ADM_IRQ         0x25
 #define N45_TVOUT_MIXER_IRQ 0x26
 #define N45_AES_IRQ         0x27
@@ -144,6 +145,7 @@ typedef struct S5L8900Board {
 #define N45_VIC1_BASE         0x38E01000
 #define N45_EDGEIC_BASE       0x38E02000
 #define N45_NAND_ECC_BASE     0x38F00000
+#define N45_JPEG_BASE         0x39000000
 #define N45_TVOUT1_BASE       0x39100000
 #define N45_TVOUT2_BASE       0x39200000
 #define N45_TVOUT3_BASE       0x39300000
