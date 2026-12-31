@@ -1434,6 +1434,9 @@ static void gen_goto_tb(DisasContext *s, unsigned tb_slot_idx, int64_t diff)
          * update to pc to the unlinked path.  A long chain of links
          * can thus avoid many updates to the PC.
          */
+#ifdef EMSCRIPTEN
+        tcg_goto_tb_pc[tb_slot_idx] = dest;
+#endif
         if (tb_cflags(s->base.tb) & CF_PCREL) {
             gen_update_pc(s, diff);
             tcg_gen_goto_tb(tb_slot_idx);

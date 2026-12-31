@@ -254,50 +254,33 @@ static WasmType wasm_type(TCGType type)
     return type == TCG_TYPE_I32 ? WASM_I32 : WASM_I64;
 }
 
-/* The function being written: its body, and what comes before it, known last. */
 typedef struct WasmBuf {
     uint8_t *data;
     size_t len, size;
 } WasmBuf;
 
-static __thread WasmBuf body, head;
-
-static void buf_out8(WasmBuf *b, uint8_t v)
-{
-    if (b->len == b->size) {
-        b->size = MAX(b->size * 2, 4096);
-        b->data = g_realloc(b->data, b->size);
-    }
-    b->data[b->len++] = v;
-}
-
-static void buf_out_leb128(WasmBuf *b, uint32_t v)
-{
-    for (; v >= 0x80; v >>= 7) {
-        buf_out8(b, v | 0x80);
-    }
-    buf_out8(b, v);
-}
+static __thread WasmBuf body; /* of the TB being translated */
 
 static void tcg_wasm_out8(TCGContext *s, uint8_t v)
 {
-    buf_out8(&body, v);
+    if (body.len == body.size) {
+        body.size = MAX(body.size * 2, 4096);
+        body.data = g_realloc(body.data, body.size);
+    }
+    body.data[body.len++] = v;
 }
 
 static void tcg_wasm_out_leb128(TCGContext *s, uint32_t v)
 {
-    buf_out_leb128(&body, v);
+    for (; v >= 0x80; v >>= 7) {
+        tcg_wasm_out8(s, v | 0x80);
+    }
+    tcg_wasm_out8(s, v);
 }
 
 static void tcg_wasm_out_op(TCGContext *s, WasmInsn opc)
 {
     tcg_wasm_out8(s, opc);
-}
-
-static void tcg_wasm_out_op_idx(TCGContext *s, WasmInsn opc, uint32_t idx)
-{
-    tcg_wasm_out8(s, opc);
-    tcg_wasm_out_leb128(s, idx);
 }
 
 static void tcg_wasm_out_op_block(TCGContext *s, WasmInsn opc, WasmType t)
@@ -335,16 +318,19 @@ typedef struct Slot {
 } Slot;
 
 static __thread Slot slots[NB_SLOTS];
-static __thread uint8_t local_types[128]; /* so an index is one byte */
-static __thread int nb_locals;
-static __thread int segment_local; /* -1 without a loop */
+/* i32 locals from 1, i64 ones from FIRST_I64, renumbered in tcg/wasm64.c. */
+#define FIRST_I64 64
+static __thread int nb_i32, nb_i64;
+static __thread int segment_local; /* 0 without a loop */
 static __thread size_t last_set; /* the body's length after its last local.set */
+static __thread int last_set_local;
 
 static int new_local(WasmType type)
 {
-    g_assert(nb_locals < ARRAY_SIZE(local_types));
-    local_types[nb_locals] = type;
-    return nb_locals++;
+    int local = type == WASM_I32 ? ++nb_i32 : FIRST_I64 + nb_i64++;
+
+    g_assert(nb_i32 < FIRST_I64 && nb_i64 < FIRST_I64); /* so an index is one byte */
+    return local;
 }
 
 static int local_refs(int local)
@@ -360,12 +346,41 @@ static int local_refs(int local)
 /* A local for a value that no slot is given: good until the next one is set. */
 static int spare_local(WasmType type)
 {
-    for (int i = 0; i < nb_locals; i++) {
-        if (local_types[i] == type && !local_refs(i)) {
+    int first = type == WASM_I32 ? 1 : FIRST_I64;
+    int end = first + (type == WASM_I32 ? nb_i32 : nb_i64);
+
+    for (int i = first; i < end; i++) {
+        if (!local_refs(i)) {
             return i;
         }
     }
     return new_local(type);
+}
+
+typedef struct RelocInfo {
+    struct WasmReloc val;
+    QSIMPLEQ_ENTRY(RelocInfo) entry;
+} RelocInfo;
+
+static __thread QSIMPLEQ_HEAD(, RelocInfo) relocs;
+
+/* @what goes here once the TB joins a module (tcg/wasm64.c). */
+static void add_reloc(uint32_t what)
+{
+    RelocInfo *r = tcg_malloc(sizeof(*r));
+
+    r->val = (struct WasmReloc){ body.len, what };
+    QSIMPLEQ_INSERT_TAIL(&relocs, r, entry);
+}
+
+static void tcg_wasm_out_local(TCGContext *s, WasmInsn opc, int local)
+{
+    tcg_wasm_out_op(s, opc);
+    if (local >= FIRST_I64) {
+        add_reloc(WASM_LOCAL64);
+        local -= FIRST_I64;
+    }
+    tcg_wasm_out8(s, local);
 }
 
 /* No value in a register lives past a label. */
@@ -394,11 +409,11 @@ static void tcg_wasm_out_get(TCGContext *s, int slot, WasmType type)
         return;
     }
     g_assert(v->kind == SLOT_LOCAL);
-    if (last_set == body.len && body.data[body.len - 1] == v->local) {
+    if (last_set == body.len && last_set_local == v->local) {
         body.data[body.len - 2] = OPC_LOCAL_TEE;
         last_set = 0;
     } else {
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, v->local);
+        tcg_wasm_out_local(s, OPC_LOCAL_GET, v->local);
     }
     if (v->type != type) {
         tcg_wasm_out_op(s, type == WASM_I32 ? OPC_I32_WRAP_I64
@@ -414,8 +429,9 @@ static void tcg_wasm_out_set(TCGContext *s, int slot, WasmType type)
         v->kind = SLOT_NONE;
         *v = (Slot){ SLOT_LOCAL, type, spare_local(type) };
     }
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, v->local);
+    tcg_wasm_out_local(s, OPC_LOCAL_SET, v->local);
     last_set = body.len;
+    last_set_local = v->local;
 }
 
 static bool slot_is_const(int slot, int64_t value)
@@ -689,7 +705,7 @@ static void init_blocks(void)
     QSIMPLEQ_INIT(&branches);
     QSIMPLEQ_INIT(&hints);
     cur_segment = 0;
-    segment_local = -1;
+    segment_local = 0;
 }
 
 /* Whether the br_if or if that comes next is mostly taken. */
@@ -749,11 +765,11 @@ static void tcg_wasm_out_br_to_label(TCGContext *s, TCGLabel *l, bool br_if)
     if (br_if) {
         tcg_wasm_out_op_block(s, OPC_IF, WASM_VOID);
     }
-    if (segment_local < 0) {
+    if (!segment_local) {
         segment_local = new_local(WASM_I32);
     }
     tcg_wasm_out_const(s, WASM_I32, segment);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, segment_local);
+    tcg_wasm_out_local(s, OPC_LOCAL_SET, segment_local);
     tcg_wasm_out_branch(s, OPC_BR, br_if, -1);
     if (br_if) {
         tcg_wasm_out_op(s, OPC_END);
@@ -774,13 +790,6 @@ typedef struct HelperInfo {
 } HelperInfo;
 
 static __thread QSIMPLEQ_HEAD(, HelperInfo) helpers;
-
-typedef struct RelocInfo {
-    struct WasmReloc val;
-    QSIMPLEQ_ENTRY(RelocInfo) entry;
-} RelocInfo;
-
-static __thread QSIMPLEQ_HEAD(, RelocInfo) relocs;
 
 static void init_helpers(void)
 {
@@ -813,11 +822,8 @@ static uint32_t helper_index(intptr_t func, const uint8_t *type, int type_len,
 /* A call whose function's index is filled in once the TB joins a module (tcg/wasm64.c). */
 static void tcg_wasm_out_call_reloc(TCGContext *s, WasmInsn opc, uint32_t helper)
 {
-    RelocInfo *r = tcg_malloc(sizeof(*r));
-
     tcg_wasm_out_op(s, opc);
-    r->val = (struct WasmReloc){ body.len, helper };
-    QSIMPLEQ_INSERT_TAIL(&relocs, r, entry);
+    add_reloc(helper);
     for (int i = 0; i < WASM_INDEX_LEN; i++) {
         tcg_wasm_out8(s, 0);
     }
@@ -849,11 +855,12 @@ static void tcg_wasm_out_goto_tb(
 
     tcg_wasm_out_const(s, WASM_I32, get_jmp_target_addr(s, which));
     tcg_wasm_out_ldst(s, OPC_I32_LOAD, 0);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_TEE, to);
+    tcg_wasm_out_local(s, OPC_LOCAL_TEE, to);
 
     /*
-     * If this and the target join the same module, its address and function go
-     * here (tcg/wasm64.c): no table, no type check. No TB has address 0.
+     * If this and the target join the same module, its address and a branch or
+     * call to it go here (tcg/wasm64.c): no table, no type check. No TB has
+     * address 0.
      */
     tcg_wasm_out_op(s, OPC_I32_CONST);
     h->links[which].slot = get_jmp_target_addr(s, which);
@@ -863,20 +870,21 @@ static void tcg_wasm_out_goto_tb(
     }
     tcg_wasm_out_op(s, OPC_I32_EQ);
     tcg_wasm_out_op_block(s, OPC_IF, WASM_VOID);
-    tcg_wasm_out_op(s, OPC_RETURN_CALL);
-    h->links[which].func_at = body.len;
-    for (int i = 0; i < WASM_INDEX_LEN; i++) {
-        tcg_wasm_out8(s, 0);
+    h->links[which].pc = tcg_goto_tb_pc[which];
+    h->links[which].code_at = body.len;
+    h->links[which].depth = 1 - cur_segment; /* and what tcg_out_tb_end adds */
+    for (int i = 0; i < WASM_LINK_LEN; i++) {
+        tcg_wasm_out_op(s, OPC_UNREACHABLE);
     }
     tcg_wasm_out_op(s, OPC_END);
 
     /* Goto the target TB if it's registered. */
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, to);
+    tcg_wasm_out_local(s, OPC_LOCAL_GET, to);
     tcg_wasm_out_const(s, WASM_I32, cur_reset_ptr);
     tcg_wasm_out_op(s, OPC_I32_NE);
     tcg_wasm_hint(true);
     tcg_wasm_out_op_block(s, OPC_IF, WASM_VOID);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, to);
+    tcg_wasm_out_local(s, OPC_LOCAL_GET, to);
     tcg_wasm_out_call_reloc(s, OPC_RETURN_CALL, WASM_GOTO);
     tcg_wasm_out_op(s, OPC_END);
 }
@@ -1000,13 +1008,13 @@ static void tcg_wasm_out_tlb_lookup(TCGContext *s, TCGReg addr, MemOpIdx oi,
         tcg_wasm_out_op(s, OPC_I32_LE_U);
         tcg_wasm_out_op(s, OPC_SELECT);
     }
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_TEE, addend);
+    tcg_wasm_out_local(s, OPC_LOCAL_TEE, addend);
 }
 
 static void tcg_wasm_out_host_addr(TCGContext *s, TCGReg addr, int addend)
 {
     tcg_wasm_out_get(s, addr, WASM_I32);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, addend);
+    tcg_wasm_out_local(s, OPC_LOCAL_GET, addend);
     tcg_wasm_out_op(s, OPC_I32_ADD);
 }
 
@@ -2084,8 +2092,8 @@ static void tcg_out_tb_start(TCGContext *s)
 {
     struct WasmTBHeader *h;
 
-    body.len = head.len = last_set = 0;
-    nb_locals = 0;
+    body.len = last_set = 0;
+    nb_i32 = nb_i64 = 0;
     init_slots();
     init_blocks();
     init_helpers();
@@ -2103,43 +2111,6 @@ static void tcg_out_tb_start(TCGContext *s)
     h->tci_ptr = s->code_ptr;
 }
 
-/* The locals, then the blocks the segments are in. */
-static void tcg_wasm_out_head(void)
-{
-    int groups = 0;
-
-    for (int i = 0; i < nb_locals; i++) {
-        groups += !i || local_types[i] != local_types[i - 1];
-    }
-    buf_out8(&head, groups);
-    for (int i = 0, n; i < nb_locals; i += n) {
-        for (n = 1; i + n < nb_locals && local_types[i + n] == local_types[i]; n++) {
-        }
-        buf_out8(&head, n);
-        buf_out8(&head, local_types[i]);
-    }
-    if (segment_local >= 0) {
-        buf_out8(&head, OPC_LOOP);
-        buf_out8(&head, WASM_I64);
-        buf_out8(&head, OPC_BLOCK);
-        buf_out8(&head, WASM_VOID);
-    }
-    for (int i = 0; i < cur_segment; i++) {
-        buf_out8(&head, OPC_BLOCK);
-        buf_out8(&head, WASM_VOID);
-    }
-    if (segment_local >= 0) {
-        buf_out8(&head, OPC_LOCAL_GET);
-        buf_out8(&head, segment_local);
-        buf_out8(&head, OPC_BR_TABLE);
-        buf_out_leb128(&head, cur_segment);
-        for (int i = 0; i <= cur_segment; i++) {
-            buf_out_leb128(&head, i);
-        }
-        buf_out8(&head, OPC_END); /* the first segment follows */
-    }
-}
-
 static int tcg_out_tb_end(TCGContext *s)
 {
     struct WasmTBHeader *h = (struct WasmTBHeader *)(s->code_buf);
@@ -2147,14 +2118,15 @@ static int tcg_out_tb_end(TCGContext *s)
     RelocInfo *r;
     HintInfo *t;
     Branch *b;
-    int size, start;
+    int size;
 
     tcg_debug_assert(!probe_pending);
-    if (segment_local >= 0) {
-        tcg_wasm_out_op(s, OPC_END);
-    }
-    tcg_wasm_out_op(s, OPC_END);
-    tcg_wasm_out_head();
+    g_assert(cur_segment <= UINT8_MAX);
+    h->tb = s->gen_tb;
+    h->nsegments = cur_segment;
+    h->segment_local = segment_local;
+    h->n32 = nb_i32;
+    h->n64 = nb_i64;
 
     /* The function's body, then the helpers it calls and where. */
     h->nhelpers = h->nrelocs = h->nhints = 0;
@@ -2168,8 +2140,7 @@ static int tcg_out_tb_end(TCGContext *s)
         h->nhints++;
     }
     h->checks_exit = s->exitreq_label != NULL;
-    start = head.len;
-    size = start + body.len;
+    size = body.len;
     if (unlikely((void *)s->code_ptr + size + 8
                  + h->nhelpers * sizeof(struct WasmHelper)
                  + h->nrelocs * sizeof(struct WasmReloc)
@@ -2179,8 +2150,7 @@ static int tcg_out_tb_end(TCGContext *s)
     }
     h->body = s->code_ptr;
     h->body_size = size;
-    memcpy(h->body, head.data, start);
-    memcpy(h->body + start, body.data, body.len);
+    memcpy(h->body, body.data, body.len);
     QSIMPLEQ_FOREACH(b, &branches, entry) {
         /* The blocks around segment i: those that end at i + 1 and on. */
         int depth = b->depth - b->segment;
@@ -2193,7 +2163,7 @@ static int tcg_out_tb_end(TCGContext *s)
         } else {
             depth += cur_segment;
         }
-        wasm_fill_leb128(h->body + start + b->pos, depth, WASM_INDEX_LEN);
+        wasm_fill_leb128(h->body + b->pos, depth, WASM_INDEX_LEN);
     }
     s->code_ptr = QEMU_ALIGN_PTR_UP(h->body + size, 8);
     h->helpers = (struct WasmHelper *)s->code_ptr;
@@ -2204,17 +2174,15 @@ static int tcg_out_tb_end(TCGContext *s)
     h->relocs = (struct WasmReloc *)&h->helpers[h->nhelpers];
     size = 0;
     QSIMPLEQ_FOREACH(r, &relocs, entry) {
-        h->relocs[size] = r->val;
-        h->relocs[size++].at += start;
+        h->relocs[size++] = r->val;
     }
     h->hints = (uint32_t *)&h->relocs[h->nrelocs];
     size = 0;
     QSIMPLEQ_FOREACH(t, &hints, entry) {
-        h->hints[size++] = (start + t->pos) << 1 | t->taken;
+        h->hints[size++] = t->pos << 1 | t->taken;
     }
     for (int i = 0; i < ARRAY_SIZE(h->links); i++) {
-        h->links[i].addr_at += start;
-        h->links[i].func_at += start;
+        h->links[i].depth += cur_segment + (segment_local > 0);
     }
     s->code_ptr = (void *)QEMU_ALIGN_PTR_UP(&h->hints[h->nhints], 8);
 

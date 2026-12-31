@@ -23,8 +23,8 @@ QEMU_BUILD_BUG_ON(WASM_LOW_CTX + sizeof(struct WasmContext) > WASM_LOW_CPU);
 /* The CPU state TBs run on: they have its address as a constant. */
 CPUArchState *tcg_wasm_env(void);
 
-/* Instantiated Wasm function of a TB */
-typedef uintptr_t (*wasm_tb_func)(void);
+/* The function a TB is in, and which of those in it the TB is */
+typedef uintptr_t (*wasm_tb_func)(uint32_t entry);
 
 /*
  * A helper: its table index and its encoded function type. The slow path of a
@@ -45,20 +45,28 @@ struct WasmReloc {
 
 /*
  * In place of a helper, one of the module's own functions: it goes to the TB it
- * is given, or to the one the jump cache has for a PC, cs_base and flags.
+ * is given, or to the one the jump cache has for a PC, cs_base and flags. Or not
+ * a call but an i64 local, one byte: they come after the function's i32 ones.
  */
 #define WASM_GOTO UINT32_MAX
 #define WASM_PROBE (UINT32_MAX - 1)
+#define WASM_LOCAL64 (UINT32_MAX - 2)
 
-/* A goto_tb: where its target's address and function index go, if @slot is set. */
+/*
+ * A goto_tb, if @slot is set: where its target's address goes, and the
+ * WASM_LINK_LEN bytes of code that go there if that is the one it is linked to.
+ */
 struct WasmLink {
     uintptr_t slot; /* the target's address is read from here when it runs */
-    uint32_t addr_at, func_at;
+    uint32_t pc; /* the target's */
+    uint32_t addr_at, code_at;
+    uint32_t depth; /* the TB's own blocks around that code */
 };
 
 /* The bytes a function's index and a TB's address take, to be filled in later. */
 #define WASM_INDEX_LEN 2
 #define WASM_ADDRESS_LEN 5
+#define WASM_LINK_LEN 8
 
 /* @v, or for an i32.const its value as an int32_t, in @len bytes whatever it is. */
 static inline void wasm_fill_leb128(uint8_t *p, int64_t v, int len)
@@ -78,9 +86,12 @@ struct WasmTBHeader {
      */
     void *tci_ptr;
 
+    const TranslationBlock *tb;
+
     /*
-     * The TB's wasm function: its body, the helpers it imports, and where the
-     * body calls them. TBs join a module in batches.
+     * The TB's wasm code: what goes between the blocks its segments are in and
+     * their end, the helpers it imports, and where it calls them. TBs join a
+     * module in batches, and those that lead to each other a function.
      */
     uint8_t *body;
     struct WasmHelper *helpers;
@@ -88,6 +99,8 @@ struct WasmTBHeader {
     uint32_t *hints; /* where a branch is mostly taken or not: its place << 1 | taken */
     struct WasmLink links[2];
     uint32_t body_size, nhelpers, nrelocs, nhints;
+    uint8_t nsegments, segment_local; /* labels; the local for a branch back, or 0 */
+    uint8_t n32, n64; /* the locals it uses; local 0 is the function's argument */
 
     /* How many times the TB ran before it was queued for a module, or since. */
     int32_t counter;
@@ -96,9 +109,10 @@ struct WasmTBHeader {
 
     /*
      * The instantiated function (its table index on the one thread that runs
-     * TBs), 0 before that. TBs tail call each other through it.
+     * TBs), 0 before that, and its argument for this TB. TBs tail call each
+     * other through them.
      */
-    uintptr_t func;
+    uint32_t func, entry;
 };
 
 static inline void *get_tci_ptr(void *tb_ptr)

@@ -481,6 +481,8 @@ typedef struct TCGProbeField {
     uint8_t size, shift;
 } TCGProbeField;
 extern TCGProbeField tcg_probe_fields[2];
+/* Where the next TB's goto_tb of each slot leads, for the backend to put the two together. */
+extern __thread uint32_t tcg_goto_tb_pc[2];
 #endif
 extern uintptr_t tcg_splitwx_diff;
 extern TCGv_env tcg_env;
