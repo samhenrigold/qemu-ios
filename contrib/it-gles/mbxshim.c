@@ -30,6 +30,7 @@
 #define CA_FOURCC_BGRA 0x42475241
 #define CA_FOURCC_555L 0x4c353535
 #define CA_FOURCC_565L 0x4c353635
+#define CA_FOURCC_Y420 0x79343230   /* 1.x's movies: Y, Cb and Cr apart */
 #define CA_FOURCC_A008 0x41303038   /* 8-bit alpha: CoreAnimation's shadow masks */
 
 extern long write(int, const void *, unsigned long);
@@ -875,7 +876,7 @@ static int GLESBindCoreSurfaceAs(void *gc, unsigned target, void *surface,
                                 unsigned gl_format, int plane,
                                 unsigned view_width, unsigned view_height)
 {
-    unsigned base, stride, width, height, format, uv = 0, uvstride = 0;
+    unsigned base, stride, width, height, format, uv = 0, uvstride = 0, cr = 0;
     unsigned view_element = 0;
     int result;
     if (!surface) {
@@ -940,6 +941,14 @@ static int GLESBindCoreSurfaceAs(void *gc, unsigned target, void *surface,
             uv = uvstride = 0;
         }
     }
+    if (format == CA_FOURCC_Y420 && p_IOSurfaceGetPlaneCount && p_IOSurfaceGetPlaneCount(surface) == 3 &&
+        p_IOSurfaceGetBaseAddressOfPlane && p_IOSurfaceGetBytesPerRowOfPlane) {
+        base = (unsigned)p_IOSurfaceGetBaseAddressOfPlane(surface, 0);
+        stride = p_IOSurfaceGetBytesPerRowOfPlane(surface, 0);
+        uv = (unsigned)p_IOSurfaceGetBaseAddressOfPlane(surface, 1);
+        uvstride = p_IOSurfaceGetBytesPerRowOfPlane(surface, 1);
+        cr = (unsigned)p_IOSurfaceGetBaseAddressOfPlane(surface, 2);
+    }
     /* The format is the host's to judge (gles_bind_surface). The geometry is screened here, since the host reads the
      * rows: each row's pixels only, not its stride, because the allocation can end with the last row's pixels
      * (6.1.6's backboardd: the padding was the next, unmapped page). Without the element size, a byte a pixel; the
@@ -949,6 +958,11 @@ static int GLESBindCoreSurfaceAs(void *gc, unsigned target, void *surface,
         readable = readable && uv && !(width & 1) && !(height & 1) &&
             surface_fault_read(base, stride, height, width) &&
             surface_fault_read(uv, uvstride, height / 2, width);
+    } else if (format == CA_FOURCC_Y420) {
+        readable = readable && uv && cr && !(width & 1) && !(height & 1) &&
+            surface_fault_read(base, stride, height, width) &&
+            surface_fault_read(uv, uvstride, height / 2, width / 2) &&
+            surface_fault_read(cr, uvstride, height / 2, width / 2);
     } else {
         unsigned element = view_element ? view_element :
             p_IOSurfaceGetBytesPerElement ? p_IOSurfaceGetBytesPerElement(surface) : 0;
@@ -970,9 +984,9 @@ static int GLESBindCoreSurfaceAs(void *gc, unsigned target, void *surface,
     }
     /* The kernel's ID lets the host keep the surface's pages for its lifetime, as the
      * GPU's MMU does, instead of finding them through this process's mappings. */
-    result = qc(GLES_OP_BIND_SURFACE, gc, 9,
+    result = qc(GLES_OP_BIND_SURFACE, gc, cr ? 10 : 9,
                 A(target,base,stride,width,height,format,uv,uvstride,
-                  p_IOSurfaceGetID ? p_IOSurfaceGetID(surface) : 0)) == 0;
+                  p_IOSurfaceGetID ? p_IOSurfaceGetID(surface) : 0, cr)) == 0;
     p_IOSurfaceUnlock(surface, surface_lock_flags, 0);
     return result;
 }

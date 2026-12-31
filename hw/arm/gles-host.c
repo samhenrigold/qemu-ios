@@ -379,6 +379,7 @@ typedef struct {
      * guest's bind: the memory the GPU samples. npages 0: not tracked (NV12,
      * or not RAM), so re-read at every draw. */
     uint64_t gen;
+    uint32_t cr;        /* y420's third plane: `uv` is its Cb, both of `uvstride` */
     unsigned npages;
     bool detached;      /* detached from its texture, which still holds its pixels (gles_surface_forget) */
     ram_addr_t pages[];
@@ -4106,6 +4107,12 @@ static bool gles_surface_range(uint32_t base, uint32_t stride, unsigned rows,
         (uint64_t)base + (uint64_t)(rows - 1) * stride + rowbytes <= UINT32_MAX;
 }
 
+/* A 4:2:0 surface: Cb and Cr interleaved, or apart. */
+static bool gles_surface_420(uint32_t fmt)
+{
+    return fmt == 0x34323076 || fmt == 0x34323066 || fmt == GLES_SURFACE_Y420;
+}
+
 /* How many pages a surface's rows span from its base's page, as a bind keeps them; 0 for one it
  * doesn't track. ponytail: NV12 (video, new every frame anyway) is not tracked; its two planes
  * would need two page lists. */
@@ -4133,6 +4140,18 @@ static bool gles_surface_read(CPUState *cpu, uint32_t base, uint32_t stride,
 }
 
 #if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
+/* Cb and Cr of w x h each, interleaved into dst as NV12 has them. */
+static bool gles_surface_read_chroma(CPUState *cpu, uint32_t cb, uint32_t cr, uint32_t stride, unsigned w, unsigned h,
+                                     uint8_t *dst)
+{
+    g_autofree uint8_t *plane = g_malloc((size_t)w * h);
+    for (unsigned c = 0; c < 2; c++) {
+        if (!gles_surface_read(cpu, c ? cr : cb, stride, h, w, plane)) return false;
+        for (size_t i = 0; i < (size_t)w * h; i++) dst[i * 2 + c] = plane[i];
+    }
+    return true;
+}
+
 /* NV12 to BGRA, ITU-R BT.601 in 16.16 fixed point, each chroma sample covering its 2x2 block: what
  * VTPixelTransferSession made of '420v' (video range) and '420f' (full range), within 1 per channel
  * (0.55% and 0.49% of all Y, Cb, Cr combinations differ by 1). Its full range scales chroma by 256/255,
@@ -4752,11 +4771,11 @@ static bool gles_surface_copy(GLuint from, const GLESSurface *src, GLuint to, GL
 #endif
 }
 
-static int64_t gles_bind_surface(CPUState *cpu, const uint32_t *a, uint32_t id)
+static int64_t gles_bind_surface(CPUState *cpu, const uint32_t *a, uint32_t id, uint32_t cr)
 {
     bool window = a[0] & GLES_SURFACE_WINDOW_ORDER;
     unsigned target = a[0] & ~GLES_SURFACE_WINDOW_ORDER, w = a[3], h = a[4], fmt = a[5];
-    bool nv12 = fmt == 0x34323076 || fmt == 0x34323066;
+    bool nv12 = gles_surface_420(fmt);
     unsigned bpp = gles_surface_bpp(fmt);
     GLint texture = 0;
     char fourcc[12];
@@ -4822,6 +4841,7 @@ static int64_t gles_bind_surface(CPUState *cpu, const uint32_t *a, uint32_t id)
     g_autofree GLESSurface *surface = g_malloc0(sizeof(GLESSurface) + npages * sizeof(ram_addr_t));
     surface->base = a[1]; surface->stride = a[2]; surface->width = w; surface->height = h;
     surface->format = fmt; surface->uv = a[6]; surface->uvstride = a[7]; surface->target = target;
+    surface->cr = cr;
     surface->window = window;
     surface->npages = npages;
     if (npages) {
@@ -4867,7 +4887,8 @@ static int64_t gles_bind_surface(CPUState *cpu, const uint32_t *a, uint32_t id)
         }
         g_autofree uint8_t *planes = g_malloc((size_t)w * h * 3 / 2);
         if (!gles_surface_read(cpu, a[1], a[2], h, w, planes) ||
-            !gles_surface_read(cpu, a[6], a[7], h / 2, w, planes + (size_t)w * h) ||
+            !(fmt == GLES_SURFACE_Y420 ? gles_surface_read_chroma(cpu, a[6], cr, a[7], w / 2, h / 2, planes + (size_t)w * h)
+                                       : gles_surface_read(cpu, a[6], a[7], h / 2, w, planes + (size_t)w * h)) ||
             !gles_surface_nv12(w, h, fmt, planes, pixels)) {
             if (!gles_guest_fault_pending()) {
                 gles_refuse("surface:read:%s", gles_fourcc(fmt, fourcc));
@@ -5180,7 +5201,7 @@ static bool gles_refresh_surfaces_1(CPUState *cpu)
             }
             uint32_t a[] = { targets[t] | (surface->window ? GLES_SURFACE_WINDOW_ORDER : 0), surface->base, surface->stride,
                 surface->width, surface->height, surface->format, surface->uv, surface->uvstride };
-            if (gles_bind_surface(cpu, a, 0)) { ok = false; break; }
+            if (gles_bind_surface(cpu, a, 0, surface->cr)) { ok = false; break; }
         }
     }
     glActiveTexture(active);
@@ -6869,8 +6890,8 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return gles_a6 ? gles_fetch_capabilities() | GLES_CAP_MAP_BUFFER | GLES_CAP_NATIVE_DISPATCH |
                                  GLES_CAP_FENCE_FINISH
                        : 0;
-    case GLES_OP_BIND_SURFACE:      /* the ninth word, when a shim sends it, is the IOSurface ID */
-        return argc == 8 || argc == 9 ? gles_bind_surface(cpu, a, argc == 9 ? a[8] : 0) : -1;
+    case GLES_OP_BIND_SURFACE:      /* the ninth word, when a shim sends it, is the IOSurface ID, the tenth y420's Cr */
+        return argc >= 8 && argc <= 10 ? gles_bind_surface(cpu, a, argc >= 9 ? a[8] : 0, argc == 10 ? a[9] : 0) : -1;
     case GLES_OP_SET_ERROR:
         if (argc != 1) return -1;
         gles_reject(gles_es_error(a[0]));

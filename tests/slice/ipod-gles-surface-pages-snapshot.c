@@ -5,7 +5,7 @@
  * page that isn't RAM, fails the load instead of indexing past it at the next write-back.
  *
  * SLICE hw/arm/gles-host-snapshot.c.inc range typedef struct { GByteArray | /* ---- per-context GL state
- * SLICE hw/arm/gles-host.c fn gles_surface_range gles_surface_npages
+ * SLICE hw/arm/gles-host.c fn gles_surface_range gles_surface_420 gles_surface_npages
  * SLICE hw/arm/gles-host-snapshot.c.inc fn snap_put_pages snap_get_pages
  * PKG glib-2.0
  */
@@ -32,6 +32,7 @@ static unsigned gles_surface_bpp(uint32_t fmt) { return fmt == 565 ? 2 : 4; }
 static ram_addr_t not_ram = 1;          /* a page snap_page_ram refuses */
 static bool snap_page_ram(ram_addr_t ram) { return ram != not_ram && !(ram & (TARGET_PAGE_SIZE - 1)); }
 
+#define GLES_SURFACE_Y420 0x79343230
 #include "slice.h"
 
 /* A 320x480 BGRA framebuffer surface at 0x0f800000 (stride 1280): 150 pages. */

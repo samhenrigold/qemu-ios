@@ -132,6 +132,7 @@ static inline const char *gles_id_name(uint32_t id)
 /* The rest of what QuartzCore and IOSurface name (immediates in every firmware from 5F138
  * to 8C148): 8-bit luminance, the two packed 16-bit RGBA orders and the 32-bit orders. */
 #define GLES_SURFACE_L8                 0x4c303038  /* 'L008' */
+#define GLES_SURFACE_Y420               0x79343230  /* 'y420': Y, Cb and Cr apart, video range (1.x's movies) */
 #define GLES_SURFACE_RGBA4444           0x34343434  /* '4444' */
 #define GLES_SURFACE_RGBA5551           0x31353535  /* '1555' */
 #define GLES_SURFACE_ARGB32             0x41524742  /* 'ARGB' */
