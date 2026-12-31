@@ -1,7 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
 <title>n72 wasm spike</title>
-<meta name="viewport" content="width=device-width">
+<meta name="viewport" content="width=device-width, viewport-fit=cover">
 <style>
   .live { margin: 0; height: 100vh; display: grid; place-items: center; background: #222; }
   .live canvas { image-rendering: pixelated; touch-action: none; user-select: none; }
@@ -18,12 +18,14 @@
     .live #apps { width: 100%; box-sizing: border-box; }
   }
 </style>
+<link rel="stylesheet" href="/archive.css">
 <canvas id="screen"></canvas>
 <button id="home">Home</button>
 <ul id="apps" hidden></ul>
 <script type="module">
 import { drainOps, pagedOps } from './paged-file.mjs';
 import { Guest, listApps } from './apps.mjs';
+import { showArchive } from './archive.mjs';
 
 const queue = [];
 let sending;
@@ -167,7 +169,7 @@ async function saveAudio() {
 // Each of the iPod's pixels gets a whole number of the screen's, and its edges fall between two of them.
 function fitScreen() {
   const canvas = document.getElementById('screen'), ratio = devicePixelRatio, coarse = matchMedia('(pointer: coarse)').matches;
-  const width = canvas.parentElement.clientWidth, height = innerHeight - (coarse ? 64 : 0);
+  const box = canvas.parentElement, width = box.clientWidth, height = box === document.body ? innerHeight - (coarse ? 64 : 0) : box.clientHeight;
   const scale = Math.max(1, Math.floor(ratio * Math.min(width / 320, height / 480)));
   canvas.style.width = `${320 * scale / ratio}px`;
   canvas.style.height = `${480 * scale / ratio}px`;
@@ -212,11 +214,17 @@ function playLive(M) {
   const home = document.getElementById('home');
   home.addEventListener('pointerdown', () => send('hd'));
   for (const up of ['pointerup', 'pointercancel']) home.addEventListener(up, () => send('hu'));
+  // From the keyboard, which presses no pointer.
+  home.addEventListener('click', (e) => {
+    if (e.detail) return;
+    send('hd');
+    setTimeout(() => send('hu'), 100);
+  });
   followMotion(send);
   const tilt = () => send('a', 25 * (keys.has('ArrowLeft') - keys.has('ArrowRight')), 25 * (keys.has('ArrowDown') - keys.has('ArrowUp')));
   for (const type of ['keydown', 'keyup']) {
     addEventListener(type, (e) => {
-      if (e.repeat || e.metaKey || e.ctrlKey) return;
+      if (e.repeat || e.metaKey || e.ctrlKey || e.target.closest?.('#archive')) return;
       const down = type === 'keydown';
       if (e.key === 'h') send(down ? 'hd' : 'hu');
       if (!e.key.startsWith('Arrow')) return;
@@ -273,4 +281,5 @@ collectGarbage();
 guest.M = M;
 if (man.env.SPIKE_LIVE) playLive(M);
 if (man.apps) listApps(guest, man, log, collectGarbage);
+if (man.archive) showArchive(guest, man, log, collectGarbage);
 </script>

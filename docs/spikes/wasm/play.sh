@@ -2,6 +2,7 @@
 # Serves saved apps for playing by hand in a browser on this Mac: play.sh BUILD [APP...], then open the addresses it
 # prints. The mouse touches, H is Home, the arrow keys tilt; sound starts at the first click. Ctrl-C stops it.
 # The app "install" is an iPod at Home beside a list of apps to install in it: APPS, and IT_INSTALL (run-chrome.mjs).
+# "archive" is the same with all of legacystore.app beside it, from ARCHIVE (run-chrome.mjs); it needs symbols.py's output.
 # What the guest writes stays in the tab: a reload starts again from the saved state.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -15,13 +16,14 @@ for app; do
   for better in play-rt-$app play-rt-$app-menu; do
     [ -f "$W/run/$better/state.bin" ] && STATE=$better BLOCKS=$W/apps/blocks/play-rt-$app.tbs
   done
-  LIST=
-  if [ "$app" = install ]; then
-    STATE=int-glrt-home BLOCKS=$W/install/blocks/home.tbs LIST=${APPS:-$W/install/apps.json}
+  LIST= SITE=
+  if [ "$app" = install ] || [ "$app" = archive ]; then
+    STATE=int-glrt-home BLOCKS=$W/install/blocks/home.tbs
+    [ "$app" = install ] && LIST=${APPS:-$W/install/apps.json} || SITE=${ARCHIVE:-https://legacystore.app}
     export IT_INSTALL=$W/install/it_install
   fi
   [ -f "$BLOCKS" ] && export IT_TB_PRELOAD=$BLOCKS || unset IT_TB_PRELOAD
-  APPS=$LIST SERVE=$PORT FROM=$STATE SPIKE_CONT=1 SPIKE_LIVE=1 SPIKE_CANVAS=1 SPIKE_FRAMES=flip AUDIO=webaudio,timer-period=5000 \
+  APPS=$LIST ARCHIVE=$SITE SYMBOLS=$W/archive/symbols.txt SERVE=$PORT FROM=$STATE SPIKE_CONT=1 SPIKE_LIVE=1 SPIKE_CANVAS=1 SPIKE_FRAMES=flip AUDIO=webaudio,timer-period=5000 \
     ./run.sh "play-$app" 0 -- node run-chrome.mjs "$BUILD/qemu-system-arm.mjs" -- -incoming "file:$W/run/$STATE/state.bin" > /dev/null &
   echo "$app  http://127.0.0.1:$PORT/"
   PORT=$((PORT + 1))

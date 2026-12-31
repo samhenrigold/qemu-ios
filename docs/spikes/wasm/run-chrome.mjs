@@ -10,12 +10,15 @@
 // SERVE=PORT only serves the page there, for a browser of your own, until it is stopped (play.sh).
 // APPS=FILE lists apps beside the iPod, to be installed while it runs (IT_INSTALL: contrib/it-install's build), as JSON:
 //   [{ name, bundle, size, sha1, file, icon? }, or { name, copy } for legacystore.app's copy of that number]
+// ARCHIVE=ORIGIN lists all of legacystore.app's apps, from there or from a copy of the site. A copy at http: is asked through
+//   this server, as /archive/: a phone could not reach it. SYMBOLS=FILE: symbols.py's output, to check an app against.
 // MEM_EVERY=SECONDS logs the page process's memory footprint that often (WebKit: then each of page and GPU process).
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 
 const argv = process.argv.slice(2);
 const chromeFlags = argv.splice(0, argv.findIndex((a) => !a.startsWith('--')));
@@ -34,24 +37,49 @@ for (const p of new Set([...args, ...Object.values(env)].flatMap((a) => a.split(
   }
 }
 const apps = process.env.APPS && JSON.parse(fs.readFileSync(process.env.APPS));
-const manifest = JSON.stringify({ apps, args, env, files, paged, state, stateSize: state && fs.statSync(state).size, dirs: [...dirs] });
+const site = process.env.ARCHIVE, through = site?.startsWith('http:'), symbols = process.env.SYMBOLS && '/symbols.txt';
+const manifest = JSON.stringify({ archive: through ? '/archive' : site, symbols, apps, args, env, files, paged, state, stateSize: state && fs.statSync(state).size, dirs: [...dirs] });
 const here = import.meta.dirname, build = path.dirname(path.resolve(modPath));
 const routes = new Map([
   ['/', path.join(here, 'page.html')],
   ['/paged-file.mjs', path.join(here, 'paged-file.mjs')],
   ['/apps.mjs', path.join(here, 'apps.mjs')],
   ['/ipa.mjs', path.join(here, 'ipa.mjs')],
+  ['/archive.mjs', path.join(here, 'archive.mjs')],
+  ['/archive.css', path.join(here, 'archive.css')],
+  ...(symbols ? [[symbols, process.env.SYMBOLS]] : []),
   ['/audio-worklet.mjs', path.join(here, 'audio-worklet.mjs')],
   ['/qemu-system-arm.js', path.join(build, 'qemu-system-arm.js')],
   ['/qemu-system-arm.wasm', path.join(build, 'qemu-system-arm.wasm')],
-  ...[...files, ...Object.keys(paged), ...(state ? [state] : []), ...(apps ?? []).flatMap((a) => [a.file, a.icon]).filter(Boolean)].map((f) => [`/f${f}`, f]),
+  ...[...files, ...Object.keys(paged), ...(state ? [state] : []), ...(apps || []).flatMap((a) => [a.file, a.icon]).filter(Boolean)].map((f) => [`/f${f}`, f]),
 ]);
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm' };
+const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm' };
 const sent = { emulator: 0, files: 0, NAND: 0 };
+
+async function askSite(req, res) {
+  const gone = new AbortController();
+  res.on('close', () => gone.abort());
+  try {
+    const { range } = req.headers;
+    const reply = await fetch(site + req.url.slice('/archive'.length), { headers: range ? { range } : {}, signal: gone.signal });
+    for (const name of ['content-type', 'content-length', 'content-range', 'cache-control']) if (reply.headers.has(name)) res.setHeader(name, reply.headers.get(name));
+    if (reply.headers.get('content-type')?.startsWith('application/json')) {
+      res.removeHeader('content-length');
+      return res.writeHead(reply.status).end((await reply.text()).replaceAll(site, '/archive'));
+    }
+    res.writeHead(reply.status);
+    if (reply.body) await pipeline(reply.body, res);
+    else res.end();
+  } catch (e) {
+    if (res.headersSent) res.destroy();
+    else res.writeHead(502).end();
+  }
+}
 
 const server = http.createServer(async (req, res) => {
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+  if (through && req.method === 'GET' && req.url.startsWith('/archive/')) return askSite(req, res);
   const url = decodeURIComponent(req.url);
   if (req.method === 'POST') {
     const body = Buffer.concat(await req.toArray());
