@@ -22,10 +22,10 @@ log(`page: isolated ${crossOriginIsolated}, ${document.visibilityState}, ${navig
 
 const man = await (await fetch('/manifest.json')).json();
 const data = await Promise.all(man.files.map((p) => fetch(`/f${p}`).then((r) => r.arrayBuffer())));
-const state = [];
-if (man.state) {
-  const reader = (await fetch(`/f${man.state}`)).body.getReader();
-  for (let read; !(read = await reader.read()).done;) state.push(read.value);
+const STATE_CHUNK = 4 << 20, state = [];
+for (let at = 0; at < man.stateSize; at += STATE_CHUNK) {
+  const reply = await fetch(`/f${man.state}`, { headers: { Range: `bytes=${at}-${Math.min(at + STATE_CHUNK, man.stateSize) - 1}` } });
+  state.push(new Uint8Array(await reply.arrayBuffer()));
 }
 log(`page: ${man.files.length} files fetched ${since()}`);
 
@@ -110,6 +110,13 @@ function drawnTimes() {
   }).join(', ');
 }
 
+// As collect_garbage() in tcg/wasm64.c does on the vCPU's thread: here it is what the state and NAND reads leave.
+setInterval(() => {
+  try {
+    for (let i = 0; i < 16; i++) new WebAssembly.Memory({ initial: 16384, maximum: 16384 });
+  } catch {}
+}, 10000);
+
 let lit = false, FS;
 const { default: factory } = await import('/qemu-system-arm.js');
 await factory({
@@ -127,7 +134,7 @@ await factory({
       node.stream_ops = { ...node.stream_ops, ...ops };
     };
     for (const [p, size] of Object.entries(man.paged)) withOps(p, size, pagedOps(size, (a, b) => fetchRange(p, a, b)));
-    if (man.state) withOps(man.state, state.reduce((n, c) => n + c.length, 0), drainOps(state));
+    if (man.state) withOps(man.state, man.stateSize, drainOps(state));
     Object.assign(M.ENV, man.env);
   }],
   print: () => {},

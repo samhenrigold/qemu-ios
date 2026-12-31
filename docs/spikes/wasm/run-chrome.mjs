@@ -30,7 +30,7 @@ for (const p of new Set([...args, ...Object.values(env)].flatMap((a) => a.split(
     else if (f !== state) files.push(f);
   }
 }
-const manifest = JSON.stringify({ args, env, files, paged, state, dirs: [...dirs] });
+const manifest = JSON.stringify({ args, env, files, paged, state, stateSize: state && fs.statSync(state).size, dirs: [...dirs] });
 const here = import.meta.dirname, build = path.dirname(path.resolve(modPath));
 const routes = new Map([
   ['/', path.join(here, 'page.html')],
