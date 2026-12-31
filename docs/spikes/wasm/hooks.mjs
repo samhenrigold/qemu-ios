@@ -135,7 +135,9 @@ export function connect(guest, M, { env }, log) {
     const text = Promise.withResolvers();
     copied = text;
     setTimeout(text.reject, COPY_WAIT);
-    const item = new ClipboardItem({ 'text/plain': text.promise.then((t) => new Blob([t], { type: 'text/plain' })) });
+    const blob = text.promise.then((t) => new Blob([t], { type: 'text/plain' }));
+    blob.catch(() => {});  // a browser that refuses the write doesn't wait for it
+    const item = new ClipboardItem({ 'text/plain': blob });
     navigator.clipboard.write([item]).then(() => log('page: copied'), () => {});
   };
   if (navigator.clipboard && window.ClipboardItem) canvas.addEventListener('click', awaitCopy);
@@ -251,7 +253,7 @@ export function connect(guest, M, { env }, log) {
   const start = async () => {
     if (env.IT_TYPEIN) await guest.agent(`put ${TYPEIN} 755`, await file(env.IT_TYPEIN));
     const bundle = /^#open=([\w.-]{1,255})$/.exec(location.hash)?.[1];
-    if (bundle) await guest.open(bundle);
+    if (bundle) await guest.agent(`launch ${bundle}`).catch(failed('open'));
     if (!env.IT_REGION) return;
     await guest.agent(`put ${REGION} 755`, await file(env.IT_REGION));
     log(`page: region ${(await run(REGION, ...region())).trim()}`);
