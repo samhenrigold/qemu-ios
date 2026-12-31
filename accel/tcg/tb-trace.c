@@ -383,7 +383,7 @@ void tb_trace_save(void)
     if (!path || !records) {
         return;
     }
-    g_array_sort(records, by_page);
+    qsort(records->data, records->len, sizeof(TBRecord), by_page); /* g_array_sort calls it with an argument too many for wasm */
     for (guint i = 0; i < records->len;) {
         TBRecord *r = &g_array_index(records, TBRecord, i);
         gpointer number;
