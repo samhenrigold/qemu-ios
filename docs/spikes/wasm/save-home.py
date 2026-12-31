@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Boots n72ap-7E18 natively (run.sh), unlocks to Home once the lock screen lights, screendumps,
 then pauses and saves the machine with QMP migrate to file: (as the helper's Stop does).
-usage: save-home.py NAME QEMU-BINARY   ->  ~/Developer/ltm-scratch.noindex/wasm/run/NAME/{state.bin,home.png}"""
+usage: save-home.py NAME QEMU-BINARY [QEMU ARGS, e.g. -icount shift=0,sleep=off]   ->  ~/Developer/ltm-scratch.noindex/wasm/run/NAME/{state.bin,home.ppm}"""
 import json, os, shutil, socket, subprocess, sys, time
 
 name, binary = sys.argv[1], sys.argv[2]
@@ -9,7 +9,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 run = os.path.expanduser(f"~/Developer/ltm-scratch.noindex/wasm/run/{name}")
 sock = f"/tmp/wasmspike-{name}.qmp"
 shutil.rmtree(run, ignore_errors=True)  # a previous run's stderr.log would read as lit
-proc = subprocess.Popen([f"{here}/run.sh", name, "0", "--", binary, "--", "-qmp", f"unix:{sock},server=on,wait=off"])
+proc = subprocess.Popen([f"{here}/run.sh", name, "0", "--", binary, "--", "-qmp", f"unix:{sock},server=on,wait=off", *sys.argv[3:]])
 
 
 def luma():
@@ -58,7 +58,7 @@ for i in range(1, 21):
     touch(45 + i * 12, 430)
 touch(285, 430, False)
 time.sleep(4)
-qmp("screendump", filename=f"{run}/home.png", format="png")
+print(qmp("screendump", filename=f"{run}/home.ppm"))
 print("home luma", luma()[0])
 qmp("stop")
 t = time.time()

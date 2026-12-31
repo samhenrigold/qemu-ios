@@ -3,7 +3,8 @@
 # with a fresh overlay and NOR clone in $RUN, and the spike probe on stderr.
 # usage: run.sh NAME SECONDS -- QEMU-COMMAND... [-- EXTRA QEMU ARGS]
 #   QEMU-COMMAND: e.g. build-native/qemu-system-arm, or "node --stack-size=... build-wasm/qemu-system-arm.js"
-# env: KEEP=1 reuses $RUN's NAND clone and NOR (for resume), BASE overrides the unpacked base
+# env: KEEP=1 reuses $RUN's NAND clone and NOR, FROM=<run> clones another run's instead of the base's
+# (to resume its saved state), BASE overrides the unpacked base
 # (firmwarekit unpack-base of the app's built-in n72ap-7E18.itbase).
 set -euo pipefail
 NAME=$1 SECS=$2; shift 3
@@ -13,7 +14,9 @@ ROM=$HOME/Developer/qemu-ios-files/bootrom_240_4
 RUN=$HOME/Developer/ltm-scratch.noindex/wasm/run/$NAME
 if [ -z "${KEEP:-}" ]; then
   chmod -R u+w "$RUN" 2>/dev/null || true; rm -rf "$RUN"; mkdir -p "$RUN"
-  cp -c "$BASE/nor.bin" "$RUN/nor-rw.bin"; cp -cR "$BASE/nand" "$RUN/nand"; chmod -R u+w "$RUN"
+  NOR=$BASE/nor.bin NAND=$BASE/nand
+  if [ -n "${FROM:-}" ]; then NOR=$(dirname "$RUN")/$FROM/nor-rw.bin NAND=$(dirname "$RUN")/$FROM/nand; fi
+  cp -c "$NOR" "$RUN/nor-rw.bin"; cp -cR "$NAND" "$RUN/nand"; chmod -R u+w "$RUN"
 fi
 M="iPod-Touch,boot-args=amfi_allow_any_signature=1 cs_enforcement_disable=1,direct-iboot=$BASE/iBoot.bin,direct-llb="
 M+=",bootrom=$ROM,nand=$RUN/nand,nor=$BASE/nor.bin,nor-rw=$RUN/nor-rw.bin,gid-blobs=$BASE/gid-blobs.bin"
