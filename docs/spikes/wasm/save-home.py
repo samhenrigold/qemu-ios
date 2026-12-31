@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Boots n72ap-7E18 natively (run.sh), unlocks to Home once the lock screen lights, screendumps,
 then pauses and saves the machine with QMP migrate to file: (as the helper's Stop does).
-usage: [WARM=1] save-home.py NAME QEMU-BINARY [QEMU ARGS, e.g. -icount shift=0,sleep=off]   ->  ~/Developer/ltm-scratch.noindex/wasm/run/NAME/{state.bin,home.ppm}"""
+usage: [WARM=1] save-home.py NAME QEMU-BINARY [QEMU ARGS, e.g. -icount shift=0,sleep=off]   ->  ~/Developer/ltm-scratch.noindex/wasm/run/NAME/{state.bin,home.ppm}
+APPS=1 saves Home and each of the apps below, open, as runs NAME-home, NAME-settings and so on
+(state.bin, screen.ppm, NAND and NOR), and removes NAME. Pass -icount shift=0 for those: with sleep=off idle
+guest time runs away and the screen locks."""
 import json, os, shutil, socket, subprocess, sys, time
 
 name, binary = sys.argv[1], sys.argv[2]
@@ -68,13 +71,70 @@ if os.environ.get("WARM"):  # launch Settings once and return Home, so its files
                                         for k in ("meta_l", "shift", "h")])
         time.sleep(0.15)
     time.sleep(5)
-print(qmp("screendump", filename=f"{run}/home.ppm"))
-print("home luma", luma()[0])
-qmp("stop")
-t = time.time()
-print(qmp("migrate", uri=f"file:{run}/state.bin"))
-while (st := qmp("query-migrate")["return"].get("status")) not in ("completed", "failed"):
+
+
+def key(*codes, down):
+    qmp("input-send-event", events=[{"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": k}}} for k in codes])
+
+
+def tap(x, y, wait):
+    touch(x, y, True)
     time.sleep(0.1)
-print(f"save {st} in {time.time() - t:.2f} s, {os.path.getsize(run + '/state.bin') / 1e6:.0f} MB")
+    touch(x, y, False)
+    time.sleep(wait)
+
+
+def type_text(text):
+    plain = {c: c for c in "abcdefghijklmnopqrstuvwxyz0123456789"} | {
+        ",": "comma", "/": "slash", ";": "semicolon", "=": "equal", " ": "spc", "\n": "ret", ".": "dot", "'": "apostrophe"}
+    shifted = {"<": "comma", ">": "dot", ":": "semicolon", "+": "equal", "(": "9", ")": "0"}
+    for c in text:
+        shift = ("shift",) if c in shifted else ()
+        for down in (True, False):
+            key(*shift, shifted.get(c) or plain[c], down=down)
+            time.sleep(0.03)
+        time.sleep(0.05)
+
+
+def save(directory):
+    print(directory, "luma", luma()[0], qmp("screendump", filename=f"{directory}/{'screen' if directory != run else 'home'}.ppm"))
+    qmp("stop")
+    if directory != run:
+        shutil.copy(f"{run}/nor-rw.bin", directory)
+        subprocess.run(["cp", "-cR", f"{run}/nand", directory], check=True)
+    t = time.time()
+    print(qmp("migrate", uri=f"file:{directory}/state.bin"))
+    while (st := qmp("query-migrate")["return"].get("status")) not in ("completed", "failed"):
+        time.sleep(0.1)
+    print(f"save {st} in {time.time() - t:.2f} s, {os.path.getsize(directory + '/state.bin') / 1e6:.0f} MB")
+
+
+PAGE = "data:text/html,<script>for(i=1;i<400;i++)document.write('<p>line '+i+' of a long page of text to scroll through')</script>\n"
+APPS = {
+    "home": lambda: None,
+    "settings": lambda: tap(45, 325, 6),
+    "calculator": lambda: tap(273, 240, 5),
+    "maps": lambda: tap(197, 152, 8),
+    "notes": lambda: (tap(121, 240, 5), tap(297, 42, 3)),
+    "photos": lambda: tap(197, 64, 6),
+    "safari": lambda: (tap(197, 430, 6), tap(120, 58, 3), type_text(PAGE), time.sleep(8)),
+}
+if os.environ.get("APPS"):
+    assert luma()[0] > 0.2, "not at Home"
+    for app, open_app in APPS.items():
+        directory = f"{run}-{app}"
+        shutil.rmtree(directory, ignore_errors=True)
+        os.makedirs(directory)
+        open_app()
+        save(directory)
+        qmp("cont")
+        for down in (True, False):
+            key("meta_l", "shift", "h", down=down)
+            time.sleep(0.15)
+        time.sleep(4)
+else:
+    save(run)
 qmp("quit")
 proc.wait()
+if os.environ.get("APPS"):
+    shutil.rmtree(run)
