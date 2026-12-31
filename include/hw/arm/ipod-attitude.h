@@ -36,9 +36,9 @@ static inline bool ipod_attitude_gravity(double pitch, double roll, bool flat, d
  * turns (det +1: the M68's absent 0 and the N45's 3 up to 2.2.1, the iPod touch 2G's 5 on 2.x). 3.0's OS took x the
  * other way round, and its trees turned bit 0 with it (M68 1, N45 2, 2G 4), so one mount fits a board's every version:
  * Safari turns to both landscapes and back to portrait on N45 1.1.4, 2.0 and 3.1.3 and on M68 1.0. Every mount found
- * by hand on hardware-checked rotation (and the iPhone 4's z by its compass) is this rule, except the iPod touch
- * 4G's z: checked with a CoreMotion probe on 6.1.6 (face up, and the gyro's fusion), it reads z, so its board sets
- * the LIS model's flip-z.
+ * by hand on hardware-checked rotation is this rule, except z on a board with a gyro: checked with a CoreMotion probe
+ * (face up, and the gyro's fusion) on the iPod touch 4G's 6.1.6 and the iPhone 4S's 5.1.1, it reads z, so those boards
+ * set the LIS model's flip-z.
  * Fills axis[i] = +/-(j + 1): sensor axis i reads device axis j. False if hex is neither form.
  */
 static inline bool ios_dt_mount(const char *hex, bool accelerometer, int8_t axis[3])
@@ -81,6 +81,48 @@ static inline bool ios_dt_mount(const char *hex, bool accelerometer, int8_t axis
         }
     }
     return true;
+}
+
+/*
+ * The way the device faces, level, in its own axes, for gravity g (in g), and level 90 degrees clockwise of that seen
+ * from above: its top edge, or when that is (nearly) vertical its back, as CoreLocation reports it. On a board without a
+ * gyro CoreLocation takes the screen for the back: it has z the other way round (ios_dt_mount).
+ */
+static inline void ipod_attitude_facing(const double g[3], bool gyro, double f[3], double r[3])
+{
+    int i, a = fabs(g[1]) > 0.9 ? 2 : 1;
+    double len = 0;
+
+    for (i = 0; i < 3; i++) {
+        f[i] = (i == a) - g[a] * g[i];
+        len += f[i] * f[i];
+    }
+    for (i = 0; i < 3; i++) {
+        f[i] /= a == 2 && gyro ? -sqrt(len) : sqrt(len);
+    }
+    r[0] = g[1] * f[2] - g[2] * f[1];
+    r[1] = g[2] * f[0] - g[0] * f[2];
+    r[2] = g[0] * f[1] - g[1] * f[0];
+}
+
+/* Magnetic north in device axes when it faces `heading` degrees, and the heading for a north. */
+static inline void ipod_attitude_north(const double g[3], bool gyro, double heading, double n[3])
+{
+    double f[3], r[3], h = heading * (3.14159265358979323846 / 180.0);
+
+    ipod_attitude_facing(g, gyro, f, r);
+    for (int i = 0; i < 3; i++) {
+        n[i] = cos(h) * f[i] - sin(h) * r[i];
+    }
+}
+
+static inline double ipod_attitude_heading(const double g[3], bool gyro, const double n[3])
+{
+    double f[3], r[3];
+
+    ipod_attitude_facing(g, gyro, f, r);
+    return atan2(-(n[0] * r[0] + n[1] * r[1] + n[2] * r[2]), n[0] * f[0] + n[1] * f[1] + n[2] * f[2]) *
+           (180.0 / 3.14159265358979323846);
 }
 
 static inline bool ipod_attitude_vector(double pitch, double roll, bool flat,

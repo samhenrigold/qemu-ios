@@ -103,7 +103,7 @@ typedef struct S5L8950Board {
     bool hsic_modem;            /* the MDM9615, on the EHCI beside the Wi-Fi */
     bool edp;                   /* an iPad's panel: no MIPI DSI */
     const char *codec;          /* on the A6's SPI port the touch leaves free */
-    const char *accel_dt, *gyro_dt; /* the DT's orientation rows, its bytes in hex */
+    const char *accel_dt, *gyro_dt, *compass_dt; /* the DT's orientation rows, its bytes in hex */
     bool accel_ap3dsh;          /* the iPhone 5's, on i2c1, with its gyro on i2c0; else a LIS331DLH and both on i2c2 */
     unsigned gyro_irq[2];       /* GPIO: INT1, INT2 */
     uint8_t gyro_address, als_i2c, als_address, compass_address;
@@ -282,6 +282,7 @@ static const S5L8950Board board_n94 = {
     .als_i2c = 1,
     .als_address = 0x49,
     .compass_address = 0x0d,
+    .compass_dt = "ff000000000100000000ff00",
     .scaler_base = {0x38300000, 0x38400000},
     .jpeg_base = {0x38200000},
     .jpeg_irq = {118},
@@ -326,6 +327,7 @@ static const S5L8950Board board_k93 = {
     .als_i2c = 2,
     .als_address = 0x39,
     .compass_address = 0x0e,
+    .compass_dt = "00010000ff00000000000100",
     .scaler_base = {0x38300000, 0x38400000},
     .jpeg_base = {0x38200000},
     .jpeg_irq = {118},
@@ -364,7 +366,8 @@ static const S5L8950Board board_j1 = {
     .gyro_address = 0x68,
     .als_i2c = 2,
     .als_address = 0x39,
-    .compass_address = 0x0d,
+    .compass_address = 0x0e,
+    .compass_dt = "00010000ff00000000000100",
     .scaler_base = {0x38400000, 0x38500000},
     .jpeg_base = {0x38200000, 0x38300000},
     .jpeg_irq = {118, 166},
@@ -405,7 +408,8 @@ static const S5L8950Board board_p101 = {
     .gyro_address = 0x68,
     .als_i2c = 2,
     .als_address = 0x39,
-    .compass_address = 0x0d,
+    .compass_address = 0x0e,
+    .compass_dt = "00010000ff00000000000100",
     .codec = "cs42l81",
     .speaker_amps = 2,
     .tristar_irq = 39,
@@ -2241,7 +2245,6 @@ static void a6_init(MachineState *machine)
         }
         i2c_slave_create_simple(s->i2c[b->als_i2c]->bus,
                                 TYPE_S5L8930_TSL2581, b->als_address);
-        i2c_slave_create_simple(s->i2c[1]->bus, TYPE_S5L8930_AK8975, b->compass_address);
     }
     /*
      * The accelerometer and the AP3GDL, mounted as the DT's orientation rows say. The iPhone 5's AP3DSH reads through
@@ -2250,10 +2253,18 @@ static void a6_init(MachineState *machine)
     I2CSlave *accel = i2c_slave_new(TYPE_LIS302DL, 0x19);
     qdev_prop_set_uint8(DEVICE(accel), "whoami", 0x32);
     qdev_prop_set_string(DEVICE(accel), "dt-orientation", b->accel_dt);
+    qdev_prop_set_bit(DEVICE(accel), "flip-z", true);
     i2c_slave_realize_and_unref(accel, s->i2c[2]->bus, &error_fatal);
     lis302dl_apply_orientation(LIS302DL(accel), 1);
     lis302dl_add_controls(LIS302DL(accel), OBJECT(s));
     LIS302DL(accel)->motion = true;
+    if (b->compass_dt) {
+        I2CSlave *compass = i2c_slave_new(TYPE_S5L8930_AK8975, b->compass_address);
+        qdev_prop_set_string(DEVICE(compass), "dt-orientation", b->compass_dt);
+        i2c_slave_realize_and_unref(compass, s->i2c[1]->bus, &error_fatal);
+        s5l8930_ak8973_set_accel(DEVICE(compass), LIS302DL(accel));
+        object_property_add_alias(OBJECT(s), "compass-heading", OBJECT(compass), "heading");
+    }
     if (b->accel_ap3dsh) {
         I2CSlave *ap3dsh = i2c_slave_new(TYPE_S5L8930_L3G4200D, 0x1d);
         qdev_prop_set_uint8(DEVICE(ap3dsh), "whoami", 0x3f);

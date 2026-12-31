@@ -478,12 +478,12 @@ static const QemuIosDeviceInfo ios_devices[] = {
     { "ipad1",         "k48ap", 1024,  768, 1, 1, false, true,  true,  true,  A4_PANEL },
     { "iPod-Touch-4G", "n81ap",  640,  960, 2, 0, false, true,  false, false, A4_PANEL },
     { "iPhone-4",      "n90ap",  640,  960, 2, 0, true,  true,  true,  false, A4_PANEL },
-    /* no compass or panel= modeled */
-    { "iPhone-4S",     "n94ap",  640,  960, 2, 0, false, true,  false, false, A5_PANEL },
+    /* no panel= modeled, nor the iPhone 5's compass */
+    { "iPhone-4S",     "n94ap",  640,  960, 2, 0, false, true,  true,  false, A5_PANEL },
     { "iPhone-5",      "n42ap",  640, 1136, 2, 0, true,  true,  false, false, A6_PANEL },
-    { "iPad-2",        "k93ap", 1024,  768, 1, 1, false, true,  false, false, 1024, 1024, 768, 16, 1024 * 768 },
-    { "iPad-3",        "j1ap",  2048, 1536, 2, 1, false, true,  false, false, RETINA_IPAD_PANEL },
-    { "iPad-4",        "p101ap", 2048, 1536, 2, 1, false, true,  false, false, RETINA_IPAD_PANEL },
+    { "iPad-2",        "k93ap", 1024,  768, 1, 1, false, true,  true,  false, 1024, 1024, 768, 16, 1024 * 768 },
+    { "iPad-3",        "j1ap",  2048, 1536, 2, 1, false, true,  true,  false, RETINA_IPAD_PANEL },
+    { "iPad-4",        "p101ap", 2048, 1536, 2, 1, false, true,  true,  false, RETINA_IPAD_PANEL },
 };
 
 const QemuIosDeviceInfo *qemu_ios_device_info(const char *machine)
