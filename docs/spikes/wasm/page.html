@@ -17,6 +17,9 @@
     .live #home { display: block; font: 1rem system-ui; padding: .6rem 2rem; }
     .live #apps { width: 100%; box-sizing: border-box; }
   }
+  @media (pointer: coarse) and (orientation: landscape) {
+    .live #home { position: absolute; right: 0; top: 50%; padding: .6rem 1.5rem; translate: 0 -50%; }
+  }
 </style>
 <canvas id="screen"></canvas>
 <p id="failed" role="alert" hidden><span></span> <button onclick="location.reload()">Reload</button></p>
@@ -232,7 +235,12 @@ async function onAudio(memory, at, frames, rate) {
     audio.blocks.push(...data.blocks);
     audio.samples.push(data.samples);
   };
-  node.connect(context.destination);
+  const gain = new GainNode(context);
+  node.connect(gain).connect(context.destination);
+  // Out of sight the machine rests (hooks.mjs): what it had ready fades out instead of breaking off.
+  document.addEventListener('visibilitychange', () => {
+    gain.gain.setTargetAtTime(document.hidden ? 0 : 1, context.currentTime, 0.004);
+  });
 }
 // SPIKE_AUDIO=1: what the worklet played (audio.pcm) and when (audio.json), for audio.py.
 async function saveAudio() {
@@ -264,16 +272,21 @@ setInterval(() => {
 }, 200);
 
 // SPIKE_LIVE=1: the page is played by hand. The mouse or a finger touches, H is Home, the arrow keys tilt.
-// Each of the iPod's pixels gets a whole number of the screen's, and its edges fall between two of them.
+// Each of the iPod's pixels gets a whole number of the screen's, and its edges fall between two of them. data-turn is how
+// far its picture is turned (hooks.mjs).
 function fitScreen() {
   const canvas = document.getElementById('screen'), ratio = devicePixelRatio, coarse = matchMedia('(pointer: coarse)').matches;
-  const width = canvas.parentElement.clientWidth, height = innerHeight - (coarse ? 64 : 0);
-  const scale = Math.max(1, Math.floor(ratio * Math.min(width / 320, height / 480)));
+  const beside = coarse && innerWidth > innerHeight;  // Home, as in the page's style
+  const width = canvas.parentElement.clientWidth - (beside ? 208 : 0), height = innerHeight - (coarse && !beside ? 64 : 0);
+  const turned = Number(canvas.dataset.turn ?? 0), across = turned % 180 !== 0;
+  const scale = Math.max(1, Math.floor(ratio * Math.min(width / (across ? 480 : 320), height / (across ? 320 : 480))));
   canvas.style.width = `${320 * scale / ratio}px`;
   canvas.style.height = `${480 * scale / ratio}px`;
-  canvas.style.transform = '';
+  canvas.style.rotate = `${-turned}deg`;
+  canvas.style.margin = across ? `${-80 * scale / ratio}px ${80 * scale / ratio}px` : '';
+  canvas.style.translate = '';
   const { x, y } = canvas.getBoundingClientRect(), off = (at) => (Math.round((at) * ratio) - at * ratio) / ratio;
-  canvas.style.transform = `translate(${off(x + scrollX)}px, ${off(y + scrollY)}px)`;
+  canvas.style.translate = `${off(x + scrollX)}px ${off(y + scrollY)}px`;
 }
 // A phone's own tilt, once a touch has let Safari ask for it. The angles are the inverse of include/hw/arm/ipod-attitude.h.
 function followMotion(send) {
@@ -313,7 +326,8 @@ function playLive(M) {
   home.addEventListener('pointerdown', () => send('hd'));
   for (const up of ['pointerup', 'pointercancel']) home.addEventListener(up, () => send('hu'));
   followMotion(send);
-  const tilt = () => send('a', 25 * (keys.has('ArrowLeft') - keys.has('ArrowRight')), 25 * (keys.has('ArrowDown') - keys.has('ArrowUp')));
+  const roll = (from) => ((Number(canvas.dataset.turn ?? 0) + from + 540) % 360) - 180;
+  const tilt = () => send('a', roll(25 * (keys.has('ArrowLeft') - keys.has('ArrowRight'))), 25 * (keys.has('ArrowDown') - keys.has('ArrowUp')));
   for (const type of ['keydown', 'keyup']) {
     addEventListener(type, (e) => {
       if (e.repeat || e.metaKey || e.ctrlKey) return;
