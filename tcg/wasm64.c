@@ -788,13 +788,15 @@ static __thread bool jit_thread;
 /*
  * TBs are instantiated many to a module: an engine's fixed cost of a module is
  * far more than a TB's code. A TB that has run INSTANTIATE_NUM times waits until
- * BATCH_MAX do, or until it has run as many times again.
+ * BATCH do, or until it has run as many times again. More of those translated
+ * ahead of time join one, so that more of the branches between them stay in it.
  */
-#define BATCH_MAX 64
-#define MODULES_MAX 4096
+#define BATCH_MAX 256
+#define MODULES_MAX 1024
 
-static int BATCH = BATCH_MAX; /* IT_WASM_BATCH */
-static int MODULES = 1024; /* IT_WASM_MODULES */
+static int BATCH = 64; /* IT_WASM_BATCH */
+static int BATCH_AHEAD = BATCH_MAX; /* IT_WASM_BATCH_AHEAD */
+static int MODULES = 512; /* IT_WASM_MODULES */
 
 /*
  * A ring: a new module takes the oldest one's place. TBs reach each other
@@ -1124,7 +1126,8 @@ static int form_regions(Region *regions, struct WasmTBHeader **sorted,
     }
     for (int i = 0; i < num; i++) {
         for (int k = 0; k < ARRAY_SIZE(tbs[i]->links); k++) {
-            int to = link_target(tbs[i], &tbs[i]->links[k], tbs, num);
+            struct WasmLink *l = &tbs[i]->links[k];
+            int to = l->to = link_target(tbs[i], l, tbs, num);
             int a = group[i], b = to < 0 ? a : group[to];
 
             if (a != b && size[a] + size[b] <= REGION) {
@@ -1184,7 +1187,7 @@ static void fill_link(uint8_t *p, const struct WasmLink *l, const ModuleFuncs *f
 
 /* The function of region @r; @hints gets its branch hints. */
 static void out_region(GByteArray *b, GByteArray *hints, const ModuleFuncs *f,
-                       const Region *r, struct WasmTBHeader **tbs, int num)
+                       const Region *r, struct WasmTBHeader **tbs)
 {
     g_autoptr(GByteArray) c = g_byte_array_new();
     int n32 = 0, n64 = 0, nhints = 0;
@@ -1195,7 +1198,7 @@ static void out_region(GByteArray *b, GByteArray *hints, const ModuleFuncs *f,
         n64 = MAX(n64, r->tbs[i]->n64);
         nhints += r->tbs[i]->nhints;
         for (int k = 0; k < ARRAY_SIZE(r->tbs[i]->links); k++) {
-            int to = link_target(r->tbs[i], &r->tbs[i]->links[k], tbs, num);
+            int to = r->tbs[i]->links[k].to;
 
             back |= to >= 0 && tbs[to]->func == r->tbs[i]->func &&
                     tbs[to]->entry <= i;
@@ -1279,7 +1282,7 @@ static void out_region(GByteArray *b, GByteArray *hints, const ModuleFuncs *f,
         }
         for (int k = 0; k < ARRAY_SIZE(h->links); k++) {
             const struct WasmLink *l = &h->links[k];
-            int to = link_target(h, l, tbs, num);
+            int to = l->to;
 
             if (!l->slot) {
                 continue;
@@ -1413,7 +1416,7 @@ static int build_module(GByteArray *b, GArray *helpers, uintptr_t base,
 
     for (int i = 0; i < f.regions; i++) {
         out_leb128(hints, f.first + i);
-        out_region(code, hints, &f, &regions[i], tbs, num);
+        out_region(code, hints, &f, &regions[i], tbs);
     }
 
     at = begin_section(b, 0);
@@ -1554,10 +1557,13 @@ static void init_wasm(void)
         WARM = atoi(getenv("IT_WASM_WARM"));
     }
     if (getenv("IT_WASM_REGION")) {
-        REGION = MIN(MAX(atoi(getenv("IT_WASM_REGION")), 1), BATCH_MAX);
+        REGION = MIN(MAX(atoi(getenv("IT_WASM_REGION")), 1), 64);
     }
     if (getenv("IT_WASM_BATCH")) {
         BATCH = MIN(atoi(getenv("IT_WASM_BATCH")), BATCH_MAX);
+    }
+    if (getenv("IT_WASM_BATCH_AHEAD")) {
+        BATCH_AHEAD = MIN(atoi(getenv("IT_WASM_BATCH_AHEAD")), BATCH_MAX);
     }
     if (getenv("IT_WASM_MODULES")) {
         MODULES = MIN(atoi(getenv("IT_WASM_MODULES")), MODULES_MAX);
@@ -1587,12 +1593,12 @@ static void sync_instances(void)
     }
 }
 
-static void wait_for_module(struct WasmTBHeader *header)
+static void wait_for_module(struct WasmTBHeader *header, int batch)
 {
     header->queued = true;
     header->counter = 0;
     waiting[waiting_num++] = header;
-    if (waiting_num == BATCH) {
+    if (waiting_num >= batch) {
         instantiate_waiting();
     }
 }
@@ -1615,7 +1621,7 @@ void tcg_wasm_instantiate_tb(const void *tc_ptr)
             instantiate_waiting();
         }
     } else if (!header->func && !header->queued && modules_next < MODULES) {
-        wait_for_module(header);
+        wait_for_module(header, BATCH_AHEAD);
     }
 }
 
@@ -1670,7 +1676,7 @@ uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
             if (header->queued) {
                 instantiate_waiting();
             } else {
-                wait_for_module(header);
+                wait_for_module(header, BATCH);
             }
         }
         bool compiled = jit_thread && header->func;

@@ -68,6 +68,7 @@ struct WasmLink {
     uint32_t pc; /* the target's */
     uint32_t addr_at, code_at;
     uint32_t depth; /* the TB's own blocks around that code */
+    int to; /* which TB of a module being built it leads to, or -1 */
 };
 
 /* The bytes a function's index and a TB's address take, to be filled in later. */

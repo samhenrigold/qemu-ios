@@ -89,7 +89,7 @@ static void check(int region)
         tb[i] = (struct WasmTBHeader){
             .tb = &blocks[i], .body = body[i], .body_size = SIZE, .helpers = &helpers[i], .nhelpers = 1,
             .relocs = relocs, .nrelocs = 3, .hints = hints, .nhints = 1, .n32 = 3, .n64 = 2,
-            .links = { { (uintptr_t)&slots[i], i ? 0x9000 : 0x1010, ADDR_AT, LINK_AT, 1 } },
+            .links = { { (uintptr_t)&slots[i], i ? 0x9000 : 0x1010, ADDR_AT, LINK_AT, 1, 0 } },
         };
     }
     assert(build_module(b, used, 0x1234, exits, tbs, 2) == functions);
