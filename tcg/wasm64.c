@@ -34,7 +34,7 @@ static int INSTANTIATE_NUM = 1500;
 /* Guest instructions by how they ran, counted from the -icount budget. */
 static struct {
     uint64_t insns_wasm, insns_tci_cold;
-    uint64_t instantiated, evicted;
+    uint64_t instantiated, evicted, modules, module_bytes;
     double instantiate_ms;
 } wasm_stats;
 
@@ -48,44 +48,37 @@ static struct {
 #define ENC_WASM_TABLE_IDX(i) i
 #endif
 
-EM_JS_PRE(void*, instantiate_wasm, (void *wasm_begin,
-                                    int wasm_size,
-                                    void *import_vec_begin,
-                                    int import_vec_size),
+/* Room for the functions of @n TBs in this thread's table; returns the first index. */
+EM_JS_PRE(uintptr_t, reserve_table, (int n),
+{
+    return ENC_PTR(wasmTable.grow(ENC_PTR(n)));
+});
+
+/* Empties table slots, so that nothing keeps their module alive. */
+EM_JS_PRE(void, clear_table, (uintptr_t first, int n),
+{
+    wasmTable.fill(null, ENC_WASM_TABLE_IDX(first), ENC_WASM_TABLE_IDX(ENC_PTR(n)));
+});
+
+/* The module puts its functions into the table itself. */
+EM_JS_PRE(void, instantiate_wasm, (const void *wasm, int size,
+                                   const uintptr_t *helpers, int nhelpers),
 {
     const memory_v = new DataView(HEAP8.buffer);
-    const wasm = HEAP8.subarray(DEC_PTR(wasm_begin),
-                                DEC_PTR(wasm_begin) + wasm_size);
-    var helper = {};
-    helper.u = () => {
-        return (Asyncify.state != Asyncify.State.Unwinding) ? 1 : 0;
-    };
-    for (var i = 0; i < import_vec_size / 8; i++) {
-        const idx = memory_v.getBigInt64(
-            DEC_PTR(import_vec_begin) + i * 8, true);
-        helper[i] = wasmTable.get(ENC_WASM_TABLE_IDX(idx));
+    const bytes = HEAP8.slice(DEC_PTR(wasm), DEC_PTR(wasm) + size);
+    const h = {};
+    for (let i = 0; i < nhelpers; i++) {
+        h[i] = wasmTable.get(ENC_WASM_TABLE_IDX(
+            memory_v.getBigInt64(DEC_PTR(helpers) + i * 8, true)));
     }
-    var inst;
     try {
-        const mod = new WebAssembly.Module(new Uint8Array(wasm));
-        inst = new WebAssembly.Instance(mod, {
-                "env" : {
-                    "memory" : wasmMemory,
-                    "table" : wasmTable,
-                },
-                "helper" : helper,
-        });
+        new WebAssembly.Instance(new WebAssembly.Module(bytes),
+                                 { "e": { "m": wasmMemory, "t": wasmTable }, h });
     } catch (e) {
-        /* A thread that dies here holds the BQL: say why, and keep the module. */
-        err("tcg/wasm64: TB module rejected: " + e);
-        if (typeof process == "object" && process.env.IT_WASM_TB_DUMP) {
-            require("fs").writeFileSync(process.env.IT_WASM_TB_DUMP,
-                                        new Uint8Array(wasm));
-        }
+        /* A thread that dies here holds the BQL: say why. */
+        err("tcg/wasm64: module rejected: " + e);
         throw e;
     }
-
-    return ENC_PTR(addFunction(inst.exports.start, 'ii'));
 });
 
 __thread uintptr_t tci_tb_ptr;
@@ -312,19 +305,16 @@ static void tci_qemu_st(CPUArchState *env, uint64_t taddr, uint64_t val,
     }
 }
 
-/*
- * inc_counter increments the execution counter in the specified TB.
- * If the counter reaches the limit, it returns true otherwise returns false.
- */
+/* Counts a run; true once the dispatcher has something to do for the TB. */
 static inline bool inc_counter(void *tb_ptr)
 {
     struct WasmTBHeader *h = tb_ptr;
 
-    if (h->counter < INSTANTIATE_NUM) {
-        h->counter++;
-        return false;
+    if (h->func || h->counter >= INSTANTIATE_NUM) {
+        return true;
     }
-    return true; /* enter to wasm TB */
+    h->counter++;
+    return false;
 }
 
 static __thread struct WasmContext ctx = {
@@ -683,14 +673,6 @@ static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
 }
 
 /*
- * The most instances at once. At the limit the older half is dropped, and a
- * dropped TB that runs again is instantiated again at once. TBs reach each
- * other through the header's func, so clearing that is enough.
- */
-static int MAX_INSTANCES = 12000; /* IT_WASM_MAX_INSTANCES */
-#define INSTANCES_CAPACITY 200000
-
-/*
  * shortcut: one thread runs TBs as wasm (a function's table index is its
  * thread's), any other interprets them; give each thread its own header
  * slots and instances for a machine with more than one vCPU thread.
@@ -698,45 +680,229 @@ static int MAX_INSTANCES = 12000; /* IT_WASM_MAX_INSTANCES */
 static int jit_thread_claimed;
 static __thread bool jit_thread;
 
-static struct WasmInstance {
-    struct WasmTBHeader *header;
-    uintptr_t func;
-} instances[INSTANCES_CAPACITY];
-static int instances_num;
+/*
+ * TBs are instantiated many to a module: an engine's fixed cost of a module is
+ * far more than a TB's code. A TB that has run INSTANTIATE_NUM times waits until
+ * BATCH_MAX do, or until it has run as many times again.
+ */
+#define BATCH_MAX 64
+#define MODULES_MAX 4096
+
+static int BATCH = BATCH_MAX; /* IT_WASM_BATCH */
+static int MODULES = 1024; /* IT_WASM_MODULES */
+
+/*
+ * A ring: a new module takes the oldest one's place. TBs reach each other
+ * through the header's func, so clearing that is enough to drop one.
+ */
+static struct WasmModule {
+    struct WasmTBHeader *tbs[BATCH_MAX];
+    int num;
+} modules[MODULES_MAX];
+static unsigned modules_next;
+static uintptr_t table_base;
+
+static struct WasmTBHeader *waiting[BATCH_MAX];
+static int waiting_num;
 static unsigned instances_flush_count;
 
-static void drop_instances(int num)
+static uintptr_t module_table_base(const struct WasmModule *m)
 {
-    for (int i = 0; i < num; i++) {
-        EM_ASM({ removeFunction($0); }, instances[i].func);
-    }
-    instances_num -= num;
-    memmove(instances, instances + num, instances_num * sizeof(instances[0]));
-    wasm_stats.evicted += num;
+    return table_base + (m - modules) * BATCH_MAX;
 }
 
-static void drop_old_instances(void)
+static void drop_module(struct WasmModule *m)
 {
-    int num = instances_num / 2;
+    if (m->num) {
+        clear_table(module_table_base(m), m->num);
+        wasm_stats.evicted += m->num;
+        m->num = 0;
+    }
+}
+
+static void out8(GByteArray *b, uint8_t v)
+{
+    g_byte_array_append(b, &v, 1);
+}
+
+static void out_leb128(GByteArray *b, uint64_t v)
+{
+    for (; v >= 0x80; v >>= 7) {
+        out8(b, v | 0x80);
+    }
+    out8(b, v);
+}
+
+static void out_name(GByteArray *b, const char *name)
+{
+    out8(b, strlen(name));
+    g_byte_array_append(b, (const uint8_t *)name, strlen(name));
+}
+
+/* A section's size goes in front of it; returns where. */
+static guint begin_section(GByteArray *b, uint8_t id)
+{
+    out8(b, id);
+    g_byte_array_set_size(b, b->len + WASM_RELOC_LEN);
+    return b->len;
+}
+
+static void end_section(GByteArray *b, guint start)
+{
+    wasm_fill_leb128(b->data + start - WASM_RELOC_LEN, b->len - start);
+}
+
+/* One module of @num TBs' functions, which it puts in the table from @base. */
+static void build_module(GByteArray *b, GArray *helpers, uintptr_t base,
+                         struct WasmTBHeader **tbs, int num)
+{
+    static const uint8_t magic[] = { 0, 'a', 's', 'm', 1, 0, 0, 0 };
+    static const uint8_t tb_type[] = { 0x60, 1, 0x7e, 1, 0x7e };
+#if defined(WASM64_MEMORY64_2)
+    static const uint8_t memory[] = { 0x02, 0x03, 0, 0x80, 0x80, 0x04 };
+    static const uint8_t table[] = { 0x01, 0x70, 0x00, 0 };
+#else
+    static const uint8_t memory[] = { 0x02, 0x07, 0, 0x80, 0x80, 0x10 };
+    static const uint8_t table[] = { 0x01, 0x70, 0x04, 0 };
+#endif
+    g_autoptr(GHashTable) index = g_hash_table_new(NULL, NULL);
+    g_autoptr(GPtrArray) uses = g_ptr_array_new();
+    guint at;
 
     for (int i = 0; i < num; i++) {
-        instances[i].header->func = 0;
+        for (int k = 0; k < tbs[i]->nhelpers; k++) {
+            struct WasmHelper *h = &tbs[i]->helpers[k];
+
+            if (!g_hash_table_contains(index, (void *)h->func)) {
+                g_hash_table_insert(index, (void *)h->func,
+                                    GUINT_TO_POINTER(uses->len));
+                g_ptr_array_add(uses, h);
+                g_array_append_val(helpers, h->func);
+            }
+        }
     }
-    drop_instances(num);
+
+    g_byte_array_append(b, magic, sizeof(magic));
+
+    at = begin_section(b, 1);  /* types: a TB's, then one for each helper */
+    out_leb128(b, 1 + uses->len);
+    g_byte_array_append(b, tb_type, sizeof(tb_type));
+    for (int i = 0; i < uses->len; i++) {
+        struct WasmHelper *h = g_ptr_array_index(uses, i);
+        g_byte_array_append(b, h->type, h->type_len);
+    }
+    end_section(b, at);
+
+    at = begin_section(b, 2);  /* imports */
+    out_leb128(b, 2 + uses->len);
+    out_name(b, "e");
+    out_name(b, "m");
+    g_byte_array_append(b, memory, sizeof(memory));
+    out_name(b, "e");
+    out_name(b, "t");
+    g_byte_array_append(b, table, sizeof(table));
+    for (int i = 0; i < uses->len; i++) {
+        char name[12];
+
+        snprintf(name, sizeof(name), "%d", i);
+        out_name(b, "h");
+        out_name(b, name);
+        out8(b, 0);
+        out_leb128(b, 1 + i);
+    }
+    end_section(b, at);
+
+    at = begin_section(b, 3);  /* functions */
+    out_leb128(b, num);
+    for (int i = 0; i < num; i++) {
+        out8(b, 0);
+    }
+    end_section(b, at);
+
+    at = begin_section(b, 9);  /* elements: the table slots from @base */
+    out8(b, 1);
+    out8(b, 0);
+#if defined(WASM64_MEMORY64_2)
+    out8(b, 0x41);
+#else
+    out8(b, 0x42);
+#endif
+    for (; base >= 0x40; base >>= 7) {  /* signed: bit 6 of the last byte is the sign */
+        out8(b, base | 0x80);
+    }
+    out8(b, base);
+    out8(b, 0x0b);
+    out_leb128(b, num);
+    for (int i = 0; i < num; i++) {
+        out_leb128(b, uses->len + i);
+    }
+    end_section(b, at);
+
+    at = begin_section(b, 10);  /* code */
+    out_leb128(b, num);
+    for (int i = 0; i < num; i++) {
+        guint body;
+
+        out_leb128(b, tbs[i]->body_size);
+        body = b->len;
+        g_byte_array_append(b, tbs[i]->body, tbs[i]->body_size);
+        for (int k = 0; k < tbs[i]->nrelocs; k++) {
+            struct WasmReloc *r = &tbs[i]->relocs[k];
+            void *func = (void *)tbs[i]->helpers[r->helper].func;
+
+            wasm_fill_leb128(b->data + body + r->at, GPOINTER_TO_UINT(
+                                 g_hash_table_lookup(index, func)));
+        }
+    }
+    end_section(b, at);
+}
+
+static void instantiate_waiting(void)
+{
+    static GByteArray *wasm;
+    static GArray *helpers;
+    struct WasmModule *m = &modules[modules_next++ % MODULES];
+    double t0 = emscripten_get_now();
+
+    if (!wasm) {
+        wasm = g_byte_array_new();
+        helpers = g_array_new(false, false, sizeof(uintptr_t));
+    }
+    for (int i = 0; i < m->num; i++) {
+        m->tbs[i]->func = 0;
+        m->tbs[i]->counter = INSTANTIATE_NUM;
+    }
+    drop_module(m);
+    g_byte_array_set_size(wasm, 0);
+    g_array_set_size(helpers, 0);
+    build_module(wasm, helpers, module_table_base(m), waiting, waiting_num);
+    instantiate_wasm(wasm->data, wasm->len, (uintptr_t *)helpers->data,
+                     helpers->len);
+    for (int i = 0; i < waiting_num; i++) {
+        m->tbs[i] = waiting[i];
+        waiting[i]->func = module_table_base(m) + i;
+        waiting[i]->queued = false;
+    }
+    m->num = waiting_num;
+    waiting_num = 0;
+    wasm_stats.modules++;
+    wasm_stats.module_bytes += wasm->len;
+    wasm_stats.instantiated += m->num;
+    wasm_stats.instantiate_ms += emscripten_get_now() - t0;
 }
 
 /*
  * The engine frees a collected module only from this thread's event loop, which
- * a vCPU never gets back to by itself: visit it once every this many instances.
+ * a vCPU never gets back to by itself: visit it once every this many modules.
  */
-#define INSTANCES_PER_VISIT 1000
+#define MODULES_PER_VISIT 64
 
 static inline void visit_event_loop(void)
 {
-    static uint64_t next_visit = INSTANCES_PER_VISIT;
+    static uint64_t next_visit = MODULES_PER_VISIT;
 
-    if (jit_thread && wasm_stats.instantiated >= next_visit) {
-        next_visit = wasm_stats.instantiated + INSTANCES_PER_VISIT;
+    if (wasm_stats.modules >= next_visit) {
+        next_visit = wasm_stats.modules + MODULES_PER_VISIT;
         emscripten_sleep(0);
     }
 }
@@ -750,23 +916,15 @@ static void init_wasm(void)
     if (getenv("IT_WASM_THRESHOLD")) {
         INSTANTIATE_NUM = atoi(getenv("IT_WASM_THRESHOLD"));
     }
-    if (getenv("IT_WASM_MAX_INSTANCES")) {
-        MAX_INSTANCES = MIN(atoi(getenv("IT_WASM_MAX_INSTANCES")), INSTANCES_CAPACITY);
+    if (getenv("IT_WASM_BATCH")) {
+        BATCH = MIN(atoi(getenv("IT_WASM_BATCH")), BATCH_MAX);
     }
-}
-
-static void instantiate_tb(struct WasmTBHeader *header)
-{
-    double t0 = emscripten_get_now();
-    wasm_tb_func tb_func = (wasm_tb_func)instantiate_wasm(header->wasm_ptr,
-                                                          header->wasm_size,
-                                                          header->import_ptr,
-                                                          header->import_size);
-
-    header->func = (uintptr_t)tb_func;
-    instances[instances_num++] = (struct WasmInstance){ header, header->func };
-    wasm_stats.instantiated++;
-    wasm_stats.instantiate_ms += emscripten_get_now() - t0;
+    if (getenv("IT_WASM_MODULES")) {
+        MODULES = MIN(atoi(getenv("IT_WASM_MODULES")), MODULES_MAX);
+    }
+    if (jit_thread) {
+        table_base = reserve_table(MODULES * BATCH_MAX);
+    }
 }
 
 static __thread bool initdone;
@@ -781,21 +939,52 @@ static void sync_instances(void)
     }
     if (jit_thread && instances_flush_count != count) {
         /* Every TB went, wherever the flush ran: so do their functions. */
-        drop_instances(instances_num);
+        for (int i = 0; i < MODULES; i++) {
+            drop_module(&modules[i]);
+        }
+        waiting_num = 0;
         instances_flush_count = count;
     }
 }
 
-/* For a block translated ahead of time (accel/tcg/tb-trace.c). */
+static void wait_for_module(struct WasmTBHeader *header)
+{
+    header->queued = true;
+    header->counter = 0;
+    waiting[waiting_num++] = header;
+    if (waiting_num == BATCH) {
+        instantiate_waiting();
+    }
+}
+
+/*
+ * For blocks translated ahead of time (accel/tcg/tb-trace.c), as many as there
+ * are modules for; NULL after the last.
+ */
 void tcg_wasm_instantiate_tb(const void *tc_ptr);
 void tcg_wasm_instantiate_tb(const void *tc_ptr)
 {
     struct WasmTBHeader *header = (void *)tc_ptr;
 
     sync_instances();
-    if (jit_thread && !header->func && instances_num < MAX_INSTANCES) {
-        instantiate_tb(header);
+    if (!jit_thread) {
+        return;
     }
+    if (!header) {
+        if (waiting_num) {
+            instantiate_waiting();
+        }
+    } else if (!header->func && !header->queued && modules_next < MODULES) {
+        wait_for_module(header);
+    }
+}
+
+bool tcg_wasm_tb_is_hot(const void *tc_ptr);
+bool tcg_wasm_tb_is_hot(const void *tc_ptr)
+{
+    const struct WasmTBHeader *header = tc_ptr;
+
+    return header->func || header->queued || header->counter >= INSTANTIATE_NUM;
 }
 
 void tcg_wasm_report(void);
@@ -803,10 +992,11 @@ void tcg_wasm_report(void)
 {
     fprintf(stderr, " insns_wasm=%" PRIu64 " insns_tci_cold=%" PRIu64
             " instantiated=%" PRIu64
-            " instantiate_ms=%.1f evicted=%" PRIu64, wasm_stats.insns_wasm,
+            " instantiate_ms=%.1f evicted=%" PRIu64 " modules=%" PRIu64
+            " module_bytes=%" PRIu64, wasm_stats.insns_wasm,
             wasm_stats.insns_tci_cold,
             wasm_stats.instantiated, wasm_stats.instantiate_ms,
-            wasm_stats.evicted);
+            wasm_stats.evicted, wasm_stats.modules, wasm_stats.module_bytes);
 }
 
 static inline uint16_t insn_budget(CPUArchState *env)
@@ -828,10 +1018,11 @@ uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
 
         visit_event_loop();
         if (jit_thread && !header->func && inc_counter(header)) {
-            if (instances_num >= MAX_INSTANCES) {
-                drop_old_instances();
+            if (header->queued) {
+                instantiate_waiting();
+            } else {
+                wait_for_module(header);
             }
-            instantiate_tb(header);
         }
         if (jit_thread && header->func) {
             /* Runs this TB and those it reaches that are instantiated too. */

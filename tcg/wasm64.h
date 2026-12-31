@@ -48,6 +48,27 @@ typedef uintptr_t (*wasm_tb_func)(struct WasmContext *);
 /* Set while this thread's stack unwinds for a coroutine switch (util/coroutine-wasm.c). */
 QEMU_DECLARE_CO_TLS(uint32_t, qemu_coroutine_wasm_switching)
 
+/* A helper: its table index and its encoded function type. */
+struct WasmHelper {
+    uintptr_t func;
+    uint8_t type_len, type[15];
+};
+
+/* A call in a TB's body: where its function index goes, which helper it is. */
+struct WasmReloc {
+    uint32_t at, helper;
+};
+
+#define WASM_RELOC_LEN 5
+
+/* An index in as many bytes whatever its value, to be filled in later. */
+static inline void wasm_fill_leb128(uint8_t *p, uint32_t v)
+{
+    for (int i = 0; i < WASM_RELOC_LEN; i++, v >>= 7) {
+        p[i] = (v & 0x7f) | (i < WASM_RELOC_LEN - 1 ? 0x80 : 0);
+    }
+}
+
 /*
  * A TB of the Wasm backend starts from a header which contains pointers for
  * each data stored in the following region in the TB.
@@ -59,19 +80,17 @@ struct WasmTBHeader {
     void *tci_ptr;
 
     /*
-     * Pointer to the region containing Wasm instructions.
+     * The TB's wasm function: its body, the helpers it imports, and where the
+     * body calls them. TBs join a module in batches.
      */
-    void *wasm_ptr;
-    int wasm_size;
+    uint8_t *body;
+    struct WasmHelper *helpers;
+    struct WasmReloc *relocs;
+    uint32_t body_size, nhelpers, nrelocs;
 
-    /*
-     * Pointer to the array containing imported function pointers.
-     */
-    void *import_ptr;
-    int import_size;
-
-    /* How many times the TB ran before its instantiation. */
+    /* How many times the TB ran before it was queued for a module, or since. */
     int32_t counter;
+    bool queued;
 
     /*
      * The instantiated function (its table index on the one thread that runs

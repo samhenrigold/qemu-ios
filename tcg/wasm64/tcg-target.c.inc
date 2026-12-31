@@ -163,9 +163,6 @@ static const uint8_t tcg_target_reg_index[TCG_TARGET_NB_REGS] = {
 #define TMP64_LOCAL_0_IDX 2
 #define TMP64_LOCAL_1_IDX 3
 
-/* Function index */
-#define CHECK_UNWINDING_IDX 0 /* A function to check the Asyncify status */
-#define HELPER_IDX_START 1 /* The first index of helper functions */
 
 #define PTR_TYPE 0x7e
 
@@ -940,8 +937,73 @@ static void push_arg_i64(TCGContext *s, int *stack_offset)
     *stack_offset = *stack_offset + 8;
 }
 
+typedef struct HelperInfo {
+    struct WasmHelper val;
+    QSIMPLEQ_ENTRY(HelperInfo) entry;
+} HelperInfo;
+
+static __thread QSIMPLEQ_HEAD(, HelperInfo) helpers;
+
+typedef struct RelocInfo {
+    struct WasmReloc val;
+    QSIMPLEQ_ENTRY(RelocInfo) entry;
+} RelocInfo;
+
+static __thread QSIMPLEQ_HEAD(, RelocInfo) relocs;
+
+static void init_helpers(void)
+{
+    QSIMPLEQ_INIT(&helpers);
+    QSIMPLEQ_INIT(&relocs);
+}
+
+/* Appends to the type of the helper registered last. */
+static void helper_type_out8(uint8_t v)
+{
+    struct WasmHelper *h = &QSIMPLEQ_LAST(&helpers, HelperInfo, entry)->val;
+
+    tcg_debug_assert(h->type_len < sizeof(h->type));
+    h->type[h->type_len++] = v;
+}
+
+static void register_helper(intptr_t func)
+{
+    HelperInfo *e = tcg_malloc(sizeof(*e));
+
+    tcg_debug_assert(func >= 0);
+    e->val = (struct WasmHelper){ .func = func };
+    QSIMPLEQ_INSERT_TAIL(&helpers, e, entry);
+}
+
+static int64_t get_helper_idx(intptr_t func)
+{
+    int64_t idx = 0;
+    HelperInfo *e;
+
+    QSIMPLEQ_FOREACH(e, &helpers, entry) {
+        if (e->val.func == func) {
+            return idx;
+        }
+        idx++;
+    }
+    return -1;
+}
+
+/* The function's index is known once the TB joins a module (tcg/wasm64.c). */
+static void tcg_wasm_out_call_helper(TCGContext *s, intptr_t func)
+{
+    RelocInfo *r = tcg_malloc(sizeof(*r));
+
+    tcg_wasm_out_op(s, OPC_CALL);
+    r->val = (struct WasmReloc){ sub_buf_len(), get_helper_idx(func) };
+    QSIMPLEQ_INSERT_TAIL(&relocs, r, entry);
+    for (int i = 0; i < WASM_RELOC_LEN; i++) {
+        tcg_wasm_out8(s, 0);
+    }
+}
+
 static void gen_call(TCGContext *s,
-                     const TCGHelperInfo *info, uint32_t func_idx)
+                     const TCGHelperInfo *info, intptr_t func)
 {
     unsigned typemask = info->typemask;
     int rettype = typemask & 7;
@@ -981,7 +1043,7 @@ static void gen_call(TCGContext *s,
         }
     }
 
-    tcg_wasm_out_op_idx(s, OPC_CALL, func_idx);
+    tcg_wasm_out_call_helper(s, func);
     tcg_wasm_out_handle_unwinding(s, 2);
 
     switch (rettype) {
@@ -1016,18 +1078,6 @@ static void gen_call(TCGContext *s,
     }
 }
 
-static __thread LinkedBuf types_buf;
-
-static void init_types_buf(void)
-{
-    QSIMPLEQ_INIT(&types_buf);
-}
-
-static void types_buf_out8(uint8_t v)
-{
-    linked_buf_out8(&types_buf, v);
-}
-
 static void gen_func_type_call(TCGContext *s, const TCGHelperInfo *info)
 {
     unsigned typemask = info->typemask;
@@ -1043,11 +1093,11 @@ static void gen_func_type_call(TCGContext *s, const TCGHelperInfo *info)
         }
     }
 
-    types_buf_out8(0x60);
-    linked_buf_out_leb128(&types_buf, vec_size);
+    helper_type_out8(0x60);
+    helper_type_out8(vec_size);
 
     if (rettype == dh_typecode_i128) {
-        types_buf_out8(PTR_TYPE);
+        helper_type_out8(PTR_TYPE);
     }
 
     for (int m = typemask >> 3; m; m >>= 3) {
@@ -1056,17 +1106,17 @@ static void gen_func_type_call(TCGContext *s, const TCGHelperInfo *info)
             break;
         case dh_typecode_i32:
         case dh_typecode_s32:
-            types_buf_out8(0x7f);
+            helper_type_out8(0x7f);
             break;
         case dh_typecode_i64:
         case dh_typecode_s64:
-            types_buf_out8(0x7e);
+            helper_type_out8(0x7e);
             break;
         case dh_typecode_i128:
-            types_buf_out8(PTR_TYPE);
+            helper_type_out8(PTR_TYPE);
             break;
         case dh_typecode_ptr:
-            types_buf_out8(PTR_TYPE);
+            helper_type_out8(PTR_TYPE);
             break;
         default:
             g_assert_not_reached();
@@ -1076,126 +1126,34 @@ static void gen_func_type_call(TCGContext *s, const TCGHelperInfo *info)
     switch (rettype) {
     case dh_typecode_void:
     case dh_typecode_i128:
-        types_buf_out8(0x0);
+        helper_type_out8(0x0);
         break;
     case dh_typecode_i32:
     case dh_typecode_s32:
-        types_buf_out8(0x1);
-        types_buf_out8(0x7f);
+        helper_type_out8(0x1);
+        helper_type_out8(0x7f);
         break;
     case dh_typecode_i64:
     case dh_typecode_s64:
-        types_buf_out8(0x1);
-        types_buf_out8(0x7e);
+        helper_type_out8(0x1);
+        helper_type_out8(0x7e);
         break;
     case dh_typecode_ptr:
-        types_buf_out8(0x1);
-        types_buf_out8(PTR_TYPE);
+        helper_type_out8(0x1);
+        helper_type_out8(PTR_TYPE);
         break;
     default:
         g_assert_not_reached();
     }
 }
 
-static __thread LinkedBuf imports_buf;
-
-static void init_imports_buf(void)
-{
-    QSIMPLEQ_INIT(&imports_buf);
-}
-
-static void imports_buf_out8(uint8_t v)
-{
-    linked_buf_out8(&imports_buf, v);
-}
-
-typedef struct HelperInfo {
-    intptr_t idx_on_qemu;
-    QSIMPLEQ_ENTRY(HelperInfo) entry;
-} HelperInfo;
-
-static __thread QSIMPLEQ_HEAD(, HelperInfo) helpers;
-__thread uint32_t helper_idx;
-
-static void init_helpers(void)
-{
-    QSIMPLEQ_INIT(&helpers);
-    helper_idx = HELPER_IDX_START;
-}
-
-static uint32_t register_helper(TCGContext *s, intptr_t helper_idx_on_qemu)
-{
-    uint32_t typeidx = helper_idx + 1;
-    char buf[11]; /* enough for decimal int max + NULL*/
-    int n = snprintf(buf, sizeof(buf), "%d", helper_idx - HELPER_IDX_START);
-
-    tcg_debug_assert(helper_idx_on_qemu >= 0);
-
-    HelperInfo *e = tcg_malloc(sizeof(HelperInfo));
-    e->idx_on_qemu = helper_idx_on_qemu;
-    QSIMPLEQ_INSERT_TAIL(&helpers, e, entry);
-
-    tcg_debug_assert(n < sizeof(buf));
-    imports_buf_out8(6); /* helper */
-    imports_buf_out8(0x68);
-    imports_buf_out8(0x65);
-    imports_buf_out8(0x6c);
-    imports_buf_out8(0x70);
-    imports_buf_out8(0x65);
-    imports_buf_out8(0x72);
-    linked_buf_out_leb128(&imports_buf, (uint32_t)n);
-    for (int i = 0; i < n; i++) {
-        imports_buf_out8(buf[i]);
-    }
-    imports_buf_out8(0); /* type(0) */
-    linked_buf_out_leb128(&imports_buf, typeidx);
-
-    return helper_idx++;
-}
-
-static int helpers_len(void)
-{
-    int n = 0;
-    HelperInfo *e;
-
-    QSIMPLEQ_FOREACH(e, &helpers, entry) {
-        n++;
-    }
-    return n;
-}
-
-static int helpers_write_to_array(intptr_t *dst)
-{
-    intptr_t *start = dst;
-    HelperInfo *e;
-
-    QSIMPLEQ_FOREACH(e, &helpers, entry) {
-        *dst++ = e->idx_on_qemu;
-    }
-    return (intptr_t)dst - (intptr_t)start;
-}
-
-static int64_t get_helper_idx(TCGContext *s, intptr_t helper_idx_on_qemu)
-{
-    uint32_t idx = HELPER_IDX_START;
-    HelperInfo *e;
-
-    QSIMPLEQ_FOREACH(e, &helpers, entry) {
-        if (e->idx_on_qemu == helper_idx_on_qemu) {
-            return idx;
-        }
-        idx++;
-    }
-    return -1;
-}
-
 static void tcg_wasm_out_call(TCGContext *s, intptr_t func,
                               const TCGHelperInfo *info)
 {
     intptr_t ofs;
-    int64_t func_idx = get_helper_idx(s, func);
-    if (func_idx < 0) {
-        func_idx = register_helper(s, func);
+
+    if (get_helper_idx(func) < 0) {
+        register_helper(func);
         gen_func_type_call(s, info);
     }
 
@@ -1213,40 +1171,40 @@ static void tcg_wasm_out_call(TCGContext *s, intptr_t func,
     tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, BLOCK_IDX);
     tcg_wasm_out_new_block(s);
 
-    gen_call(s, info, func_idx);
+    gen_call(s, info, func);
 }
 
 static void gen_func_type_qemu_ld(TCGContext *s, uint32_t oi)
 {
-    types_buf_out8(0x60);
-    types_buf_out8(0x4);
-    types_buf_out8(PTR_TYPE);
-    types_buf_out8(0x7e);
-    types_buf_out8(0x7f);
-    types_buf_out8(PTR_TYPE);
-    types_buf_out8(0x1);
-    types_buf_out8(0x7e);
+    helper_type_out8(0x60);
+    helper_type_out8(0x4);
+    helper_type_out8(PTR_TYPE);
+    helper_type_out8(0x7e);
+    helper_type_out8(0x7f);
+    helper_type_out8(PTR_TYPE);
+    helper_type_out8(0x1);
+    helper_type_out8(0x7e);
 }
 
 static void gen_func_type_qemu_st(TCGContext *s, uint32_t oi)
 {
     MemOp mop = get_memop(oi);
 
-    types_buf_out8(0x60);
-    types_buf_out8(0x5);
-    types_buf_out8(PTR_TYPE);
-    types_buf_out8(0x7e);
+    helper_type_out8(0x60);
+    helper_type_out8(0x5);
+    helper_type_out8(PTR_TYPE);
+    helper_type_out8(0x7e);
     switch (mop & MO_SSIZE) {
     case MO_UQ:
-        types_buf_out8(0x7e);
+        helper_type_out8(0x7e);
         break;
     default:
-        types_buf_out8(0x7f);
+        helper_type_out8(0x7f);
         break;
     }
-    types_buf_out8(0x7f);
-    types_buf_out8(PTR_TYPE);
-    types_buf_out8(0x0);
+    helper_type_out8(0x7f);
+    helper_type_out8(PTR_TYPE);
+    helper_type_out8(0x0);
 }
 
 static void *qemu_ld_helper_ptr(uint32_t oi)
@@ -1418,15 +1376,12 @@ static void tcg_wasm_out_qemu_ld_direct(
 static void tcg_wasm_out_qemu_ld(TCGContext *s, TCGReg data_reg,
                                  TCGReg addr_reg, MemOpIdx oi)
 {
-    intptr_t helper_idx;
-    int64_t func_idx;
+    intptr_t func = (intptr_t)qemu_ld_helper_ptr(oi);
     MemOp mop = get_memop(oi);
     uint8_t base_var, hit_var;
 
-    helper_idx = (intptr_t)qemu_ld_helper_ptr(oi);
-    func_idx = get_helper_idx(s, helper_idx);
-    if (func_idx < 0) {
-        func_idx = register_helper(s, helper_idx);
+    if (get_helper_idx(func) < 0) {
+        register_helper(func);
         gen_func_type_qemu_ld(s, oi);
     }
 
@@ -1456,7 +1411,7 @@ static void tcg_wasm_out_qemu_ld(TCGContext *s, TCGReg data_reg,
     tcg_wasm_out_op_const(s, OPC_I32_CONST, oi);
     tcg_wasm_out_op_const(s, OPC_I64_CONST, (intptr_t)s->code_ptr);
 
-    tcg_wasm_out_op_idx(s, OPC_CALL, func_idx);
+    tcg_wasm_out_call_helper(s, func);
     tcg_wasm_out_handle_unwinding(s, 3);
     tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(data_reg));
 
@@ -1517,15 +1472,12 @@ static void tcg_wasm_out_qemu_st_direct(
 static void tcg_wasm_out_qemu_st(TCGContext *s, TCGReg data_reg,
                                  TCGReg addr_reg, MemOpIdx oi)
 {
-    intptr_t helper_idx;
-    int64_t func_idx;
+    intptr_t func = (intptr_t)qemu_st_helper_ptr(oi);
     MemOp mop = get_memop(oi);
     uint8_t base_var, hit_var;
 
-    helper_idx = (intptr_t)qemu_st_helper_ptr(oi);
-    func_idx = get_helper_idx(s, helper_idx);
-    if (func_idx < 0) {
-        func_idx = register_helper(s, helper_idx);
+    if (get_helper_idx(func) < 0) {
+        register_helper(func);
         gen_func_type_qemu_st(s, oi);
     }
 
@@ -1564,7 +1516,7 @@ static void tcg_wasm_out_qemu_st(TCGContext *s, TCGReg data_reg,
     tcg_wasm_out_op_const(s, OPC_I32_CONST, oi);
     tcg_wasm_out_op_const(s, OPC_I64_CONST, (intptr_t)s->code_ptr);
 
-    tcg_wasm_out_op_idx(s, OPC_CALL, func_idx);
+    tcg_wasm_out_call_helper(s, func);
     tcg_wasm_out_handle_unwinding(s, 3);
 
     tcg_wasm_out_op(s, OPC_END);
@@ -2580,137 +2532,8 @@ static inline void tcg_target_qemu_prologue(TCGContext *s)
 {
 }
 
-static const uint8_t mod_1[] = {
-    0x0, 0x61, 0x73, 0x6d, /* magic */
-    0x01, 0x0, 0x0, 0x0,   /* version */
-
-    0x01,                         /* type section */
-    0x80, 0x80, 0x80, 0x80, 0x00, /* placehodler for size */
-    0x80, 0x80, 0x80, 0x80, 0x00, /* placehodler for num of types vec */
-    0x60,                         /* 0: Type of "start" function */
-    0x01, PTR_TYPE,               /* arg: ctx pointer */
-    0x01, PTR_TYPE,               /* return: res */
-    0x60,                         /* 1: Type of the asyncify helper */
-    0x0,                          /* no argument */
-    0x01, 0x7f,                   /* return: res (i32) */
-};
-
-#define MOD_1_PH_TYPE_SECTION_SIZE_OFF 9
-#define MOD_1_PH_TYPE_VEC_NUM_OFF 14
-
-static const uint8_t mod_2[] = {
-    0x02,                                     /* import section */
-    0x80, 0x80, 0x80, 0x80, 0x00,             /* placehodler for size */
-    0x80, 0x80, 0x80, 0x80, 0x00,             /* placehodler for imports num */
-    0x03, 0x65, 0x6e, 0x76,                   /* module: "env" */
-    0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, /* name: "memory" */
-#if defined(WASM64_MEMORY64_2)
-    /* 32bit memory is used for Emscripten's "-sMEMORY64=2" configuration. */
-    0x02, 0x03,                               /* shared mem */
-    0x00, 0x80, 0x80, 0x04,                   /* min: 0, max: 65536 pages */
-#else
-    /*
-     * 64bit memory is used for Emscripten's "-sMEMORY64=1" configuration.
-     * Note: the maximum 64bit memory size of the engine implementations is
-     * limited to 262144 pages(16GiB)
-     * https://webassembly.github.io/memory64/js-api/#limits
-     */
-    0x02, 0x07,                               /* shared mem(64bit) */
-    0x00, 0x80, 0x80, 0x10,                   /* min: 0, max: 262144 pages */
-#endif
-    0x03, 0x65, 0x6e, 0x76,                   /* module: "env" */
-    0x05, 0x74, 0x61, 0x62, 0x6c, 0x65,       /* name: "table" */
-#if defined(WASM64_MEMORY64_2)
-    0x01, 0x70, 0x00, 0x00,                   /* funcref table, min 0 */
-#else
-    0x01, 0x70, 0x04, 0x00,                   /* funcref table64, min 0 */
-#endif
-    0x06, 0x68, 0x65, 0x6c, 0x70, 0x65, 0x72, /* module: "helper" */
-    0x01, 0x75,                               /* name: "u" (unused) */
-    0x00, 0x01,                               /* func type 1 */
-};
-
-#define MOD_2_PH_IMPORT_SECTION_SIZE_OFF 1
-#define MOD_2_PH_IMPORT_VEC_NUM_OFF 6
-
-static const uint8_t mod_3[] = {
-    0x03,       /* function section */
-    2, 1, 0x00, /* function type 0 */
-
-    0x07,                               /* export section */
-    13,                                 /* size of section */
-    1,                                  /* num of funcs */
-    0x05, 0x73, 0x74, 0x61, 0x72, 0x74, /* "start" function */
-    0x00, 0x80, 0x80, 0x80, 0x80, 0x00, /* placeholder for func index*/
-
-    0x0a,                         /* code section */
-    0x80, 0x80, 0x80, 0x80, 0x00, /* placeholder for section size*/
-    1,                            /* num of codes */
-    0x80, 0x80, 0x80, 0x80, 0x00, /* placeholder for code size */
-    0x2, 0x1, 0x7f, 19, 0x7e,     /* locals: i32 tmp; i64 2 tmps, 16 regs, block index */
-};
-
-#define MOD_3_PH_EXPORT_START_FUNC_IDX 14
-#define MOD_3_PH_CODE_SECTION_SIZE_OFF 20
-#define MOD_3_PH_CODE_SIZE_OFF 26
-#define MOD_3_VARIABLES_SIZE 5
-#define MOD_3_CODE_SECTION_SIZE_ADD 11
-
-static void fill_uint32_leb128(uint8_t *b, uint32_t v)
-{
-    do {
-        *b |= v & 0x7f;
-        v >>= 7;
-        b++;
-    } while (v != 0);
-}
-
-typedef struct FillValueU32 {
-    int64_t offset;
-    uint32_t value;
-} FillValueU32;
-
-static int write_mod(TCGContext *s, const uint8_t mod[], int len,
-                     FillValueU32 values[], int values_len)
-{
-    void *base = s->code_ptr;
-
-    if (unlikely(((void *)s->code_ptr + len)
-                 > s->code_gen_highwater)) {
-        return -1;
-    }
-
-    memcpy(s->code_ptr, mod, len);
-    s->code_ptr += len;
-
-    for (int i = 0; i < values_len; i++) {
-        fill_uint32_leb128(base + values[i].offset, values[i].value);
-    }
-
-    return 0;
-}
-
-static int write_mod_code(TCGContext *s)
-{
-    void *base = s->code_ptr;
-    int code_size = sub_buf_len();
-    BlockPlaceholder *e;
-
-    if (unlikely(((void *)s->code_ptr + code_size) > s->code_gen_highwater)) {
-        return -1;
-    }
-    linked_buf_write(&sub_buf, s->code_ptr);
-    s->code_ptr += code_size;
-
-    QSIMPLEQ_FOREACH(e, &block_placeholder, entry) {
-        uint8_t *ph = e->pos + base;
-        int blk = get_block_of_label(e->label);
-        tcg_debug_assert(blk >= 0);
-        fill_uint32_leb128(ph, blk);
-    }
-
-    return 0;
-}
+/* i32 tmp; i64 2 tmps, 16 regs, block index */
+static const uint8_t func_locals[] = { 0x2, 0x1, 0x7f, 19, 0x7e };
 
 static void tcg_out_tb_start(TCGContext *s)
 {
@@ -2721,13 +2544,12 @@ static void tcg_out_tb_start(TCGContext *s)
     init_blocks();
     init_label_info();
     init_helpers();
-    init_types_buf();
-    init_imports_buf();
 
     /* TB starts from a header */
     h = (struct WasmTBHeader *)(s->code_ptr);
     s->code_ptr += sizeof(struct WasmTBHeader);
     h->counter = 0;
+    h->queued = false;
     h->func = 0;
 
     /* Followed by TCI code */
@@ -2779,7 +2601,10 @@ static void tcg_out_tb_start(TCGContext *s)
 
 static int tcg_out_tb_end(TCGContext *s)
 {
-    int res;
+    HelperInfo *e;
+    RelocInfo *r;
+    BlockPlaceholder *b;
+    int size;
     intptr_t ofs;
     struct WasmTBHeader *h = (struct WasmTBHeader *)(s->code_buf);
 
@@ -2803,73 +2628,44 @@ static int tcg_out_tb_end(TCGContext *s)
     tcg_wasm_out_op_const(s, OPC_I64_CONST, 0);
     tcg_wasm_out_op(s, OPC_END); /* end func */
 
-    /* write wasm blob */
-    h->wasm_ptr = s->code_ptr;
-
-    res = write_mod(s, mod_1, sizeof(mod_1), (FillValueU32[]) {
-            {
-                MOD_1_PH_TYPE_SECTION_SIZE_OFF,
-                linked_buf_len(&types_buf) +
-                sizeof(mod_1) - MOD_1_PH_TYPE_VEC_NUM_OFF
-            },
-            {
-                MOD_1_PH_TYPE_VEC_NUM_OFF,
-                HELPER_IDX_START + helpers_len() + 1/* start */
-            },
-    }, 2);
-    if (res < 0) {
-        return res;
+    /* The function's body, then the helpers it calls and where. */
+    h->nhelpers = h->nrelocs = 0;
+    QSIMPLEQ_FOREACH(e, &helpers, entry) {
+        h->nhelpers++;
     }
-    s->code_ptr += linked_buf_write(&types_buf, s->code_ptr);
-
-    res = write_mod(s, mod_2, sizeof(mod_2), (FillValueU32[]) {
-            {
-                MOD_2_PH_IMPORT_SECTION_SIZE_OFF,
-                linked_buf_len(&imports_buf) +
-                sizeof(mod_2) - MOD_2_PH_IMPORT_VEC_NUM_OFF
-            },
-            {
-                MOD_2_PH_IMPORT_VEC_NUM_OFF,
-                HELPER_IDX_START + helpers_len() + 2/* memory, table */
-            },
-    }, 2);
-    if (res < 0) {
-        return res;
+    QSIMPLEQ_FOREACH(r, &relocs, entry) {
+        h->nrelocs++;
     }
-    s->code_ptr += linked_buf_write(&imports_buf, s->code_ptr);
-
-    res = write_mod(s, mod_3, sizeof(mod_3), (FillValueU32[]) {
-            {
-                MOD_3_PH_EXPORT_START_FUNC_IDX,
-                HELPER_IDX_START + helpers_len()
-            },
-            {
-                MOD_3_PH_CODE_SECTION_SIZE_OFF,
-                sub_buf_len() + MOD_3_CODE_SECTION_SIZE_ADD
-            },
-            {
-                MOD_3_PH_CODE_SIZE_OFF,
-                sub_buf_len() + MOD_3_VARIABLES_SIZE
-            },
-    }, 3);
-    if (res < 0) {
-        return res;
-    }
-
-    res = write_mod_code(s);
-    if (res < 0) {
-        return res;
-    }
-    h->wasm_size = (intptr_t)s->code_ptr - (intptr_t)h->wasm_ptr;
-
-    /* record imported helper functions */
-    if (unlikely(((void *)s->code_ptr + helpers_len() * 4)
+    size = sizeof(func_locals) + sub_buf_len();
+    if (unlikely((void *)s->code_ptr + size + 8
+                 + h->nhelpers * sizeof(struct WasmHelper)
+                 + h->nrelocs * sizeof(struct WasmReloc)
                  > s->code_gen_highwater)) {
         return -1;
     }
-    h->import_ptr = s->code_ptr;
-    s->code_ptr += helpers_write_to_array((intptr_t *)s->code_ptr);
-    h->import_size = (intptr_t)s->code_ptr - (intptr_t)h->import_ptr;
+    h->body = s->code_ptr;
+    h->body_size = size;
+    memcpy(h->body, func_locals, sizeof(func_locals));
+    linked_buf_write(&sub_buf, h->body + sizeof(func_locals));
+    QSIMPLEQ_FOREACH(b, &block_placeholder, entry) {
+        int blk = get_block_of_label(b->label);
+
+        tcg_debug_assert(blk >= 0);
+        wasm_fill_leb128(h->body + sizeof(func_locals) + b->pos, blk);
+    }
+    s->code_ptr = QEMU_ALIGN_PTR_UP(h->body + size, 8);
+    h->helpers = (struct WasmHelper *)s->code_ptr;
+    size = 0;
+    QSIMPLEQ_FOREACH(e, &helpers, entry) {
+        h->helpers[size++] = e->val;
+    }
+    h->relocs = (struct WasmReloc *)&h->helpers[h->nhelpers];
+    size = 0;
+    QSIMPLEQ_FOREACH(r, &relocs, entry) {
+        h->relocs[size] = r->val;
+        h->relocs[size++].at += sizeof(func_locals);
+    }
+    s->code_ptr = (void *)&h->relocs[h->nrelocs];
 
     return 0;
 }
