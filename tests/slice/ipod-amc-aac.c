@@ -217,6 +217,17 @@ int main(void) {
     assert(((AMCDecoder *)restored.decoder)->slot == d->slot);
     g_byte_array_unref(expected); g_byte_array_unref(actual); amc_decoder_close(&restored);
     amc_decoder_close(&s); s.pending = 0;
+    /* A driver that rings for each frame gets none between its acknowledge and the ring, though a slot is free. */
+    assert(amc_decode_dma(&s,0x08000001)); d=s.decoder; amc_decode_drain(&s);
+    memset(aperture+AMC_RESULT_OFFSET, 0, 0x12);
+    s.codec_decode = true;
+    amc_decode_publish(&s); assert(d->cursor == 4096 && s.pending == 4);
+    ipod_touch_amc_write(&s, AMC_ENC_GO, 1, 4);     /* the first ring finds the first frame made */
+    ipod_touch_amc_write(&s, AMC_INT_ACK, 4, 4);
+    amc_decode_publish(&s); assert(d->cursor == 4096 && !s.pending);
+    ipod_touch_amc_write(&s, AMC_ENC_GO, 1, 4);
+    amc_decode_publish(&s); assert(d->cursor == 8192 && s.pending == 4);
+    amc_decoder_close(&s); s.pending = s.regs[AMC_ENC_GO/4] = 0; s.codec_decode = false;
     timer_starts = saved_timer_starts; irq_level = saved_irq_level;
     assert(amc_decode_dma(&s,0x08000001));
     d=s.decoder; unsigned frames=0;

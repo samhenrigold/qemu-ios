@@ -582,7 +582,12 @@ static void amc_decode_publish(IPodTouchAMCState *s)
         }
         slot = from / stride;
         offset = from;
-    } else if ((s->pending & 4) || lduw_le_p(header + 0xa + slot * 4)) {
+    } else if ((s->pending & 4) || lduw_le_p(header + 0xa + slot * 4) ||
+               /* 7E18's driver acknowledges a frame, then reads both slots' status, and rings AMC_ENC_GO if one is
+                * free (c0609be0, c0609ffc). A frame made in between fills both: it masks the interrupt and the
+                * stream is silent from then on. A driver that never rings gets its frames as before.
+                * shortcut: AMC 2.0 only, drop the test for 2.1 if a 3.1 iPhone 3GS's sound stops this way. */
+               (!s->rev21 && AMC_REG(AMC_ENC_GO) == AMC_GO_TAKEN)) {
         return;
     }
     if (failed) {
@@ -629,6 +634,9 @@ static void amc_decode_publish(IPodTouchAMCState *s)
         amc_xfer_run(s);
     } else {
         s->pending |= 4;
+        if (AMC_REG(AMC_ENC_GO) == 1) {
+            AMC_REG(AMC_ENC_GO) = AMC_GO_TAKEN;
+        }
     }
     AMCT("decode output %u samples, remaining %zu", bytes / 2,
          d->pcm->len - d->cursor);
@@ -1297,6 +1305,7 @@ static void ipod_touch_amc_write(void *opaque, hwaddr addr, uint64_t val,
             s->pending = 0;
             s->xfers = s->port_len = s->e0_resume = 0;
             AMC_REG(0x100) = 0;
+            AMC_REG(AMC_ENC_GO) = 0;
             address_space_write(&address_space_memory,
                 s->buf_base + s->result_offset, MEMTXATTRS_UNSPECIFIED,
                 clear, sizeof(clear));
@@ -1309,6 +1318,8 @@ static void ipod_touch_amc_write(void *opaque, hwaddr addr, uint64_t val,
         } else if (addr == 0x110 && val == 0x20) {
             /* Bank 4 acknowledges its completed linked DMA before rearming. */
             s->pending &= ~s->dma_done;
+        } else if (addr == AMC_ENC_GO && val == 1 && !s->rev21 && (s->pending & 4)) {
+            AMC_REG(AMC_ENC_GO) = AMC_GO_TAKEN;     /* a stream's first frame is there before its first go */
 #ifdef IT_HAVE_AVCODEC
         } else if (addr == AMC_ENC_GO && val == 1) {
             amc_encoder_slot(s);
