@@ -23,10 +23,14 @@
 #include "tcg/tcg-ldst.h"
 #include "tcg/helper-info.h"
 #include "exec/cpu-common.h"
+#include "hw/core/cpu.h"
+#include "qemu/main-loop.h"
 #include <ffi.h>
 #include <emscripten.h>
+#include <emscripten/eventloop.h>
 #include "wasm64.h"
 #include "accel/tcg/tb-context.h"
+#include "accel/tcg/tcg-accel-ops.h"
 
 /* TBs executed more than this value will be compiled to wasm (IT_WASM_THRESHOLD) */
 static int INSTANTIATE_NUM = 200;
@@ -398,15 +402,6 @@ static void tci_call(ffi_cif *cif, void *func, uint64_t *stack)
 }
 
 /*
- * A call that can switch coroutines keeps every value Asyncify may have to
- * restore live across the whole function it is in: JavaScriptCore then moved
- * some 100 of them for each op interpreted. So the interpreter's loop makes no
- * such call and stays a function of its own, called by pointer because Binaryen
- * inlines a function with one caller whatever its attributes.
- */
-#define OUTLINED(fn) ({ static typeof(fn) *volatile outlined = fn; outlined; })
-
-/*
  * Runs up to an op that calls out and returns where it ends; NULL at the end of
  * the run, with its value in @ret.
  */
@@ -701,7 +696,7 @@ static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
         MemOpIdx oi;
         void *ptr;
 
-        tb_ptr = OUTLINED(tci_run)(tb_ptr, regs, &ret);
+        tb_ptr = tci_run(tb_ptr, regs, &ret);
         if (!tb_ptr) {
             return ret;
         }
@@ -1035,6 +1030,15 @@ static void build_module(GByteArray *b, GArray *helpers, uintptr_t base,
     end_section(b, at);
 }
 
+/*
+ * The engine frees a collected module only from this thread's event loop: visit
+ * it once every this many modules.
+ */
+#define MODULES_PER_VISIT 64
+
+static bool visit_due;
+static void (*vcpu_loop)(void *);
+
 static void instantiate_waiting(void)
 {
     static GByteArray *wasm;
@@ -1063,26 +1067,31 @@ static void instantiate_waiting(void)
     }
     m->num = waiting_num;
     waiting_num = 0;
-    wasm_stats.modules++;
+    if (++wasm_stats.modules % MODULES_PER_VISIT == 0) {
+        visit_due = true;
+        cpu_exit(current_cpu);
+    }
     wasm_stats.module_bytes += wasm->len;
     wasm_stats.instantiated += m->num;
     wasm_stats.instantiate_ms += emscripten_get_now() - t0;
 }
 
-/*
- * The engine frees a collected module only from this thread's event loop, which
- * a vCPU never gets back to by itself: visit it once every this many modules.
- */
-#define MODULES_PER_VISIT 64
-
-static inline void visit_event_loop(void)
+static void enter_vcpu_loop(void *cpu)
 {
-    static uint64_t next_visit = MODULES_PER_VISIT;
+    bql_lock();
+    vcpu_loop(cpu);
+}
 
-    if (wasm_stats.modules >= next_visit) {
-        next_visit = wasm_stats.modules + MODULES_PER_VISIT;
-        emscripten_sleep(0);
+bool tcg_wasm_leave_thread(void (*loop)(void *), CPUState *cpu)
+{
+    if (!jit_thread || !visit_due) {
+        return false;
     }
+    visit_due = false;
+    vcpu_loop = loop;
+    bql_unlock();
+    emscripten_set_timeout(enter_vcpu_loop, 0, cpu);
+    return true;
 }
 
 static void init_wasm(void)
@@ -1090,7 +1099,6 @@ static void init_wasm(void)
     ctx.stack = g_malloc(TCG_STATIC_CALL_ARGS_SIZE + TCG_STATIC_FRAME_SIZE);
     ctx.buf128 = g_malloc(16);
     ctx.tci_tb_ptr = (uint32_t *)&tci_tb_ptr;
-    set_qemu_coroutine_wasm_switching(&ctx.switching);
     jit_thread = !qatomic_xchg(&jit_thread_claimed, 1);
     if (getenv("IT_WASM_THRESHOLD")) {
         INSTANTIATE_NUM = atoi(getenv("IT_WASM_THRESHOLD"));
@@ -1204,7 +1212,6 @@ uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
         uint64_t *insns = &wasm_stats.insns_tci_cold;
         uintptr_t res;
 
-        visit_event_loop();
         if (jit_thread && !header->func && inc_counter(header)) {
             if (header->queued) {
                 instantiate_waiting();
@@ -1217,7 +1224,7 @@ uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
             insns = &wasm_stats.insns_wasm;
             res = ((wasm_tb_func)header->func)(&ctx);
         } else {
-            res = OUTLINED(tcg_qemu_tb_exec_tci)(env);
+            res = tcg_qemu_tb_exec_tci(env);
         }
         *insns += (uint16_t)(budget - insn_budget(env));
         if (!ctx.tb_ptr) {

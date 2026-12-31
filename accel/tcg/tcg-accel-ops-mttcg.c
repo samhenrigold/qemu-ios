@@ -279,9 +279,11 @@ static void mttcg_stall_start(void)
     }
 }
 
+static __thread MttcgForceRcuNotifier force_rcu;
+static void mttcg_cpu_loop(void *arg);
+
 static void *mttcg_cpu_thread_fn(void *arg)
 {
-    MttcgForceRcuNotifier force_rcu;
     CPUState *cpu = arg;
 
     assert(tcg_enabled());
@@ -303,6 +305,14 @@ static void *mttcg_cpu_thread_fn(void *arg)
     current_cpu = cpu;
     cpu_thread_signal_created(cpu);
     qemu_guest_random_seed_thread_part2(cpu->random_seed);
+
+    mttcg_cpu_loop(cpu);
+    return NULL;
+}
+
+static void mttcg_cpu_loop(void *arg)
+{
+    CPUState *cpu = arg;
 
     do {
         bool idle = cpu_thread_is_idle(cpu);
@@ -398,13 +408,15 @@ static void *mttcg_cpu_thread_fn(void *arg)
                 break;
             }
         }
+        if (tcg_wasm_leave_thread(mttcg_cpu_loop, cpu)) {
+            return;
+        }
     } while (!cpu->unplug || cpu_can_run(cpu));
 
     tcg_cpu_destroy(cpu);
     bql_unlock();
     rcu_remove_force_rcu_notifier(&force_rcu.notifier);
     rcu_unregister_thread();
-    return NULL;
 }
 
 void mttcg_start_vcpu_thread(CPUState *cpu)

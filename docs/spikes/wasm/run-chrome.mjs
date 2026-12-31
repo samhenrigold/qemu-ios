@@ -2,7 +2,7 @@
 //   node run-chrome.mjs [CHROME-FLAGS...] path/to/qemu-system-arm.mjs [qemu args...]
 // V8 flags go in one argument: "--js-flags=--no-wasm-lazy-compilation --no-wasm-dynamic-tiering".
 // Every file the arguments and SPIKE_*/IT_* variables name is fetched up front, except the NAND image: the page
-// fetches its ranges as the guest reads them (paged-file.mjs). Nothing the guest writes reaches the disk.
+// fetches its ranges as the guest reads them (paged-file.mjs), and drops a state's bytes as it reads them. Nothing the guest writes reaches the disk.
 // WEBKIT=path/to/webkit-host runs the page in the system's WebKit instead (webkit-host.swift).
 // Uses Chrome for Testing, or the binary CHROME names: stock Chrome wakes the user's Google updater 20 s into a run.
 // The page's log goes to stderr, its final canvas next to SPIKE_SHOT as a .png, the blocks of IT_TB_RECORD=/FILE as
@@ -20,23 +20,24 @@ const [modPath, ...args] = argv;
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(SPIKE|IT)_/.test(k)));
 
 const files = [], paged = {}, dirs = new Set();
+const state = args[args.indexOf('-incoming') + 1]?.match(/^file:(.*)/)?.[1];
 for (const p of new Set([...args, ...Object.values(env)].flatMap((a) => a.split(/[,=:]/)).filter((a) => a.startsWith('/')))) {
   const isDir = fs.statSync(p, { throwIfNoEntry: false })?.isDirectory();
   dirs.add(isDir ? p : path.dirname(p));
   for (const f of isDir ? fs.readdirSync(p).map((n) => path.join(p, n)) : [p]) {
     if (!fs.existsSync(f)) continue;
     if (f.endsWith('.pages')) paged[f] = fs.statSync(f).size;
-    else files.push(f);
+    else if (f !== state) files.push(f);
   }
 }
-const manifest = JSON.stringify({ args, env, files, paged, dirs: [...dirs] });
+const manifest = JSON.stringify({ args, env, files, paged, state, stateSize: state && fs.statSync(state).size, dirs: [...dirs] });
 const here = import.meta.dirname, build = path.dirname(path.resolve(modPath));
 const routes = new Map([
   ['/', path.join(here, 'page.html')],
   ['/paged-file.mjs', path.join(here, 'paged-file.mjs')],
   ['/qemu-system-arm.js', path.join(build, 'qemu-system-arm.js')],
   ['/qemu-system-arm.wasm', path.join(build, 'qemu-system-arm.wasm')],
-  ...[...files, ...Object.keys(paged)].map((f) => [`/f${f}`, f]),
+  ...[...files, ...Object.keys(paged), ...(state ? [state] : [])].map((f) => [`/f${f}`, f]),
 ]);
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm' };
 const sent = { emulator: 0, files: 0, NAND: 0 };
@@ -86,7 +87,9 @@ const chrome = webkit ? spawn(webkit, [url], { stdio: ['ignore', 'pipe', 'inheri
 
 const webkitPids = [];
 chrome.stdout?.on('data', (out) => {
-  webkitPids.push(...`${out}`.match(/\d+/g));
+  const pids = [...`${out}`.matchAll(/^pid (\d+)/gm)].map((m) => m[1]);
+  if (!pids.length) return;
+  webkitPids.push(...pids);
   process.stderr.write(`page: processes ${webkitPids.join(' ')}\n`);
 });
 
