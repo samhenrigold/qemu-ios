@@ -169,6 +169,8 @@ static int rr_cpu_count(void)
     return cpu_count;
 }
 
+static void rr_cpu_loop(void *arg);
+
 /*
  * In the single-threaded case each vCPU is simulated in turn. If
  * there is more than a single vCPU we create a simple timer to kick
@@ -179,7 +181,7 @@ static int rr_cpu_count(void)
 
 static void *rr_cpu_thread_fn(void *arg)
 {
-    Notifier force_rcu;
+    static Notifier force_rcu;
     CPUState *cpu = arg;
 
     assert(tcg_enabled());
@@ -209,7 +211,13 @@ static void *rr_cpu_thread_fn(void *arg)
 
     rr_start_kick_timer();
 
-    cpu = first_cpu;
+    rr_cpu_loop(first_cpu);
+    return NULL;
+}
+
+static void rr_cpu_loop(void *arg)
+{
+    CPUState *cpu = arg;
 
     while (1) {
         /* Only used for icount_enabled() */
@@ -309,9 +317,11 @@ static void *rr_cpu_thread_fn(void *arg)
 
         /* Does not need a memory barrier because a spurious wakeup is okay.  */
         qatomic_set(&rr_current_cpu, NULL);
-    }
 
-    g_assert_not_reached();
+        if (tcg_wasm_leave_thread(rr_cpu_loop, first_cpu)) {
+            return;
+        }
+    }
 }
 
 void rr_start_vcpu_thread(CPUState *cpu)

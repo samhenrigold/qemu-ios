@@ -20,4 +20,18 @@ void tcg_handle_interrupt(CPUState *cpu, int mask);
 void tcg_cpu_init_cflags(CPUState *cpu, bool parallel);
 void tcg_kick_vcpu_thread(CPUState *cpu);
 
+/*
+ * A browser frees the code a thread compiled only once the thread returns to
+ * its event loop. True when a vCPU's thread has to: it then returns from @loop,
+ * without the BQL, and @loop(@cpu) is called again with it.
+ */
+#if defined(EMSCRIPTEN) && !defined(CONFIG_TCG_INTERPRETER)
+bool tcg_wasm_leave_thread(void (*loop)(void *), CPUState *cpu);
+#else
+static inline bool tcg_wasm_leave_thread(void (*loop)(void *), CPUState *cpu)
+{
+    return false;
+}
+#endif
+
 #endif /* TCG_ACCEL_OPS_H */
