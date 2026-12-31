@@ -441,6 +441,14 @@ const void *HELPER(lookup_tb_probe)(CPUArchState *env, uint64_t pc,
                                     uint64_t cs_base, uint64_t key)
 {
     CPUJumpCache *jc = env_cpu(env)->tb_jmp_cache;
+#ifdef EMSCRIPTEN
+    for (int i = 0; i < ARRAY_SIZE(tcg_probe_fields); i++) {
+        const TCGProbeField *f = &tcg_probe_fields[i];
+        const void *p = (void *)env + f->offset;
+
+        cs_base |= (uint64_t)(f->size == 1 ? *(uint8_t *)p : *(uint32_t *)p) << f->shift;
+    }
+#endif
     uint32_t h = tb_jmp_cache_hash_func(pc, cs_base) & ~1;
 
     for (int way = 0; way < 2; way++) {

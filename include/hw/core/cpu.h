@@ -335,7 +335,11 @@ typedef struct CPUTLBCommon {
 typedef struct CPUTLB {
 #ifdef CONFIG_TCG
     CPUTLBCommon c;
+#ifdef CPU_TLB_FIXED_BITS
+    CPUTLBDesc *d; /* elsewhere, so that env is in reach of an address of 0 (tcg/wasm64.h) */
+#else
     CPUTLBDesc d[NB_MMU_MODES];
+#endif
     CPUTLBDescFast f[NB_MMU_MODES];
 #endif
 } CPUTLB;
