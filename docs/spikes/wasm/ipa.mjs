@@ -56,8 +56,7 @@ function thin(bytes) {
   return bytes;
 }
 
-// Yields { bytes }, and { total } first: at most that many bytes of files follow.
-export async function* appStream(ipa) {
+async function appFiles(ipa) {
   const files = [];
   let app;
   for (const e of await entries(ipa)) {
@@ -70,6 +69,65 @@ export async function* appStream(ipa) {
     files.push({ ...e, path: `${bundle}/${path}` });
   }
   if (!app) throw new Error('no app in it');
+  return { app, files };
+}
+
+// What stops an executable from starting on 3.1.3, or undefined. A function it lacks only stops it when it is called, and
+// linkers don't always mark those.
+// shortcut: a missing constant goes unnoticed, read the relocations if an app that does not open is ever due to one
+const NEEDED_AT_START = /^_OBJC_|^__NSConcrete/;
+function flaw(code, system) {
+  const view = new DataView(code.buffer, code.byteOffset, code.length), u32 = (at) => view.getUint32(at, true);
+  if (u32(0) !== 0xfeedface || (u32(8) & 0xffffff) > 6) return 'Needs a newer device';
+  const string = (at) => text.decode(code.subarray(at, code.indexOf(0, at)));
+  const libraries = [];
+  let symbols;
+  for (let i = 0, at = 28; i < u32(16); i++, at += u32(at + 4)) {
+    const command = u32(at);
+    if (command === 0x21 && u32(at + 16)) return 'Encrypted';
+    if (command === 2) symbols = at;
+    if ([0xc, 0x80000018, 0x8000001f].includes(command)) libraries.push({ path: string(at + u32(at + 8)), weak: command === 0x80000018 });
+    if (u32(at + 4) < 8) throw new Error('damaged executable');
+  }
+  if (!system) return;
+  const elsewhere = ({ path, weak }) => weak || path.startsWith('@');
+  if (libraries.some((l) => !elsewhere(l) && !system.has(l.path))) return 'Needs a newer iOS';
+  for (let i = 0; symbols && i < u32(symbols + 12); i++) {
+    const at = u32(symbols + 8) + 12 * i, kind = code[at + 4], use = view.getUint16(at + 6, true);
+    const imported = (kind & 0xef) === 1, weak = use & 0x40, library = libraries[(use >> 8) - 1];
+    if (!imported || weak || (library && elsewhere(library))) continue;
+    const name = string(u32(symbols + 16) + u32(at));
+    if (NEEDED_AT_START.test(name) && !system.has(name)) return 'Needs a newer iOS';
+  }
+}
+
+const MOST = 1 << 30;  // bytes unpacked: what the guest writes stays in the page's memory
+
+// Why an app is not worth installing, or undefined: appStream() repairs a missing execute bit and a misaligned armv6 slice.
+// system: a Set of the lines of symbols.py.
+export async function refusal(ipa, system) {
+  const { app, files } = await appFiles(ipa), flaws = [];
+  if (files.reduce((sum, f) => sum + f.size, 0) > MOST) return 'Too large';
+  for (const f of files) {
+    if (f.size < 4096 || f.path.indexOf('/', app.length + 1) > 0) continue;
+    const chunks = content(ipa, f), first = (await chunks.next()).value, magic = new DataView(first.buffer, first.byteOffset).getUint32(0);
+    if (magic !== 0xcafebabe && magic !== 0xcefaedfe) {
+      await chunks.return();
+      continue;
+    }
+    const whole = [first];
+    for await (const bytes of chunks) whole.push(bytes);
+    const code = thin(new Uint8Array(await new Blob(whole).arrayBuffer()));
+    if (new DataView(code.buffer, code.byteOffset).getUint32(12, true) !== 2 && code[0] === 0xce) continue;  // a library
+    flaws.push(flaw(code, system));
+  }
+  if (!flaws.length) throw new Error('no executable in it');
+  return flaws.every(Boolean) ? flaws[0] : undefined;
+}
+
+// Yields { bytes }, and { total } first: at most that many bytes of files follow.
+export async function* appStream(ipa) {
+  const { app, files } = await appFiles(ipa);
   const total = files.reduce((sum, f) => sum + f.size, 0);
   yield { total, bytes: encode(`${total} ${app}\n`) };
   for (const f of files) {
