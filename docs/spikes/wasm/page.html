@@ -73,7 +73,10 @@ function onPicture(picture, refreshed) {
   if (canvas.width !== picture.width) [canvas.width, canvas.height] = [picture.width, picture.height];
   canvas.getContext('bitmaprenderer').transferFromImageBitmap(picture);
   drawn.copied.push(now() - refreshed);
-  requestAnimationFrame(() => drawn.shown.push(now() - refreshed));
+  requestAnimationFrame(() => {
+    drawn.shown.push(now() - refreshed);
+    if (now() - refreshed > 100) log(`page: a picture waited ${(now() - refreshed).toFixed(0)} ms for a frame at ${since()}, ${document.visibilityState}`);
+  });
 }
 function onFrame(bgrx, w, h, refreshed) {
   const canvas = document.getElementById('screen');

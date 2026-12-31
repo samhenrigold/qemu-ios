@@ -446,7 +446,7 @@ typedef struct {
     bool detached;      /* detached from its texture, which still holds its pixels (gles_surface_forget) */
 #ifdef GLES_HOST_WEBGL
     bool drawn;         /* rendered into since it was last flushed */
-    bool kept;          /* flushed, but its pixels are still only on the GPU (gles_scanout_keep) */
+    bool kept;          /* flushed, but shown from the GPU; its memory is behind while also dirty (gles_scanout_keep) */
 #endif
     ram_addr_t pages[];
 } GLESSurface;
@@ -6217,7 +6217,7 @@ static int gles_surface_writeback(CPUState *cpu, GLuint texture, GLESSurface *s)
  * asks for it here at the next refresh. Its guest memory is written when something is known to read it: another
  * binding of it, a composition of planes, a saved state, a screendump, the texture's deletion. For the guest's own
  * CPU (a screenshot), which cannot be seen coming, the frame on the panel is also written once it has stood for
- * GLES_SCANOUT_SETTLE_MS.
+ * GLES_SCANOUT_SETTLE_MS; from then on a write by the CPU makes the memory the panel's picture again.
  * shortcut: a guest that reads the panel's memory while it is moving gets the frame before the motion; trap reads of
  * those pages if an app does.
  */
@@ -6264,7 +6264,7 @@ static GLESSurface *gles_scanout_find(ram_addr_t ram, struct GLESScanout **found
     for (unsigned i = 0; i < ARRAY_SIZE(gles_scanouts); i++) {
         struct GLESScanout *r = &gles_scanouts[i];
         GLESSurface *s = r->group && r->ram == ram ? g_hash_table_lookup(r->group->surfaces, GUINT_TO_POINTER(r->texture)) : NULL;
-        if (s && s->kept && s->dirty && s->npages && s->pages[0] == ram) {
+        if (s && s->kept && s->npages && s->pages[0] == ram) {
             *found = r;
             return s;
         }
@@ -6287,7 +6287,7 @@ static void gles_scanout_write(struct GLESScanout *r, GLESSurface *s)
         for (unsigned y = 0; y < s->height; y++) memcpy(host + y * row, pixels + (s->window ? s->height - 1 - y : y) * row, row);
     }
     physical_memory_set_dirty_range(r->ram, row * s->height, DIRTY_CLIENTS_ALL);
-    s->dirty = s->kept = false;
+    s->dirty = false;
     gles_surface_changed(s);
     s->gen = gles_gen;
 }
@@ -6311,7 +6311,7 @@ void gles_scanout_flush(hwaddr pa)
     ram_addr_t ram;
     GLESSurface *s = gles_scanout_ram(pa, &ram) ? gles_scanout_find(ram, &r) : NULL;
 
-    if (s) gles_scanout_write(r, s);
+    if (s && s->dirty) gles_scanout_write(r, s);
 }
 
 bool gles_scanout_present(hwaddr pa, const uint8_t (*lut)[256], bool changed)
@@ -6329,14 +6329,18 @@ bool gles_scanout_present(hwaddr pa, const uint8_t (*lut)[256], bool changed)
     }
     s = gles_scanout_find(ram, &r);
     if (!s) return false;
-    if (gles_surface_changed(s)) {      /* the guest's CPU drew over a frame it has not been given */
-        gles_refuse("scanout:cpu-write");
+    if (gles_surface_changed(s)) {
+        if (!s->dirty) {
+            s->kept = false;
+            return false;
+        }
+        gles_refuse("scanout:cpu-write");       /* over a frame that is not in its memory: what it drew is lost */
         s->gen = gles_gen;
     }
     if (changed || r->serial != gles_scanout_shown) {
         es1_present(r->group->root->context, r->texture, s->window, lut);
         gles_scanout_shown = r->serial;
-    } else if (g_get_monotonic_time() / 1000 - r->at > GLES_SCANOUT_SETTLE_MS) {
+    } else if (s->dirty && g_get_monotonic_time() / 1000 - r->at > GLES_SCANOUT_SETTLE_MS) {
         gles_scanout_write(r, s);
     }
     return true;
@@ -10524,7 +10528,7 @@ static void gles_group_unref(GLESGroup *group)
     for (unsigned i = 0; i < ARRAY_SIZE(gles_scanouts); i++) {
         struct GLESScanout *r = &gles_scanouts[i], *found;
         GLESSurface *s = r->group == group && r->ram == gles_panel_bases[0] ? gles_scanout_find(r->ram, &found) : NULL;
-        if (s) gles_scanout_write(found, s);
+        if (s && s->dirty) gles_scanout_write(found, s);
         if (r->group == group) *r = (struct GLESScanout){ 0 };
     }
 #endif
