@@ -190,7 +190,7 @@ function followMotion(send) {
     last = `${angles}`;
   };
   // Safari asks only from a finished tap: touchend or click, and not pointerup.
-  const ask = () => DeviceMotionEvent.requestPermission().then((answer) => {
+  const ask = (e) => !e.target.closest?.('#archive') && DeviceMotionEvent.requestPermission().then((answer) => {
     log(`page: motion ${answer}`);
     for (const type of ['touchend', 'click']) removeEventListener(type, ask, true);
     if (answer === 'granted') addEventListener('devicemotion', follow);
