@@ -111,12 +111,17 @@ function drawnTimes() {
   }).join(', ');
 }
 
-// As collect_garbage() in tcg/wasm64.c does on the vCPU's thread: here it is what the state and NAND reads leave.
-setInterval(() => {
+// As collect_garbage() in tcg/wasm64.c does on the vCPU's thread: here it is what the state and NAND reads leave. It
+// stops the page for up to 0.4 s in Safari, so it runs once the state is read, and then only after many NAND reads.
+const COLLECT_AFTER = 64 << 20;
+let collectedAt = 0;
+function collectGarbage() {
+  collectedAt = nand.bytes;
   try {
     for (let i = 0; i < 16; i++) new WebAssembly.Memory({ initial: 16384, maximum: 16384 });
   } catch {}
-}, 10000);
+}
+setInterval(() => { if (nand.bytes - collectedAt > COLLECT_AFTER) collectGarbage(); }, 1000);
 
 // From audio/webaudio.c, once: the ring in the emulator's memory that the worklet plays. The browser keeps the context
 // suspended until the user touches the page, and the guest does not wait for that.
@@ -209,5 +214,6 @@ const M = await factory({
   onAbort: (what) => { log(`page: abort: ${what}`); finish(1); },
 });
 log(`page: module ready ${since()}`);
+collectGarbage();
 if (man.env.SPIKE_LIVE) playLive(M);
 </script>
