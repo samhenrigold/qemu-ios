@@ -1090,7 +1090,6 @@ static void init_wasm(void)
     ctx.stack = g_malloc(TCG_STATIC_CALL_ARGS_SIZE + TCG_STATIC_FRAME_SIZE);
     ctx.buf128 = g_malloc(16);
     ctx.tci_tb_ptr = (uint32_t *)&tci_tb_ptr;
-    set_qemu_coroutine_wasm_switching(&ctx.switching);
     jit_thread = !qatomic_xchg(&jit_thread_claimed, 1);
     if (getenv("IT_WASM_THRESHOLD")) {
         INSTANTIATE_NUM = atoi(getenv("IT_WASM_THRESHOLD"));

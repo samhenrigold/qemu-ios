@@ -706,6 +706,7 @@ monitor_init_static(void)
 
 void monitor_init_globals(void)
 {
+#ifndef EMSCRIPTEN /* it would yield: coroutine-wasm.c */
     /*
      * The dispatcher BH must run in the main loop thread, since we
      * have commands assuming that context.  It would be nice to get
@@ -713,6 +714,7 @@ void monitor_init_globals(void)
      */
     qmp_dispatcher_co = qemu_coroutine_create(monitor_qmp_dispatcher_co, NULL);
     aio_co_schedule(iohandler_get_aio_context(), qmp_dispatcher_co);
+#endif
 }
 
 int monitor_init(MonitorOptions *opts, bool allow_hmp, Error **errp)
@@ -732,6 +734,10 @@ int monitor_init(MonitorOptions *opts, bool allow_hmp, Error **errp)
 
     switch (opts->mode) {
     case MONITOR_MODE_CONTROL:
+#ifdef EMSCRIPTEN
+        error_setg(errp, "This build has no QMP");
+        return -1;
+#endif
         monitor_init_qmp(chr, opts->pretty, errp);
         break;
     case MONITOR_MODE_READLINE:
