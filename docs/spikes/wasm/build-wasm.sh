@@ -7,10 +7,10 @@
 set -euo pipefail
 SRC=$1 B=$2; shift 2
 ROOT=${ROOT:-$HOME/Developer/wasm-deps.noindex}
-DEPS=$ROOT/target
+DEPS=$ROOT/target FFMPEG=$ROOT/ffmpeg-wasm
 source "$ROOT/emsdk/emsdk_env.sh" > /dev/null 2>&1
 PY=/opt/homebrew/opt/python@3.12/libexec/bin/python3
-export PKG_CONFIG="pkg-config --static" PKG_CONFIG_LIBDIR=$DEPS/lib/pkgconfig PKG_CONFIG_PATH=$DEPS/lib/pkgconfig EM_PKG_CONFIG_PATH=$DEPS/lib/pkgconfig CPATH=$DEPS/include
+export PKG_CONFIG="pkg-config --static" PKG_CONFIG_LIBDIR=$DEPS/lib/pkgconfig:$FFMPEG/lib/pkgconfig PKG_CONFIG_PATH=$DEPS/lib/pkgconfig EM_PKG_CONFIG_PATH=$DEPS/lib/pkgconfig:$FFMPEG/lib/pkgconfig CPATH=$DEPS/include
 export CFLAGS="-O3 -pthread -DWASM_BIGINT" LDFLAGS="-sWASM_BIGINT -L$DEPS/lib"
 mkdir -p "$B"; cd "$B"
 # Meson reads emscripten.txt once. Compiled blocks need its -sGLOBAL_BASE, and without it write over the program's data.

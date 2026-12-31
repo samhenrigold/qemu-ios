@@ -3,7 +3,7 @@
 # qemu's tests/docker/dockerfiles/emsdk-wasm64-cross.docker (no Docker), plus
 # OpenSSL's libcrypto for the AES/PKE models. Output: $ROOT/target.
 set -euo pipefail
-ROOT=${ROOT:-$HOME/Developer/wasm-deps.noindex}
+ROOT=${ROOT:-$HOME/Developer/wasm-deps.noindex} HERE=$(cd "$(dirname "$0")" && pwd)
 export TARGET=$ROOT/target SRC=$ROOT/src
 mkdir -p "$TARGET/lib" "$SRC"
 export CPATH="$TARGET/include" PKG_CONFIG_PATH="$TARGET/lib/pkgconfig" EM_PKG_CONFIG_PATH="$TARGET/lib/pkgconfig"
@@ -68,4 +68,23 @@ if [ ! -f "$TARGET/lib/libcrypto.a" ]; then
     no-sock no-ui-console no-afalgeng no-async no-docs --prefix="$TARGET" --libdir=lib CC=emcc AR=emar RANLIB=emranlib \
     CFLAGS="$CFLAGS" && make -j$J build_libs && make install_dev)
 fi
+# FFmpeg's decoders for the AMC, the iPod's compressed-audio engine: LGPL 2.1 or later as configured (no --enable-gpl
+# or nonfree), and no H.264, whose fields would keep states saved without FFmpeg from loading (ipod_touch_h264.c).
+# Its .pc file says so to the build. In a prefix of its own, so a build has to ask for it (build-wasm.sh does), and once
+# more for this Mac, for build-native.sh AVCODEC=1.
+ffmpeg() {
+  local prefix=$ROOT/ffmpeg-$1; shift
+  [ -f "$prefix/lib/libavcodec.a" ] && return
+  fetch ffmpeg https://ffmpeg.org/releases/ffmpeg-9.0.1.tar.xz
+  echo "cf38e0e28c7e5605942c4a77755349b0145804a397af37eb1fb4c77cb237f635  $SRC/ffmpeg.tar" | shasum -a 256 -c -
+  grep -q 'several frames' "$SRC/ffmpeg/libavcodec/alac.c" || (cd "$SRC/ffmpeg" && patch -p1 < "$HERE/../../../contrib/ffmpeg/alac-several-frames.patch")
+  mkdir -p "$SRC/ffmpeg-build-$(basename "$prefix")"
+  (cd "$SRC/ffmpeg-build-$(basename "$prefix")" && "$SRC/ffmpeg/configure" --prefix="$prefix" --disable-everything --disable-autodetect \
+    --disable-programs --disable-doc --disable-avdevice --disable-avformat --disable-avfilter --disable-swscale \
+    --disable-swresample --enable-decoder=aac,mp3,alac "$@" && make -j$J && make install)
+  sed -i '' 's/^Cflags:.*/& -DIT_AVCODEC_AUDIO_ONLY/' "$prefix/lib/pkgconfig/libavcodec.pc"
+}
+ffmpeg wasm --enable-cross-compile --target-os=none --arch=wasm64 --cc=emcc --ar=emar --ranlib=emranlib --nm=emnm \
+  --disable-asm --disable-pthreads --optflags=-O3 --extra-cflags="$CFLAGS"
+(unset CPATH CFLAGS LDFLAGS && ffmpeg native)
 echo deps ok

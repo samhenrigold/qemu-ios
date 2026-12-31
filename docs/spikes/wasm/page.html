@@ -128,7 +128,7 @@ function shownPicture() {
 }
 async function saveScreen(FS) {
   const dir = man.env.SPIKE_SHOT.replace(/[^/]*$/, '');
-  for (const name of FS.readdir(dir).filter((n) => n.endsWith('.ppm'))) {
+  for (const name of FS.readdir(dir).filter((n) => /\.(ppm|pcm|trace)$/.test(n))) {
     await fetch(`/save/${name}`, { method: 'POST', body: FS.readFile(dir + name) });
   }
   const blocks = man.env.IT_TB_RECORD;
@@ -194,6 +194,31 @@ function drawnTimes() {
   }).join(', ');
 }
 
+// From audio/webaudio.c, once: the ring in the emulator's memory that the worklet plays. The browser keeps the context
+// suspended until the user touches the page, and the guest does not wait for that.
+const audio = { blocks: [], samples: [] };
+const AUDIO_LEAD_MS = 25, AUDIO_MOST_MS = 70;
+async function onAudio(memory, at, frames, rate) {
+  const lead = Math.round((man.env.SPIKE_AUDIO_LEAD ?? AUDIO_LEAD_MS) * rate / 1000);
+  const most = lead + Math.round((AUDIO_MOST_MS - AUDIO_LEAD_MS) * rate / 1000);
+  const context = new AudioContext({ sampleRate: rate, latencyHint: 'interactive' });
+  for (const gesture of ['pointerdown', 'keydown']) addEventListener(gesture, () => context.resume());
+  context.onstatechange = () => log(`page: audio ${context.state} ${since()}, base latency ${(context.baseLatency * 1000).toFixed(1)} ms`);
+  await context.audioWorklet.addModule('/audio-worklet.mjs');
+  const report = 'SPIKE_AUDIO' in man.env;
+  const node = new AudioWorkletNode(context, 'ring', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { memory, at, frames, lead, most, report } });
+  node.port.onmessage = ({ data }) => {
+    audio.blocks.push(...data.blocks);
+    audio.samples.push(data.samples);
+  };
+  node.connect(context.destination);
+}
+// SPIKE_AUDIO=1: what the worklet played (audio.pcm) and when (audio.json), for audio.py.
+async function saveAudio() {
+  await fetch('/save/audio.pcm', { method: 'POST', body: new Blob(audio.samples) });
+  await fetch('/save/audio.json', { method: 'POST', body: JSON.stringify(audio.blocks) });
+}
+
 // As collect_garbage() in tcg/wasm64.c does on the vCPU's thread: here it is what the state's reads and then each picture
 // leave, 1.6 MB a second in a game. Doing it when the state has been read stops the page for up to 0.4 s in Safari.
 function collectGarbage() {
@@ -223,6 +248,7 @@ await factory({
   arguments: man.args,
   onFrame,
   onPicture,
+  onAudio,
   preRun: [(M) => {
     FS = M.FS;
     for (const d of man.dirs) FS.mkdirTree(d);
@@ -250,6 +276,7 @@ await factory({
   onExit: async (code) => {
     if (code) return fail(STOPPED, `exit ${code}`);
     if (drawn.copied.length) log(`page: ${drawn.copied.length} pictures from refresh to canvas: ${drawnTimes()}`);
+    if (audio.blocks.length) await saveAudio();
     if (man.env.SPIKE_SHOT) await saveScreen(FS).catch((e) => log(`page: no screenshot: ${e}`));
     finish(code);
   },

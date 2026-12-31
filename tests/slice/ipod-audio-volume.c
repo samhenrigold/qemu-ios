@@ -1,7 +1,7 @@
 /* Amplifier control bytes must change complete stereo frames at the host sink.
  *
  * SLICE hw/arm/ipod_touch_lm48821.c fn lm48821_gain lm48821_recv lm48821_send lm48821_reset
- * SLICE hw/arm/ipod_touch_i2s.c fn it_i2s_drain it_i2s_update_voice it_i2s_push i2s_post_load
+ * SLICE hw/arm/ipod_touch_i2s.c fn it_i2s_drain it_i2s_update_voice it_i2s_push it_i2s_prebuffer i2s_post_load
  * CFLAGS -Wall -Werror -lm
  */
 #include <assert.h>
@@ -12,7 +12,9 @@
 #include <stdio.h>
 #include <limits.h>
 #include <errno.h>
+#include <stdlib.h>
 #define IT_I2S_RING_SIZE 32
+#define IT_I2S_PREBUFFER_BYTES_DEFAULT 0
 #define MIN(a,b) ((a)<(b)?(a):(b))
 #define CLAMP(x,a,b) ((x)<(a)?(a):((x)>(b)?(b):(x)))
 typedef struct { uint8_t control; } LM48821State;
@@ -33,7 +35,7 @@ typedef struct {
     struct audsettings as;
     void *pace_timer, *audio_be;
     FILE *dump;
-    unsigned ring_tail, ring_level;
+    unsigned ring_tail, ring_level, prebuffer;
     void *voice;
     LM48821State *amplifier;
     double output_gain;
@@ -43,7 +45,7 @@ typedef struct {
 static unsigned scheduled;
 static uint64_t qemu_clock_get_ns(int clock) { return 1000; }
 static void timer_mod(void *timer, uint64_t now) { assert(now==1000);scheduled++; }
-static void it_i2s_trace(IPodTouchI2SState *s) {}
+static void it_i2s_trace(IPodTouchI2SState *s, unsigned len) {}
 static void it_i2s_activate(IPodTouchI2SState *s) {}
 static void it_i2s_update_dma_req(IPodTouchI2SState *s) {}
 static void it_i2s_out_cb(void *s,int free_bytes) {}
@@ -88,7 +90,9 @@ int main(void) {
     assert(count==4 && s.ring_level==2 && s.ring_tail==4);
     assert((int16_t)lduw_le_p(played)==32767 && (int16_t)lduw_le_p(played+2)==-32768);
     /* A saved half-frame is legal: restore then append its missing channel. */
-    assert(i2s_post_load(&s,1)==0);
+    /* A state saved on a host whose sink needs a prebuffer keeps none of it here. */
+    s.prebuffer=32768;
+    assert(i2s_post_load(&s,1)==0 && !s.prebuffer);
     it_i2s_push(&s,samples+6,2);
     it_i2s_drain(&s,64);
     assert(count==8 && s.ring_level==0);

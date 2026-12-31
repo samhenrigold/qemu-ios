@@ -133,7 +133,11 @@
  * IT_I2S_PREBUFFER_BYTES overrides it; 0 restores the old just-in-time
  * behavior for A/B.
  */
+#ifdef __EMSCRIPTEN__
+#define IT_I2S_PREBUFFER_BYTES_DEFAULT 0    /* the page's reader keeps the lead (audio/webaudio.c) */
+#else
 #define IT_I2S_PREBUFFER_BYTES_DEFAULT 32768
+#endif
 
 /* Never let the prebuffer be the reason a sound does not play. */
 #define IT_I2S_PREFILL_DEADLINE_NS (250 * 1000 * 1000)
