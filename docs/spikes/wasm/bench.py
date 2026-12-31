@@ -8,7 +8,9 @@ usage: [STATE=run] bench.py cold|session|launch NAME -- QEMU-COMMAND...
            written to FILE; with IT_TB_PRELOAD=FILE that set is translated before the tap.
 A window runs from its first input to the first tick where the screen has settled; its instruction count
 should match between builds, or the work was not the same. The second line of a window covers it up to the
-next input: blocks translated and invalidated, and (wasm) instructions run compiled and interpreted."""
+next input: blocks translated and invalidated, and (wasm) instructions run compiled and interpreted.
+QEMU-COMMAND is a native binary, "node run-node.mjs BUILD/qemu-system-arm.mjs", or the same with run-chrome.mjs for
+headless Chrome, which adds the page's own times and what it fetched."""
 import os, subprocess, sys
 
 mode, name, cmd = sys.argv[1], sys.argv[2], sys.argv[4:]
@@ -57,6 +59,8 @@ ticks, marks, stats = [], [], []
 for line in open(f"{runs}/{name}/stderr.log"):
     if line.startswith("spike-stat"):
         stats.append({k: float(v) for k, v in (kv.split("=") for kv in line.split()[2:])})
+    elif line.startswith("page:"):
+        print(f"{name}: {line}", end="")
     elif line.startswith("spike"):
         f = dict(kv.split("=") for kv in line.split()[1:])
         row = (float(f["t"]), int(f["icount"]), float(f["luma"]) if "luma" in f else None, f.get("op"))
@@ -90,6 +94,8 @@ for label, i in zip(windows, starts):
                  f" interpreted cold {100 * d['insns_tci_cold'] / d['icount']:.1f}%"
                  f" at-cap {100 * d['insns_tci_cap'] / d['icount']:.1f}% uncounted {100 * other / d['icount']:.1f}%;"
                  f" instantiated {d['instantiated']:.0f} in {d['instantiate_ms']:.0f} ms, evicted {d['evicted']:.0f}")
+    if "nand_requests" in d:
+        line += f"; NAND {d['nand_requests']:.0f} requests, {d['nand_bytes'] / 1e6:.1f} MB, {d['nand_ms']:.0f} ms"
     print(line)
 if stats and stats[0]["preloaded"] + stats[-1]["preloaded"] + stats[-1]["stale"]:
     print(f"{name}: preloaded {stats[-1]['preloaded']:.0f} blocks in {stats[-1]['preload_ms']:.0f} ms,"
