@@ -1,6 +1,9 @@
 // Installs apps in the running guest: contrib/it-agent answers, contrib/it-install takes the files.
 import { appStream } from './ipa.mjs';
 
+// Where an app's file comes from: {copy} is its number on legacystore.app, {item} and {file} are archive.org's. Its answers
+// need a CORS header: archive.org's own downloads redirect and send none, only its /cors/ does.
+const DOWNLOAD = 'https://archive.org/cors/{item}/{file}';
 const PIECE = 256 << 10, AHEAD = 4 << 20;  // bytes of an app given at once, and given before the guest has read them
 const COLLECT_ABOVE = 32 << 20;  // the .ipa and its checked copy
 const TOOL = '/var/tmp/it_install';
@@ -117,31 +120,38 @@ export class Guest {
   }
 }
 
-// archive.org's downloads redirect and send no CORS header; its /cors/ does, and the archive's API.
 async function lookUp(copy) {
   const reply = await fetch(`https://legacystore.app/api/v1/copies/${copy}`);
   if (!reply.ok) throw new Error(`copy ${copy}: ${reply.status}`);
-  const { ia_item_id: item, filename, size, binary, bundle_id: bundle } = await reply.json();
-  return { url: `https://archive.org/cors/${encodeURIComponent(item)}/${filename.split('/').map(encodeURIComponent).join('/')}`, size, sha1: binary.sha1, bundle, icon: binary.icon_url };
+  const { ia_item_id: item, filename: file, size, binary, bundle_id: bundle } = await reply.json();
+  const names = { copy, item, file };
+  return { url: DOWNLOAD.replace(/{(\w+)}/g, (_, name) => encodeURIComponent(names[name])), size, sha1: binary.sha1, bundle, icon: binary.icon_url };
 }
 
-async function download({ url, size, sha1 }, onProgress) {
-  const reply = await fetch(url);
-  if (!reply.ok) throw new Error(`${url}: ${reply.status}`);
-  const parts = [];
-  let got = 0;
-  for (const reader = reply.body.getReader(); ;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    parts.push(value);
-    if ((got += value.length) > size) {
-      await reader.cancel();
-      break;
+// A download that breaks off goes on where the server answers a Range with 206, else from the start: archive.org often
+// ends a file early, and answers one with the whole file. onProgress never goes back.
+export async function download({ url, size, sha1 }, onProgress, tries = 5, rest = 3000) {
+  let parts = [], got = 0, most = 0;
+  while (got < size) {
+    try {
+      const reply = await fetch(url, got ? { headers: { Range: `bytes=${got}-` } } : {});
+      if (!reply.ok) throw Object.assign(new Error(`${url}: ${reply.status}`), { final: true });
+      if (reply.status !== 206) [parts, got] = [[], 0];
+      for (const reader = reply.body.getReader(); got <= size;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parts.push(value);
+        got += value.length;
+        onProgress(most = Math.max(most, Math.min(got / size, 1)));
+      }
+      if (got < size) throw Object.assign(new Error(`${url}: ${got} bytes of ${size}`), { final: true });
+    } catch (e) {
+      if (e.final || !--tries) throw e;
+      await new Promise((done) => setTimeout(done, rest));
     }
-    onProgress(got / size);
   }
-  const file = new Blob(parts);
-  if (got !== size || new Uint8Array(await crypto.subtle.digest('SHA-1', await file.arrayBuffer())).toHex() !== sha1) throw new Error(`${url}: not the file the archive lists`);
+  const file = new Blob(parts), digest = new Uint8Array(await crypto.subtle.digest('SHA-1', await file.arrayBuffer()));
+  if (got !== size || Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('') !== sha1) throw new Error(`${url}: not the file the archive lists`);
   return file;
 }
 
