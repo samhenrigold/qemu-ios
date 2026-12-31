@@ -250,7 +250,7 @@ function layOut(side) {
   new ResizeObserver(() => requestAnimationFrame(() => dispatchEvent(new Event('resize')))).observe(glass);
 
   let up = false, sheet = 0, drag;
-  const tall = () => visualViewport.height * visualViewport.scale;
+  const tall = () => visualViewport.height;
   const lowest = () => header.offsetHeight + parseFloat(getComputedStyle(side.querySelector('#list')).paddingBottom);
   const highest = () => {
     const playable = 480 * Math.ceil(devicePixelRatio / 2) / devicePixelRatio;
@@ -262,11 +262,14 @@ function layOut(side) {
     grabber.ariaExpanded = up;
     set(up ? highest() : lowest());
   }
+  // What the phone's keyboard leaves, which Safari also scrolls the page to. Not what a pinch shows.
   function fit() {
+    if (visualViewport.scale !== 1) return;
+    body.style.top = `${visualViewport.offsetTop}px`;
     body.style.setProperty('--tall', `${tall()}px`);
     settle();
   }
-  visualViewport.addEventListener('resize', fit);
+  for (const type of ['resize', 'scroll']) visualViewport.addEventListener(type, fit);
   new ResizeObserver(() => settle()).observe(header);
   fit();
 
