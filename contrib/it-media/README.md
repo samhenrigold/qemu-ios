@@ -54,8 +54,8 @@ whose library nothing has opened yet has none, and `sharedLibrary` leaves it so:
 
 From 7.0 a track is on the device only where `item.base_location_id > 0`, and MusicLibrary numbers a folder it doesn't
 know at random, so half the imports are lost to it: an iPhone 4 on 7.1.2 lists the movie and won't play it, or doesn't
-list it. The staged folder gets its `base_location` row first, with a small positive number, and an earlier import's
-folder numbered below 0 is renumbered at the next import. 5.x and 6.x don't look at the number.
+list it. After an import, its folder and any earlier one's numbered below 0 get a small positive number. 5.x and 6.x don't
+look at the number.
 
 8.4, 9.x and 10.x dropped `ML3TrackImporter` and kept what it was made of, so the helper does its steps (read in 12F69's and
 13G36's shared caches):
