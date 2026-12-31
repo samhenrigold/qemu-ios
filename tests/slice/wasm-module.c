@@ -9,6 +9,7 @@
  * SLICE tcg/wasm64.c define WASM_SECTION_LEN
  * SLICE tcg/wasm64.c fn begin_section end_section out_op_leb128 out_access access_key
  * SLICE tcg/wasm64.c range typedef struct ModuleFuncs | /* Which of @tbs link
+ * SLICE tcg/wasm64.c define OWN_FUNCTIONS
  * SLICE tcg/wasm64.c fn link_target by_pc form_regions fill_link out_region build_module
  * CFLAGS -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare -Wno-comment
  * PKG glib-2.0
@@ -32,6 +33,7 @@ static CPUState *env_cpu(CPUArchState *env) { return env; }
 #define QEMU_BUILD_BUG_ON(x) _Static_assert(!(x), #x)
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 static const char helper_lookup_tb_ptr[1];
+static void out_follow(GByteArray *b, uint32_t go) { g_byte_array_append(b, (uint8_t[]){ 3, 0, 0, 0x0b }, 4); }
 static void out_probe(GByteArray *b, uint32_t go, uint32_t lookup) { assert(!"no block looks another up"); }
 #include "slice.h"
 
@@ -55,7 +57,7 @@ static void check_body(const uint8_t *p, int n, struct WasmTBHeader *to, int fun
 {
     const uint8_t *q = p + CALL_AT;
 
-    assert(leb(&q) == (n ? IMPORTS + functions + 2 : 0)); /* its helper by import, or the slow path that calls it */
+    assert(leb(&q) == (n ? IMPORTS + functions + 3 : 0)); /* its helper by import, or the slow path that calls it */
     assert(p[LOCAL_AT] == 1 + 3 + 1); /* after the argument and as many i32 locals as the most of a block here */
     q = p + ADDR_AT;
     assert(leb(&q) == (uint32_t)(uintptr_t)to);
@@ -113,7 +115,7 @@ static void check(int region)
                 assert(leb(&p) == IMPORTS + i);
             }
         } else if (id == 10) {
-            assert(leb(&p) == functions + 3); /* and goto, probe, the slow path */
+            assert(leb(&p) == functions + 4); /* and goto, probe, follow, the slow path */
             for (int i = 0; i < functions; i++) {
                 uint64_t len = leb(&p);
                 const uint8_t *start = p, *link;
@@ -140,7 +142,7 @@ static void check(int region)
                 assert(p[SIZE] == 0x0b && p + SIZE + 1 == start + len);
                 p = start + len;
             }
-            for (int i = 0; i < 3; i++) {
+            for (int i = 0; i < 4; i++) {
                 p += leb(&p);
             }
         }

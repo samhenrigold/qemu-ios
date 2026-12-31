@@ -47,12 +47,17 @@ struct WasmReloc {
 
 /*
  * In place of a helper, one of the module's own functions: it goes to the TB it
- * is given, or to the one the jump cache has for a PC, cs_base and flags. Or not
- * a call but an i64 local, one byte: they come after the function's i32 ones.
+ * is given, to the one the jump cache has for a PC, cs_base and flags, or to
+ * the one a goto_tb is linked to if there is one. Or not a call but an i64 local,
+ * one byte: they come after the function's i32 ones.
  */
 #define WASM_GOTO UINT32_MAX
 #define WASM_PROBE (UINT32_MAX - 1)
-#define WASM_LOCAL64 (UINT32_MAX - 2)
+#define WASM_FOLLOW (UINT32_MAX - 2)
+#define WASM_LOCAL64 (UINT32_MAX - 3)
+
+/* Where in env a TB that leaves by an unlinked goto_tb stores its PC. */
+extern int tcg_wasm_pc_offset;
 
 /*
  * A goto_tb, if @slot is set: where its target's address goes, and the

@@ -288,8 +288,19 @@ static void tcg_wasm_out_leb128(TCGContext *s, uint32_t v)
     tcg_wasm_out8(s, v);
 }
 
+/*
+ * After a goto_tb comes what a TB does if that is not linked: it stores its PC
+ * and leaves with an exit value. The module's own function does it all.
+ */
+static __thread struct {
+    bool on, has_pc;
+    int to; /* the local with the TB it is linked to */
+    uint32_t pc;
+} unlinked;
+
 static void tcg_wasm_out_op(TCGContext *s, WasmInsn opc)
 {
+    g_assert(!unlinked.on);
     tcg_wasm_out8(s, opc);
 }
 
@@ -634,6 +645,15 @@ static void tcg_wasm_out_st(TCGContext *s, WasmInsn opc,
         slots[ARG_SLOT + offset / 8] = slots[val];
         return;
     }
+    if (unlinked.on) {
+        g_assert(base == TCG_AREG0 && opc == OPC_I32_STORE && !unlinked.has_pc &&
+                 slots[val].kind == SLOT_CONST &&
+                 (!tcg_wasm_pc_offset || tcg_wasm_pc_offset == offset));
+        tcg_wasm_pc_offset = offset;
+        unlinked.has_pc = true;
+        unlinked.pc = slots[val].value;
+        return;
+    }
     offset = tcg_wasm_out_addr(s, base, offset);
     tcg_wasm_out_get(s, val, opc == OPC_I64_STORE ? WASM_I64 : WASM_I32);
     tcg_wasm_out_ldst(s, opc, offset);
@@ -800,12 +820,6 @@ static void tcg_wasm_out_br_to_label(TCGContext *s, TCGLabel *l, bool br_if)
 
 #define CTX_ADDR(f) (WASM_LOW_CTX + offsetof(struct WasmContext, f))
 
-static void tcg_wasm_out_exit_tb(TCGContext *s, uintptr_t arg)
-{
-    tcg_wasm_out_const(s, WASM_I64, arg);
-    tcg_wasm_out_op(s, OPC_RETURN);
-}
-
 typedef struct HelperInfo {
     struct WasmHelper val;
     QSIMPLEQ_ENTRY(HelperInfo) entry;
@@ -869,8 +883,7 @@ static void tcg_wasm_out_goto_ptr(TCGContext *s, TCGReg arg)
     tcg_wasm_out_call_reloc(s, OPC_RETURN_CALL, WASM_GOTO);
 }
 
-static void tcg_wasm_out_goto_tb(
-    TCGContext *s, int which, uintptr_t cur_reset_ptr)
+static void tcg_wasm_out_goto_tb(TCGContext *s, int which)
 {
     struct WasmTBHeader *h = (struct WasmTBHeader *)s->code_buf;
     int to = spare_local(WASM_I32);
@@ -900,15 +913,24 @@ static void tcg_wasm_out_goto_tb(
     }
     tcg_wasm_out_op(s, OPC_END);
 
-    /* Goto the target TB if it's registered. */
-    tcg_wasm_out_local(s, OPC_LOCAL_GET, to);
-    tcg_wasm_out_const(s, WASM_I32, cur_reset_ptr);
-    tcg_wasm_out_op(s, OPC_I32_NE);
-    tcg_wasm_hint(true);
-    tcg_wasm_out_op_block(s, OPC_IF, WASM_VOID);
-    tcg_wasm_out_local(s, OPC_LOCAL_GET, to);
-    tcg_wasm_out_call_reloc(s, OPC_RETURN_CALL, WASM_GOTO);
-    tcg_wasm_out_op(s, OPC_END);
+    unlinked.on = true;
+    unlinked.has_pc = false;
+    unlinked.to = to;
+}
+
+static void tcg_wasm_out_exit_tb(TCGContext *s, uintptr_t arg)
+{
+    if (unlinked.on) {
+        g_assert(unlinked.has_pc);
+        unlinked.on = false;
+        tcg_wasm_out_local(s, OPC_LOCAL_GET, unlinked.to);
+        tcg_wasm_out_const(s, WASM_I32, unlinked.pc);
+        tcg_wasm_out_const(s, WASM_I32, arg);
+        tcg_wasm_out_call_reloc(s, OPC_RETURN_CALL, WASM_FOLLOW);
+        return;
+    }
+    tcg_wasm_out_const(s, WASM_I64, arg);
+    tcg_wasm_out_op(s, OPC_RETURN);
 }
 
 static void tcg_wasm_out_host_addr(TCGContext *s, TCGReg addr, int addend)
@@ -1955,7 +1977,7 @@ static void tcg_out_goto_tb(TCGContext *s, int which)
     /* indirect jump method. */
     tcg_out_op_p(s, INDEX_op_goto_tb, (void *)get_jmp_target_addr(s, which));
     set_jmp_reset_offset(s, which);
-    tcg_wasm_out_goto_tb(s, which, (intptr_t)s->code_ptr);
+    tcg_wasm_out_goto_tb(s, which);
 }
 
 static void tcg_out_goto_ptr(TCGContext *s, TCGReg a0)
@@ -2197,6 +2219,7 @@ static void tcg_out_tb_start(TCGContext *s)
     init_helpers();
     probe_pending = false;
     check_left = body_ended = false;
+    unlinked.on = false;
 
     /* TB starts from a header */
     h = (struct WasmTBHeader *)(s->code_ptr);
