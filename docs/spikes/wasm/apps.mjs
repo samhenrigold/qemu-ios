@@ -6,10 +6,15 @@ import { appStream } from './ipa.mjs';
 const DOWNLOAD = 'https://archive.org/cors/{item}/{file}';
 const PIECE = 256 << 10, AHEAD = 4 << 20;  // bytes of an app given at once, and given before the guest has read them
 const COLLECT_ABOVE = 32 << 20;  // the .ipa and its checked copy
+// The blocks recorded for an app (accel/tcg/tb-trace.c), by its executable's SHA-1: its first launch does not wait then.
+const SETS = '/sets/{program}.tbs';
 const TOOL = '/var/tmp/it_install';
 const pause = () => new Promise((done) => setTimeout(done, 10));
 
+const hex = (bytes) => Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('');
+
 export class Guest {
+  stalled = 6000;  // pauses without a byte read or an outcome, after which the installer counts as gone
   #asked = new Map();
   #requests = 0;
   #streams = 0;
@@ -59,6 +64,23 @@ export class Guest {
     return this.agent('get /private/var/mobile/Library/Caches/com.apple.mobile.installation.plist');
   }
 
+  // Waits for done(), as long as the installer gets on. Counted in pauses, for a page asleep does not wait.
+  async #until(done) {
+    for (let taken = this.#taken, idle = 0; !done(); idle++) {
+      await pause();
+      if (this.#taken !== taken) [taken, idle] = [this.#taken, 0];
+      if (idle > this.stalled) throw new Error('install: the installer is gone');
+    }
+  }
+
+  // True if there is a set for the program, an executable's bytes.
+  async #giveBlocks(program) {
+    const url = SETS.replace('{program}', hex(await crypto.subtle.digest('SHA-1', program)));
+    const reply = await fetch(url, { signal: AbortSignal.timeout(10000) });
+    if (reply.ok) await this.#send('t', new Uint8Array(await reply.arrayBuffer()));
+    return reply.ok;
+  }
+
   // The number of the next install, which its icon carries too.
   newStream() {
     return ++this.#streams;
@@ -69,7 +91,7 @@ export class Guest {
     if (!this.#hasTool) await this.agent(`put ${TOOL} 755`, tool);
     this.#hasTool = true;
     const answer = this.#answer('stream');
-    let outcome, shown = -1;
+    let outcome, shown = -1, blocks;
     this.#taken = 0;
     answer.then((said) => { outcome = said; });
     await this.#send('n', null, stream);
@@ -77,7 +99,7 @@ export class Guest {
     const piece = new Uint8Array(PIECE);
     let filled = 0, sent = 0;
     const flush = async () => {
-      while (!outcome && sent + filled - this.#taken > AHEAD) await pause();
+      await this.#until(() => outcome || sent + filled - this.#taken <= AHEAD);
       if (!outcome) await this.#send('b', piece.subarray(0, filled));
       sent += filled;
       filled = 0;
@@ -90,7 +112,8 @@ export class Guest {
         sent += line.length;
         this.#send('b', line);
       });
-      for await (const { bytes } of appStream(ipa)) {
+      for await (const { bytes, program } of appStream(ipa)) {
+        if (program) blocks = this.#giveBlocks(bytes).catch(() => false);
         for (let at = 0; at < bytes.length && !outcome;) {
           const n = Math.min(PIECE - filled, bytes.length - at);
           piece.set(bytes.subarray(at, at + n), filled);
@@ -99,14 +122,14 @@ export class Guest {
         }
       }
       await flush();
+      await this.#until(() => outcome);
     } catch (e) {
       await this.#send('n', null, 0);
       throw e;
     }
-    // shortcut: waits for good if the guest kills the installer, give up once the agent's report says so if that is ever seen
-    const { status, text } = await answer;
+    const { status, text } = outcome;
     if (status) throw new Error(`install: ${status} ${text}`);
-    return text;
+    return `${text} blocks=${await blocks}`;
   }
 }
 
@@ -140,8 +163,8 @@ export async function download({ url, size, sha1 }, onProgress, tries = 5, rest 
       await new Promise((done) => setTimeout(done, rest));
     }
   }
-  const file = new Blob(parts), digest = new Uint8Array(await crypto.subtle.digest('SHA-1', await file.arrayBuffer()));
-  if (got !== size || Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('') !== sha1) throw new Error(`${url}: not the file the archive lists`);
+  const file = new Blob(parts);
+  if (got !== size || hex(await crypto.subtle.digest('SHA-1', await file.arrayBuffer())) !== sha1) throw new Error(`${url}: not the file the archive lists`);
   return file;
 }
 

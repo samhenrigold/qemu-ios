@@ -56,7 +56,7 @@ function thin(bytes) {
   return bytes;
 }
 
-// Yields { bytes }, and { total } first: at most that many bytes of files follow.
+// Yields { bytes }, and { total } first: at most that many bytes of files follow. The app's executable has { program: true }.
 export async function* appStream(ipa) {
   const files = [];
   let app;
@@ -85,7 +85,8 @@ export async function* appStream(ipa) {
     for await (const bytes of chunks) whole.push(bytes);
     const code = thin(new Uint8Array(await new Blob(whole).arrayBuffer()));
     yield { bytes: encode(`${code.length} x ${f.path}\n`) };
-    yield { bytes: code };
+    const program = code.length > 16 && f.path.indexOf('/', app.length + 1) < 0 && new DataView(code.buffer, code.byteOffset).getUint32(12, true) === 2;
+    yield { bytes: code, program };
   }
   yield { bytes: encode('.\n') };
 }
