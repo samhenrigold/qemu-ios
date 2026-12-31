@@ -120,7 +120,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(IPodTouchAMCState, IPOD_TOUCH_AMC)
 #define AMC_PARAMS          0x7f00  /* stream parameters, from the block */
 #define AMC_ERROR           0x7f28  /* status bit 0, error code: from the block */
 #define AMC_ENC_OUT_HEAD    0x180   /* bank 5: the encoder program's output list (AMC 2.1) */
-#define AMC_ENC_GO          0x98c   /* W 1: the encoder program's next frame is in its slot */
+#define AMC_ENC_GO          0x98c   /* W 1: the encoder program's next frame is in its slot; a decoder may make its next */
+#define AMC_GO_TAKEN        2       /* what the model leaves in AMC_ENC_GO once a decoded frame has answered it */
 #define AMC_ENC_SLOT_STRIDE 0x1000  /* the encoder's two input slots, block + 0x100 and + 0x1100 */
 #define AMC_RESULT_BUFFERS 0x02        /* halfword, must be <= 2 */
 #define AMC_RESULT_CAPACITY   0x04        /* halfword */

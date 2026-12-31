@@ -104,12 +104,13 @@ def flicks(n, x, y, dx, dy):
         wait(1000)
 
 
-def tilts(seconds, degrees, period=1.6, pitch=0):
-    """The device rocked from side to side about upright (or `pitch` degrees back), sampled at 60 Hz; it ends level."""
+def tilts(seconds, degrees, period=1.6, pitch=0, level=0):
+    """The device rocked from side to side about upright (or `pitch` degrees back; level=90 for a landscape game, its Home
+    button to the right), sampled at 60 Hz; it ends level."""
     for i in range(int(seconds * 60)):
-        ev("a", round(degrees * math.sin(2 * math.pi * i / 60 / period)), pitch)
+        ev("a", level + round(degrees * math.sin(2 * math.pi * i / 60 / period)), pitch)
         wait(1000 / 60)
-    ev("a", 0, pitch)
+    ev("a", level, pitch)
 
 
 def cube_game():
@@ -119,6 +120,18 @@ def cube_game():
     ev("u", 160, 414)
     wait(400)
     tilts(12, 12)
+
+
+def strokes(n, seconds):
+    """Long brush strokes back and forth over the canvas, sampled at 60 Hz; each stroke's first movement is timed."""
+    for i in range(n):
+        ev("d", 40, 310 + 10 * i)
+        for k in range(1, int(seconds * 60) + 1):
+            wait(1000 / 60)
+            ev("m", 160 - round(120 * math.cos(2 * math.pi * k / 90)), 310 + 10 * i + round(60 * math.sin(2 * math.pi * k / 70)),
+               "drag" if k == 1 else None)
+        ev("u", 40, 310 + 10 * i)
+        wait(500)
 
 
 def still(seconds):
@@ -155,6 +168,8 @@ CASES |= {
     "twitterfon": CASES["notes"],
     "tabs": lambda: (segment("open New Tweet", lambda: (ev("d", 297, 42), wait(100), ev("u", 297, 42), wait(1500))),
                      segment("typing", lambda: presses((KEYS * 2)[:N], hold=120, gap=280))),
+    "sketchbook": lambda: segment("strokes", lambda: strokes(6, 3)),
+    "asphalt": lambda: segment("race", lambda: tilts(20, 10, period=3, level=90)),
     "taptap": lambda: segment("song", lambda: presses([(x, 440) for x in (60, 160, 260)] * 14, hold=100, gap=300)),
 }
 CASES_COLD = {"calculator": lambda: presses(DIGITS + DIGITS[:4]),
@@ -229,10 +244,13 @@ for label, start, end in segments:
     row = {"name": name, "prefix": prefix, "case": case, "mode": mode, "frames": frames, "load": round(load, 1), "segment": label,
            "guest_s": round(v1 - v0, 2), "wall_s": round(wall, 2), "Minsn": None if rt else round(insns / 1e6, 1),
            "unique": len(inside), "fps": round(len(inside) / (v1 - v0), 1), "gap_ms": [round(g, 1) for g in gaps]}
+    if not rt:
+        marks = [at(v0 + i, "icount") for i in range(int(v1 - v0) + 1)]
+        row["worst_Minsn"] = round(max((b - a for a, b in zip(marks, marks[1:])), default=0) / 1e6, 1)
     print(f"{name} [{mode}] {label}: {row['guest_s']} guest s in {row['wall_s']} s; {row['unique']} unique frames, {row['fps']} fps,"
           f" gaps p50 {gaps[0]:.0f} p95 {gaps[1]:.0f} max {gaps[2]:.0f} ms", end="")
     if not rt:
-        print(f"; {insns / 1e6 / (v1 - v0):.0f} M insns per guest s, {insns / 1e6 / max(1, len(inside)):.2f} M per frame", end="")
+        print(f"; {insns / 1e6 / (v1 - v0):.0f} M insns per guest s, {row['worst_Minsn']:.0f} in the worst, {insns / 1e6 / max(1, len(inside)):.2f} M per frame", end="")
     print()
     for kind in ("down", "up", "drag"):
         times = [ms for ms, k in probes if k == kind and start <= ms < end]
