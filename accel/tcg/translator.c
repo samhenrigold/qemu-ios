@@ -136,7 +136,7 @@ TCGLabel *translator_goto_tb_tlb_check(DisasContextBase *db, vaddr dest,
                sizeof(CPUNegativeOffsetState);
     void *host;
     TCGLabel *miss;
-    TCGv_ptr entry, table;
+    TCGv_ptr entry;
     TCGv_i64 t;
 
     if (tb_cflags(db->tb) & (CF_NO_GOTO_TB | CF_PCREL)) {
@@ -149,8 +149,22 @@ TCGLabel *translator_goto_tb_tlb_check(DisasContextBase *db, vaddr dest,
         return NULL;
     }
     miss = gen_new_label();
+#ifdef CPU_TLB_FIXED_BITS
+    if (CPU_NEXT(first_cpu)) {
+        return NULL; /* the check below is of the first CPU's TLB */
+    }
+    CPUTLBDescFast *f = cpu_tlb_fast(current_cpu, mmu_idx);
+    entry = tcg_constant_ptr((uintptr_t)f->table +
+                             (page >> (TARGET_PAGE_BITS - CPU_TLB_ENTRY_BITS) & f->mask));
+    t = tcg_temp_new_i64();
+    tcg_gen_ld32u_i64(t, entry, offsetof(CPUTLBEntry, addr_code));
+    tcg_gen_brcondi_i64(TCG_COND_NE, t, page, miss);
+    tcg_gen_ld32u_i64(t, entry, offsetof(CPUTLBEntry, addend));
+    tcg_gen_brcondi_i64(TCG_COND_NE, t, (uint32_t)((uintptr_t)host - page), miss);
+    return miss;
+#endif
     entry = tcg_temp_new_ptr();
-    table = tcg_temp_new_ptr();
+    TCGv_ptr table = tcg_temp_new_ptr();
     t = tcg_temp_new_i64();
     /* tlb_index() and tlb_entry() of @page, as the backends' fast path */
     tcg_gen_ld_i64(t, tcg_env, fast + offsetof(CPUTLBDescFast, mask));

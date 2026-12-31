@@ -2,43 +2,40 @@
 #ifndef TCG_WASM_H
 #define TCG_WASM_H
 
-/*
- * WasmContext is a data shared among QEMU and wasm modules.
- */
+#include "tcg/wasm64-low.h"
+
+/* What compiled TBs and the dispatcher share, at WASM_LOW_CTX. */
 struct WasmContext {
-    /*
-     * Pointer to the TB to be executed.
-     */
+    /* GETPC(): where in its TB the last helper call was */
+    uint32_t ra;
+
+    /* The TB to be executed */
     void *tb_ptr;
 
-    /*
-     * Pointer to the tci_tb_ptr variable.
-     */
-    void *tci_tb_ptr;
-
-    /*
-     * Buffer to store 128bit return value on call.
-     */
-    void *buf128;
-
-    /*
-     * Pointer to the CPUArchState struct.
-     */
-    CPUArchState *env;
-
-    /*
-     * Pointer to a stack array.
-     */
-    uint64_t *stack;
+    /* Where a helper stores the 128 bits it returns */
+    uint64_t buf128[2];
 };
+QEMU_BUILD_BUG_ON(WASM_LOW_CTX + sizeof(struct WasmContext) > WASM_LOW_CPU);
+
+/* A TB's exit value when it left for ctx.tb_ptr, which is not compiled. */
+#define WASM_EXIT_TO_TB UINT64_MAX
+
+/* The CPU state TBs run on: they have its address as a constant. */
+CPUArchState *tcg_wasm_env(void);
 
 /* Instantiated Wasm function of a TB */
-typedef uintptr_t (*wasm_tb_func)(struct WasmContext *);
+typedef uintptr_t (*wasm_tb_func)(void);
 
-/* A helper: its table index and its encoded function type. */
+/*
+ * A helper: its table index and its encoded function type. The slow path of a
+ * guest access calls one of the module's own functions for that helper and
+ * @oi instead, (address, [value,] return address), so that it is short.
+ */
+enum { WASM_NO_ACCESS, WASM_LD_I32, WASM_LD_I64, WASM_ST_I32, WASM_ST_I64 };
 struct WasmHelper {
     uintptr_t func;
-    uint8_t type_len, type[15];
+    uint32_t oi;
+    uint8_t access, type_len, type[18];
 };
 
 /* A call in a TB's body: where its function index goes, which helper it is. */
@@ -46,8 +43,12 @@ struct WasmReloc {
     uint32_t at, helper;
 };
 
-/* In place of a helper: the module's function that goes to the TB it is given. */
+/*
+ * In place of a helper, one of the module's own functions: it goes to the TB it
+ * is given, or to the one the jump cache has for a PC, cs_base and flags.
+ */
 #define WASM_GOTO UINT32_MAX
+#define WASM_PROBE (UINT32_MAX - 1)
 
 /* A goto_tb: where its target's address and function index go, if @slot is set. */
 struct WasmLink {
@@ -55,16 +56,15 @@ struct WasmLink {
     uint32_t addr_at, func_at;
 };
 
-#define WASM_RELOC_LEN 5
+/* The bytes a function's index and a TB's address take, to be filled in later. */
+#define WASM_INDEX_LEN 2
+#define WASM_ADDRESS_LEN 5
 
-/*
- * An index in as many bytes whatever its value, to be filled in later. Good for
- * a signed constant too: the sign bit is bit 34 (an address in the first 4 GB).
- */
-static inline void wasm_fill_leb128(uint8_t *p, uint32_t v)
+/* @v, or for an i32.const its value as an int32_t, in @len bytes whatever it is. */
+static inline void wasm_fill_leb128(uint8_t *p, int64_t v, int len)
 {
-    for (int i = 0; i < WASM_RELOC_LEN; i++, v >>= 7) {
-        p[i] = (v & 0x7f) | (i < WASM_RELOC_LEN - 1 ? 0x80 : 0);
+    for (int i = 0; i < len; i++, v >>= 7) {
+        p[i] = (v & 0x7f) | (i < len - 1 ? 0x80 : 0);
     }
 }
 
@@ -85,7 +85,7 @@ struct WasmTBHeader {
     uint8_t *body;
     struct WasmHelper *helpers;
     struct WasmReloc *relocs;
-    uint32_t *hints; /* the body's branches that are seldom taken */
+    uint32_t *hints; /* where a branch is mostly taken or not: its place << 1 | taken */
     struct WasmLink links[2];
     uint32_t body_size, nhelpers, nrelocs, nhints;
 

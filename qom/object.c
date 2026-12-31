@@ -24,6 +24,9 @@
 #include "qapi/forward-visitor.h"
 #include "qapi/qapi-builtin-visit.h"
 #include "qobject/qjson.h"
+#ifdef WASM64_MEMORY64_2
+#include "tcg/wasm64-low.h"
+#endif
 #include "trace.h"
 
 /* TODO: replace QObject with a simpler visitor to avoid a dependency
@@ -763,6 +766,16 @@ static Object *object_new_with_type(Type type)
      * Do not use qemu_memalign unless required.  Depending on the
      * implementation, extra alignment implies extra overhead.
      */
+#ifdef WASM64_MEMORY64_2
+    static bool low_taken;
+
+    if (!low_taken && type_is_ancestor(type, type_get_by_name_noload("cpu"))) {
+        low_taken = true;
+        g_assert(WASM_LOW_CPU + size <= WASM_LOW_STACK);
+        obj = (Object *)WASM_LOW_CPU;
+        obj_free = NULL;
+    } else
+#endif
     if (likely(align <= __alignof__(qemu_max_align_t))) {
         obj = g_malloc(size);
         obj_free = g_free;

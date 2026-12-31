@@ -130,49 +130,9 @@ static bool patch_reloc(tcg_insn_unit *code_ptr, int type,
     return false;
 }
 
-/* converts a TCG register to a wasm variable index */
-static const uint8_t tcg_target_reg_index[TCG_TARGET_NB_REGS] = {
-    0,  /* TCG_REG_R0 */
-    1,  /* TCG_REG_R1 */
-    2,  /* TCG_REG_R2 */
-    3,  /* TCG_REG_R3 */
-    4,  /* TCG_REG_R4 */
-    5,  /* TCG_REG_R5 */
-    6,  /* TCG_REG_R6 */
-    7,  /* TCG_REG_R7 */
-    8,  /* TCG_REG_R8 */
-    9,  /* TCG_REG_R9 */
-    10, /* TCG_REG_R10 */
-    11, /* TCG_REG_R11 */
-    12, /* TCG_REG_R12 */
-    13, /* TCG_REG_R13 */
-    14, /* TCG_REG_R14 */
-    15, /* TCG_REG_R15 */
-};
-
-#define FIRST_REG_IDX 3
-
-/* The registers this TB touches: all that a re-entry has to bring back. */
-static __thread uint32_t used_regs;
-
-static int REG_IDX(TCGReg r)
-{
-    used_regs |= 1u << tcg_target_reg_index[r];
-    return FIRST_REG_IDX + tcg_target_reg_index[r];
-}
-
-/* The segment to enter, where it is not the first */
-#define SEGMENT_IDX (FIRST_REG_IDX + TCG_TARGET_NB_REGS)
-
-/* Local variable pointing to WasmContext */
-#define CTX_IDX 0
-
-/* Temporary local variables */
-#define TMP64_LOCAL_0_IDX 1
-#define TMP64_LOCAL_1_IDX 2
-
-
-#define PTR_TYPE 0x7e
+#ifndef WASM64_MEMORY64_2
+#error The wasm64 backend needs 32-bit memory addresses (--enable-wasm64-32bit-address-limit)
+#endif
 
 typedef enum {
     OPC_UNREACHABLE = 0x00,
@@ -187,13 +147,17 @@ typedef enum {
     OPC_RETURN = 0x0f,
     OPC_CALL = 0x10,
     OPC_RETURN_CALL = 0x12,
-    OPC_RETURN_CALL_INDIRECT = 0x13,
+    OPC_SELECT = 0x1b,
     OPC_LOCAL_GET = 0x20,
     OPC_LOCAL_SET = 0x21,
     OPC_LOCAL_TEE = 0x22,
 
     OPC_I32_LOAD = 0x28,
     OPC_I64_LOAD = 0x29,
+    OPC_I32_LOAD8_S = 0x2c,
+    OPC_I32_LOAD8_U = 0x2d,
+    OPC_I32_LOAD16_S = 0x2e,
+    OPC_I32_LOAD16_U = 0x2f,
     OPC_I64_LOAD8_S = 0x30,
     OPC_I64_LOAD8_U = 0x31,
     OPC_I64_LOAD16_S = 0x32,
@@ -202,9 +166,8 @@ typedef enum {
     OPC_I64_LOAD32_U = 0x35,
     OPC_I32_STORE = 0x36,
     OPC_I64_STORE = 0x37,
-    OPC_I64_STORE8 = 0x3c,
-    OPC_I64_STORE16 = 0x3d,
-    OPC_I64_STORE32 = 0x3e,
+    OPC_I32_STORE8 = 0x3a,
+    OPC_I32_STORE16 = 0x3b,
 
     OPC_I32_CONST = 0x41,
     OPC_I64_CONST = 0x42,
@@ -236,11 +199,16 @@ typedef enum {
     OPC_I32_CLZ = 0x67,
     OPC_I32_CTZ = 0x68,
     OPC_I32_ADD = 0x6a,
+    OPC_I32_SUB = 0x6b,
+    OPC_I32_MUL = 0x6c,
     OPC_I32_DIV_S = 0x6d,
     OPC_I32_DIV_U = 0x6e,
     OPC_I32_REM_S = 0x6f,
     OPC_I32_REM_U = 0x70,
     OPC_I32_AND = 0x71,
+    OPC_I32_OR = 0x72,
+    OPC_I32_XOR = 0x73,
+    OPC_I32_SHL = 0x74,
     OPC_I32_SHR_S = 0x75,
     OPC_I32_SHR_U = 0x76,
     OPC_I32_ROTL = 0x77,
@@ -268,183 +236,203 @@ typedef enum {
     OPC_I32_WRAP_I64 = 0xa7,
     OPC_I64_EXTEND_I32_S = 0xac,
     OPC_I64_EXTEND_I32_U = 0xad,
+    OPC_I32_EXTEND8_S = 0xc0,
+    OPC_I32_EXTEND16_S = 0xc1,
     OPC_I64_EXTEND8_S = 0xc2,
     OPC_I64_EXTEND16_S = 0xc3,
 } WasmInsn;
 
 typedef enum {
-    BLOCK_NORET = 0x40,
-    BLOCK_I64 = 0x7e,
-    BLOCK_I32 = 0x7f,
-} WasmBlockType;
+    WASM_VOID = 0x40, /* a block's result only */
+    WASM_I64 = 0x7e,
+    WASM_I32 = 0x7f,
+} WasmType;
 
-#define BUF_SIZE 1024
-typedef struct LinkedBufEntry {
-    uint8_t data[BUF_SIZE];
-    uint32_t size;
-    QSIMPLEQ_ENTRY(LinkedBufEntry) entry;
-} LinkedBufEntry;
-
-typedef QSIMPLEQ_HEAD(, LinkedBufEntry) LinkedBuf;
-
-static void linked_buf_out8(LinkedBuf *linked_buf, uint8_t v)
+static WasmType wasm_type(TCGType type)
 {
-    LinkedBufEntry *buf = QSIMPLEQ_LAST(linked_buf, LinkedBufEntry, entry);
-    if (!buf || (buf->size == BUF_SIZE)) {
-        LinkedBufEntry *e = tcg_malloc(sizeof(LinkedBufEntry));
-        e->size = 0;
-        QSIMPLEQ_INSERT_TAIL(linked_buf, e, entry);
-        buf = e;
+    tcg_debug_assert(type == TCG_TYPE_I32 || type == TCG_TYPE_I64);
+    return type == TCG_TYPE_I32 ? WASM_I32 : WASM_I64;
+}
+
+/* The function being written: its body, and what comes before it, known last. */
+typedef struct WasmBuf {
+    uint8_t *data;
+    size_t len, size;
+} WasmBuf;
+
+static __thread WasmBuf body, head;
+
+static void buf_out8(WasmBuf *b, uint8_t v)
+{
+    if (b->len == b->size) {
+        b->size = MAX(b->size * 2, 4096);
+        b->data = g_realloc(b->data, b->size);
     }
-    buf->data[buf->size++] = v;
+    b->data[b->len++] = v;
 }
 
-static void linked_buf_out_leb128(LinkedBuf *p, uint64_t v)
+static void buf_out_leb128(WasmBuf *b, uint32_t v)
 {
-    uint8_t b;
-    do {
-        b = v & 0x7f;
-        v >>= 7;
-        if (v != 0) {
-            b |= 0x80;
-        }
-        linked_buf_out8(p, b);
-    } while (v != 0);
-}
-
-static void linked_buf_out_sleb128(LinkedBuf *p, int64_t v)
-{
-    bool more = true;
-    uint8_t b;
-    while (more) {
-        b = v & 0x7f;
-        v >>= 7;
-        if (((v == 0) && ((b & 0x40) == 0)) ||
-            ((v == -1) && ((b & 0x40) != 0))) {
-            more = false;
-        } else {
-            b |= 0x80;
-        }
-        linked_buf_out8(p, b);
+    for (; v >= 0x80; v >>= 7) {
+        buf_out8(b, v | 0x80);
     }
-}
-
-static int linked_buf_len(LinkedBuf *p)
-{
-    int total = 0;
-    LinkedBufEntry *e;
-
-    QSIMPLEQ_FOREACH(e, p, entry) {
-        total += e->size;
-    }
-    return total;
-}
-
-static int linked_buf_write(LinkedBuf *p, void *dst)
-{
-    int total = 0;
-    LinkedBufEntry *e;
-
-    QSIMPLEQ_FOREACH(e, p, entry) {
-        memcpy(dst, e->data, e->size);
-        dst += e->size;
-        total += e->size;
-    }
-    return total;
-}
-
-/*
- * wasm code is generataed in the dynamically allocated buffer which
- * are managed as a linked list.
- */
-static __thread LinkedBuf sub_buf;
-/* What comes before it, which depends on it and so is written last. */
-static __thread LinkedBuf prologue_buf;
-static __thread LinkedBuf *out_buf;
-
-static void init_sub_buf(void)
-{
-    QSIMPLEQ_INIT(&sub_buf);
-    QSIMPLEQ_INIT(&prologue_buf);
-    out_buf = &sub_buf;
-}
-
-static int sub_buf_len(void)
-{
-    return linked_buf_len(out_buf);
+    buf_out8(b, v);
 }
 
 static void tcg_wasm_out8(TCGContext *s, uint8_t v)
 {
-    linked_buf_out8(out_buf, v);
+    buf_out8(&body, v);
 }
 
-static void tcg_wasm_out_leb128(TCGContext *s, uint64_t v)
+static void tcg_wasm_out_leb128(TCGContext *s, uint32_t v)
 {
-    linked_buf_out_leb128(out_buf, v);
-}
-static void tcg_wasm_out_sleb128(TCGContext *s, int64_t v)
-{
-    linked_buf_out_sleb128(out_buf, v);
+    buf_out_leb128(&body, v);
 }
 
 static void tcg_wasm_out_op(TCGContext *s, WasmInsn opc)
 {
     tcg_wasm_out8(s, opc);
 }
+
 static void tcg_wasm_out_op_idx(TCGContext *s, WasmInsn opc, uint32_t idx)
 {
     tcg_wasm_out8(s, opc);
     tcg_wasm_out_leb128(s, idx);
 }
-static void tcg_wasm_out_op_block(TCGContext *s, WasmInsn opc, WasmBlockType t)
+
+static void tcg_wasm_out_op_block(TCGContext *s, WasmInsn opc, WasmType t)
 {
     tcg_wasm_out8(s, opc);
     tcg_wasm_out8(s, t);
 }
-static void tcg_wasm_out_op_const(TCGContext *s, WasmInsn opc, int64_t v)
+
+static void tcg_wasm_out_const(TCGContext *s, WasmType t, int64_t v)
 {
-    tcg_wasm_out8(s, opc);
-    switch (opc) {
-    case OPC_I32_CONST:
-        tcg_wasm_out_sleb128(s, (int32_t)v);
-        break;
-    case OPC_I64_CONST:
-        tcg_wasm_out_sleb128(s, v);
-        break;
-    default:
-        g_assert_not_reached();
+    tcg_wasm_out8(s, t == WASM_I32 ? OPC_I32_CONST : OPC_I64_CONST);
+    v = t == WASM_I32 ? (int32_t)v : v;
+    for (; v < -0x40 || v >= 0x40; v >>= 7) {
+        tcg_wasm_out8(s, v | 0x80);
+    }
+    tcg_wasm_out8(s, v & 0x7f);
+}
+
+/*
+ * What each TCG register, and each 8-byte slot of call arguments, holds at this
+ * point: a constant, or the value of a wasm local. A constant and a move are
+ * noted here and emit nothing. A local is reused once no slot refers to it: an
+ * engine's first tiers clear every local of a function each time it is entered.
+ * A value is an i32 or an i64 as the TCG type it was made with; the high half of
+ * a 32-bit value is read as 0.
+ */
+enum { ARG_SLOT = TCG_TARGET_NB_REGS,
+       NB_SLOTS = ARG_SLOT + TCG_STATIC_CALL_ARGS_SIZE / 8 };
+
+typedef struct Slot {
+    enum { SLOT_NONE, SLOT_CONST, SLOT_LOCAL } kind;
+    WasmType type;
+    int local;
+    int64_t value;
+} Slot;
+
+static __thread Slot slots[NB_SLOTS];
+static __thread uint8_t local_types[128]; /* so an index is one byte */
+static __thread int nb_locals;
+static __thread int segment_local; /* -1 without a loop */
+static __thread size_t last_set; /* the body's length after its last local.set */
+
+static int new_local(WasmType type)
+{
+    g_assert(nb_locals < ARRAY_SIZE(local_types));
+    local_types[nb_locals] = type;
+    return nb_locals++;
+}
+
+static int local_refs(int local)
+{
+    int n = local == segment_local;
+
+    for (int i = 0; i < NB_SLOTS; i++) {
+        n += slots[i].kind == SLOT_LOCAL && slots[i].local == local;
+    }
+    return n;
+}
+
+/* A local for a value that no slot is given: good until the next one is set. */
+static int spare_local(WasmType type)
+{
+    for (int i = 0; i < nb_locals; i++) {
+        if (local_types[i] == type && !local_refs(i)) {
+            return i;
+        }
+    }
+    return new_local(type);
+}
+
+/* No value in a register lives past a label. */
+static void forget_slots(int first)
+{
+    for (int i = first; i < NB_SLOTS; i++) {
+        slots[i].kind = SLOT_NONE;
     }
 }
 
-static void tcg_wasm_out_o1_i2(
-    TCGContext *s, WasmInsn opc, TCGReg ret, TCGReg arg1, TCGReg arg2)
+static void init_slots(void)
 {
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg1));
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg2));
-    tcg_wasm_out_op(s, opc);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(ret));
+    forget_slots(0);
+    slots[TCG_AREG0] = (Slot){ SLOT_CONST, WASM_I64, 0,
+                               (uintptr_t)tcg_wasm_env() };
+    slots[TCG_REG_CALL_STACK] = (Slot){ SLOT_CONST, WASM_I64, 0, WASM_LOW_STACK };
 }
-static void tcg_wasm_out_o1_i2_type(
-    TCGContext *s, TCGType type, WasmInsn opc32, WasmInsn opc64,
-    TCGReg ret, TCGReg arg1, TCGReg arg2)
+
+static void tcg_wasm_out_get(TCGContext *s, int slot, WasmType type)
 {
-    switch (type) {
-    case TCG_TYPE_I32:
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg1));
-        tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg2));
-        tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
-        tcg_wasm_out_op(s, opc32);
-        tcg_wasm_out_op(s, OPC_I64_EXTEND_I32_U);
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(ret));
-        break;
-    case TCG_TYPE_I64:
-        tcg_wasm_out_o1_i2(s, opc64, ret, arg1, arg2);
-        break;
-    default:
-        g_assert_not_reached();
+    const Slot *v = &slots[slot];
+
+    if (v->kind == SLOT_CONST) {
+        tcg_wasm_out_const(s, type, v->type == WASM_I32 && type == WASM_I64 ?
+                           (uint32_t)v->value : v->value);
+        return;
     }
+    g_assert(v->kind == SLOT_LOCAL);
+    if (last_set == body.len && body.data[body.len - 1] == v->local) {
+        body.data[body.len - 2] = OPC_LOCAL_TEE;
+        last_set = 0;
+    } else {
+        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, v->local);
+    }
+    if (v->type != type) {
+        tcg_wasm_out_op(s, type == WASM_I32 ? OPC_I32_WRAP_I64
+                                            : OPC_I64_EXTEND_I32_U);
+    }
+}
+
+static void tcg_wasm_out_set(TCGContext *s, int slot, WasmType type)
+{
+    Slot *v = &slots[slot];
+
+    if (v->kind != SLOT_LOCAL || v->type != type || local_refs(v->local) > 1) {
+        v->kind = SLOT_NONE;
+        *v = (Slot){ SLOT_LOCAL, type, spare_local(type) };
+    }
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, v->local);
+    last_set = body.len;
+}
+
+static bool slot_is_const(int slot, int64_t value)
+{
+    return slots[slot].kind == SLOT_CONST && slots[slot].value == value;
+}
+
+static void tcg_wasm_out_o1_i2(TCGContext *s, TCGType type,
+                               WasmInsn opc32, WasmInsn opc64,
+                               TCGReg ret, TCGReg arg1, TCGReg arg2)
+{
+    WasmType t = wasm_type(type);
+
+    tcg_wasm_out_get(s, arg1, t);
+    tcg_wasm_out_get(s, arg2, t);
+    tcg_wasm_out_op(s, t == WASM_I32 ? opc32 : opc64);
+    tcg_wasm_out_set(s, ret, t);
 }
 
 static const struct {
@@ -463,43 +451,61 @@ static const struct {
     [TCG_COND_GTU] = { OPC_I32_GT_U, OPC_I64_GT_U }
 };
 
-static void tcg_wasm_out_cond(
-    TCGContext *s, TCGType type, TCGCond cond, TCGReg arg1, TCGReg arg2)
+/*
+ * An operand of a comparison. V8's optimizing compiler on arm64 (13.6 and 14.6)
+ * tests all 64 bits when a branch depends on i32.wrap_i64(i64.and): hide it.
+ */
+static void tcg_wasm_out_get_cond(TCGContext *s, TCGReg r, WasmType t)
 {
-    switch (type) {
-    case TCG_TYPE_I32:
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg1));
+    if (t == WASM_I32 && slots[r].kind == SLOT_LOCAL &&
+        slots[r].type == WASM_I64) {
+        tcg_wasm_out_get(s, r, WASM_I64);
+        tcg_wasm_out_const(s, WASM_I64, UINT32_MAX);
+        tcg_wasm_out_op(s, OPC_I64_AND);
         tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg2));
-        tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
-        tcg_wasm_out_op(s, tcg_cond_to_inst[cond].i32);
-        break;
-    case TCG_TYPE_I64:
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg1));
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg2));
-        tcg_wasm_out_op(s, tcg_cond_to_inst[cond].i64);
-        break;
-    default:
-        g_assert_not_reached();
+        return;
     }
+    tcg_wasm_out_get(s, r, t);
+}
+
+/* @truth: any value but 0 will do for true. */
+static void tcg_wasm_out_cond(TCGContext *s, TCGType type, TCGCond cond,
+                              TCGReg arg1, TCGReg arg2, bool truth)
+{
+    WasmType t = wasm_type(type);
+
+    tcg_wasm_out_get_cond(s, arg1, t);
+    if (slot_is_const(arg2, 0) && cond == TCG_COND_EQ) {
+        tcg_wasm_out_op(s, t == WASM_I32 ? OPC_I32_EQZ : OPC_I64_EQZ);
+        return;
+    }
+    if (slot_is_const(arg2, 0) && cond == TCG_COND_NE && truth && t == WASM_I32) {
+        return;
+    }
+    tcg_wasm_out_get_cond(s, arg2, t);
+    tcg_wasm_out_op(s, t == WASM_I32 ? tcg_cond_to_inst[cond].i32
+                                     : tcg_cond_to_inst[cond].i64);
 }
 
 static void tcg_wasm_out_setcond(TCGContext *s, TCGType type, TCGReg ret,
                                  TCGReg arg1, TCGReg arg2, TCGCond cond)
 {
-    tcg_wasm_out_cond(s, type, cond, arg1, arg2);
-    tcg_wasm_out_op(s, OPC_I64_EXTEND_I32_U);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(ret));
+    tcg_wasm_out_cond(s, type, cond, arg1, arg2, false);
+    tcg_wasm_out_set(s, ret, WASM_I32);
 }
 
 static void tcg_wasm_out_negsetcond(TCGContext *s, TCGType type, TCGReg ret,
                                     TCGReg arg1, TCGReg arg2, TCGCond cond)
 {
-    tcg_wasm_out_op_const(s, OPC_I64_CONST, 0);
-    tcg_wasm_out_cond(s, type, cond, arg1, arg2);
-    tcg_wasm_out_op(s, OPC_I64_EXTEND_I32_U);
-    tcg_wasm_out_op(s, OPC_I64_SUB);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(ret));
+    WasmType t = wasm_type(type);
+
+    tcg_wasm_out_const(s, t, 0);
+    tcg_wasm_out_cond(s, type, cond, arg1, arg2, false);
+    if (t == WASM_I64) {
+        tcg_wasm_out_op(s, OPC_I64_EXTEND_I32_U);
+    }
+    tcg_wasm_out_op(s, t == WASM_I32 ? OPC_I32_SUB : OPC_I64_SUB);
+    tcg_wasm_out_set(s, ret, t);
 }
 
 static void tcg_wasm_out_movcond(TCGContext *s, TCGType type, TCGReg ret,
@@ -507,229 +513,157 @@ static void tcg_wasm_out_movcond(TCGContext *s, TCGType type, TCGReg ret,
                                  TCGReg v1, TCGReg v2,
                                  TCGCond cond)
 {
-    tcg_wasm_out_cond(s, type, cond, c1, c2);
-    tcg_wasm_out_op_block(s, OPC_IF, BLOCK_I64);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(v1));
-    tcg_wasm_out_op(s, OPC_ELSE);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(v2));
-    tcg_wasm_out_op(s, OPC_END);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(ret));
+    WasmType t = wasm_type(type);
+
+    tcg_wasm_out_get(s, v1, t);
+    tcg_wasm_out_get(s, v2, t);
+    tcg_wasm_out_cond(s, type, cond, c1, c2, true);
+    tcg_wasm_out_op(s, OPC_SELECT);
+    tcg_wasm_out_set(s, ret, t);
 }
 
-static void tcg_wasm_out_sextract(TCGContext *s, TCGReg dest, TCGReg arg1,
-                                  int pos, int len)
+static void tcg_wasm_out_sextract(TCGContext *s, TCGType type, TCGReg dest,
+                                  TCGReg arg, int len)
 {
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg1));
+    WasmType t = wasm_type(type);
 
-    if (pos == 0) {
-        switch (len) {
-        case 8:
-            tcg_wasm_out_op(s, OPC_I64_EXTEND8_S);
-            break;
-        case 16:
-            tcg_wasm_out_op(s, OPC_I64_EXTEND16_S);
-            break;
-        case 32:
-            tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
+    if (len == 32) {
+        tcg_wasm_out_get(s, arg, WASM_I32);
+        if (t == WASM_I64) {
             tcg_wasm_out_op(s, OPC_I64_EXTEND_I32_S);
-            break;
-        default:
-            g_assert_not_reached();
         }
     } else {
-        g_assert_not_reached();
+        tcg_debug_assert(len == 8 || len == 16);
+        tcg_wasm_out_get(s, arg, t);
+        tcg_wasm_out_op(s, t == WASM_I32 ?
+                        (len == 8 ? OPC_I32_EXTEND8_S : OPC_I32_EXTEND16_S) :
+                        (len == 8 ? OPC_I64_EXTEND8_S : OPC_I64_EXTEND16_S));
     }
-
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(dest));
+    tcg_wasm_out_set(s, dest, t);
 }
 
-static void tcg_wasm_out_extract(TCGContext *s, TCGReg dest, TCGReg arg1,
-                                 int pos, int len)
+/* The low @len bits, up to 32: an i32 does for a value of 64 bits too. */
+static void tcg_wasm_out_zext(TCGContext *s, TCGReg dest, TCGReg arg, int len)
 {
-    int64_t mask = ~0ULL >> (64 - len);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg1));
-    if (pos > 0) {
-        tcg_wasm_out_op_const(s, OPC_I64_CONST, pos);
-        tcg_wasm_out_op(s, OPC_I64_SHR_U);
+    if (len == 32 && slots[arg].type == WASM_I32) {
+        slots[dest] = slots[arg];
+        return;
     }
-    if ((pos + len) < 64) {
-        tcg_wasm_out_op_const(s, OPC_I64_CONST, mask);
-        tcg_wasm_out_op(s, OPC_I64_AND);
+    tcg_wasm_out_get(s, arg, WASM_I32);
+    if (len < 32) {
+        tcg_wasm_out_const(s, WASM_I32, (1u << len) - 1);
+        tcg_wasm_out_op(s, OPC_I32_AND);
     }
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(dest));
+    tcg_wasm_out_set(s, dest, WASM_I32);
 }
 
-/*
- * The size of the offset field of Wasm's load/store instruction differs
- * depending on the "-sMEMORY64" flag value: 64bit when "-sMEMORY64=1"
- * and 32bit when "-sMEMORY64=2".
- */
-#if defined(WASM64_MEMORY64_2)
-typedef uint32_t wasm_ldst_offset_t;
-#else
-typedef uint64_t wasm_ldst_offset_t;
-#endif
-static void tcg_wasm_out_op_ldst(
-    TCGContext *s, WasmInsn instr, uint32_t a, wasm_ldst_offset_t o)
+static void tcg_wasm_out_ldst(TCGContext *s, WasmInsn opc, uint32_t offset)
 {
-    tcg_wasm_out_op(s, instr);
-    tcg_wasm_out_leb128(s, a);
-    tcg_wasm_out_leb128(s, (wasm_ldst_offset_t)o);
+    tcg_wasm_out_op(s, opc);
+    tcg_wasm_out_leb128(s, 0); /* alignment */
+    tcg_wasm_out_leb128(s, offset);
 }
 
-/*
- * tcg_wasm_out_norm_ptr emits instructions to adjust the 64bit pointer value
- * at the top of the stack to satisfy Wasm's memory addressing requirements.
- */
-static intptr_t tcg_wasm_out_norm_ptr(TCGContext *s, intptr_t offset)
+/* The address @base + @offset; returns the offset to give the load or store. */
+static uint32_t tcg_wasm_out_addr(TCGContext *s, TCGReg base, intptr_t offset)
 {
-#if defined(WASM64_MEMORY64_2)
-    /*
-     * If Emscripten's "-sMEMORY64=2" is enabled,
-     * the address size is limited to 32bit.
-     */
-    tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
-#endif
-    /*
-     * Wasm's load/store instructions don't support negative value in
-     * the offset field. So this function calculates the target address
-     * using the base and the offset and makes the offset field 0.
-     */
-    if (offset < 0) {
-#if defined(WASM64_MEMORY64_2)
-        tcg_wasm_out_op_const(s, OPC_I32_CONST, offset);
+    if (slots[base].kind == SLOT_CONST) {
+        tcg_wasm_out_const(s, WASM_I32, 0);
+        return slots[base].value + offset;
+    }
+    tcg_wasm_out_get(s, base, WASM_I32);
+    if (offset < 0) { /* wasm's offsets are not */
+        tcg_wasm_out_const(s, WASM_I32, offset);
         tcg_wasm_out_op(s, OPC_I32_ADD);
-#else
-        tcg_wasm_out_op_const(s, OPC_I64_CONST, offset);
-        tcg_wasm_out_op(s, OPC_I64_ADD);
-#endif
         offset = 0;
     }
     return offset;
 }
 
-static void tcg_wasm_out_ld(
-    TCGContext *s, WasmInsn opc, TCGReg val, TCGReg base, intptr_t offset)
+static void tcg_wasm_out_ld(TCGContext *s, TCGType type,
+                            WasmInsn opc32, WasmInsn opc64,
+                            TCGReg val, TCGReg base, intptr_t offset)
 {
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(base));
-    offset = tcg_wasm_out_norm_ptr(s, offset);
-    tcg_wasm_out_op_ldst(s, opc, 0, offset);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(val));
+    offset = tcg_wasm_out_addr(s, base, offset);
+    tcg_wasm_out_ldst(s, type == TCG_TYPE_I32 ? opc32 : opc64, offset);
+    tcg_wasm_out_set(s, val, wasm_type(type));
 }
 
-static void tcg_wasm_out_st(
-    TCGContext *s, WasmInsn opc, TCGReg val, TCGReg base, intptr_t offset)
+/* Of a value's low 8, 16 or 32 bits, an i32 store, or all 64. */
+static void tcg_wasm_out_st(TCGContext *s, WasmInsn opc,
+                            TCGReg val, TCGReg base, intptr_t offset)
 {
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(base));
-    offset = tcg_wasm_out_norm_ptr(s, offset);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(val));
-    tcg_wasm_out_op_ldst(s, opc, 0, offset);
-}
-
-static void tcg_wasm_out_mov(TCGContext *s, TCGReg ret, TCGReg arg)
-{
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg));
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(ret));
+    if (base == TCG_REG_CALL_STACK && offset < TCG_STATIC_CALL_ARGS_SIZE) {
+        tcg_debug_assert(offset % 8 == 0);
+        slots[ARG_SLOT + offset / 8] = slots[val];
+        return;
+    }
+    offset = tcg_wasm_out_addr(s, base, offset);
+    tcg_wasm_out_get(s, val, opc == OPC_I64_STORE ? WASM_I64 : WASM_I32);
+    tcg_wasm_out_ldst(s, opc, offset);
 }
 
 static void tcg_wasm_out_movi(TCGContext *s, TCGType type,
-                              TCGReg ret, tcg_target_long arg)
+                              TCGReg ret, int64_t arg)
 {
-   switch (type) {
-   case TCG_TYPE_I32:
-       tcg_wasm_out_op_const(s, OPC_I64_CONST, (int32_t)arg);
-       break;
-   case TCG_TYPE_I64:
-       tcg_wasm_out_op_const(s, OPC_I64_CONST, arg);
-       break;
-   default:
-       g_assert_not_reached();
-   }
-   tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(ret));
+    slots[ret] = (Slot){ SLOT_CONST, wasm_type(type), 0,
+                         type == TCG_TYPE_I32 ? (int32_t)arg : arg };
 }
 
-static void tcg_wasm_out_neg(TCGContext *s, TCGReg ret, TCGReg arg)
+static void tcg_wasm_out_neg(TCGContext *s, TCGType type, TCGReg ret, TCGReg arg)
 {
-    tcg_wasm_out_op_const(s, OPC_I64_CONST, 0);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg));
-    tcg_wasm_out_op(s, OPC_I64_SUB);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(ret));
+    WasmType t = wasm_type(type);
+
+    tcg_wasm_out_const(s, t, 0);
+    tcg_wasm_out_get(s, arg, t);
+    tcg_wasm_out_op(s, t == WASM_I32 ? OPC_I32_SUB : OPC_I64_SUB);
+    tcg_wasm_out_set(s, ret, t);
 }
 
 static void tcg_wasm_out_ctpop64(TCGContext *s, TCGReg ret, TCGReg arg)
 {
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg));
+    tcg_wasm_out_get(s, arg, WASM_I64);
     tcg_wasm_out_op(s, OPC_I64_POPCNT);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(ret));
+    tcg_wasm_out_set(s, ret, WASM_I64);
 }
 
-static void tcg_wasm_out_cz(
-    TCGContext *s, TCGType type, WasmInsn opc32, WasmInsn opc64,
-    TCGReg ret, TCGReg arg1, TCGReg arg2)
+/* Count zeros, or @arg2 if @arg1 is 0: wasm's own count is then the width. */
+static void tcg_wasm_out_cz(TCGContext *s, TCGType type,
+                            WasmInsn opc32, WasmInsn opc64,
+                            TCGReg ret, TCGReg arg1, TCGReg arg2)
 {
-    switch (type) {
-    case TCG_TYPE_I32:
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg1));
-        tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
-        tcg_wasm_out_op(s, OPC_I32_EQZ);
-        tcg_wasm_out_op_block(s, OPC_IF, BLOCK_I32);
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg2));
-        tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
-        tcg_wasm_out_op(s, OPC_ELSE);
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg1));
-        tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
-        tcg_wasm_out_op(s, opc32);
-        tcg_wasm_out_op(s, OPC_END);
-        tcg_wasm_out_op(s, OPC_I64_EXTEND_I32_U);
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(ret));
-        break;
-    case TCG_TYPE_I64:
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg1));
-        tcg_wasm_out_op(s, OPC_I64_EQZ);
-        tcg_wasm_out_op_block(s, OPC_IF, BLOCK_I64);
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg2));
-        tcg_wasm_out_op(s, OPC_ELSE);
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(arg1));
-        tcg_wasm_out_op(s, opc64);
-        tcg_wasm_out_op(s, OPC_END);
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(ret));
-        break;
-    default:
-        g_assert_not_reached();
+    WasmType t = wasm_type(type);
+
+    tcg_wasm_out_get(s, arg1, t);
+    tcg_wasm_out_op(s, t == WASM_I32 ? opc32 : opc64);
+    if (!slot_is_const(arg2, t == WASM_I32 ? 32 : 64)) {
+        tcg_wasm_out_get(s, arg2, t);
+        tcg_wasm_out_get_cond(s, arg1, t);
+        if (t == WASM_I64) {
+            tcg_wasm_out_const(s, WASM_I64, 0);
+            tcg_wasm_out_op(s, OPC_I64_NE);
+        }
+        tcg_wasm_out_op(s, OPC_SELECT);
     }
+    tcg_wasm_out_set(s, ret, t);
 }
 
 typedef struct LabelInfo {
     int label;
-    int block;
+    int segment;
     QSIMPLEQ_ENTRY(LabelInfo) entry;
 } LabelInfo;
 
 static __thread QSIMPLEQ_HEAD(, LabelInfo) label_info;
 
-static void init_label_info(void)
-{
-    QSIMPLEQ_INIT(&label_info);
-}
-
-static void add_label(int label, int block)
-{
-    LabelInfo *e = tcg_malloc(sizeof(LabelInfo));
-    e->label = label;
-    e->block = block;
-    QSIMPLEQ_INSERT_TAIL(&label_info, e, entry);
-}
-
 /*
  * A TB is a row of segments: a new one starts at each label. All are inside as
  * many nested blocks, of which each ends where a segment starts, so one runs
  * into the next and a branch forward is a br. If a branch goes back, those
- * blocks are in a loop, which starts with a br_table that enters any segment.
+ * blocks are in a loop, whose start enters any segment through a br_table.
  */
-enum { TO_LABEL, TO_LOOP };
-
 typedef struct Branch {
-    int to, label;
+    int label;          /* or -1 for the loop */
     int pos;            /* of the depth to fill in */
     int segment, depth; /* where it is, in how many blocks of its own */
     QSIMPLEQ_ENTRY(Branch) entry;
@@ -737,11 +671,10 @@ typedef struct Branch {
 
 static __thread QSIMPLEQ_HEAD(, Branch) branches;
 static __thread int cur_segment;
-static __thread bool has_loop;
 
 typedef struct HintInfo {
     int pos;
-    bool in_prologue;
+    bool taken;
     QSIMPLEQ_ENTRY(HintInfo) entry;
 } HintInfo;
 
@@ -749,115 +682,86 @@ static __thread QSIMPLEQ_HEAD(, HintInfo) hints;
 
 static void init_blocks(void)
 {
+    QSIMPLEQ_INIT(&label_info);
     QSIMPLEQ_INIT(&branches);
     QSIMPLEQ_INIT(&hints);
     cur_segment = 0;
-    has_loop = false;
+    segment_local = -1;
 }
 
-/* The branch or if that comes next is seldom taken. */
-static void tcg_wasm_hint_unlikely(void)
+/* Whether the br_if or if that comes next is mostly taken. */
+static void tcg_wasm_hint(bool taken)
 {
     HintInfo *e = tcg_malloc(sizeof(*e));
 
-    e->pos = sub_buf_len();
-    e->in_prologue = out_buf == &prologue_buf;
+    *e = (HintInfo){ .pos = body.len, .taken = taken };
     QSIMPLEQ_INSERT_TAIL(&hints, e, entry);
 }
 
-/* @depth: the blocks opened in this segment that it is in. */
-static void tcg_wasm_out_branch(TCGContext *s, WasmInsn opc, int depth,
-                                int to, int label)
+static void tcg_wasm_out_branch(TCGContext *s, WasmInsn opc, int depth, int label)
 {
     Branch *e = tcg_malloc(sizeof(*e));
 
     tcg_wasm_out_op(s, opc);
-    *e = (Branch){ .to = to, .label = label, .pos = sub_buf_len(),
+    *e = (Branch){ .label = label, .pos = body.len,
                    .segment = cur_segment, .depth = depth };
     QSIMPLEQ_INSERT_TAIL(&branches, e, entry);
-    for (int i = 0; i < WASM_RELOC_LEN; i++) {
+    for (int i = 0; i < WASM_INDEX_LEN; i++) {
         tcg_wasm_out8(s, 0);
     }
 }
 
-static int get_block_of_label(int label)
+static int get_segment_of_label(int label)
 {
     LabelInfo *e;
     QSIMPLEQ_FOREACH(e, &label_info, entry) {
         if (e->label == label) {
-            return e->block;
+            return e->segment;
         }
     }
     return -1;
 }
 
-static void tcg_wasm_out_new_segment(TCGContext *s)
-{
-    tcg_wasm_out_op(s, OPC_END);
-    cur_segment++;
-}
-
 static void tcg_out_label_cb(TCGContext *s, TCGLabel *l)
 {
-    tcg_wasm_out_new_segment(s);
-    add_label(l->id, cur_segment);
+    LabelInfo *e = tcg_malloc(sizeof(*e));
+
+    tcg_wasm_out_op(s, OPC_END);
+    *e = (LabelInfo){ .label = l->id, .segment = ++cur_segment };
+    QSIMPLEQ_INSERT_TAIL(&label_info, e, entry);
+    init_slots();
 }
 
 static void tcg_wasm_out_br_to_label(TCGContext *s, TCGLabel *l, bool br_if)
 {
-    int segment = get_block_of_label(l->id);
+    int segment = get_segment_of_label(l->id);
 
     if (segment < 0) {
         if (br_if && l == s->exitreq_label) {
-            tcg_wasm_hint_unlikely();
+            tcg_wasm_hint(false);
         }
-        tcg_wasm_out_branch(s, br_if ? OPC_BR_IF : OPC_BR, 0, TO_LABEL, l->id);
+        tcg_wasm_out_branch(s, br_if ? OPC_BR_IF : OPC_BR, 0, l->id);
         return;
     }
     if (br_if) {
-        tcg_wasm_out_op_block(s, OPC_IF, BLOCK_NORET);
+        tcg_wasm_out_op_block(s, OPC_IF, WASM_VOID);
     }
-    has_loop = true;
-    tcg_wasm_out_op_const(s, OPC_I64_CONST, segment);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, SEGMENT_IDX);
-    tcg_wasm_out_branch(s, OPC_BR, br_if, TO_LOOP, 0);
+    if (segment_local < 0) {
+        segment_local = new_local(WASM_I32);
+    }
+    tcg_wasm_out_const(s, WASM_I32, segment);
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, segment_local);
+    tcg_wasm_out_branch(s, OPC_BR, br_if, -1);
     if (br_if) {
         tcg_wasm_out_op(s, OPC_END);
     }
 }
 
-static void tcg_wasm_out_br(TCGContext *s, TCGLabel *l)
-{
-    tcg_wasm_out_br_to_label(s, l, false);
-}
-
-static void tcg_wasm_out_brcond(TCGContext *s, TCGType type,
-                                TCGReg arg1, TCGReg arg2,
-                                TCGCond cond, TCGLabel *l)
-{
-    tcg_wasm_out_cond(s, type, cond, arg1, arg2);
-    tcg_wasm_out_br_to_label(s, l, true);
-}
-
-#define CTX_OFFSET(f) offsetof(struct WasmContext, f)
-
-static intptr_t tcg_wasm_out_get_ctx(TCGContext *s, intptr_t off)
-{
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, CTX_IDX);
-    return tcg_wasm_out_norm_ptr(s, off);
-}
+#define CTX_ADDR(f) (WASM_LOW_CTX + offsetof(struct WasmContext, f))
 
 static void tcg_wasm_out_exit_tb(TCGContext *s, uintptr_t arg)
 {
-    intptr_t ofs;
-
-    /* Store ctx.tb_ptr = 0 which indicates there is no next TB */
-    ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(tb_ptr));
-    tcg_wasm_out_op_const(s, OPC_I64_CONST, 0);
-    tcg_wasm_out_op_ldst(s, OPC_I64_STORE, 0, ofs);
-
-    /* Return the control to the caller */
-    tcg_wasm_out_op_const(s, OPC_I64_CONST, arg);
+    tcg_wasm_out_const(s, WASM_I64, arg);
     tcg_wasm_out_op(s, OPC_RETURN);
 }
 
@@ -870,7 +774,6 @@ static __thread QSIMPLEQ_HEAD(, HelperInfo) helpers;
 
 typedef struct RelocInfo {
     struct WasmReloc val;
-    bool in_prologue;
     QSIMPLEQ_ENTRY(RelocInfo) entry;
 } RelocInfo;
 
@@ -882,597 +785,294 @@ static void init_helpers(void)
     QSIMPLEQ_INIT(&relocs);
 }
 
-/* Appends to the type of the helper registered last. */
-static void helper_type_out8(uint8_t v)
+/* Which of the TB's helpers @func is: a new one if it was not called before. */
+static uint32_t helper_index(intptr_t func, const uint8_t *type, int type_len,
+                             int access, uint32_t oi)
 {
-    struct WasmHelper *h = &QSIMPLEQ_LAST(&helpers, HelperInfo, entry)->val;
-
-    tcg_debug_assert(h->type_len < sizeof(h->type));
-    h->type[h->type_len++] = v;
-}
-
-static void register_helper(intptr_t func)
-{
-    HelperInfo *e = tcg_malloc(sizeof(*e));
-
-    tcg_debug_assert(func >= 0);
-    e->val = (struct WasmHelper){ .func = func };
-    QSIMPLEQ_INSERT_TAIL(&helpers, e, entry);
-}
-
-static int64_t get_helper_idx(intptr_t func)
-{
-    int64_t idx = 0;
+    uint32_t idx = 0;
     HelperInfo *e;
 
     QSIMPLEQ_FOREACH(e, &helpers, entry) {
-        if (e->val.func == func) {
+        if (e->val.func == func && e->val.access == access && e->val.oi == oi) {
             return idx;
         }
         idx++;
     }
-    return -1;
+    e = tcg_malloc(sizeof(*e));
+    e->val = (struct WasmHelper){ .func = func, .oi = oi, .access = access,
+                                  .type_len = type_len };
+    tcg_debug_assert(type_len <= sizeof(e->val.type));
+    memcpy(e->val.type, type, type_len);
+    QSIMPLEQ_INSERT_TAIL(&helpers, e, entry);
+    return idx;
 }
 
-/* An index to be filled in once the TB joins a module (tcg/wasm64.c) goes here. */
-static void add_reloc(uint32_t helper)
+/* A call whose function's index is filled in once the TB joins a module (tcg/wasm64.c). */
+static void tcg_wasm_out_call_reloc(TCGContext *s, WasmInsn opc, uint32_t helper)
 {
     RelocInfo *r = tcg_malloc(sizeof(*r));
 
-    r->val = (struct WasmReloc){ sub_buf_len(), helper };
-    r->in_prologue = out_buf == &prologue_buf;
+    tcg_wasm_out_op(s, opc);
+    r->val = (struct WasmReloc){ body.len, helper };
     QSIMPLEQ_INSERT_TAIL(&relocs, r, entry);
-}
-
-static void tcg_wasm_out_reloc_space(TCGContext *s)
-{
-    for (int i = 0; i < WASM_RELOC_LEN; i++) {
-        tcg_wasm_out8(s, i < WASM_RELOC_LEN - 1 ? 0x80 : 0);
+    for (int i = 0; i < WASM_INDEX_LEN; i++) {
+        tcg_wasm_out8(s, 0);
     }
 }
 
-static void tcg_wasm_out_call_helper(TCGContext *s, intptr_t func)
-{
-    tcg_wasm_out_op(s, OPC_CALL);
-    add_reloc(get_helper_idx(func));
-    tcg_wasm_out_reloc_space(s);
-}
-
-/* Tail calls the module's own function that goes to TB @reg (tcg/wasm64.c). */
-static void tcg_wasm_out_goto(TCGContext *s, int local)
-{
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, CTX_IDX);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, local);
-    tcg_wasm_out_op(s, OPC_RETURN_CALL);
-    add_reloc(WASM_GOTO);
-    tcg_wasm_out_reloc_space(s);
-}
+/* The call before a goto_ptr was helper_lookup_tb_probe: one function does both. */
+static __thread bool probe_pending;
 
 static void tcg_wasm_out_goto_ptr(TCGContext *s, TCGReg arg)
 {
-    tcg_wasm_out_goto(s, REG_IDX(arg));
+    if (probe_pending) {
+        tcg_debug_assert(arg == TCG_REG_R0);
+        probe_pending = false;
+        for (int i = 1; i <= 3; i++) {
+            tcg_wasm_out_get(s, ARG_SLOT + i, WASM_I64);
+        }
+        tcg_wasm_out_call_reloc(s, OPC_RETURN_CALL, WASM_PROBE);
+        return;
+    }
+    tcg_wasm_out_get(s, arg, WASM_I32);
+    tcg_wasm_out_call_reloc(s, OPC_RETURN_CALL, WASM_GOTO);
 }
 
 static void tcg_wasm_out_goto_tb(
     TCGContext *s, int which, uintptr_t cur_reset_ptr)
 {
     struct WasmTBHeader *h = (struct WasmTBHeader *)s->code_buf;
-    intptr_t ofs;
+    int to = spare_local(WASM_I32);
 
-    tcg_wasm_out_op_const(s, OPC_I64_CONST, get_jmp_target_addr(s, which));
-    ofs = tcg_wasm_out_norm_ptr(s, 0);
-    tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_TEE, TMP64_LOCAL_0_IDX);
+    tcg_wasm_out_const(s, WASM_I32, 0);
+    tcg_wasm_out_ldst(s, OPC_I32_LOAD, get_jmp_target_addr(s, which));
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_TEE, to);
 
     /*
      * If this and the target join the same module, its address and function go
      * here (tcg/wasm64.c): no table, no type check. No TB has address 0.
      */
-    tcg_wasm_out_op(s, OPC_I64_CONST);
+    tcg_wasm_out_op(s, OPC_I32_CONST);
     h->links[which].slot = get_jmp_target_addr(s, which);
-    h->links[which].addr_at = sub_buf_len();
-    tcg_wasm_out_reloc_space(s);
-    tcg_wasm_out_op(s, OPC_I64_EQ);
-    tcg_wasm_out_op_block(s, OPC_IF, BLOCK_NORET);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, CTX_IDX);
+    h->links[which].addr_at = body.len;
+    for (int i = 0; i < WASM_ADDRESS_LEN; i++) {
+        tcg_wasm_out8(s, i < WASM_ADDRESS_LEN - 1 ? 0x80 : 0);
+    }
+    tcg_wasm_out_op(s, OPC_I32_EQ);
+    tcg_wasm_out_op_block(s, OPC_IF, WASM_VOID);
     tcg_wasm_out_op(s, OPC_RETURN_CALL);
-    h->links[which].func_at = sub_buf_len();
-    tcg_wasm_out_reloc_space(s);
+    h->links[which].func_at = body.len;
+    for (int i = 0; i < WASM_INDEX_LEN; i++) {
+        tcg_wasm_out8(s, 0);
+    }
     tcg_wasm_out_op(s, OPC_END);
 
     /* Goto the target TB if it's registered. */
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, TMP64_LOCAL_0_IDX);
-    tcg_wasm_out_op_const(s, OPC_I64_CONST, cur_reset_ptr);
-    tcg_wasm_out_op(s, OPC_I64_NE);
-    tcg_wasm_out_op_block(s, OPC_IF, BLOCK_NORET);
-    tcg_wasm_out_goto(s, TMP64_LOCAL_0_IDX);
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, to);
+    tcg_wasm_out_const(s, WASM_I32, cur_reset_ptr);
+    tcg_wasm_out_op(s, OPC_I32_NE);
+    tcg_wasm_hint(true);
+    tcg_wasm_out_op_block(s, OPC_IF, WASM_VOID);
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, to);
+    tcg_wasm_out_call_reloc(s, OPC_RETURN_CALL, WASM_GOTO);
     tcg_wasm_out_op(s, OPC_END);
 }
 
-static void push_arg_i64(TCGContext *s, int *stack_offset)
+/* A helper's type for a typecode: an i128 goes by address. */
+static WasmType wasm_type_of_typecode(int code)
 {
-    intptr_t ofs;
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(TCG_REG_CALL_STACK));
-    ofs = tcg_wasm_out_norm_ptr(s, *stack_offset);
-    tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
-    *stack_offset = *stack_offset + 8;
-}
-
-static void gen_call(TCGContext *s,
-                     const TCGHelperInfo *info, intptr_t func)
-{
-    unsigned typemask = info->typemask;
-    int rettype = typemask & 7;
-    int stack_offset = 0;
-    intptr_t ofs;
-
-    if (rettype ==  dh_typecode_i128) {
-        /* receive 128bit return value via the buffer */
-        ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(buf128));
-        tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
-    }
-
-    for (typemask >>= 3; typemask; typemask >>= 3) {
-        switch (typemask & 7) {
-        case dh_typecode_void:
-            break;
-        case dh_typecode_i32:
-        case dh_typecode_s32:
-            push_arg_i64(s, &stack_offset);
-            tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
-            break;
-        case dh_typecode_i64:
-        case dh_typecode_s64:
-            push_arg_i64(s, &stack_offset);
-            break;
-        case dh_typecode_i128:
-            tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(TCG_REG_CALL_STACK));
-            tcg_wasm_out_op_const(s, OPC_I64_CONST, stack_offset);
-            tcg_wasm_out_op(s, OPC_I64_ADD);
-            stack_offset += 16;
-            break;
-        case dh_typecode_ptr:
-            push_arg_i64(s, &stack_offset);
-            break;
-        default:
-            g_assert_not_reached();
-        }
-    }
-
-    tcg_wasm_out_call_helper(s, func);
-
-    switch (rettype) {
-    case dh_typecode_void:
-        break;
-    case dh_typecode_i32:
-    case dh_typecode_s32:
-        tcg_wasm_out_op(s, OPC_I64_EXTEND_I32_S);
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(TCG_REG_R0));
-        break;
-    case dh_typecode_i64:
-    case dh_typecode_s64:
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(TCG_REG_R0));
-        break;
-    case dh_typecode_i128:
-        ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(buf128));
-        tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
-        ofs = tcg_wasm_out_norm_ptr(s, 0);
-        tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(TCG_REG_R0));
-        ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(buf128));
-        tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
-        ofs = tcg_wasm_out_norm_ptr(s, 8);
-        tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(TCG_REG_R1));
-        break;
-    case dh_typecode_ptr:
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(TCG_REG_R0));
-        break;
-    default:
-        g_assert_not_reached();
-    }
-}
-
-static void gen_func_type_call(TCGContext *s, const TCGHelperInfo *info)
-{
-    unsigned typemask = info->typemask;
-    int rettype = typemask & 7;
-    uint32_t vec_size = 0;
-
-    if (rettype == dh_typecode_i128) {
-        vec_size++;
-    }
-    for (int m = typemask >> 3; m; m >>= 3) {
-        if ((m & 7) != dh_typecode_void) {
-            vec_size++;
-        }
-    }
-
-    helper_type_out8(0x60);
-    helper_type_out8(vec_size);
-
-    if (rettype == dh_typecode_i128) {
-        helper_type_out8(PTR_TYPE);
-    }
-
-    for (int m = typemask >> 3; m; m >>= 3) {
-        switch (m & 7) {
-        case dh_typecode_void:
-            break;
-        case dh_typecode_i32:
-        case dh_typecode_s32:
-            helper_type_out8(0x7f);
-            break;
-        case dh_typecode_i64:
-        case dh_typecode_s64:
-            helper_type_out8(0x7e);
-            break;
-        case dh_typecode_i128:
-            helper_type_out8(PTR_TYPE);
-            break;
-        case dh_typecode_ptr:
-            helper_type_out8(PTR_TYPE);
-            break;
-        default:
-            g_assert_not_reached();
-        }
-    }
-
-    switch (rettype) {
-    case dh_typecode_void:
-    case dh_typecode_i128:
-        helper_type_out8(0x0);
-        break;
-    case dh_typecode_i32:
-    case dh_typecode_s32:
-        helper_type_out8(0x1);
-        helper_type_out8(0x7f);
-        break;
-    case dh_typecode_i64:
-    case dh_typecode_s64:
-        helper_type_out8(0x1);
-        helper_type_out8(0x7e);
-        break;
-    case dh_typecode_ptr:
-        helper_type_out8(0x1);
-        helper_type_out8(PTR_TYPE);
-        break;
-    default:
-        g_assert_not_reached();
-    }
+    return code == dh_typecode_i32 || code == dh_typecode_s32 ? WASM_I32
+                                                              : WASM_I64;
 }
 
 static void tcg_wasm_out_call(TCGContext *s, intptr_t func,
                               const TCGHelperInfo *info)
 {
-    intptr_t ofs;
+    int rettype = info->typemask & 7;
+    bool ret_i128 = rettype == dh_typecode_i128;
+    uint8_t type[sizeof(((struct WasmHelper *)0)->type)] = { 0x60 };
+    int nargs = 0, len = 2, slot = ARG_SLOT;
+    uint32_t helper;
 
-    if (get_helper_idx(func) < 0) {
-        register_helper(func);
-        gen_func_type_call(s, info);
+    if (func == (intptr_t)helper_lookup_tb_probe) {
+        /* Its fast path is a function of the module's own, that calls this on a miss. */
+        static const uint8_t lookup_type[] = { 0x60, 1, WASM_I64, 1, WASM_I64 };
+
+        probe_pending = true;
+        helper_index((intptr_t)helper_lookup_tb_ptr, lookup_type,
+                     sizeof(lookup_type), WASM_NO_ACCESS, 0);
+        return;
     }
 
-    ofs = tcg_wasm_out_get_ctx(s, CTX_OFFSET(tci_tb_ptr));
-    tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
-    ofs = tcg_wasm_out_norm_ptr(s, 0);
-    tcg_wasm_out_op_const(s, OPC_I64_CONST, (uint64_t)s->code_ptr);
-    tcg_wasm_out_op_ldst(s, OPC_I64_STORE, 0, ofs);
-
-    gen_call(s, info, func);
-}
-
-static void gen_func_type_qemu_ld(TCGContext *s, uint32_t oi)
-{
-    helper_type_out8(0x60);
-    helper_type_out8(0x4);
-    helper_type_out8(PTR_TYPE);
-    helper_type_out8(0x7e);
-    helper_type_out8(0x7f);
-    helper_type_out8(PTR_TYPE);
-    helper_type_out8(0x1);
-    helper_type_out8(0x7e);
-}
-
-static void gen_func_type_qemu_st(TCGContext *s, uint32_t oi)
-{
-    MemOp mop = get_memop(oi);
-
-    helper_type_out8(0x60);
-    helper_type_out8(0x5);
-    helper_type_out8(PTR_TYPE);
-    helper_type_out8(0x7e);
-    switch (mop & MO_SSIZE) {
-    case MO_UQ:
-        helper_type_out8(0x7e);
-        break;
-    default:
-        helper_type_out8(0x7f);
-        break;
+    if (ret_i128) {
+        type[len++] = WASM_I64;
+        nargs++;
+        tcg_wasm_out_const(s, WASM_I64, CTX_ADDR(buf128));
     }
-    helper_type_out8(0x7f);
-    helper_type_out8(PTR_TYPE);
-    helper_type_out8(0x0);
-}
+    for (unsigned m = info->typemask >> 3; m; m >>= 3) {
+        WasmType t = wasm_type_of_typecode(m & 7);
 
-static void *qemu_ld_helper_ptr(uint32_t oi)
-{
-    MemOp mop = get_memop(oi);
-    switch (mop & MO_SSIZE) {
-    case MO_UB:
-        return helper_ldub_mmu;
-    case MO_SB:
-        return helper_ldsb_mmu;
-    case MO_UW:
-        return helper_lduw_mmu;
-    case MO_SW:
-        return helper_ldsw_mmu;
-    case MO_UL:
-        return helper_ldul_mmu;
-    case MO_SL:
-        return helper_ldsl_mmu;
-    case MO_UQ:
-        return helper_ldq_mmu;
-    default:
-        g_assert_not_reached();
+        tcg_debug_assert((m & 7) != dh_typecode_void);
+        if ((m & 7) == dh_typecode_i128) {
+            uint32_t at = WASM_LOW_STACK + (slot - ARG_SLOT) * 8;
+
+            for (int i = 0; i < 2; i++) {
+                tcg_wasm_out_const(s, WASM_I32, 0);
+                tcg_wasm_out_get(s, slot++, WASM_I64);
+                tcg_wasm_out_ldst(s, OPC_I64_STORE, at + 8 * i);
+            }
+            tcg_wasm_out_const(s, WASM_I64, at);
+        } else {
+            tcg_wasm_out_get(s, slot++, t);
+        }
+        type[len++] = t;
+        nargs++;
+    }
+    type[1] = nargs;
+    if (rettype != dh_typecode_void && !ret_i128) {
+        type[len++] = 1;
+        type[len++] = wasm_type_of_typecode(rettype);
+    } else {
+        type[len++] = 0;
+    }
+    helper = helper_index(func, type, len, WASM_NO_ACCESS, 0);
+
+    if (!(info->flags & TCG_CALL_NO_READ_GLOBALS)) { /* it may raise an exception */
+        tcg_wasm_out_const(s, WASM_I32, 0);
+        tcg_wasm_out_const(s, WASM_I32, (uintptr_t)s->code_ptr);
+        tcg_wasm_out_ldst(s, OPC_I32_STORE, CTX_ADDR(ra));
+    }
+    tcg_wasm_out_call_reloc(s, OPC_CALL, helper);
+    forget_slots(ARG_SLOT);
+
+    if (ret_i128) {
+        for (int i = 0; i < 2; i++) {
+            tcg_wasm_out_const(s, WASM_I32, 0);
+            tcg_wasm_out_ldst(s, OPC_I64_LOAD, CTX_ADDR(buf128) + 8 * i);
+            tcg_wasm_out_set(s, TCG_REG_R0 + i, WASM_I64);
+        }
+    } else if (rettype != dh_typecode_void) {
+        tcg_wasm_out_set(s, TCG_REG_R0, wasm_type_of_typecode(rettype));
     }
 }
 
 #define MIN_TLB_MASK_TABLE_OFS INT_MIN
 
 /*
- * Looks @addr_reg up in the TLB. Leaves the innermost block on a miss; on a hit
- * the host address is in the local this returns.
+ * Looks @addr up in its flat table (include/exec/tlb-common.h): leaves the
+ * page's addend, or 0 for the slow path, on wasm's stack and in local @addend.
  */
-static uint8_t prepare_host_addr_wasm(TCGContext *s, TCGReg addr_reg,
-                                      MemOpIdx oi, bool is_ld)
+static void tcg_wasm_out_tlb_lookup(TCGContext *s, TCGReg addr, MemOpIdx oi,
+                                    bool is_ld, int addend)
 {
     MemOp opc = get_memop(oi);
-    TCGAtomAlign aa;
-    unsigned a_mask;
+    unsigned a_bits = atom_and_align_for_opc(s, opc, MO_ATOM_IFALIGN,
+                                             false).align;
     unsigned s_bits = opc & MO_SIZE;
-    unsigned s_mask = (1u << s_bits) - 1;
-    int mem_index = get_mmuidx(oi);
-    int fast_ofs = tlb_mask_table_ofs(s, mem_index);
-    int mask_ofs = fast_ofs + offsetof(CPUTLBDescFast, mask);
-    int table_ofs = fast_ofs + offsetof(CPUTLBDescFast, table);
-    int add_off = offsetof(CPUTLBEntry, addend);
-    tcg_target_long compare_mask;
-    int offset;
-
-    uint8_t tmp1 = TMP64_LOCAL_0_IDX;
-    uint8_t tmp2 = TMP64_LOCAL_1_IDX;
-
-    if (!tcg_use_softmmu) {
-        g_assert_not_reached();
-    }
-
-    aa = atom_and_align_for_opc(s, opc, MO_ATOM_IFALIGN, false);
-    a_mask = (1u << aa.align) - 1;
-
-    /* Get the CPUTLBEntry offset */
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(addr_reg));
-    tcg_wasm_out_op_const(s, OPC_I64_CONST,
-                          TARGET_PAGE_BITS - CPU_TLB_ENTRY_BITS);
-    tcg_wasm_out_op(s, OPC_I64_SHR_U);
-
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(TCG_AREG0));
-    offset = tcg_wasm_out_norm_ptr(s, mask_ofs);
-    tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, offset);
-    tcg_wasm_out_op(s, OPC_I64_AND);
-
-    /* Get the pointer to the target CPUTLBEntry */
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(TCG_AREG0));
-    offset = tcg_wasm_out_norm_ptr(s, table_ofs);
-    tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, offset);
-    tcg_wasm_out_op(s, OPC_I64_ADD);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_TEE, tmp1);
-
-    /* Load the tlb copmarator */
-    offset = tcg_wasm_out_norm_ptr(s, is_ld ? offsetof(CPUTLBEntry, addr_read)
-                                   : offsetof(CPUTLBEntry, addr_write));
-    tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, offset);
-
     /*
-     * For aligned accesses, we check the first byte and include the
-     * alignment bits within the address.  For unaligned access, we
-     * check that we don't cross pages using the address of the last
-     * byte of the access.
+     * An access is on one page if it is aligned to its size. One that is not
+     * goes the slow way, but for 8 bytes at a multiple of 4: those are the
+     * words of an LDM or STM.
      */
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(addr_reg));
-    if (a_mask < s_mask) {
-        tcg_wasm_out_op_const(s, OPC_I64_CONST, s_mask - a_mask);
-        tcg_wasm_out_op(s, OPC_I64_ADD);
+    unsigned low = MIN(MAX(a_bits, s_bits), 2);
+
+    tcg_debug_assert(s_bits <= 3 && a_bits <= 3);
+    tcg_wasm_out_get(s, addr, WASM_I32);
+    tcg_wasm_out_const(s, WASM_I32, 10);
+    tcg_wasm_out_op(s, OPC_I32_ROTR);
+    tcg_wasm_out_const(s, WASM_I32, (TLB_FLAT_PAGES - 1) << 2 |
+                                    ((1u << low) - 1) << 22);
+    tcg_wasm_out_op(s, OPC_I32_AND);
+    tcg_wasm_out_ldst(s, OPC_I32_LOAD, tlb_flat_table(get_mmuidx(oi), !is_ld));
+    if (low < MAX(a_bits, s_bits)) {
+        /* 8 bytes: from a multiple of 8, or not over the page's end */
+        tcg_wasm_out_const(s, WASM_I32, 0);
+        tcg_wasm_out_get(s, addr, WASM_I32);
+        tcg_wasm_out_const(s, WASM_I32, a_bits == 3 ? 7 : ~TARGET_PAGE_MASK);
+        tcg_wasm_out_op(s, OPC_I32_AND);
+        tcg_wasm_out_const(s, WASM_I32, a_bits == 3 ? 0 : TARGET_PAGE_SIZE - 8);
+        tcg_wasm_out_op(s, OPC_I32_LE_U);
+        tcg_wasm_out_op(s, OPC_SELECT);
     }
-    compare_mask = (uint64_t)TARGET_PAGE_MASK | a_mask;
-    tcg_wasm_out_op_const(s, OPC_I64_CONST, compare_mask);
-    tcg_wasm_out_op(s, OPC_I64_AND);
-
-    /* Compare masked address with the TLB entry. */
-    tcg_wasm_out_op(s, OPC_I64_NE);
-    tcg_wasm_hint_unlikely();
-    tcg_wasm_out_op_idx(s, OPC_BR_IF, 0);
-
-    /* TLB Hit - translate address using addend.  */
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, tmp1);
-    offset = tcg_wasm_out_norm_ptr(s, add_off);
-    tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, offset);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(addr_reg));
-    tcg_wasm_out_op(s, OPC_I64_ADD);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, tmp2);
-
-    return tmp2;
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_TEE, addend);
 }
 
-static void tcg_wasm_out_qemu_ld_direct(
-    TCGContext *s, TCGReg r, uint8_t base, MemOp opc)
+static void tcg_wasm_out_host_addr(TCGContext *s, TCGReg addr, int addend)
 {
-    intptr_t ofs;
-    switch (opc & (MO_SSIZE)) {
-    case MO_UB:
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, base);
-        ofs = tcg_wasm_out_norm_ptr(s, 0);
-        tcg_wasm_out_op_ldst(s, OPC_I64_LOAD8_U, 0, ofs);
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(r));
-        break;
-    case MO_SB:
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, base);
-        ofs = tcg_wasm_out_norm_ptr(s, 0);
-        tcg_wasm_out_op_ldst(s, OPC_I64_LOAD8_S, 0, ofs);
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(r));
-        break;
-    case MO_UW:
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, base);
-        ofs = tcg_wasm_out_norm_ptr(s, 0);
-        tcg_wasm_out_op_ldst(s, OPC_I64_LOAD16_U, 0, ofs);
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(r));
-        break;
-    case MO_SW:
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, base);
-        ofs = tcg_wasm_out_norm_ptr(s, 0);
-        tcg_wasm_out_op_ldst(s, OPC_I64_LOAD16_S, 0, ofs);
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(r));
-        break;
-    case MO_UL:
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, base);
-        ofs = tcg_wasm_out_norm_ptr(s, 0);
-        tcg_wasm_out_op_ldst(s, OPC_I64_LOAD32_U, 0, ofs);
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(r));
-        break;
-    case MO_SL:
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, base);
-        ofs = tcg_wasm_out_norm_ptr(s, 0);
-        tcg_wasm_out_op_ldst(s, OPC_I64_LOAD32_S, 0, ofs);
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(r));
-        break;
-    case MO_UQ:
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, base);
-        ofs = tcg_wasm_out_norm_ptr(s, 0);
-        tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(r));
-        break;
-    default:
-        g_assert_not_reached();
-    }
+    tcg_wasm_out_get(s, addr, WASM_I32);
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, addend);
+    tcg_wasm_out_op(s, OPC_I32_ADD);
 }
 
-static void tcg_wasm_out_qemu_ld(TCGContext *s, TCGReg data_reg,
-                                 TCGReg addr_reg, MemOpIdx oi)
+static void tcg_wasm_out_qemu_ld(TCGContext *s, TCGType type, TCGReg data,
+                                 TCGReg addr, MemOpIdx oi)
 {
-    intptr_t func = (intptr_t)qemu_ld_helper_ptr(oi);
-    MemOp mop = get_memop(oi);
-    uint8_t base_var;
+    static const struct {
+        void *helper;
+        WasmInsn i32, i64;
+    } ops[] = {
+        [MO_UB] = { helper_ldub_mmu, OPC_I32_LOAD8_U, OPC_I64_LOAD8_U },
+        [MO_SB] = { helper_ldsb_mmu, OPC_I32_LOAD8_S, OPC_I64_LOAD8_S },
+        [MO_UW] = { helper_lduw_mmu, OPC_I32_LOAD16_U, OPC_I64_LOAD16_U },
+        [MO_SW] = { helper_ldsw_mmu, OPC_I32_LOAD16_S, OPC_I64_LOAD16_S },
+        [MO_UL] = { helper_ldul_mmu, OPC_I32_LOAD, OPC_I64_LOAD32_U },
+        [MO_SL] = { helper_ldsl_mmu, OPC_I32_LOAD, OPC_I64_LOAD32_S },
+        [MO_UQ] = { helper_ldq_mmu, 0, OPC_I64_LOAD },
+    };
+    static const uint8_t ftype[] = {
+        0x60, 4, WASM_I64, WASM_I64, WASM_I32, WASM_I64, 1, WASM_I64
+    };
+    int op = get_memop(oi) & MO_SSIZE;
+    WasmType t = wasm_type(type);
+    int addend = spare_local(WASM_I32);
 
-    if (get_helper_idx(func) < 0) {
-        register_helper(func);
-        gen_func_type_qemu_ld(s, oi);
-    }
-
-    tcg_wasm_out_op_block(s, OPC_BLOCK, BLOCK_NORET);
-    tcg_wasm_out_op_block(s, OPC_BLOCK, BLOCK_NORET);
-    base_var = prepare_host_addr_wasm(s, addr_reg, oi, true);
-    tcg_wasm_out_qemu_ld_direct(s, data_reg, base_var, mop);
-    tcg_wasm_out_op_idx(s, OPC_BR, 1);
+    tcg_wasm_out_tlb_lookup(s, addr, oi, true, addend);
+    tcg_wasm_hint(true);
+    tcg_wasm_out_op_block(s, OPC_IF, t);
+    tcg_wasm_out_host_addr(s, addr, addend);
+    tcg_wasm_out_ldst(s, t == WASM_I32 ? ops[op].i32 : ops[op].i64, 0);
+    tcg_wasm_out_op(s, OPC_ELSE);
+    tcg_wasm_out_get(s, addr, WASM_I32);
+    tcg_wasm_out_const(s, WASM_I32, (uintptr_t)s->code_ptr);
+    tcg_wasm_out_call_reloc(s, OPC_CALL, helper_index(
+        (intptr_t)ops[op].helper, ftype, sizeof(ftype),
+        t == WASM_I32 ? WASM_LD_I32 : WASM_LD_I64, oi));
     tcg_wasm_out_op(s, OPC_END);
-
-    /* call the target helper */
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(TCG_AREG0));
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(addr_reg));
-    tcg_wasm_out_op_const(s, OPC_I32_CONST, oi);
-    tcg_wasm_out_op_const(s, OPC_I64_CONST, (intptr_t)s->code_ptr);
-
-    tcg_wasm_out_call_helper(s, func);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(data_reg));
-
-    tcg_wasm_out_op(s, OPC_END);
+    tcg_wasm_out_set(s, data, t);
 }
 
-static void *qemu_st_helper_ptr(uint32_t oi)
+static void tcg_wasm_out_qemu_st(TCGContext *s, TCGReg data, TCGReg addr,
+                                 MemOpIdx oi)
 {
-    MemOp mop = get_memop(oi);
-    switch (mop & MO_SIZE) {
-    case MO_8:
-        return helper_stb_mmu;
-    case MO_16:
-        return helper_stw_mmu;
-    case MO_32:
-        return helper_stl_mmu;
-    case MO_64:
-        return helper_stq_mmu;
-    default:
-        g_assert_not_reached();
-    }
-}
+    static const struct {
+        void *helper;
+        WasmInsn insn;
+    } ops[] = {
+        [MO_8] = { helper_stb_mmu, OPC_I32_STORE8 },
+        [MO_16] = { helper_stw_mmu, OPC_I32_STORE16 },
+        [MO_32] = { helper_stl_mmu, OPC_I32_STORE },
+        [MO_64] = { helper_stq_mmu, OPC_I64_STORE },
+    };
+    int op = get_memop(oi) & MO_SIZE;
+    WasmType t = op == MO_64 ? WASM_I64 : WASM_I32;
+    const uint8_t ftype[] = {
+        0x60, 5, WASM_I64, WASM_I64, t, WASM_I32, WASM_I64, 0
+    };
+    int addend = spare_local(WASM_I32);
 
-static void tcg_wasm_out_qemu_st_direct(
-    TCGContext *s, TCGReg lo, uint8_t base, MemOp opc)
-{
-    intptr_t ofs;
-    switch (opc & (MO_SSIZE)) {
-    case MO_8:
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, base);
-        ofs = tcg_wasm_out_norm_ptr(s, 0);
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(lo));
-        tcg_wasm_out_op_ldst(s, OPC_I64_STORE8, 0, ofs);
-        break;
-    case MO_16:
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, base);
-        ofs = tcg_wasm_out_norm_ptr(s, 0);
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(lo));
-        tcg_wasm_out_op_ldst(s, OPC_I64_STORE16, 0, ofs);
-        break;
-    case MO_32:
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, base);
-        ofs = tcg_wasm_out_norm_ptr(s, 0);
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(lo));
-        tcg_wasm_out_op_ldst(s, OPC_I64_STORE32, 0, ofs);
-        break;
-    case MO_64:
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, base);
-        ofs = tcg_wasm_out_norm_ptr(s, 0);
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(lo));
-        tcg_wasm_out_op_ldst(s, OPC_I64_STORE, 0, ofs);
-        break;
-    default:
-        g_assert_not_reached();
-    }
-}
-
-static void tcg_wasm_out_qemu_st(TCGContext *s, TCGReg data_reg,
-                                 TCGReg addr_reg, MemOpIdx oi)
-{
-    intptr_t func = (intptr_t)qemu_st_helper_ptr(oi);
-    MemOp mop = get_memop(oi);
-    uint8_t base_var;
-
-    if (get_helper_idx(func) < 0) {
-        register_helper(func);
-        gen_func_type_qemu_st(s, oi);
-    }
-
-    tcg_wasm_out_op_block(s, OPC_BLOCK, BLOCK_NORET);
-    tcg_wasm_out_op_block(s, OPC_BLOCK, BLOCK_NORET);
-    base_var = prepare_host_addr_wasm(s, addr_reg, oi, false);
-    tcg_wasm_out_qemu_st_direct(s, data_reg, base_var, mop);
-    tcg_wasm_out_op_idx(s, OPC_BR, 1);
-    tcg_wasm_out_op(s, OPC_END);
-
-    /* call the target helper */
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(TCG_AREG0));
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(addr_reg));
-    switch (mop & MO_SSIZE) {
-    case MO_UQ:
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(data_reg));
-        break;
-    default:
-        tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, REG_IDX(data_reg));
-        tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
-        break;
-    }
-    tcg_wasm_out_op_const(s, OPC_I32_CONST, oi);
-    tcg_wasm_out_op_const(s, OPC_I64_CONST, (intptr_t)s->code_ptr);
-
-    tcg_wasm_out_call_helper(s, func);
-
+    tcg_wasm_out_tlb_lookup(s, addr, oi, false, addend);
+    tcg_wasm_hint(true);
+    tcg_wasm_out_op_block(s, OPC_IF, WASM_VOID);
+    tcg_wasm_out_host_addr(s, addr, addend);
+    tcg_wasm_out_get(s, data, t);
+    tcg_wasm_out_ldst(s, ops[op].insn, 0);
+    tcg_wasm_out_op(s, OPC_ELSE);
+    tcg_wasm_out_get(s, addr, WASM_I32);
+    tcg_wasm_out_get(s, data, t);
+    tcg_wasm_out_const(s, WASM_I32, (uintptr_t)s->code_ptr);
+    tcg_wasm_out_call_reloc(s, OPC_CALL, helper_index(
+        (intptr_t)ops[op].helper, ftype, sizeof(ftype),
+        t == WASM_I32 ? WASM_ST_I32 : WASM_ST_I64, oi));
     tcg_wasm_out_op(s, OPC_END);
 }
 
@@ -1636,11 +1236,7 @@ static void tgen_and(TCGContext *s, TCGType type,
                      TCGReg a0, TCGReg a1, TCGReg a2)
 {
     tcg_out_op_rrr(s, INDEX_op_and, a0, a1, a2);
-    /*
-     * Not an i64.and for 32 bits: V8's optimizing compiler on arm64 (13.6 and
-     * 14.6) tests all 64 bits when a branch depends on i32.wrap_i64(i64.and).
-     */
-    tcg_wasm_out_o1_i2_type(s, type, OPC_I32_AND, OPC_I64_AND, a0, a1, a2);
+    tcg_wasm_out_o1_i2(s, type, OPC_I32_AND, OPC_I64_AND, a0, a1, a2);
 }
 
 static const TCGOutOpBinary outop_and = {
@@ -1652,7 +1248,7 @@ static void tgen_or(TCGContext *s, TCGType type,
                      TCGReg a0, TCGReg a1, TCGReg a2)
 {
     tcg_out_op_rrr(s, INDEX_op_or, a0, a1, a2);
-    tcg_wasm_out_o1_i2(s, OPC_I64_OR, a0, a1, a2);
+    tcg_wasm_out_o1_i2(s, type, OPC_I32_OR, OPC_I64_OR, a0, a1, a2);
 }
 
 static const TCGOutOpBinary outop_or = {
@@ -1664,7 +1260,7 @@ static void tgen_xor(TCGContext *s, TCGType type,
                      TCGReg a0, TCGReg a1, TCGReg a2)
 {
     tcg_out_op_rrr(s, INDEX_op_xor, a0, a1, a2);
-    tcg_wasm_out_o1_i2(s, OPC_I64_XOR, a0, a1, a2);
+    tcg_wasm_out_o1_i2(s, type, OPC_I32_XOR, OPC_I64_XOR, a0, a1, a2);
 }
 
 static const TCGOutOpBinary outop_xor = {
@@ -1676,7 +1272,7 @@ static void tgen_add(TCGContext *s, TCGType type,
                      TCGReg a0, TCGReg a1, TCGReg a2)
 {
     tcg_out_op_rrr(s, INDEX_op_add, a0, a1, a2);
-    tcg_wasm_out_o1_i2(s, OPC_I64_ADD, a0, a1, a2);
+    tcg_wasm_out_o1_i2(s, type, OPC_I32_ADD, OPC_I64_ADD, a0, a1, a2);
 }
 
 static const TCGOutOpBinary outop_add = {
@@ -1688,7 +1284,7 @@ static void tgen_sub(TCGContext *s, TCGType type,
                      TCGReg a0, TCGReg a1, TCGReg a2)
 {
     tcg_out_op_rrr(s, INDEX_op_sub, a0, a1, a2);
-    tcg_wasm_out_o1_i2(s, OPC_I64_SUB, a0, a1, a2);
+    tcg_wasm_out_o1_i2(s, type, OPC_I32_SUB, OPC_I64_SUB, a0, a1, a2);
 }
 
 static const TCGOutOpSubtract outop_sub = {
@@ -1700,7 +1296,7 @@ static void tgen_mul(TCGContext *s, TCGType type,
                      TCGReg a0, TCGReg a1, TCGReg a2)
 {
     tcg_out_op_rrr(s, INDEX_op_mul, a0, a1, a2);
-    tcg_wasm_out_o1_i2(s, OPC_I64_MUL, a0, a1, a2);
+    tcg_wasm_out_o1_i2(s, type, OPC_I32_MUL, OPC_I64_MUL, a0, a1, a2);
 }
 
 static const TCGOutOpBinary outop_mul = {
@@ -1711,8 +1307,9 @@ static const TCGOutOpBinary outop_mul = {
 static void tcg_out_sextract(TCGContext *s, TCGType type, TCGReg rd,
                              TCGReg rs, unsigned pos, unsigned len)
 {
+    tcg_debug_assert(pos == 0);
     tcg_out_op_rrbb(s, INDEX_op_sextract, rd, rs, pos, len);
-    tcg_wasm_out_sextract(s, rd, rs, pos, len);
+    tcg_wasm_out_sextract(s, type, rd, rs, len);
 }
 
 static const TCGOutOpExtract outop_sextract = {
@@ -1724,7 +1321,7 @@ static void tgen_shl(TCGContext *s, TCGType type,
                      TCGReg a0, TCGReg a1, TCGReg a2)
 {
     tcg_out_op_rrr(s, INDEX_op_shl, a0, a1, a2);
-    tcg_wasm_out_o1_i2(s, OPC_I64_SHL, a0, a1, a2);
+    tcg_wasm_out_o1_i2(s, type, OPC_I32_SHL, OPC_I64_SHL, a0, a1, a2);
 }
 
 static const TCGOutOpBinary outop_shl = {
@@ -1741,7 +1338,7 @@ static void tgen_shr(TCGContext *s, TCGType type,
         a1 = TCG_REG_TMP;
     }
     tcg_out_op_rrr(s, INDEX_op_shr, a0, a1, a2);
-    tcg_wasm_out_o1_i2_type(s, type, OPC_I32_SHR_U, OPC_I64_SHR_U,
+    tcg_wasm_out_o1_i2(s, type, OPC_I32_SHR_U, OPC_I64_SHR_U,
                             a0, orig_a1, a2);
 }
 
@@ -1759,7 +1356,7 @@ static void tgen_sar(TCGContext *s, TCGType type,
         a1 = TCG_REG_TMP;
     }
     tcg_out_op_rrr(s, INDEX_op_sar, a0, a1, a2);
-    tcg_wasm_out_o1_i2_type(s, type, OPC_I32_SHR_S, OPC_I64_SHR_S,
+    tcg_wasm_out_o1_i2(s, type, OPC_I32_SHR_S, OPC_I64_SHR_S,
                             a0, orig_a1, a2);
 }
 
@@ -1846,7 +1443,7 @@ static void tcg_tci_out_movi(TCGContext *s, TCGType type,
 static bool tcg_out_mov(TCGContext *s, TCGType type, TCGReg ret, TCGReg arg)
 {
     tcg_out_op_rr(s, INDEX_op_mov, ret, arg);
-    tcg_wasm_out_mov(s, ret, arg);
+    slots[ret] = slots[arg];
     return true;
 }
 
@@ -1882,22 +1479,16 @@ static void tcg_out_ldst(TCGContext *s, TCGOpcode op, TCGReg val,
 static void tcg_out_ld(TCGContext *s, TCGType type, TCGReg val, TCGReg base,
                        intptr_t offset)
 {
-    TCGOpcode op = INDEX_op_ld;
-    WasmInsn wasm_opc = OPC_I64_LOAD;
-
-    if (type == TCG_TYPE_I32) {
-        op = INDEX_op_ld32u;
-        wasm_opc = OPC_I64_LOAD32_U;
-    }
-    tcg_out_ldst(s, op, val, base, offset);
-    tcg_wasm_out_ld(s, wasm_opc, val, base, offset);
+    tcg_out_ldst(s, type == TCG_TYPE_I32 ? INDEX_op_ld32u : INDEX_op_ld,
+                 val, base, offset);
+    tcg_wasm_out_ld(s, type, OPC_I32_LOAD, OPC_I64_LOAD, val, base, offset);
 }
 
 static void tgen_ld8u(TCGContext *s, TCGType type, TCGReg dest,
                       TCGReg base, ptrdiff_t offset)
 {
     tcg_out_ldst(s, INDEX_op_ld8u, dest, base, offset);
-    tcg_wasm_out_ld(s, OPC_I64_LOAD8_U, dest, base, offset);
+    tcg_wasm_out_ld(s, type, OPC_I32_LOAD8_U, OPC_I64_LOAD8_U, dest, base, offset);
 }
 
 static const TCGOutOpLoad outop_ld8u = {
@@ -1909,7 +1500,7 @@ static void tgen_ld8s(TCGContext *s, TCGType type, TCGReg dest,
                       TCGReg base, ptrdiff_t offset)
 {
     tcg_out_ldst(s, INDEX_op_ld8s, dest, base, offset);
-    tcg_wasm_out_ld(s, OPC_I64_LOAD8_S, dest, base, offset);
+    tcg_wasm_out_ld(s, type, OPC_I32_LOAD8_S, OPC_I64_LOAD8_S, dest, base, offset);
 }
 
 static const TCGOutOpLoad outop_ld8s = {
@@ -1921,7 +1512,7 @@ static void tgen_ld16u(TCGContext *s, TCGType type, TCGReg dest,
                        TCGReg base, ptrdiff_t offset)
 {
     tcg_out_ldst(s, INDEX_op_ld16u, dest, base, offset);
-    tcg_wasm_out_ld(s, OPC_I64_LOAD16_U, dest, base, offset);
+    tcg_wasm_out_ld(s, type, OPC_I32_LOAD16_U, OPC_I64_LOAD16_U, dest, base, offset);
 }
 
 static const TCGOutOpLoad outop_ld16u = {
@@ -1933,7 +1524,7 @@ static void tgen_ld16s(TCGContext *s, TCGType type, TCGReg dest,
                        TCGReg base, ptrdiff_t offset)
 {
     tcg_out_ldst(s, INDEX_op_ld16s, dest, base, offset);
-    tcg_wasm_out_ld(s, OPC_I64_LOAD16_S, dest, base, offset);
+    tcg_wasm_out_ld(s, type, OPC_I32_LOAD16_S, OPC_I64_LOAD16_S, dest, base, offset);
 }
 
 static const TCGOutOpLoad outop_ld16s = {
@@ -1945,7 +1536,7 @@ static void tgen_ld32u(TCGContext *s, TCGType type, TCGReg dest,
                        TCGReg base, ptrdiff_t offset)
 {
     tcg_out_ldst(s, INDEX_op_ld32u, dest, base, offset);
-    tcg_wasm_out_ld(s, OPC_I64_LOAD32_U, dest, base, offset);
+    tcg_wasm_out_ld(s, type, OPC_I32_LOAD, OPC_I64_LOAD32_U, dest, base, offset);
 }
 
 static const TCGOutOpLoad outop_ld32u = {
@@ -1957,7 +1548,7 @@ static void tgen_ld32s(TCGContext *s, TCGType type, TCGReg dest,
                        TCGReg base, ptrdiff_t offset)
 {
     tcg_out_ldst(s, INDEX_op_ld32s, dest, base, offset);
-    tcg_wasm_out_ld(s, OPC_I64_LOAD32_S, dest, base, offset);
+    tcg_wasm_out_ld(s, type, OPC_I32_LOAD, OPC_I64_LOAD32_S, dest, base, offset);
 }
 
 static const TCGOutOpLoad outop_ld32s = {
@@ -1969,7 +1560,7 @@ static void tgen_st8(TCGContext *s, TCGType type, TCGReg data,
                      TCGReg base, ptrdiff_t offset)
 {
     tcg_out_ldst(s, INDEX_op_st8, data, base, offset);
-    tcg_wasm_out_st(s, OPC_I64_STORE8, data, base, offset);
+    tcg_wasm_out_st(s, OPC_I32_STORE8, data, base, offset);
 }
 
 static const TCGOutOpStore outop_st8 = {
@@ -1981,7 +1572,7 @@ static void tgen_st16(TCGContext *s, TCGType type, TCGReg data,
                       TCGReg base, ptrdiff_t offset)
 {
     tcg_out_ldst(s, INDEX_op_st16, data, base, offset);
-    tcg_wasm_out_st(s, OPC_I64_STORE16, data, base, offset);
+    tcg_wasm_out_st(s, OPC_I32_STORE16, data, base, offset);
 }
 
 static const TCGOutOpStore outop_st16 = {
@@ -1992,15 +1583,10 @@ static const TCGOutOpStore outop_st16 = {
 static void tcg_out_st(TCGContext *s, TCGType type, TCGReg val, TCGReg base,
                        intptr_t offset)
 {
-    TCGOpcode op = INDEX_op_st;
-    WasmInsn wasm_opc = OPC_I64_STORE;
-
-    if (type == TCG_TYPE_I32) {
-        op = INDEX_op_st32;
-        wasm_opc = OPC_I64_STORE32;
-    }
-    tcg_out_ldst(s, op, val, base, offset);
-    tcg_wasm_out_st(s, wasm_opc, val, base, offset);
+    tcg_out_ldst(s, type == TCG_TYPE_I32 ? INDEX_op_st32 : INDEX_op_st,
+                 val, base, offset);
+    tcg_wasm_out_st(s, type == TCG_TYPE_I32 ? OPC_I32_STORE : OPC_I64_STORE,
+                    val, base, offset);
 }
 
 static const TCGOutOpStore outop_st = {
@@ -2017,37 +1603,34 @@ static inline bool tcg_out_sti(TCGContext *s, TCGType type, TCGArg val,
 static void tcg_out_ext8s(TCGContext *s, TCGType type, TCGReg rd, TCGReg rs)
 {
     tcg_out_sextract(s, type, rd, rs, 0, 8);
-    tcg_wasm_out_sextract(s, rd, rs, 0, 8);
 }
 
 static void tcg_out_ext8u(TCGContext *s, TCGReg rd, TCGReg rs)
 {
     tcg_out_op_rrbb(s, INDEX_op_extract, rd, rs, 0, 8);
-    tcg_wasm_out_extract(s, rd, rs, 0, 8);
+    tcg_wasm_out_zext(s, rd, rs, 8);
 }
 
 static void tcg_out_ext16s(TCGContext *s, TCGType type, TCGReg rd, TCGReg rs)
 {
     tcg_out_sextract(s, type, rd, rs, 0, 16);
-    tcg_wasm_out_sextract(s, rd, rs, 0, 16);
 }
 
 static void tcg_out_ext16u(TCGContext *s, TCGReg rd, TCGReg rs)
 {
     tcg_out_op_rrbb(s, INDEX_op_extract, rd, rs, 0, 16);
-    tcg_wasm_out_extract(s, rd, rs, 0, 16);
+    tcg_wasm_out_zext(s, rd, rs, 16);
 }
 
 static void tcg_out_ext32s(TCGContext *s, TCGReg rd, TCGReg rs)
 {
     tcg_out_sextract(s, TCG_TYPE_I64, rd, rs, 0, 32);
-    tcg_wasm_out_sextract(s, rd, rs, 0, 32);
 }
 
 static void tcg_out_ext32u(TCGContext *s, TCGReg rd, TCGReg rs)
 {
     tcg_out_op_rrbb(s, INDEX_op_extract, rd, rs, 0, 32);
-    tcg_wasm_out_extract(s, rd, rs, 0, 32);
+    tcg_wasm_out_zext(s, rd, rs, 32);
 }
 
 static void tcg_out_exts_i32_i64(TCGContext *s, TCGReg rd, TCGReg rs)
@@ -2063,13 +1646,17 @@ static void tcg_out_extu_i32_i64(TCGContext *s, TCGReg rd, TCGReg rs)
 static void tcg_out_extrl_i64_i32(TCGContext *s, TCGReg rd, TCGReg rs)
 {
     tcg_out_op_rr(s, INDEX_op_mov, rd, rs);
-    tcg_wasm_out_extract(s, rd, rs, 0, 32);
+    tcg_wasm_out_zext(s, rd, rs, 32);
 }
 
 static void tgen_extrh_i64_i32(TCGContext *s, TCGType t, TCGReg a0, TCGReg a1)
 {
     tcg_out_op_rrbb(s, INDEX_op_extract, a0, a1, 32, 32);
-    tcg_wasm_out_extract(s, a0, a1, 32, 32);
+    tcg_wasm_out_get(s, a1, WASM_I64);
+    tcg_wasm_out_const(s, WASM_I64, 32);
+    tcg_wasm_out_op(s, OPC_I64_SHR_U);
+    tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
+    tcg_wasm_out_set(s, a0, WASM_I32);
 }
 
 static const TCGOutOpUnary outop_extrh_i64_i32 = {
@@ -2084,7 +1671,7 @@ static void tgen_divs(TCGContext *s, TCGType type,
                      ? INDEX_op_tci_divs32
                      : INDEX_op_divs);
     tcg_out_op_rrr(s, opc, a0, a1, a2);
-    tcg_wasm_out_o1_i2_type(s, type, OPC_I32_DIV_S, OPC_I64_DIV_S, a0, a1, a2);
+    tcg_wasm_out_o1_i2(s, type, OPC_I32_DIV_S, OPC_I64_DIV_S, a0, a1, a2);
 }
 
 static const TCGOutOpBinary outop_divs = {
@@ -2099,7 +1686,7 @@ static void tgen_divu(TCGContext *s, TCGType type,
                      ? INDEX_op_tci_divu32
                      : INDEX_op_divu);
     tcg_out_op_rrr(s, opc, a0, a1, a2);
-    tcg_wasm_out_o1_i2_type(s, type, OPC_I32_DIV_U, OPC_I64_DIV_U, a0, a1, a2);
+    tcg_wasm_out_o1_i2(s, type, OPC_I32_DIV_U, OPC_I64_DIV_U, a0, a1, a2);
 }
 
 static const TCGOutOpBinary outop_divu = {
@@ -2114,7 +1701,7 @@ static void tgen_rems(TCGContext *s, TCGType type,
                      ? INDEX_op_tci_rems32
                      : INDEX_op_rems);
     tcg_out_op_rrr(s, opc, a0, a1, a2);
-    tcg_wasm_out_o1_i2_type(s, type, OPC_I32_REM_S, OPC_I64_REM_S, a0, a1, a2);
+    tcg_wasm_out_o1_i2(s, type, OPC_I32_REM_S, OPC_I64_REM_S, a0, a1, a2);
 }
 
 static const TCGOutOpBinary outop_rems = {
@@ -2129,7 +1716,7 @@ static void tgen_remu(TCGContext *s, TCGType type,
                      ? INDEX_op_tci_remu32
                      : INDEX_op_remu);
     tcg_out_op_rrr(s, opc, a0, a1, a2);
-    tcg_wasm_out_o1_i2_type(s, type, OPC_I32_REM_U, OPC_I64_REM_U, a0, a1, a2);
+    tcg_wasm_out_o1_i2(s, type, OPC_I32_REM_U, OPC_I64_REM_U, a0, a1, a2);
 }
 
 static const TCGOutOpBinary outop_remu = {
@@ -2140,7 +1727,7 @@ static const TCGOutOpBinary outop_remu = {
 static void tgen_neg(TCGContext *s, TCGType type, TCGReg a0, TCGReg a1)
 {
     tcg_out_op_rr(s, INDEX_op_neg, a0, a1);
-    tcg_wasm_out_neg(s, a0, a1);
+    tcg_wasm_out_neg(s, type, a0, a1);
 }
 
 static const TCGOutOpUnary outop_neg = {
@@ -2172,7 +1759,7 @@ static void tgen_rotl(TCGContext *s, TCGType type,
                      ? INDEX_op_tci_rotl32
                      : INDEX_op_rotl);
     tcg_out_op_rrr(s, opc, a0, a1, a2);
-    tcg_wasm_out_o1_i2_type(s, type, OPC_I32_ROTL, OPC_I64_ROTL, a0, a1, a2);
+    tcg_wasm_out_o1_i2(s, type, OPC_I32_ROTL, OPC_I64_ROTL, a0, a1, a2);
 }
 
 static const TCGOutOpBinary outop_rotl = {
@@ -2187,7 +1774,7 @@ static void tgen_rotr(TCGContext *s, TCGType type,
                      ? INDEX_op_tci_rotr32
                      : INDEX_op_rotr);
     tcg_out_op_rrr(s, opc, a0, a1, a2);
-    tcg_wasm_out_o1_i2_type(s, type, OPC_I32_ROTR, OPC_I64_ROTR, a0, a1, a2);
+    tcg_wasm_out_o1_i2(s, type, OPC_I32_ROTR, OPC_I64_ROTR, a0, a1, a2);
 }
 
 static const TCGOutOpBinary outop_rotr = {
@@ -2230,7 +1817,8 @@ static void tgen_brcond(TCGContext *s, TCGType type, TCGCond cond,
 {
     tgen_setcond_tci(s, type, cond, TCG_REG_TMP, arg0, arg1);
     tcg_out_op_rl(s, INDEX_op_brcond, TCG_REG_TMP, l);
-    tcg_wasm_out_brcond(s, type, arg0, arg1, cond, l);
+    tcg_wasm_out_cond(s, type, cond, arg0, arg1, true);
+    tcg_wasm_out_br_to_label(s, l, true);
 }
 
 static const TCGOutOpBrcond outop_brcond = {
@@ -2241,7 +1829,7 @@ static const TCGOutOpBrcond outop_brcond = {
 static void tcg_out_br(TCGContext *s, TCGLabel *l)
 {
     tcg_out_op_l(s, INDEX_op_br, l);
-    tcg_wasm_out_br(s, l);
+    tcg_wasm_out_br_to_label(s, l, false);
 }
 
 static void tcg_out_exit_tb(TCGContext *s, uintptr_t arg)
@@ -2308,7 +1896,7 @@ static void tgen_qemu_ld(TCGContext *s, TCGType type, TCGReg data,
     } else {
         tcg_out_op_rrm(s, INDEX_op_qemu_ld, data, addr, oi);
     }
-    tcg_wasm_out_qemu_ld(s, data, addr, oi);
+    tcg_wasm_out_qemu_ld(s, type, data, addr, oi);
 }
 
 static const TCGOutOpQemuLdSt outop_qemu_ld = {
@@ -2486,18 +2074,16 @@ static inline void tcg_target_qemu_prologue(TCGContext *s)
 {
 }
 
-/* i64: 2 tmps, 16 regs, segment */
-static const uint8_t func_locals[] = { 1, 19, 0x7e };
-
 static void tcg_out_tb_start(TCGContext *s)
 {
     struct WasmTBHeader *h;
 
-    init_sub_buf();
+    body.len = head.len = last_set = 0;
+    nb_locals = 0;
+    init_slots();
     init_blocks();
-    init_label_info();
     init_helpers();
-    used_regs = 0;
+    probe_pending = false;
 
     /* TB starts from a header */
     h = (struct WasmTBHeader *)(s->code_ptr);
@@ -2511,85 +2097,72 @@ static void tcg_out_tb_start(TCGContext *s)
     h->tci_ptr = s->code_ptr;
 }
 
-static void tcg_wasm_out_br_table(TCGContext *s)
+/* The locals, then the blocks the segments are in. */
+static void tcg_wasm_out_head(void)
 {
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, SEGMENT_IDX);
-    tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
-    tcg_wasm_out_op(s, OPC_BR_TABLE);
-    tcg_wasm_out_leb128(s, cur_segment);
-    for (int i = 0; i <= cur_segment; i++) {
-        tcg_wasm_out_leb128(s, i);
+    int groups = 0;
+
+    for (int i = 0; i < nb_locals; i++) {
+        groups += !i || local_types[i] != local_types[i - 1];
     }
-}
-
-/* Everything before the first segment. */
-static void tcg_wasm_out_prologue(TCGContext *s)
-{
-    static const struct { TCGReg reg; intptr_t ofs; } inputs[] = {
-        { TCG_AREG0, CTX_OFFSET(env) },
-        { TCG_REG_CALL_STACK, CTX_OFFSET(stack) },
-    };
-    uint32_t saved_regs = used_regs;
-    intptr_t ofs;
-
-    out_buf = &prologue_buf;
-    for (int i = 0; i < ARRAY_SIZE(inputs); i++) {
-        uint32_t bit = 1u << tcg_target_reg_index[inputs[i].reg];
-
-        if (saved_regs & bit) {
-            saved_regs &= ~bit;
-            ofs = tcg_wasm_out_get_ctx(s, inputs[i].ofs);
-            tcg_wasm_out_op_ldst(s, OPC_I64_LOAD, 0, ofs);
-            tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, REG_IDX(inputs[i].reg));
+    buf_out8(&head, groups);
+    for (int i = 0, n; i < nb_locals; i += n) {
+        for (n = 1; i + n < nb_locals && local_types[i + n] == local_types[i]; n++) {
         }
+        buf_out8(&head, n);
+        buf_out8(&head, local_types[i]);
     }
-    used_regs = saved_regs;
-
-    if (has_loop) {
-        tcg_wasm_out_op_block(s, OPC_LOOP, BLOCK_NORET);
-        tcg_wasm_out_op_block(s, OPC_BLOCK, BLOCK_NORET);
+    if (segment_local >= 0) {
+        buf_out8(&head, OPC_LOOP);
+        buf_out8(&head, WASM_I64);
+        buf_out8(&head, OPC_BLOCK);
+        buf_out8(&head, WASM_VOID);
     }
     for (int i = 0; i < cur_segment; i++) {
-        tcg_wasm_out_op_block(s, OPC_BLOCK, BLOCK_NORET);
+        buf_out8(&head, OPC_BLOCK);
+        buf_out8(&head, WASM_VOID);
     }
-    if (has_loop) {
-        tcg_wasm_out_br_table(s);
-        tcg_wasm_out_op(s, OPC_END); /* the first segment follows */
+    if (segment_local >= 0) {
+        buf_out8(&head, OPC_LOCAL_GET);
+        buf_out8(&head, segment_local);
+        buf_out8(&head, OPC_BR_TABLE);
+        buf_out_leb128(&head, cur_segment);
+        for (int i = 0; i <= cur_segment; i++) {
+            buf_out_leb128(&head, i);
+        }
+        buf_out8(&head, OPC_END); /* the first segment follows */
     }
-    out_buf = &sub_buf;
 }
 
 static int tcg_out_tb_end(TCGContext *s)
 {
+    struct WasmTBHeader *h = (struct WasmTBHeader *)(s->code_buf);
     HelperInfo *e;
     RelocInfo *r;
     HintInfo *t;
     Branch *b;
     int size, start;
-    struct WasmTBHeader *h = (struct WasmTBHeader *)(s->code_buf);
 
-    tcg_wasm_out_prologue(s);
-
-    if (has_loop) {
+    tcg_debug_assert(!probe_pending);
+    if (segment_local >= 0) {
         tcg_wasm_out_op(s, OPC_END);
     }
-    tcg_wasm_out_op(s, OPC_UNREACHABLE); /* the last segment has left */
-    tcg_wasm_out_op(s, OPC_END); /* end func */
+    tcg_wasm_out_op(s, OPC_END);
+    tcg_wasm_out_head();
 
     /* The function's body, then the helpers it calls and where. */
-    h->nhelpers = h->nrelocs = 0;
+    h->nhelpers = h->nrelocs = h->nhints = 0;
     QSIMPLEQ_FOREACH(e, &helpers, entry) {
         h->nhelpers++;
     }
     QSIMPLEQ_FOREACH(r, &relocs, entry) {
         h->nrelocs++;
     }
-    h->nhints = 0;
     QSIMPLEQ_FOREACH(t, &hints, entry) {
         h->nhints++;
     }
-    start = sizeof(func_locals) + linked_buf_len(&prologue_buf);
-    size = start + sub_buf_len();
+    start = head.len;
+    size = start + body.len;
     if (unlikely((void *)s->code_ptr + size + 8
                  + h->nhelpers * sizeof(struct WasmHelper)
                  + h->nrelocs * sizeof(struct WasmReloc)
@@ -2599,22 +2172,21 @@ static int tcg_out_tb_end(TCGContext *s)
     }
     h->body = s->code_ptr;
     h->body_size = size;
-    memcpy(h->body, func_locals, sizeof(func_locals));
-    linked_buf_write(&prologue_buf, h->body + sizeof(func_locals));
-    linked_buf_write(&sub_buf, h->body + start);
+    memcpy(h->body, head.data, start);
+    memcpy(h->body + start, body.data, body.len);
     QSIMPLEQ_FOREACH(b, &branches, entry) {
         /* The blocks around segment i: those that end at i + 1 and on. */
-        int depth = b->depth;
+        int depth = b->depth - b->segment;
 
-        if (b->to == TO_LABEL) {
-            int segment = get_block_of_label(b->label);
+        if (b->label >= 0) {
+            int segment = get_segment_of_label(b->label);
 
             tcg_debug_assert(segment > b->segment);
-            depth += segment - b->segment - 1;
+            depth += segment - 1;
         } else {
-            depth += cur_segment - b->segment;
+            depth += cur_segment;
         }
-        wasm_fill_leb128(h->body + start + b->pos, depth);
+        wasm_fill_leb128(h->body + start + b->pos, depth, WASM_INDEX_LEN);
     }
     s->code_ptr = QEMU_ALIGN_PTR_UP(h->body + size, 8);
     h->helpers = (struct WasmHelper *)s->code_ptr;
@@ -2626,19 +2198,12 @@ static int tcg_out_tb_end(TCGContext *s)
     size = 0;
     QSIMPLEQ_FOREACH(r, &relocs, entry) {
         h->relocs[size] = r->val;
-        h->relocs[size++].at += r->in_prologue ? sizeof(func_locals) : start;
+        h->relocs[size++].at += start;
     }
     h->hints = (uint32_t *)&h->relocs[h->nrelocs];
     size = 0;
     QSIMPLEQ_FOREACH(t, &hints, entry) {
-        if (t->in_prologue) {
-            h->hints[size++] = sizeof(func_locals) + t->pos;
-        }
-    }
-    QSIMPLEQ_FOREACH(t, &hints, entry) {
-        if (!t->in_prologue) {
-            h->hints[size++] = start + t->pos;
-        }
+        h->hints[size++] = (start + t->pos) << 1 | t->taken;
     }
     for (int i = 0; i < ARRAY_SIZE(h->links); i++) {
         h->links[i].addr_at += start;

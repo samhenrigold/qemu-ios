@@ -471,6 +471,17 @@ static inline bool temp_readonly(TCGTemp *ts)
 extern __thread TCGContext *tcg_ctx;
 extern const void *tcg_code_gen_epilogue;
 extern const void *tcg_lookup_tb_probe_stub;
+#ifdef EMSCRIPTEN
+/*
+ * The parts of cs_base that helper_lookup_tb_probe reads from env, so that each
+ * block's exit does not have to: @size bytes at env + @offset, shifted left.
+ */
+typedef struct TCGProbeField {
+    uint16_t offset;
+    uint8_t size, shift;
+} TCGProbeField;
+extern TCGProbeField tcg_probe_fields[2];
+#endif
 extern uintptr_t tcg_splitwx_diff;
 extern TCGv_env tcg_env;
 

@@ -1341,6 +1341,12 @@ static void gen_goto_ptr(void)
     tcg_gen_lookup_and_goto_ptr();
 }
 
+#ifdef EMSCRIPTEN
+#define CF_NO_PROBE 0
+#else
+#define CF_NO_PROBE CF_USE_ICOUNT /* what -icount runs stays as it was recorded */
+#endif
+
 /* May this TB's exits use the jump cache probe, or chain to another page? */
 static bool use_goto_ptr_probe(DisasContext *s)
 {
@@ -1348,7 +1354,7 @@ static bool use_goto_ptr_probe(DisasContext *s)
 
     return !(tb_cflags(tb) & (CF_COUNT_MASK | CF_NO_GOTO_TB | CF_NO_GOTO_PTR |
                               CF_SINGLE_STEP | CF_NOIRQ | CF_BP_PAGE |
-                              CF_STEP_ATOMIC | CF_USE_ICOUNT | CF_MEMI_ONLY)) &&
+                              CF_STEP_ATOMIC | CF_NO_PROBE | CF_MEMI_ONLY)) &&
            !s->ss_active && !(tb->cs_base >> 32) &&
            !arm_dc_feature(s, ARM_FEATURE_M) &&
            QTAILQ_EMPTY(&current_cpu->breakpoints);
@@ -1381,6 +1387,16 @@ static void gen_goto_ptr_probe(DisasContext *s)
     pc64 = tcg_temp_new_i64();
     cs64 = tcg_temp_new_i64();
 
+#ifdef EMSCRIPTEN
+    tcg_probe_fields[0] = (TCGProbeField){ offsetof(CPUARMState, thumb), 1,
+                                           R_TBFLAG_AM32_THUMB_SHIFT };
+    tcg_probe_fields[1] = (TCGProbeField){ offsetof(CPUARMState, condexec_bits),
+                                           4, R_TBFLAG_AM32_CONDEXEC_SHIFT };
+    tcg_gen_extu_i32_i64(pc64, cpu_R[15]);
+    tcg_gen_lookup_and_goto_ptr_probe(
+        pc64, tcg_constant_i64((uint32_t)tb->cs_base & keep), tb->flags, cf);
+    return;
+#endif
     tcg_gen_ld8u_i32(t, tcg_env, offsetof(CPUARMState, thumb));
     tcg_gen_shli_i32(t, t, R_TBFLAG_AM32_THUMB_SHIFT);
     tcg_gen_ld_i32(cs, tcg_env, offsetof(CPUARMState, condexec_bits));
