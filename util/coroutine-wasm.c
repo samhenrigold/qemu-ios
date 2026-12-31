@@ -82,11 +82,15 @@ Coroutine *qemu_coroutine_new(void)
 
     co = g_malloc0(sizeof(*co));
 
+    /*
+     * Not zeroed, as qemu_alloc_stack() would: only what a coroutine uses of its
+     * 2 MB then takes memory, and a pool keeps up to 256 of them.
+     */
     co->stack_size = COROUTINE_STACK_SIZE;
-    co->stack = qemu_alloc_stack(&co->stack_size);
+    co->stack = g_malloc(co->stack_size);
 
     co->asyncify_stack_size = COROUTINE_STACK_SIZE;
-    co->asyncify_stack = g_malloc0(co->asyncify_stack_size);
+    co->asyncify_stack = g_malloc(co->asyncify_stack_size);
     emscripten_fiber_init(&co->fiber, coroutine_trampoline, &co->base,
                           co->stack, co->stack_size, co->asyncify_stack,
                           co->asyncify_stack_size);
@@ -98,7 +102,7 @@ void qemu_coroutine_delete(Coroutine *co_)
 {
     CoroutineEmscripten *co = DO_UPCAST(CoroutineEmscripten, base, co_);
 
-    qemu_free_stack(co->stack, co->stack_size);
+    g_free(co->stack);
     g_free(co->asyncify_stack);
     g_free(co);
 }
