@@ -120,6 +120,18 @@ before the save and kept running in wasm. The lock screen was drawn entirely by 
 Node and Chrome. The spike doesn't depend on the MBX model another agent is adapting: what 3.1.3 needed is already
 in tree.
 
+## The GL bridge in the page
+
+The wasm build draws the guest's GL with WebGL 2: gles-host.c as its ANGLE build sees it, on hw/arm/gles-host-webgl.c
+(`--disable-opengl` leaves it out; Node has no WebGL, and there the guest falls back to its software renderer).
+- WebGL runs on a thread of its own that returns to its event loop. Drawn from a thread that never does, as the vCPU's,
+  every picture presented stayed allocated: 36 MB a second in Chrome 152.
+- A finished display frame goes to the page from the GPU; gles-host.c's "What the panel scans out" says when it is read
+  back to guest memory. `webgl reads:` in stderr.log counts that by cause, `bridge call_ms` the vCPU's time in GL calls.
+- States saved natively with the bridge (`GL=1 build-native.sh`) restore with their textures and contexts.
+- `compare.py` draws a scene natively and in Chrome and compares every refresh. `IT_WEBGL_CHECK=1` asks WebGL for an
+  error after each command. What WebGL cannot do is logged once and counted as `webgl:...` among the bridge's refusals.
+
 ## Recommendation
 
 **No-go for building on TCI.** About 22 guest MIPS (4% of the device, 25x slower than native) is a demo, not an
