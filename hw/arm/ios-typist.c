@@ -291,10 +291,31 @@ void ios_typist_type(IosTypist *t, uint16_t ch)
     }
 }
 
+static IosTypist *typist;       /* the machine's */
+
+/* Home or Lock is pressed: what is left would be tapped on whatever comes up, while the keyboard still shows. */
+void ios_typist_stop(void)
+{
+    IosTypist *t = typist;
+
+    if (!t || t->phase == IDLE) {
+        return;
+    }
+    if (t->phase == DOWN) {
+        t->touch(t->opaque, t->tap[t->next].x, t->tap[t->next].y, false);
+    }
+    timer_del(t->timer);
+    t->head = t->tail;
+    t->next = t->taps = t->doubts = 0;
+    t->page = LETTERS;          /* what the next keyboard starts on */
+    t->phase = IDLE;
+}
+
 void ios_typist_init(IosTypist *t, void (*touch)(void *opaque, int x, int y, bool down), void *opaque)
 {
     t->touch = touch;
     t->opaque = opaque;
     t->page = LETTERS;
     t->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, typist_tick, t);
+    typist = t;
 }

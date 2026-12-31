@@ -23,6 +23,7 @@
 #include "ui/surface.h"
 #include "ui/input.h"
 #include "qapi/error.h"
+#include "hw/arm/ios-typist.h"
 #include "hw/arm/ipod_touch_buttons.h"
 #include "hw/core/boards.h"
 
@@ -675,6 +676,9 @@ static struct ios_button_hold {
 
 static void ios_press(IPodTouchButton button, bool down)
 {
+    if (down && (button == IPOD_TOUCH_BUTTON_HOME || button == IPOD_TOUCH_BUTTON_POWER)) {
+        ios_typist_stop();
+    }
     /* Each is a no-op unless its machine is the one running. */
     ipod_touch_press_button(button, down);
     ipad1_press_button(button, down);
