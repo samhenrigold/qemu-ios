@@ -37,6 +37,7 @@
 #include "hw/dma/pl080.h"
 #include "hw/arm/exynos4210.h"
 #include "hw/arm/ipod_touch_1g.h"
+#include "hw/arm/ios-kernel.h"
 #include "hw/arm/ipod_touch_usb_otg.h"
 #include "hw/arm/ipod_touch_usb_phys.h"
 #include "hw/arm/ipod_touch_tvout.h"
@@ -358,6 +359,7 @@ static void n45_guest_patches(void *opaque)
         qemu_log_mask(LOG_UNIMP, "[n45] AppleWolfsonAudio message handler guarded at 0x%08" HWADDR_PRIx "\n",
                       (hwaddr)(N45_RAM_BASE + 4 * store));
     }
+    ios_ram_jetsam_after_domains(s->nsas, N45_RAM_BASE);
 }
 
 /* ---- boot images ------------------------------------------------------- */

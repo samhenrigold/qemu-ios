@@ -22,6 +22,7 @@
 #include "qemu/osdep.h"
 #include "hw/arm/ios-camera.h"
 #include "hw/arm/ios-boot-args.h"
+#include "hw/arm/ios-kernel.h"
 #include "hw/arm/machines-qom.h"
 #include "qapi/error.h"
 #include "qemu/error-report.h"
@@ -380,6 +381,7 @@ struct IPad1MachineState {
     bool wifi_mac_explicit;
     char *wifi_country;                  /* the access point's 802.11d country (wifi-country), NULL = the card's */
     DeviceState *iopcore;                /* runs the IOP firmware */
+    bool kernel_seen;                    /* the kernel iBoot loaded has started (ipad1_timer_set) */
     bool resume_boot;                    /* the next reset is the AP's power-on out of hibernate */
     bool resumed;                        /* this reset resumed the kernel */
     DeviceState *pmgr;                   /* its timebase runs on across a hibernate */
@@ -740,6 +742,21 @@ static void ipad1_machine_reset(MachineState *machine, ResetType type)
     }
 }
 
+/*
+ * The kernel iBoot loaded (iPhone OS 3.2; the kboot= ones are later) has set its first timer: it is in RAM and hasn't
+ * started a driver yet. iBoot sets the same timer all the time, but only the kernel has a current thread (TPIDRPRW).
+ */
+static void ipad1_timer_set(void *opaque, int n, int level)
+{
+    IPad1MachineState *s = opaque;
+
+    if (s->kboot_path || s->kernel_seen || !s->cpu->env.cp15.tpidrprw_ns) {
+        return;
+    }
+    s->kernel_seen = true;
+    ios_ram_jetsam_after_domains(&address_space_memory, S5L8930_DRAM_BASE);
+}
+
 static void ipad1_cpu_reset(void *opaque)
 {
     IPad1MachineState *s = IPAD1_MACHINE(opaque);
@@ -752,6 +769,7 @@ static void ipad1_cpu_reset(void *opaque)
     bool resume = s->resume_boot;
 
     s->resume_boot = false;
+    s->kernel_seen = false;
     cpu_reset(cs);
     /* Across a hibernate DRAM is kept, and with it the guest's side of these. */
     if (resume && s->pmu && ipad1_resume(s)) {
@@ -1444,6 +1462,7 @@ static void ipad1_init(MachineState *machine)
             qdev_prop_set_uint8(dev, "security-epoch", epoch);
         }
     }
+    qdev_connect_gpio_out_named(dev, "timer-set", 0, qemu_allocate_irq(ipad1_timer_set, s, 0));
     qdev_prop_set_uint8(dev, "board-id", s->board->board_id);
     if (s->board->apll) {
         qdev_prop_set_uint32(dev, "apll", s->board->apll);

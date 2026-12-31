@@ -1,6 +1,7 @@
 #include "qemu/osdep.h"
 #include "hw/arm/machines-qom.h"
 #include "hw/arm/it_iboot.h"
+#include "hw/arm/ios-kernel.h"
 #include "qapi/error.h"
 #include "qapi/visitor.h"
 #include "hw/arm/boot.h"
@@ -1625,6 +1626,14 @@ static void it_uart_rx_dma_req(void *opaque, int n, int level)
     pl080_set_dma_request((PL080State *)opaque, n, level);
 }
 
+/* iBoot sets timer 4 once and the kernel once at start, before any driver: then it is in RAM. */
+static void ipod_touch_timer_set(void *opaque)
+{
+    IPodTouchMachineState *nms = opaque;
+
+    ios_ram_jetsam_after_domains(nms->nsas, INSECURE_RAM_MEM_BASE);
+}
+
 static void ipod_touch_machine_init(MachineState *machine)
 {
 	IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(machine);
@@ -1708,6 +1717,8 @@ static void ipod_touch_machine_init(MachineState *machine)
     SysBusDevice *busdev = SYS_BUS_DEVICE(dev);
     sysbus_connect_irq(busdev, 0, s5l8900_get_irq(nms, S5L8720_TIMER1_IRQ));
     timer_state->sysclk = nms->sysclk;
+    timer_state->first_config_hook = ipod_touch_timer_set;
+    timer_state->first_config_opaque = nms;
     it_realize_into_qom_tree(dev);
 
     // init sysic
