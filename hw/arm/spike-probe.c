@@ -289,8 +289,13 @@ static void live_agent(LiveInput *e, IPodAgent *agent)
 static void live_poll(void *opaque)
 {
     static uint64_t told;
-    IPodAgent *agent = ipod_agent_acquire();
+    IPodAgent *agent;
 
+    timer_mod(live_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 4);
+    if (!runstate_is_running()) {       /* restoring a state drops what the agent was asked before */
+        return;
+    }
+    agent = ipod_agent_acquire();
     while (live_got != qatomic_load_acquire(&live_put)) {
         LiveInput *e = &live[live_got % ARRAY_SIZE(live)];
 
@@ -313,7 +318,6 @@ static void live_poll(void *opaque)
         g_free(result);
     }
     ipod_agent_free(agent);
-    timer_mod(live_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 4);
 }
 #endif
 

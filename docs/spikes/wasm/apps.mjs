@@ -7,7 +7,6 @@ const DOWNLOAD = 'https://archive.org/cors/{item}/{file}';
 const PIECE = 256 << 10, AHEAD = 4 << 20;  // bytes of an app given at once, and given before the guest has read them
 const COLLECT_ABOVE = 32 << 20;  // the .ipa and its checked copy
 const TOOL = '/var/tmp/it_install';
-const NOT_INSTALLED = 7;  // SBSLaunchApplicationWithIdentifier's
 const pause = () => new Promise((done) => setTimeout(done, 10));
 
 export class Guest {
@@ -16,7 +15,6 @@ export class Guest {
   #streams = 0;
   #taken = 0;
   #hasTool = false;
-  #installed = false;
 
   onAgent = (reply) => {
     const [, id, status, body] = /^(\S+) (-?\d+)\n(.*)$/s.exec(reply);
@@ -40,14 +38,13 @@ export class Guest {
     const id = `page${++this.#requests}`, answer = this.#answer(id);
     await this.#send('r', new TextEncoder().encode(`${id} ${op}\n${body.toBase64()}\0`));
     const { status, text } = await answer;
-    if (status) throw Object.assign(new Error(`${op}: ${status} ${text}`), { status });
+    if (status) throw new Error(`${op}: ${status} ${text}`);
     return text;
   }
 
-  // SpringBoard puts new icons on its second page, which the first of them makes, and stays where it is. The page goes
-  // again with an install that fails.
+  // SpringBoard puts new icons on its second page, which the first of them makes, and stays where it is.
   async showIcon() {
-    if (this.#installed || !(await this.agent('frontmost')).endsWith('\nHome Screen\n')) return;
+    if (!(await this.agent('frontmost')).endsWith('\nHome Screen\n')) return;
     const touch = (op, x) => this.M._spike_live(op.charCodeAt(0), 0, x, 240);
     touch('d', 280);
     for (let x = 260; x >= 40; x -= 20) {
@@ -57,15 +54,9 @@ export class Guest {
     touch('u', 40);
   }
 
-  // False if the app is gone: deleted on the Home screen.
-  async open(bundle) {
-    try {
-      await this.agent(`launch ${bundle}`);
-      return true;
-    } catch (e) {
-      if (e.status !== NOT_INSTALLED) throw e;
-      return this.#installed = false;
-    }
+  // installd's list, which names every app by its bundle.
+  installed() {
+    return this.agent('get /private/var/mobile/Library/Caches/com.apple.mobile.installation.plist');
   }
 
   // The number of the next install, which its icon carries too.
@@ -115,7 +106,6 @@ export class Guest {
     // shortcut: waits for good if the guest kills the installer, give up once the agent's report says so if that is ever seen
     const { status, text } = await answer;
     if (status) throw new Error(`install: ${status} ${text}`);
-    this.#installed = true;
     return text;
   }
 }
@@ -155,12 +145,12 @@ export async function download({ url, size, sha1 }, onProgress, tries = 5, rest 
   return file;
 }
 
+// The .ipa of each installed app stays in the browser's cache, and a new visit installs it again. What an app saved is
+// lost: that takes the guest's memory and its NAND, saved together.
 export function listApps(guest, { apps, env }, log, collectGarbage) {
-  const list = document.getElementById('apps');
-  const tool = fetch(`/f${env.IT_INSTALL}`).then((r) => r.bytes());
-  let last = Promise.resolve();
-  list.hidden = false;
-  for (const app of apps) {
+  const list = document.getElementById('apps'), kept = caches.open('installed');
+  const tool = fetch(`/f${env.IT_INSTALL}`).then((r) => r.arrayBuffer()).then((b) => new Uint8Array(b));
+  const rows = apps.map((app) => {
     const row = document.createElement('li'), icon = new Image(), button = document.createElement('button');
     icon.alt = '';
     icon.crossOrigin = 'anonymous';
@@ -168,45 +158,72 @@ export function listApps(guest, { apps, env }, log, collectGarbage) {
     row.append(icon, app.name, button);
     list.append(row);
     button.textContent = 'Install';
-    const file = app.copy ? null : { ...app, url: `/f${encodeURI(app.file)}` };
-    let bundle = app.bundle, size;
-    const install = async () => {
-      const times = [performance.now()], stream = guest.newStream();
-      const lap = () => times.push(performance.now());
-      button.disabled = true;
-      button.textContent = 'Waiting';
-      const shown = guest.agent(`dlicon add ${stream}`).then(lap).then(() => guest.showIcon()).catch((e) => log(`page: ${e.message}`));
-      const getApp = async (onProgress) => {
-        const source = file ?? await lookUp(app.copy);
-        ({ bundle, size } = source);
-        if (!icon.src && source.icon) icon.src = source.icon;
-        const ipa = await download(source, (part) => {
-          onProgress(part);
-          button.textContent = `${Math.floor(part * 100)}%`;
-        });
+    return { app, icon, button, key: `/installed/${app.copy ?? app.sha1}`, source: !app.copy && { ...app, url: `/f${encodeURI(app.file)}` } };
+  });
+  const complain = (e) => log(`page: ${e.stack}`);
+  let last = Promise.resolve(), busy = 0;
+  list.hidden = false;
+
+  async function getApp(row, onProgress) {
+    const { app, icon, button, key } = row;
+    row.source ||= await lookUp(app.copy);
+    if (!icon.src && row.source.icon) icon.src = row.source.icon;
+    const before = await (await kept).match(key);
+    const ipa = before ? await before.blob() : await download(row.source, (part) => {
+      onProgress(part);
+      button.textContent = `${Math.floor(part * 100)}%`;
+    });
+    if (!before) await (await kept).put(key, new Response(ipa)).catch(complain);
+    button.textContent = 'Installing';
+    return ipa;
+  }
+
+  async function install(row) {
+    const { app, button, key } = row, stream = guest.newStream(), start = performance.now(), times = [];
+    const lap = () => times.push(((performance.now() - start) / 1000).toFixed(2));
+    busy++;
+    button.disabled = true;
+    button.textContent = 'Waiting';
+    const placed = guest.agent(`dlicon add ${stream}`).then(lap).then(() => {
+      if (!rows.some((r) => r.button.textContent === 'Open')) return guest.showIcon();
+    }).catch(complain);
+    try {
+      const turn = last.then(async () => guest.install(stream, async (onProgress) => {
+        const ipa = await getApp(row, onProgress);
         lap();
-        button.textContent = 'Installing';
         return ipa;
-      };
-      try {
-        const turn = last.then(async () => guest.install(stream, getApp, await tool));
-        last = turn.catch(() => {});
-        const said = await turn;
-        lap();
-        button.textContent = 'Open';
-        log(`page: installed ${app.name}: placeholder, downloaded, installed at ${times.slice(1).map((t) => ((t - times[0]) / 1000).toFixed(2)).join(', ')} s; ${said}`);
-      } catch (e) {
-        button.textContent = 'Try Again';
-        log(`page: ${app.name}: ${e.stack}`);
-      }
-      await shown;
-      await guest.agent(`dlicon cancel ${stream}`).catch((e) => log(`page: ${e.message}`));
-      button.disabled = false;
-      if (size > COLLECT_ABOVE) collectGarbage();
-    };
-    const open = async () => {
-      if (!await guest.open(bundle)) button.textContent = 'Install';
-    };
-    button.onclick = () => (button.textContent === 'Open' ? open() : install()).catch((e) => log(`page: ${e.message}`));
+      }, await tool));
+      last = turn.catch(() => {});
+      const said = await turn;
+      lap();
+      button.textContent = 'Open';
+      log(`page: installed ${app.name}: placeholder, downloaded, installed at ${times.join(', ')} s; ${said}`);
+    } catch (e) {
+      complain(e);
+      button.textContent = 'Try Again';
+      await (await kept).delete(key);
+    }
+    await placed;
+    await guest.agent(`dlicon cancel ${stream}`).catch(complain);
+    button.disabled = false;
+    busy--;
+    if (row.source?.size > COLLECT_ABOVE) collectGarbage();
+  }
+
+  // An app deleted on the Home screen.
+  setInterval(async () => {
+    const open = rows.filter((r) => r.button.textContent === 'Open');
+    if (busy || !open.length) return;
+    const names = await guest.installed().catch(() => '');
+    if (busy || !names) return;
+    for (const { button, key } of open.filter((r) => !names.includes(r.source.bundle))) {
+      button.textContent = 'Install';
+      await (await kept).delete(key);
+    }
+  }, 3000);
+
+  for (const row of rows) {
+    row.button.onclick = () => (row.button.textContent === 'Open' ? guest.agent(`launch ${row.source.bundle}`).catch(complain) : install(row));
+    kept.then((cache) => cache.match(row.key)).then((app) => { if (app) install(row); });
   }
 }
