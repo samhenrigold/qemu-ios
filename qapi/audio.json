@@ -469,6 +469,8 @@
 #
 # @jack: JACK audio backend (since 5.1)
 #
+# @webaudio: the page's Web Audio, in a browser build (since 11.0)
+#
 # Since: 4.0
 ##
 { 'enum': 'AudiodevDriver',
@@ -484,7 +486,8 @@
             { 'name': 'sdl', 'if': 'CONFIG_AUDIO_SDL' },
             { 'name': 'sndio', 'if': 'CONFIG_AUDIO_SNDIO' },
             { 'name': 'spice', 'if': 'CONFIG_SPICE' },
-            'wav' ] }
+            'wav',
+            { 'name': 'webaudio', 'if': 'CONFIG_AUDIO_WEBAUDIO' } ] }
 
 ##
 # @Audiodev:
@@ -530,7 +533,9 @@
                    'if': 'CONFIG_AUDIO_SNDIO' },
     'spice':     { 'type': 'AudiodevGenericOptions',
                    'if': 'CONFIG_SPICE' },
-    'wav':       'AudiodevWavOptions' } }
+    'wav':       'AudiodevWavOptions',
+    'webaudio':  { 'type': 'AudiodevGenericOptions',
+                   'if': 'CONFIG_AUDIO_WEBAUDIO' } } }
 
 ##
 # @query-audiodevs:

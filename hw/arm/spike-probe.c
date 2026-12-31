@@ -8,8 +8,8 @@
  * SPIKE_SCRIPT="MS:OP[:X:Y];..." injects input at guest-clock offsets from the
  * first tick that finds the machine running, so that with -icount every build
  * does the same guest work: d/m/u touch down/move/up at X,Y (320x480), hd/hu
- * Home down/up, a tilt to X degrees of roll and Y of pitch, s write the screen
- * to SPIKE_SHOT-MS.ppm, q quit, p translate the IT_TB_PRELOAD set
+ * Home down/up, ld/lu the sleep button, a tilt to X degrees of roll and Y of
+ * pitch, s write the screen to SPIKE_SHOT-MS.ppm, q quit, p translate the IT_TB_PRELOAD set
  * (accel/tcg/tb-trace.c; without a p it is done before the machine runs).
  * Each prints a "spike-mark" line and a "spike-stat" line of translation
  * counters. SPIKE_SHIFT=N makes the scripted part run at 1000/2^N MIPS on the guest's clock
@@ -233,12 +233,12 @@ static void script_step(void *opaque)
             probe_screen(shot);
         } else if (op[0] == 'p') {
             tb_trace_preload(first_cpu);
-        } else if (op[0] == 'h') {
+        } else if (op[0] == 'h' || op[0] == 'l') {
             bool down = op[1] == 'd';
-            /* Home is the board's Cmd+Shift+H chord. */
+            /* Home is the board's Cmd+Shift+H chord, the sleep button its Cmd+Shift+L. */
             script_key(Q_KEY_CODE_META_L, down);
             script_key(Q_KEY_CODE_SHIFT, down);
-            script_key(Q_KEY_CODE_H, down);
+            script_key(op[0] == 'h' ? Q_KEY_CODE_H : Q_KEY_CODE_L, down);
         } else if (op[0] == 'a') {
             g_autofree char *roll = g_strdup_printf("%d", x), *pitch = g_strdup_printf("%d", y);
             object_property_parse(qdev_get_machine(), "accel-roll", roll, &error_fatal);
