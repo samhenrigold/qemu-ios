@@ -86,7 +86,9 @@ const chrome = webkit ? spawn(webkit, [url], { stdio: ['ignore', 'pipe', 'inheri
 
 const webkitPids = [];
 chrome.stdout?.on('data', (out) => {
-  webkitPids.push(...`${out}`.match(/\d+/g));
+  const pids = [...`${out}`.matchAll(/^pid (\d+)/gm)].map((m) => m[1]);
+  if (!pids.length) return;
+  webkitPids.push(...pids);
   process.stderr.write(`page: processes ${webkitPids.join(' ')}\n`);
 });
 
