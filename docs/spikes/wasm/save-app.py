@@ -2,7 +2,7 @@
 """Resumes a saved run natively, drives it by touch and tilt, and saves where that leads as another run.
 usage: save-app.py FROM NAME QEMU-BINARY STEP... [-- QEMU ARGS, e.g. -icount shift=0]
   -> ~/Developer/ltm-scratch.noindex/wasm/run/NAME/{state.bin,screen.ppm,nand,nor-rw.bin}
-A state saved with -icount needs it again. Steps: tap:X:Y  hold:X:Y:SECONDS  drag:X:Y:X2:Y2  tilt:ROLL:PITCH
+A state saved with -icount needs it again, and STRETCH=2: a busy guest then runs behind the waits. Steps: tap:X:Y  hold:X:Y:SECONDS  drag:X:Y:X2:Y2  tilt:ROLL:PITCH
 pose:flat|upright  wait:SECONDS  home  shot:LABEL (LABEL.ppm beside the state)  put:FILE:MODE:GUEST-PATH
 agent:OP (contrib/it-agent, its answer printed)
 run:GUEST-PATH (as root, its output printed)  nosave (only look, keep no state)."""
@@ -120,7 +120,7 @@ OPS = {
     "drag": lambda *a: drag(*numbers(a)),
     "tilt": lambda *a: tilt(*numbers(a)),
     "pose": lambda pose: qmp("qom-set", path="/machine", property="accel-pose", value=pose),
-    "wait": lambda seconds: time.sleep(float(seconds)),
+    "wait": lambda seconds: time.sleep(float(seconds) * float(os.environ.get("STRETCH", 1))),
     "home": home,
     "shot": shot,
     "put": put,

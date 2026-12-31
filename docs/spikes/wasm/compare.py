@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Draws the same scripted scenes twice, instruction for instruction, and compares the pictures.
 usage: compare.py PREFIX CASE,CASE... -- QEMU-COMMAND... -- QEMU-COMMAND...
-  resumes the runs int-gl-CASE (save-home.py with -icount) under each command (the reference first), as runs PREFIX-CASE-a and -b,
+  resumes the runs int-gl-CASE (save-home.py with -icount; STATES=app-det for save-app.py's) under each command (the reference first), as runs PREFIX-CASE-a and -b,
   and writes the screen at every refresh of its movements. The two guests drift apart by some thousand instructions, so
   an animation can be a frame ahead in one: a picture is compared with the reference's nearest in time, then with its
   neighbors, and the closest counts. Also compares the page's canvas with the memory it should show."""
@@ -12,6 +12,7 @@ rest = sys.argv[4:]
 commands = [rest[:rest.index("--")], rest[rest.index("--") + 1:]]
 here = os.path.dirname(os.path.abspath(__file__))
 runs = os.path.expanduser("~/Developer/ltm-scratch.noindex/wasm/run")
+states = os.environ.get("STATES", "int-gl")
 
 
 def drag(t, x, y, dx, dy, steps=12, hold=300):
@@ -19,10 +20,24 @@ def drag(t, x, y, dx, dy, steps=12, hold=300):
     return out + [f"{t + 17 * steps + hold}:u:{x + dx * steps}:{y + dy * steps}"]
 
 
+# Archived apps: what the script does to them; the refreshes after the last event are compared, and show when it took effect.
+APPS = {
+    "cube": ["500:d:160:414", "600:u:160:414", "3000:a:15:0"],
+    "doodle": ["2000:a:15:0"],
+    "ibeer": ["500:a:20:0"],
+    "taptap": ["1000:d:160:440"],
+    "twitterfon": ["500:d:80:295"],
+}
+
+
 def script(case):
     """Its input and the moments to compare: still, moving, settled."""
     if case.startswith("gl"):
         return [], [3000, *range(14000, 14500, 17), 17000, 20000], 20500
+    if case in APPS:
+        events = APPS[case]
+        at = int(events[-1].split(":")[0])
+        return events, [400, *range(at + 17, at + 600, 17), at + 2000, at + 4000], at + 4500
     dx, dy, x, y = (16, 0, 60, 200) if case == "home" else (0, -16, 160, 400)
     ty = 300 if case == "home" else 380
     events = drag(500, x, y, dx, dy) + [f"3500:d:160:{ty}", f"3800:u:160:{ty}", "7000:hd", "7100:hu"]
@@ -48,10 +63,10 @@ for case in cases:
     pictures = []
     for side, command in zip("ab", commands):
         run = f"{prefix}-{case}-{side}"
-        env = dict(os.environ, FROM=f"int-gl-{case}", SPIKE_CONT="1", SPIKE_FRAMES="hash", SPIKE_CANVAS="1", SPIKE_SHIFT="0",
+        env = dict(os.environ, FROM=f"{states}-{case}", SPIKE_CONT="1", SPIKE_FRAMES="hash", SPIKE_CANVAS="1", SPIKE_SHIFT="0",
                    SPIKE_SCRIPT=";".join(ordered + [f"{end}:q"]))
         subprocess.run([f"{here}/run.sh", run, "0", "--", *command, "--", "-icount", "shift=0", "-incoming",
-                        f"file:{runs}/int-gl-{case}/state.bin"], env=env, stdout=subprocess.DEVNULL, check=True)
+                        f"file:{runs}/{states}-{case}/state.bin"], env=env, stdout=subprocess.DEVNULL, check=True)
         pictures.append([ppm(f"{runs}/{run}/screen.ppm-{t}.ppm")[1] for t in moments])
     same = shifted = 0
     for i, t in enumerate(moments):

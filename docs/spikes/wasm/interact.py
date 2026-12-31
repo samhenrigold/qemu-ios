@@ -113,11 +113,12 @@ def tilts(seconds, degrees, period=1.6, pitch=0):
 
 
 def cube_game():
+    """One game: a second tap would pause it if it is still going."""
     ev("d", 160, 414)
     wait(100)
     ev("u", 160, 414)
     wait(400)
-    tilts(8, 12)
+    tilts(12, 12)
 
 
 def still(seconds):
@@ -148,8 +149,10 @@ CASES = {
 }
 # Archived apps, saved by save-app.py. A game draws by itself: its rate is the figure, and tilt or taps only play it.
 CASES |= {
-    "cube": lambda: (segment("menu", lambda: still(5)), *(segment(f"game {i + 1}", cube_game) for i in range(3))),
+    "cube": lambda: (segment("menu", lambda: still(5)), segment("game", cube_game)),
+    "doodle": lambda: (segment("jumping", lambda: still(8)), segment("steered", lambda: tilts(12, 6))),
     "ibeer": lambda: (segment("at rest", lambda: still(5)), segment("rocked", lambda: tilts(20, 25))),
+    "twitterfon": CASES["notes"],
     "taptap": lambda: segment("song", lambda: presses([(x, 440) for x in (60, 160, 260)] * 14, hold=100, gap=300)),
 }
 CASES_COLD = {"calculator": lambda: presses(DIGITS + DIGITS[:4]),
