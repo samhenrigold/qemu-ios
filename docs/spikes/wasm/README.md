@@ -159,6 +159,17 @@ device in its work directory; its NAND and NOR, as a run directory, are what `FR
 `IT_TB_PRELOAD`: without them the first touch waits seconds for code the page has not compiled. An app whose music goes
 through the AMC must be saved by a build with FFmpeg, or it stays silent after the restore.
 
+## Installing apps while it runs
+
+`play.sh BUILD install` is an iPod beside a list of apps: `APPS` and `IT_INSTALL`, see run-chrome.mjs. apps.mjs downloads an
+.ipa and checks it, ipa.mjs unpacks it in the page, and contrib/it-install in the guest writes the files where installd
+only has to move them. `save-app.py ... install:IPA` does the same natively. apps.mjs's `DOWNLOAD` is where the files come
+from.
+- The requests go from the page to contrib/it-agent through `spike_send` (hw/arm/spike-probe.c); nothing waits for them.
+- What the guest writes stays in the tab's memory, a NAND page at a time (paged-file.mjs).
+- A recorded block set is good after an install for everything but the app itself and what it loads first, if it was
+  recorded from the same saved state: blocks are found by physical address.
+
 ## Sound
 
 `-audio webaudio,timer-period=5000` (run.sh: `AUDIO=`) plays through the page. audio/webaudio.c overwrites a ring in shared
