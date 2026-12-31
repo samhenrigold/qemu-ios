@@ -35,7 +35,7 @@ struct WasmContext {
 
     /*
      * Set by a TB that left because a helper switched coroutines (the stack is
-     * unwinding): the TB to re-enter, and its registers and block index.
+     * unwinding): the TB to re-enter, and its registers and segment.
      */
     uint32_t rewind_pending;
 

@@ -161,8 +161,8 @@ static int REG_IDX(TCGReg r)
     return FIRST_REG_IDX + tcg_target_reg_index[r];
 }
 
-/* The segment to enter (see tcg_wasm_out_new_segment), where it is not the first */
-#define BLOCK_IDX (FIRST_REG_IDX + TCG_TARGET_NB_REGS)
+/* The segment to enter, where it is not the first */
+#define SEGMENT_IDX (FIRST_REG_IDX + TCG_TARGET_NB_REGS)
 
 /* Local variable pointing to WasmContext */
 #define CTX_IDX 0
@@ -821,7 +821,7 @@ static void tcg_wasm_out_br_to_label(TCGContext *s, TCGLabel *l, bool br_if)
     }
     has_loop = true;
     tcg_wasm_out_op_const(s, OPC_I64_CONST, segment);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, BLOCK_IDX);
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, SEGMENT_IDX);
     tcg_wasm_out_branch(s, OPC_BR, br_if, TO_LOOP, 0);
     if (br_if) {
         tcg_wasm_out_op(s, OPC_END);
@@ -1013,7 +1013,7 @@ static void tcg_wasm_out_handle_unwinding(TCGContext *s, int depth)
 static void tcg_wasm_out_note_segment(TCGContext *s)
 {
     tcg_wasm_out_op_const(s, OPC_I64_CONST, cur_segment);
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, BLOCK_IDX);
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_SET, SEGMENT_IDX);
 }
 
 static void push_arg_i64(TCGContext *s, int *stack_offset)
@@ -2543,7 +2543,7 @@ static inline void tcg_target_qemu_prologue(TCGContext *s)
 {
 }
 
-/* i64: 2 tmps, 16 regs, block index */
+/* i64: 2 tmps, 16 regs, segment */
 static const uint8_t func_locals[] = { 1, 19, 0x7e };
 
 static void tcg_out_tb_start(TCGContext *s)
@@ -2570,7 +2570,7 @@ static void tcg_out_tb_start(TCGContext *s)
 
 static void tcg_wasm_out_br_table(TCGContext *s, int depth)
 {
-    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, BLOCK_IDX);
+    tcg_wasm_out_op_idx(s, OPC_LOCAL_GET, SEGMENT_IDX);
     tcg_wasm_out_op(s, OPC_I32_WRAP_I64);
     tcg_wasm_out_op(s, OPC_BR_TABLE);
     tcg_wasm_out_leb128(s, cur_segment);
