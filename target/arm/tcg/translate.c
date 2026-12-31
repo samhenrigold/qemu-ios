@@ -5229,14 +5229,18 @@ static void op_addr_block_post(DisasContext *s, arg_ldst_block *a,
  * single-copy atomic: the halves of an access are, and on a host with
  * FEAT_LSE2 (TCG's aarch64 backend) an access at a 4-aligned address is
  * atomic or splits at a 16-byte boundary. Little-endian data only, so that
- * the word at the lower address is the low half.
+ * the word at the lower address is the low half. A backend without 128-bit
+ * accesses makes each a helper call, so there two is the most.
  */
 static int ldst_block_words(DisasContext *s, int n, int j)
 {
     if (s->be_data != MO_LE || s->sctlr_b || arm_dc_feature(s, ARM_FEATURE_M)) {
         return 1;
     }
-    return n - j >= 4 ? 4 : n - j >= 2 ? 2 : 1;
+    if (n - j >= 4 && tcg_op_supported(INDEX_op_qemu_ld2, TCG_TYPE_I128, 0)) {
+        return 4;
+    }
+    return n - j >= 2 ? 2 : 1;
 }
 
 static MemOp ldst_block_memop(int words)
