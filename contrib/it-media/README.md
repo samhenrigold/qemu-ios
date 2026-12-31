@@ -52,6 +52,11 @@ it, and the class's first word in its place crashed there (5.x and 6.x never loo
 8.x keeps the importer; its `item_extra` has no `artwork_cache_id` (the retry query doesn't ask for it). On 7.x a device
 whose library nothing has opened yet has none, and `sharedLibrary` leaves it so: the importer's own writer creates it.
 
+From 7.0 a track is on the device only where `item.base_location_id > 0`, and MusicLibrary numbers a folder it doesn't
+know at random, so half the imports are lost to it: an iPhone 4 on 7.1.2 lists the movie and won't play it, or doesn't
+list it. The staged folder gets its `base_location` row first, with a small positive number, and an earlier import's
+folder numbered below 0 is renumbered at the next import. 5.x and 6.x don't look at the number.
+
 8.4, 9.x and 10.x dropped `ML3TrackImporter` and kept what it was made of, so the helper does its steps (read in 12F69's and
 13G36's shared caches):
 
@@ -63,9 +68,6 @@ whose library nothing has opened yet has none, and `sharedLibrary` leaves it so:
   purchase, Home Sharing or the cloud. The helper says a sync (`ML3TrackPropertySyncID`,
   `ML3TrackPropertyStoreSyncInMyLibrary`), which MusicLibrary's own migrations call everything outside Purchases and
   CloudAssets; `ML3TrackPropertyIsInMyLibrary` is read only;
-- the staged folder gets its `base_location` row first, with a small positive number.
-  `populateLocationPropertiesWithPath:` numbers a folder it doesn't know at random, and a track is on the device only
-  where `item.base_location_id > 0`: half the songs were listed and refused ("This item can't be played");
 - the location (`populateLocationPropertiesWithPath:`), the cover and the integrity (`updateIntegrity`) follow.
   `populateArtworkCacheWithArtworkData:` stores a cover only under a token the track already has, for source 500 and
   type 1: `importArtworkTokenForEntityPersistentID:entityType:artworkToken:artworkType:sourceType:` gives it one.
