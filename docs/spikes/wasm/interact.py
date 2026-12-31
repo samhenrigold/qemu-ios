@@ -131,9 +131,9 @@ CASES_COLD = {"calculator": lambda: presses(DIGITS + DIGITS[:4]),
 CASES["gl0"] = CASES["gl200"] = lambda: (segment("job start", lambda: (ev("m", 1, 1), wait(18000))),
                                          segment("animation", lambda: (ev("m", 1, 1), wait(10000))))
 if long:
-    x, y, dx, dy = (160, 400, 0, -6)
+    x, y, dx, dy = (60, 200, 5, 0) if app == "home" else (160, 400, 0, -6)
     for i in range(int(os.environ.get("ROUNDS", "9"))):
-        segment(f"round {i + 1}", lambda: (zigzag(3, x, y, dx, dy), wait(300), flicks(4, x, y, 0, -36)))
+        segment(f"round {i + 1}", lambda: (zigzag(3, x, y, dx, dy), wait(300), flicks(4, x, y, 6 * dx, 6 * dy)))
 else:
     if os.environ.get("COLD"):  # the first ten seconds after the restore, apart from what follows
         moves = {"home": (60, 200, 5, 0)}.get(app, scroll)
