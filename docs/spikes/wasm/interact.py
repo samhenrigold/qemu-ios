@@ -104,12 +104,13 @@ def flicks(n, x, y, dx, dy):
         wait(1000)
 
 
-def tilts(seconds, degrees, period=1.6, pitch=0):
-    """The device rocked from side to side about upright (or `pitch` degrees back), sampled at 60 Hz; it ends level."""
+def tilts(seconds, degrees, period=1.6, pitch=0, level=0):
+    """The device rocked from side to side about upright (or `pitch` degrees back; level=90 for a landscape game, its Home
+    button to the right), sampled at 60 Hz; it ends level."""
     for i in range(int(seconds * 60)):
-        ev("a", round(degrees * math.sin(2 * math.pi * i / 60 / period)), pitch)
+        ev("a", level + round(degrees * math.sin(2 * math.pi * i / 60 / period)), pitch)
         wait(1000 / 60)
-    ev("a", 0, pitch)
+    ev("a", level, pitch)
 
 
 def cube_game():
@@ -124,12 +125,12 @@ def cube_game():
 def strokes(n, seconds):
     """Long brush strokes back and forth over the canvas, sampled at 60 Hz; each stroke's first movement is timed."""
     for i in range(n):
-        ev("d", 40, 120 + 20 * (i % 8))
+        ev("d", 40, 310 + 10 * i)
         for k in range(1, int(seconds * 60) + 1):
             wait(1000 / 60)
-            ev("m", 160 - round(120 * math.cos(2 * math.pi * k / 90)), 120 + 20 * (i % 8) + round(60 * math.sin(2 * math.pi * k / 70)),
+            ev("m", 160 - round(120 * math.cos(2 * math.pi * k / 90)), 310 + 10 * i + round(60 * math.sin(2 * math.pi * k / 70)),
                "drag" if k == 1 else None)
-        ev("u", 160, 160)
+        ev("u", 40, 310 + 10 * i)
         wait(500)
 
 
@@ -168,6 +169,7 @@ CASES |= {
     "tabs": lambda: (segment("open New Tweet", lambda: (ev("d", 297, 42), wait(100), ev("u", 297, 42), wait(1500))),
                      segment("typing", lambda: presses((KEYS * 2)[:N], hold=120, gap=280))),
     "sketchbook": lambda: segment("strokes", lambda: strokes(6, 3)),
+    "asphalt": lambda: segment("race", lambda: tilts(20, 10, period=3, level=90)),
     "taptap": lambda: segment("song", lambda: presses([(x, 440) for x in (60, 160, 260)] * 14, hold=100, gap=300)),
 }
 CASES_COLD = {"calculator": lambda: presses(DIGITS + DIGITS[:4]),
