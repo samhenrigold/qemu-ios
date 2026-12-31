@@ -3,7 +3,7 @@
 <title>n72 wasm spike</title>
 <canvas id="screen"></canvas>
 <script type="module">
-import { CHUNK, drainOps, pagedOps } from './paged-file.mjs';
+import { drainOps, pagedOps } from './paged-file.mjs';
 
 const queue = [];
 let sending;
@@ -30,13 +30,7 @@ for (let at = 0; at < man.stateSize; at += STATE_CHUNK) {
 log(`page: ${man.files.length} files fetched ${since()}`);
 
 const nand = { requests: 0, bytes: 0, ms: 0 };
-const place = new Map(Object.entries(man.used ?? {}).map(([p, used]) => [p, new Map(used.map((i, at) => [i, at * CHUNK]))]));
 function fetchRange(path, start, end) {
-  if (place.has(path)) {
-    const at = place.get(path).get(start / CHUNK);
-    if (at === undefined) return new Uint8Array(end - start);
-    [start, end] = [at, at + end - start];
-  }
   const t = performance.now();
   const xhr = new XMLHttpRequest();
   xhr.open('GET', `/f${path}`, false);

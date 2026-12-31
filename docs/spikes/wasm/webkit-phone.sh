@@ -1,6 +1,7 @@
 #!/bin/bash
-# WEBKIT for run-chrome.mjs, on an iPhone connected over USB, unlocked and in Developer Mode: runs webkit-host.swift
-# there as an app with URL, the Mac's test server relayed by usb-relay.mjs.
+# WEBKIT for run-chrome.mjs, in Safari on an iPhone connected over USB, unlocked and in Developer Mode: opens URL there.
+# webkit-host.swift, an app behind Safari, and usb-relay.mjs bring it the Mac's test server as 127.0.0.1, which Safari
+# takes for secure. Each run leaves a tab.
 #   webkit-phone.sh build   signs the app with TEAM (Xcode may register the phone with it) and installs it
 # env: PHONE, its UDID; TEAM.
 set -euo pipefail
@@ -11,6 +12,7 @@ if [ "$1" = build ]; then
   plutil -create xml1 "$P/Info.plist"
   plutil -insert UILaunchScreen -dictionary "$P/Info.plist"
   plutil -insert UIApplicationSceneManifest -json '{"UIApplicationSupportsMultipleScenes":false}' "$P/Info.plist"
+  plutil -insert UIBackgroundModes -json '["audio"]' "$P/Info.plist"
   plutil -insert NSAppTransportSecurity -json '{"NSAllowsLocalNetworking":true}' "$P/Info.plist"
   cat > "$P/Host.xcodeproj/project.pbxproj" <<PBX
 { archiveVersion = 1; objectVersion = 77; rootObject = R; classes = {}; objects = {
@@ -40,4 +42,7 @@ node "$HERE/usb-relay.mjs" "$PHONE" "${PORT%/}" & RELAY=$!
 trap 'kill $RELAY 2>/dev/null; xcrun devicectl device process launch --terminate-existing --start-stopped --device "$PHONE" $ID > /dev/null 2>&1 || true' EXIT
 trap 'exit 143' TERM INT
 xcrun devicectl device process launch --console --terminate-existing --device "$PHONE" $ID "$1" &
-wait $!
+APP=$!
+sleep 2
+xcrun devicectl device process launch --device "$PHONE" --payload-url "$1" com.apple.mobilesafari > /dev/null
+wait $APP

@@ -133,7 +133,8 @@ The wasm build draws the guest's GL with WebGL 2: gles-host.c as its ANGLE build
 ## In WebKit
 
 `WEBKIT=webkit-host node run-chrome.mjs ...` runs the same page in the Mac's own WebKit, unseen; `WEBKIT=webkit-sim.sh`
-in an iPhone simulator, which tests the engine and not a phone's speed or memory limit.
+in an iPhone simulator, which tests the engine and not a phone's speed or memory limit; `WEBKIT=webkit-phone.sh` in
+Safari on an iPhone. Safari's page process may use 2 GB on an iPhone 15 Pro and is killed above it.
 - WebKit works `performance.timeOrigin` out of the wall clock on each read, so Emscripten's clock went back now and then
   and the guest lost its timer: `get_clock()` has its own (util/qemu-timer-common.c).
 - JavaScriptCore keeps up to 336 MB of machine code (512 MB less islands and a quarter in reserve), on iOS 27.2.1 too.
@@ -144,7 +145,6 @@ in an iPhone simulator, which tests the engine and not a phone's speed or memory
   all: keep such calls out of hot loops.
 - A profile with names: `__XPC_JSC_useJITDump=1 __XPC_JSC_jitDumpDirectory=$TMPDIR` in the environment writes a jitdump
   with the address of each function, for the addresses `sample` leaves unnamed.
-- `webkit-app.sh` builds an iOS app that serves the page from its own bundle, for a device that has no server to reach.
 
 ## Archived apps
 

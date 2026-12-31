@@ -13,7 +13,6 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { CHUNK } from './paged-file.mjs';
 
 const argv = process.argv.slice(2);
 const chromeFlags = argv.splice(0, argv.findIndex((a) => !a.startsWith('--')));
@@ -40,31 +39,6 @@ const routes = new Map([
   ['/qemu-system-arm.wasm', path.join(build, 'qemu-system-arm.wasm')],
   ...[...files, ...Object.keys(paged), ...(state ? [state] : [])].map((f) => [`/f${f}`, f]),
 ]);
-// SITE=DIR writes what the page fetches to DIR and runs nothing: webkit-device.sh puts it in an app, which serves it
-// itself. The NAND image, 8.7 GB of mostly holes, goes there as its used chunks, end to end, and the page knows which.
-if (process.env.SITE) {
-  const used = {};
-  for (const f of Object.keys(paged)) {
-    const to = path.join(process.env.SITE, 'f', f), chunk = Buffer.alloc(CHUNK), from = fs.openSync(f);
-    fs.mkdirSync(path.dirname(to), { recursive: true });
-    const out = fs.openSync(to, 'w');
-    used[f] = [];
-    for (let i = 0, n; (n = fs.readSync(from, chunk, 0, CHUNK, i * CHUNK)); i++) {
-      if (chunk.subarray(0, n).every((b) => !b)) continue;
-      used[f].push(i);
-      fs.writeSync(out, chunk, 0, CHUNK);
-    }
-    fs.closeSync(out);
-  }
-  for (const [url, file] of routes) {
-    const to = path.join(process.env.SITE, url === '/' ? 'index.html' : url);
-    if (file in paged) continue;
-    fs.mkdirSync(path.dirname(to), { recursive: true });
-    fs.copyFileSync(file, to, fs.constants.COPYFILE_FICLONE);
-  }
-  fs.writeFileSync(path.join(process.env.SITE, 'manifest.json'), JSON.stringify({ ...JSON.parse(manifest), used }));
-  process.exit();
-}
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm' };
 const sent = { emulator: 0, files: 0, NAND: 0 };
 
