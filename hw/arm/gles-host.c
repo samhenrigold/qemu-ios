@@ -1239,6 +1239,13 @@ static int64_t gles_set_pointer(GLESArray *a, uint32_t size, uint32_t type,
     return 0;
 }
 
+/* No pointer: nothing is in the guest's first page. A zero `ptr` alone is not that: it is a legitimate offset into a
+ * bound buffer, and GTA: Chinatown Wars sets its arrays at 0 and draws from first = address / stride. */
+static bool gles_array_null(const GLESArray *a, uint32_t first, uint32_t stride)
+{
+    return !a->vbo && a->ptr + (uint64_t)first * stride < 4096;
+}
+
 /* The bytes of elements [first, first + count) of an enabled array, from its
  * buffer or read from the guest into its scratch, and its stride; NULL if it
  * has none or they cannot be had. */
@@ -1249,10 +1256,7 @@ static const uint8_t *gles_array_bytes(CPUState *cpu, GLESArray *a, uint32_t fir
     uint64_t need, off;
     const uint8_t *base;
 
-    /* A zero `ptr` is a legitimate offset into a bound buffer -- offset 0 is
-     * where geometry usually starts -- so the null-pointer guard only applies
-     * to the guest-VA case. */
-    if (!a->enabled || (!a->ptr && !a->vbo) || !count) {
+    if (!a->enabled || !count) {
         return NULL;
     }
     esz = gles_type_size(a->type) * a->size;
@@ -1260,6 +1264,9 @@ static const uint8_t *gles_array_bytes(CPUState *cpu, GLESArray *a, uint32_t fir
         return NULL;
     }
     stride = a->stride ? a->stride : esz;
+    if (gles_array_null(a, first, stride)) {
+        return NULL;
+    }
 
     if (a->vbo) {
         /* The bytes are already here. */
@@ -1412,8 +1419,8 @@ static void gles_draw_sized_points(CPUState *cpu, uint32_t first,
     GLfloat saved = 1.0f;
     uint32_t i;
 
-    if ((!a->ptr && !a->vbo) || (a->type != GL_FLOAT && a->type != 0x140C)) {
-        if (a->ptr || a->vbo) gles_refuse("pointsize:type:0x%x", a->type);
+    if (gles_array_null(a, first, stride) || (a->type != GL_FLOAT && a->type != 0x140C)) {
+        if (!gles_array_null(a, first, stride)) gles_refuse("pointsize:type:0x%x", a->type);
         glDrawArrays(GL_POINTS, 0, count);
         return;
     }
@@ -5533,7 +5540,7 @@ static bool gles_es2_bind_attr(CPUState *cpu, unsigned i, uint32_t first,
     const uint8_t *base;
     GLenum type = a->type;
 
-    if (!a->enabled || (!a->ptr && !a->vbo) || !count) {
+    if (!a->enabled || !count || (esz && gles_array_null(a, first, a->stride ? a->stride : esz))) {
         return false;
     }
     if (!esz) {
