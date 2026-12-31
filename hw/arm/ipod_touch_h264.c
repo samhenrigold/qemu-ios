@@ -8,6 +8,9 @@
 #include "qemu/bswap.h"
 #include "qemu/host-utils.h"
 #include "trace.h"
+#ifdef IT_AVCODEC_AUDIO_ONLY    /* no H.264 decoder: this device is, and saves, what a build without FFmpeg's does */
+#undef IT_HAVE_AVCODEC
+#endif
 #ifdef IT_HAVE_AVCODEC
 #include <libavcodec/avcodec.h>
 #include <libavutil/opt.h>
