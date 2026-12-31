@@ -665,9 +665,6 @@ TCGTBCPUState arm_get_tb_cpu_state(CPUState *cs)
             /* Note that VECLEN+VECSTRIDE are RES0 for M-profile. */
             DP_TBFLAG_A32(flags, VECLEN, env->vfp.vec_len);
             DP_TBFLAG_A32(flags, VECSTRIDE, env->vfp.vec_stride);
-            if (env->vfp.xregs[ARM_VFP_FPEXC] & (1 << 30)) {
-                DP_TBFLAG_A32(flags, VFPEN, 1);
-            }
         }
 
         DP_TBFLAG_AM32(flags, THUMB, env->thumb);
