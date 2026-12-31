@@ -2,12 +2,13 @@
 """Interaction metrics of an app that is already open, from the spike probe's record of display refreshes.
 usage: [SHIFT=N | RT=1] [FRAMES=flip] interact.py NAME STATE-PREFIX APP[-long] -- QEMU-COMMAND...
   resumes run STATE-PREFIX-APP (save-home.py with APPS=1) and replays APP's scripted input.
-  default: -icount shift=0,sleep=off, the same work on every build: use it for instructions per frame.
+  default: idle time skipped, an instruction a guest nanosecond, the same work on every build: use it for instructions per frame.
   SHIFT=N: the guest's clock then runs as a CPU of 1000/2^N MIPS would drive it, whatever the host's speed.
   RT=1:    no icount, the guest's clock is wall time: what a user sees. Needs a state saved without -icount.
 Prints one line per segment and appends them as JSON to run/int-results.jsonl.
 Latency counts from the input's due time to the refresh showing the first picture that differs, in the lower half
-of the screen only (the clock is in the upper one)."""
+of the screen only (the clock is in the upper one). An input less than 150 ms after another change there (a fading
+scroll bar, a blinking caret) is counted as busy and left out."""
 import json, os, re, subprocess, sys
 
 name, prefix, case, cmd = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[5:]
@@ -39,26 +40,26 @@ def segment(label, build):
     wait(1500)
 
 
-def presses(points, hold=250, gap=450, up=True):
+def presses(points, hold=250, gap=450):
     """Presses whose highlight and release are timed; the odd periods sweep the phase against the 60 Hz refresh."""
     for i, (x, y) in enumerate(points):
         ev("d", x, y, "down")
         wait(hold)
-        ev("u", x, y, "up" if up else None)
+        ev("u", x, y, "up")
         wait(gap + 7 * (i % 5))
 
 
-def held_drags(n, x, y, dx, dy):
-    """A finger down on a row (its highlight is timed), then dragged off (the first movement is timed) and back."""
+def held(n, x, y):
+    """A finger held on a row (its highlight is timed), then moved up and back, which cancels the tap."""
     for i in range(n):
         ev("d", x, y, "down")
         wait(600 + 7 * (i % 5))
-        for step in range(1, 13):
-            ev("m", x + dx * step, y + dy * step, "drag" if step == 1 else None)
+        for step in (1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1, 0):
+            ev("m", x, y - 8 * step)
             wait(1000 / 60)
-        wait(400)
-        ev("u", x + dx * 12, y + dy * 12)
-        wait(900)
+        wait(300)
+        ev("u", x, y)
+        wait(1500)
 
 
 def drags(n, x, y, dx, dy):
@@ -72,7 +73,7 @@ def drags(n, x, y, dx, dy):
             ev("m", x0 + sign * dx * step, y0 + sign * dy * step, "drag" if step == 1 else None)
         wait(300)
         ev("u", x0 + sign * dx * 12, y0 + sign * dy * 12)
-        wait(700 + 7 * (i % 5))
+        wait(1500 + 7 * (i % 5))
 
 
 def zigzag(seconds, x, y, dx, dy, steps=40):
@@ -104,13 +105,13 @@ def flicks(n, x, y, dx, dy):
 
 
 KEYS = [(16, 295), (48, 295), (80, 295), (112, 295), (144, 295), (176, 295), (208, 295), (240, 295), (272, 295), (304, 295)]
-DIGITS = [(40, 280), (120, 280), (200, 280), (40, 345), (120, 345), (200, 345), (40, 405), (120, 405), (200, 405), (40, 280)]
+DIGITS = [(x, y) for y in (264, 325, 385) for x in (43, 119, 199)] + [(43, 264)]
 scroll = (160, 420, 0, -6)
 CASES = {
     "home": lambda: (segment("page drag", lambda: drags(20, 60, 200, 16, 0)),
                      segment("page swipes", lambda: flicks(12, 60, 200, 36, 0)),
                      segment("steady drag", lambda: zigzag(10, 60, 200, 5, 0))),
-    "settings": lambda: (segment("row press, drag", lambda: held_drags(20, 160, 420, 0, -8)),
+    "settings": lambda: (segment("row press", lambda: held(20, 160, 402)),
                          segment("list drag", lambda: drags(20, 160, 420, 0, -16)),
                          segment("flicks", lambda: flicks(12, 160, 420, 0, -36)),
                          segment("steady drag", lambda: zigzag(10, *scroll))),
@@ -118,12 +119,13 @@ CASES = {
     "notes": lambda: segment("typing", lambda: presses(KEYS * 2, hold=120, gap=280)),
     "maps": lambda: (segment("map drag", lambda: drags(20, 160, 380, 0, -16)),
                      segment("steady drag", lambda: zigzag(10, *scroll))),
-    "photos": lambda: segment("list drag", lambda: drags(20, 160, 420, 0, -16)),
     "safari": lambda: (segment("page drag", lambda: drags(20, 160, 400, 0, -16)),
                        segment("flicks", lambda: flicks(12, 160, 400, 0, -36)),
                        segment("steady drag", lambda: zigzag(10, 160, 400, 0, -6))),
-    "gl": lambda: segment("animation", lambda: (ev("m", 1, 1), wait(20000))),
 }
+# contrib/it-gltest's scene, saved while the job sleeps before it draws; gl200 has 200 more draws a frame.
+CASES["gl0"] = CASES["gl200"] = lambda: (segment("job start", lambda: (ev("m", 1, 1), wait(18000))),
+                                         segment("animation", lambda: (ev("m", 1, 1), wait(10000))))
 if long:
     x, y, dx, dy = (160, 400, 0, -6)
     for i in range(int(os.environ.get("ROUNDS", "9"))):
@@ -135,7 +137,7 @@ script.append(f"{round(now)}:q")
 env = dict(os.environ, FROM=f"{prefix}-{app}", SPIKE_CONT="1", SPIKE_FRAMES=frames, SPIKE_SCRIPT=";".join(script))
 extra = ["-incoming", f"file:{runs}/{prefix}-{app}/state.bin"]
 if not rt:
-    extra = ["-icount", "shift=0,sleep=off"] + extra
+    extra = ["-icount", "shift=0"] + extra
     env["SPIKE_SHIFT"] = str(shift)
 load = os.getloadavg()[0]
 subprocess.run([f"{here}/run.sh", name, "0", "--", *cmd, "--", *extra], env=env, stdout=subprocess.DEVNULL, check=True)
@@ -191,26 +193,32 @@ for label, start, end in segments:
     print()
     for kind in ("down", "up", "drag"):
         times = [ms for ms, k in probes if k == kind and start <= ms < end]
-        guest, host, missed = [], [], 0
+        guest, host, missed, busy = [], [], 0, 0
         for n, ms in enumerate(times):
             i = due[ms]
-            limit = i["at"] + 0.6
+            limit = i["at"] + 1.5
             before = [p for p in pictures if p["vt"] <= i["vt"]]
             lower = lambda p: p["key"].split(":")[-1]
             last = lower(before[-1]) if before else None
             hit = next((p for p in pictures if i["vt"] < p["vt"] <= limit and lower(p) != last), None) if frames == "hash" else \
                 next((p for p in pictures if i["vt"] < p["vt"] <= limit), None)
-            if hit:
+            changes = [b["vt"] for a, b in zip(before, before[1:]) if frames != "hash" or lower(a) != lower(b)]
+            if changes and i["at"] - changes[-1] < 0.15:
+                busy += 1
+            elif hit:
                 guest.append(1000 * (hit["vt"] - i["at"]))
                 host.append(1000 * (hit["t"] - i["t"] + (i["vt"] - i["at"] if rt else 0)))
             else:
                 missed += 1
         if times:
-            row[kind] = {"n": len(guest), "missed": missed, "guest_ms": [round(q, 1) for q in quantiles(guest)],
+            row[kind] = {"n": len(guest), "missed": missed, "busy": busy, "guest_ms": [round(q, 1) for q in quantiles(guest)],
                          "host_ms": [round(q, 1) for q in quantiles(host)]}
-            print(f"    {kind}: n={len(guest)} missed={missed} guest p50/p95/max {row[kind]['guest_ms']} ms, host {row[kind]['host_ms']} ms")
+            print(f"    {kind}: n={len(guest)} missed={missed} busy={busy} guest p50/p95/max {row[kind]['guest_ms']} ms, host {row[kind]['host_ms']} ms")
     out.write(json.dumps(row) + "\n")
 print(f"    {tail} load={load:.1f}")
+for line in open(f"{runs}/{name}/stderr.log"):
+    if "refresh to canvas" in line:
+        print("    " + line.strip())
 if gl:
     header = open(f"{here}/../../../include/hw/arm/guest-services/gles-names.h").read()
     names = {int(n): fn for fn, n in re.findall(r"^GLES_FN\((\w+),\s*\w+,\s*(\d+),", header, re.M)}

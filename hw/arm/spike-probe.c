@@ -11,10 +11,11 @@
  * Home down/up, p translate the IT_TB_PRELOAD set (accel/tcg/tb-trace.c), q quit.
  * Each prints a "spike-mark" line and a "spike-stat" line of translation
  * counters. SPIKE_SHIFT=N makes the scripted part run at 1000/2^N MIPS on the guest's clock
- * (with -icount shift=0). SPIKE_FRAMES=hash samples the scanned-out picture at every display refresh,
+ * and skip idle time (with -icount shift=0). SPIKE_FRAMES=hash samples the scanned-out picture at every display refresh,
  * SPIKE_FRAMES=flip only the guest's swaps (no blit); at the quit they print a "frame" line for each
  * refresh with a swap or a new picture, an "input" line for each scripted event (at: its due time,
- * vt/t: when it was injected) and the GL bridge's calls since the script's start. Inert unset.
+ * vt/t: when it was injected) and the GL bridge's calls since the script's start. In a page,
+ * SPIKE_CANVAS=1 also hands each new picture to Module.onFrame, to be drawn. Inert unset.
  */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
@@ -118,6 +119,15 @@ void spike_probe_frame(QemuConsole *con, int64_t t0)
     if (memcmp(e.hash, last.hash, sizeof(e.hash)) || e.swaps != last.swaps) {
         probe_event(e);
         last = e;
+#ifdef __EMSCRIPTEN__
+        if (getenv("SPIKE_CANVAS")) {
+            DisplaySurface *s = qemu_console_surface(con);
+
+            MAIN_THREAD_ASYNC_EM_ASM({
+                Module.onFrame(HEAPU8.slice($0, $0 + $1 * $2 * 4), $1, $2, $3);
+            }, (double)(uintptr_t)surface_data(s), surface_width(s), surface_height(s), emscripten_get_now());
+        }
+#endif
     }
 }
 
@@ -229,7 +239,7 @@ static void probe_tick(void *opaque)
     }
     if (script_next && !script_timer && runstate_is_running()) {
         if (getenv("SPIKE_SHIFT")) {
-            icount_set_shift(atoi(getenv("SPIKE_SHIFT")));
+            icount_set_speed(atoi(getenv("SPIKE_SHIFT")));
         }
         qc_gles_reset_stats();
         script_base = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
