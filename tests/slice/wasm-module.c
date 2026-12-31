@@ -27,7 +27,7 @@ typedef struct { uint64_t pc, cs_base; uint32_t flags, cflags; } TranslationBloc
 static CPUArchState *tcg_wasm_env(void) { return (void *)2048; }
 #define BATCH_MAX 64
 #define TB_EXIT_REQUESTED 3
-typedef struct { struct { union { uint32_t u32; } icount_decr; } neg; } CPUState;
+typedef struct { struct { uint32_t block_words[16]; union { uint32_t u32; } icount_decr; } neg; } CPUState;
 static CPUState *env_cpu(CPUArchState *env) { return env; }
 #define QEMU_BUILD_BUG_ON(x) _Static_assert(!(x), #x)
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))

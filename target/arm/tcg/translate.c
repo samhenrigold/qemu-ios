@@ -5268,6 +5268,23 @@ static MemOp ldst_block_memop(int words)
            MO_SPLIT_UL | MO_LE;
 }
 
+/* What all the words of a transfer are moved from or to at once (helper_ld_block), or 0. */
+static uint32_t ldst_block_desc(DisasContext *s, int n, bool user)
+{
+#ifdef EMSCRIPTEN
+    if (!user && n > 1 && ldst_block_words(s, n, 0) > 1) {
+        return n << 24 | make_memop_idx(MO_UL | MO_ALIGN | MO_LE, get_mem_index(s));
+    }
+#endif
+    return 0;
+}
+
+#ifndef EMSCRIPTEN
+#define gen_helper_ld_block(...) g_assert_not_reached()
+#define gen_helper_st_block(...) g_assert_not_reached()
+#define gen_helper_st_block_done(...) g_assert_not_reached()
+#endif
+
 static bool op_stm(DisasContext *s, arg_ldst_block *a)
 {
     int i, j, n, list, mem_idx;
@@ -5301,16 +5318,17 @@ static bool op_stm(DisasContext *s, arg_ldst_block *a)
 
     addr = op_addr_block_pre(s, a, n);
     mem_idx = get_mem_index(s);
+    uint32_t desc = ldst_block_desc(s, n, user);
 
     for (i = j = 0; i < 16; i++) {
-        TCGv_i32 w[4];
+        TCGv_i32 w[16];
         int k, words;
 
         if (!(list & (1 << i))) {
             continue;
         }
 
-        words = user ? 1 : ldst_block_words(s, n, j);
+        words = user ? 1 : desc ? n : ldst_block_words(s, n, j);
         for (k = 0; k < words; i++) {
             if (!(list & (1 << i))) {
                 continue;
@@ -5325,7 +5343,19 @@ static bool op_stm(DisasContext *s, arg_ldst_block *a)
         }
         i--;
 
-        if (words == 1) {
+        if (desc) {
+            TCGv_i32 host = tcg_temp_new_i32();
+            TCGv_i64 host64 = tcg_temp_new_i64();
+            TCGv_ptr p = tcg_temp_new_ptr();
+
+            gen_helper_st_block(host, tcg_env, addr, tcg_constant_i32(desc));
+            tcg_gen_extu_i32_i64(host64, host);
+            tcg_gen_trunc_i64_ptr(p, host64);
+            for (k = 0; k < words; k++) {
+                tcg_gen_st_i32(w[k], p, 4 * k);
+            }
+            gen_helper_st_block_done(tcg_env, addr, host, tcg_constant_i32(desc));
+        } else if (words == 1) {
             gen_aa32_st_i32(s, w[0], addr, mem_idx, MO_UL | MO_ALIGN);
         } else {
             MemOp opc = ldst_block_memop(words);
@@ -5417,20 +5447,32 @@ static bool do_ldm(DisasContext *s, arg_ldst_block *a)
     mem_idx = get_mem_index(s);
     loaded_base = false;
     loaded_var = NULL;
+    uint32_t desc = ldst_block_desc(s, n, user || exc_return);
 
     for (i = j = 0; i < 16; i++) {
-        TCGv_i32 w[4];
+        TCGv_i32 w[16];
         int k, words;
 
         if (!(list & (1 << i))) {
             continue;
         }
 
-        words = user || exc_return ? 1 : ldst_block_words(s, n, j);
+        words = user || exc_return ? 1 : desc ? n : ldst_block_words(s, n, j);
         for (k = 0; k < words; k++) {
             w[k] = tcg_temp_new_i32();
         }
-        if (words == 1) {
+        if (desc) {
+            TCGv_i32 host = tcg_temp_new_i32();
+            TCGv_i64 host64 = tcg_temp_new_i64();
+            TCGv_ptr p = tcg_temp_new_ptr();
+
+            gen_helper_ld_block(host, tcg_env, addr, tcg_constant_i32(desc));
+            tcg_gen_extu_i32_i64(host64, host);
+            tcg_gen_trunc_i64_ptr(p, host64);
+            for (k = 0; k < words; k++) {
+                tcg_gen_ld_i32(w[k], p, 4 * k);
+            }
+        } else if (words == 1) {
             gen_aa32_ld_i32(s, w[0], addr, mem_idx, MO_UL | MO_ALIGN);
         } else {
             MemOp opc = ldst_block_memop(words);

@@ -911,6 +911,112 @@ static void tcg_wasm_out_goto_tb(
     tcg_wasm_out_op(s, OPC_END);
 }
 
+static void tcg_wasm_out_host_addr(TCGContext *s, TCGReg addr, int addend)
+{
+    tcg_wasm_out_get(s, addr, WASM_I32);
+    tcg_wasm_out_local(s, OPC_LOCAL_GET, addend);
+    tcg_wasm_out_op(s, OPC_I32_ADD);
+}
+
+/*
+ * Leaves the addend of @addr's page in a flat table (include/exec/tlb-common.h),
+ * or 0 for the slow path, on wasm's stack and in local @addend. The low @low
+ * bits of @addr (2 at most) have to be 0 and, if @mask is not, @addr & @mask not
+ * over @limit.
+ */
+static void tcg_wasm_out_tlb_lookup(TCGContext *s, int addr, int mmu_idx,
+                                    bool is_ld, unsigned low, uint32_t mask,
+                                    uint32_t limit, int addend)
+{
+    tcg_wasm_out_get(s, addr, WASM_I32);
+    tcg_wasm_out_const(s, WASM_I32, 10);
+    tcg_wasm_out_op(s, OPC_I32_ROTR);
+    tcg_wasm_out_const(s, WASM_I32, (TLB_FLAT_PAGES - 1) << 2 |
+                                    ((1u << low) - 1) << 22);
+    tcg_wasm_out_op(s, OPC_I32_AND);
+    /* Added, not an offset: JavaScriptCore checks the bounds of a large offset. */
+    tcg_wasm_out_const(s, WASM_I32, tlb_flat_table(mmu_idx, !is_ld));
+    tcg_wasm_out_op(s, OPC_I32_ADD);
+    tcg_wasm_out_ldst(s, OPC_I32_LOAD, 0);
+    if (mask) {
+        tcg_wasm_out_const(s, WASM_I32, 0);
+        tcg_wasm_out_get(s, addr, WASM_I32);
+        tcg_wasm_out_const(s, WASM_I32, mask);
+        tcg_wasm_out_op(s, OPC_I32_AND);
+        tcg_wasm_out_const(s, WASM_I32, limit);
+        tcg_wasm_out_op(s, OPC_I32_LE_U);
+        tcg_wasm_out_op(s, OPC_SELECT);
+    }
+    tcg_wasm_out_local(s, OPC_LOCAL_TEE, addend);
+}
+
+/* The slow path of the access at @addr: the module's function for @helper. */
+static void tcg_wasm_out_slow_path(TCGContext *s, int addr, int data,
+                                   WasmType data_type, void *helper,
+                                   const uint8_t *type, int type_len,
+                                   int access, uint32_t oi)
+{
+    tcg_wasm_out_get(s, addr, WASM_I32);
+    if (data >= 0) {
+        tcg_wasm_out_get(s, data, data_type);
+    }
+    tcg_wasm_out_const(s, WASM_I32, (uintptr_t)s->code_ptr);
+    tcg_wasm_out_call_reloc(s, OPC_CALL,
+                            helper_index((intptr_t)helper, type, type_len,
+                                         access, oi));
+}
+
+/* helper_ld_block, helper_st_block and helper_st_block_done, with their fast paths. */
+static bool tcg_wasm_out_block_call(TCGContext *s, intptr_t func)
+{
+    static const uint8_t ld_type[] = {
+        0x60, 3, WASM_I64, WASM_I32, WASM_I32, 1, WASM_I32
+    }, done_type[] = {
+        0x60, 4, WASM_I64, WASM_I32, WASM_I32, WASM_I32, 0
+    };
+    const int addr = ARG_SLOT + 1;
+    uint32_t words = (uintptr_t)env_cpu(tcg_wasm_env())->neg.block_words;
+    bool is_ld = func == (intptr_t)helper_ld_block;
+    uint32_t desc;
+    int addend;
+
+    if (func == (intptr_t)helper_st_block_done) {
+        desc = slots[ARG_SLOT + 3].value;
+        tcg_wasm_out_get(s, ARG_SLOT + 2, WASM_I32);
+        tcg_wasm_out_const(s, WASM_I32, words);
+        tcg_wasm_out_op(s, OPC_I32_EQ);
+        tcg_wasm_hint(false);
+        tcg_wasm_out_op_block(s, OPC_IF, WASM_VOID);
+        tcg_wasm_out_slow_path(s, addr, -1, 0, helper_st_block_done, done_type,
+                               sizeof(done_type), WASM_ST_BLOCK, desc);
+        tcg_wasm_out_op(s, OPC_END);
+        forget_slots(ARG_SLOT);
+        return true;
+    }
+    if (!is_ld && func != (intptr_t)helper_st_block) {
+        return false;
+    }
+    desc = slots[ARG_SLOT + 2].value;
+    addend = spare_local(WASM_I32);
+    tcg_wasm_out_tlb_lookup(s, addr, get_mmuidx(desc & 0xffffff), is_ld, 2,
+                            ~TARGET_PAGE_MASK,
+                            TARGET_PAGE_SIZE - 4 * (desc >> 24), addend);
+    tcg_wasm_hint(true);
+    tcg_wasm_out_op_block(s, OPC_IF, WASM_I32);
+    tcg_wasm_out_host_addr(s, addr, addend);
+    tcg_wasm_out_op(s, OPC_ELSE);
+    if (is_ld) {
+        tcg_wasm_out_slow_path(s, addr, -1, 0, helper_ld_block, ld_type,
+                               sizeof(ld_type), WASM_LD_BLOCK, desc);
+    } else {
+        tcg_wasm_out_const(s, WASM_I32, words);
+    }
+    tcg_wasm_out_op(s, OPC_END);
+    forget_slots(ARG_SLOT);
+    tcg_wasm_out_set(s, TCG_REG_R0, WASM_I32);
+    return true;
+}
+
 /* A helper's type for a typecode: an i128 goes by address. */
 static WasmType wasm_type_of_typecode(int code)
 {
@@ -934,6 +1040,9 @@ static void tcg_wasm_out_call(TCGContext *s, intptr_t func,
         probe_pending = true;
         helper_index((intptr_t)helper_lookup_tb_ptr, lookup_type,
                      sizeof(lookup_type), WASM_NO_ACCESS, 0);
+        return;
+    }
+    if (tcg_wasm_out_block_call(s, func)) {
         return;
     }
 
@@ -991,12 +1100,9 @@ static void tcg_wasm_out_call(TCGContext *s, intptr_t func,
 
 #define MIN_TLB_MASK_TABLE_OFS INT_MIN
 
-/*
- * Looks @addr up in its flat table (include/exec/tlb-common.h): leaves the
- * page's addend, or 0 for the slow path, on wasm's stack and in local @addend.
- */
-static void tcg_wasm_out_tlb_lookup(TCGContext *s, TCGReg addr, MemOpIdx oi,
-                                    bool is_ld, int addend)
+/* The lookup for an access of @oi. */
+static void tcg_wasm_out_access_lookup(TCGContext *s, TCGReg addr, MemOpIdx oi,
+                                       bool is_ld, int addend)
 {
     MemOp opc = get_memop(oi);
     unsigned a_bits = atom_and_align_for_opc(s, opc, MO_ATOM_IFALIGN,
@@ -1004,40 +1110,14 @@ static void tcg_wasm_out_tlb_lookup(TCGContext *s, TCGReg addr, MemOpIdx oi,
     unsigned s_bits = opc & MO_SIZE;
     /*
      * An access is on one page if it is aligned to its size. One that is not
-     * goes the slow way, but for 8 bytes at a multiple of 4: those are the
-     * words of an LDM or STM.
+     * goes the slow way, but for 8 bytes at a multiple of 4.
      */
     unsigned low = MIN(MAX(a_bits, s_bits), 2);
 
     tcg_debug_assert(s_bits <= 3 && a_bits <= 3);
-    tcg_wasm_out_get(s, addr, WASM_I32);
-    tcg_wasm_out_const(s, WASM_I32, 10);
-    tcg_wasm_out_op(s, OPC_I32_ROTR);
-    tcg_wasm_out_const(s, WASM_I32, (TLB_FLAT_PAGES - 1) << 2 |
-                                    ((1u << low) - 1) << 22);
-    tcg_wasm_out_op(s, OPC_I32_AND);
-    /* Added, not an offset: JavaScriptCore checks the bounds of a large offset. */
-    tcg_wasm_out_const(s, WASM_I32, tlb_flat_table(get_mmuidx(oi), !is_ld));
-    tcg_wasm_out_op(s, OPC_I32_ADD);
-    tcg_wasm_out_ldst(s, OPC_I32_LOAD, 0);
-    if (low < MAX(a_bits, s_bits)) {
-        /* 8 bytes: from a multiple of 8, or not over the page's end */
-        tcg_wasm_out_const(s, WASM_I32, 0);
-        tcg_wasm_out_get(s, addr, WASM_I32);
-        tcg_wasm_out_const(s, WASM_I32, a_bits == 3 ? 7 : ~TARGET_PAGE_MASK);
-        tcg_wasm_out_op(s, OPC_I32_AND);
-        tcg_wasm_out_const(s, WASM_I32, a_bits == 3 ? 0 : TARGET_PAGE_SIZE - 8);
-        tcg_wasm_out_op(s, OPC_I32_LE_U);
-        tcg_wasm_out_op(s, OPC_SELECT);
-    }
-    tcg_wasm_out_local(s, OPC_LOCAL_TEE, addend);
-}
-
-static void tcg_wasm_out_host_addr(TCGContext *s, TCGReg addr, int addend)
-{
-    tcg_wasm_out_get(s, addr, WASM_I32);
-    tcg_wasm_out_local(s, OPC_LOCAL_GET, addend);
-    tcg_wasm_out_op(s, OPC_I32_ADD);
+    tcg_wasm_out_tlb_lookup(s, addr, get_mmuidx(oi), is_ld, low,
+                            a_bits == 3 ? 7 : s_bits == 3 ? ~TARGET_PAGE_MASK : 0,
+                            a_bits == 3 ? 0 : TARGET_PAGE_SIZE - 8, addend);
 }
 
 static void tcg_wasm_out_qemu_ld(TCGContext *s, TCGType type, TCGReg data,
@@ -1062,17 +1142,14 @@ static void tcg_wasm_out_qemu_ld(TCGContext *s, TCGType type, TCGReg data,
     WasmType t = wasm_type(type);
     int addend = spare_local(WASM_I32);
 
-    tcg_wasm_out_tlb_lookup(s, addr, oi, true, addend);
+    tcg_wasm_out_access_lookup(s, addr, oi, true, addend);
     tcg_wasm_hint(true);
     tcg_wasm_out_op_block(s, OPC_IF, t);
     tcg_wasm_out_host_addr(s, addr, addend);
     tcg_wasm_out_ldst(s, t == WASM_I32 ? ops[op].i32 : ops[op].i64, 0);
     tcg_wasm_out_op(s, OPC_ELSE);
-    tcg_wasm_out_get(s, addr, WASM_I32);
-    tcg_wasm_out_const(s, WASM_I32, (uintptr_t)s->code_ptr);
-    tcg_wasm_out_call_reloc(s, OPC_CALL, helper_index(
-        (intptr_t)ops[op].helper, ftype, sizeof(ftype),
-        t == WASM_I32 ? WASM_LD_I32 : WASM_LD_I64, oi));
+    tcg_wasm_out_slow_path(s, addr, -1, 0, ops[op].helper, ftype, sizeof(ftype),
+                           t == WASM_I32 ? WASM_LD_I32 : WASM_LD_I64, oi);
     tcg_wasm_out_op(s, OPC_END);
     tcg_wasm_out_set(s, data, t);
 }
@@ -1096,19 +1173,15 @@ static void tcg_wasm_out_qemu_st(TCGContext *s, TCGReg data, TCGReg addr,
     };
     int addend = spare_local(WASM_I32);
 
-    tcg_wasm_out_tlb_lookup(s, addr, oi, false, addend);
+    tcg_wasm_out_access_lookup(s, addr, oi, false, addend);
     tcg_wasm_hint(true);
     tcg_wasm_out_op_block(s, OPC_IF, WASM_VOID);
     tcg_wasm_out_host_addr(s, addr, addend);
     tcg_wasm_out_get(s, data, t);
     tcg_wasm_out_ldst(s, ops[op].insn, 0);
     tcg_wasm_out_op(s, OPC_ELSE);
-    tcg_wasm_out_get(s, addr, WASM_I32);
-    tcg_wasm_out_get(s, data, t);
-    tcg_wasm_out_const(s, WASM_I32, (uintptr_t)s->code_ptr);
-    tcg_wasm_out_call_reloc(s, OPC_CALL, helper_index(
-        (intptr_t)ops[op].helper, ftype, sizeof(ftype),
-        t == WASM_I32 ? WASM_ST_I32 : WASM_ST_I64, oi));
+    tcg_wasm_out_slow_path(s, addr, data, t, ops[op].helper, ftype, sizeof(ftype),
+                           t == WASM_I32 ? WASM_ST_I32 : WASM_ST_I64, oi);
     tcg_wasm_out_op(s, OPC_END);
 }
 

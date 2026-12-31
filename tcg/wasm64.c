@@ -994,6 +994,22 @@ static void out_access(GByteArray *b, const struct WasmHelper *h, uint32_t to)
     g_autoptr(GByteArray) c = g_byte_array_new();
 
     out8(c, 0);
+    if (h->access >= WASM_LD_BLOCK) {
+        /* These find their return address where helpers with GETPC() do. */
+        g_byte_array_append(c, (uint8_t[]){ 0x41, 0, 0x20, 1 }, 4);
+        out_load(c, 0x36, WASM_LOW_CTX + offsetof(struct WasmContext, ra)); /* i32.store */
+        out_const(c, 0x42, (uintptr_t)tcg_wasm_env());
+        g_byte_array_append(c, (uint8_t[]){ 0x20, 0 }, 2);
+        if (h->access == WASM_ST_BLOCK) {
+            out_const(c, 0x41, (int32_t)(uintptr_t)env_cpu(tcg_wasm_env())->neg.block_words);
+        }
+        out_const(c, 0x41, (int32_t)h->oi);
+        out_op_leb128(c, 0x10, to);
+        out8(c, 0x0b);
+        out_leb128(b, c->len);
+        g_byte_array_append(b, c->data, c->len);
+        return;
+    }
     out_const(c, 0x42, (uintptr_t)tcg_wasm_env());
     g_byte_array_append(c, (uint8_t[]){ 0x20, 0, 0xad }, 3); /* i64.extend_i32_u */
     if (store) {
@@ -1265,11 +1281,12 @@ static int build_module(GByteArray *b, GArray *helpers, uintptr_t base,
      * An entry, or a TB to go to, -> exit value; the same with what to look a
      * TB up by; then one for each kind of access from WASM_LD_I32
      */
-    enum { OWN_TYPES = 6 };
+    enum { OWN_TYPES = 8 };
     static const uint8_t own_types[] = {
         0x60, 1, 0x7f, 1, 0x7e, 0x60, 3, 0x7e, 0x7e, 0x7e, 1, 0x7e,
         0x60, 2, 0x7f, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 1, 0x7e,
         0x60, 3, 0x7f, 0x7f, 0x7f, 0, 0x60, 3, 0x7f, 0x7e, 0x7f, 0,
+        0x60, 2, 0x7f, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 0,
     };
     static const uint8_t memory[] = { 0x02, 0x03, 0, 0x80, 0x80, 0x04 };
     static const uint8_t table[] = { 0x01, 0x70, 0x00, 0 };

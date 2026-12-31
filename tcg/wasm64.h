@@ -31,7 +31,9 @@ typedef uintptr_t (*wasm_tb_func)(uint32_t entry);
  * guest access calls one of the module's own functions for that helper and
  * @oi instead, (address, [value,] return address), so that it is short.
  */
-enum { WASM_NO_ACCESS, WASM_LD_I32, WASM_LD_I64, WASM_ST_I32, WASM_ST_I64 };
+enum { WASM_NO_ACCESS, WASM_LD_I32, WASM_LD_I64, WASM_ST_I32, WASM_ST_I64,
+       /* helper_ld_block, helper_st_block_done; @oi is their last argument */
+       WASM_LD_BLOCK, WASM_ST_BLOCK };
 struct WasmHelper {
     uintptr_t func;
     uint32_t oi;
