@@ -442,6 +442,9 @@ bool gles_guest_fault_pending(void);
 bool gles_native_begin(void);
 void gles_native_end(bool unlocked);
 void qc_gles_dump_stats(void);
+void qc_gles_reset_stats(void);
+/* Guest bytes the current call read, or wrote (@to_guest), for the stats. */
+void qc_gles_count(size_t bytes, bool to_guest);
 int64_t gles_host_call(CPUState *cpu, uint32_t slot, uint32_t ctx,
                        uint32_t argc, const uint32_t *args);
 void gles_host_leave(void);

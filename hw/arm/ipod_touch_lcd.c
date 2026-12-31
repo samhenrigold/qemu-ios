@@ -1,4 +1,5 @@
 #include "hw/arm/ipod_touch_lcd.h"
+#include "hw/arm/spike-probe.h"
 #include "hw/arm/panel-gamma.h"
 #include "hw/core/qdev-properties.h"
 #include "qapi/error.h"
@@ -468,6 +469,8 @@ static void lcd_commit(IPodTouchLCDState *s)
 {
     uint32_t base = s->w1_framebuffer_base;
     bool same = base && base == s->last_commit_base;
+
+    spike_probe_swaps++;
 
     s->last_commit_base = base;
     if (!same || lcd_needs_plane_composition(s->plane_regs, s->pw, s->ph)) {
@@ -1214,10 +1217,14 @@ static void refresh_timer_tick(void *opaque)
                           s->scanout_base != s->ftl_last_base);
     s->ftl_last_base = s->scanout_base;
 
-    if (s->con && qemu_console_is_visible(s->con) && !lcd_vsync_legacy()) {
+    int64_t t_probe = spike_probe_frames ? qemu_clock_get_ns(QEMU_CLOCK_REALTIME) : 0;
+    if (s->con && (qemu_console_is_visible(s->con) || spike_probe_frames == 'h') && !lcd_vsync_legacy()) {
         lcd_in_vsync_present = true;
         graphic_hw_update(s->con);
         lcd_in_vsync_present = false;
+    }
+    if (spike_probe_frames) {
+        spike_probe_frame(s->con, t_probe);
     }
 
     /* IT_LCD_VSYNC_LEGACY restores the old re-arm-from-now behavior, so the

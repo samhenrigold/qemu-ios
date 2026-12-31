@@ -10,7 +10,11 @@
  * does the same guest work: d/m/u touch down/move/up at X,Y (320x480), hd/hu
  * Home down/up, p translate the IT_TB_PRELOAD set (accel/tcg/tb-trace.c), q quit.
  * Each prints a "spike-mark" line and a "spike-stat" line of translation
- * counters. Inert unset.
+ * counters. SPIKE_SHIFT=N makes the scripted part run at 1000/2^N MIPS on the guest's clock
+ * (with -icount shift=0). SPIKE_FRAMES=hash samples the scanned-out picture at every display refresh,
+ * SPIKE_FRAMES=flip only the guest's swaps (no blit); at the quit they print a "frame" line for each
+ * refresh with a swap or a new picture, an "input" line for each scripted event (at: its due time,
+ * vt/t: when it was injected) and the GL bridge's calls since the script's start. Inert unset.
  */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
@@ -24,6 +28,8 @@
 #include "qapi/error.h"
 #include "qapi/qapi-commands-misc.h"
 #include "hw/arm/spike-probe.h"
+#include "hw/arm/guest-services/gles.h"
+#include "qemu/bitops.h"
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #endif
@@ -68,6 +74,70 @@ static double probe_screen(const char *ppm)
     return sum / (3.0 * 255 * w * h);
 }
 
+char spike_probe_frames;
+uint32_t spike_probe_swaps;
+
+typedef struct ProbeEvent {
+    int64_t t, vt, icount, at;  /* host us; guest ns; instructions; an input's due time, guest ns */
+    uint32_t swaps, hash[2];    /* the picture's upper and lower half */
+    char op[4];
+} ProbeEvent;
+
+static GArray *events;
+static uint64_t refreshes, sample_ns;
+
+static void probe_event(ProbeEvent e)
+{
+    e.t = qemu_clock_get_us(QEMU_CLOCK_REALTIME) - probe_start * 1000;
+    e.vt = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    e.icount = icount_enabled() ? icount_get_raw() : -1;
+    g_array_append_val(events, e);
+}
+
+void spike_probe_frame(QemuConsole *con, int64_t t0)
+{
+    static ProbeEvent last;
+    ProbeEvent e = { .swaps = spike_probe_swaps };
+
+    refreshes++;
+    if (spike_probe_frames == 'h') {
+        DisplaySurface *s = qemu_console_surface(con);
+        uint64_t *p = surface_data(s);
+        size_t half = (size_t)surface_stride(s) * surface_height(s) / 16;
+
+        for (int part = 0; part < 2; part++) {
+            uint64_t h = 0;
+
+            for (size_t i = 0; i < half; i++) {
+                h = (rol64(h, 5) ^ *p++) * 0x9e3779b97f4a7c15ULL;
+            }
+            e.hash[part] = h >> 32;
+        }
+    }
+    sample_ns += qemu_clock_get_ns(QEMU_CLOCK_REALTIME) - t0;
+    if (memcmp(e.hash, last.hash, sizeof(e.hash)) || e.swaps != last.swaps) {
+        probe_event(e);
+        last = e;
+    }
+}
+
+static void probe_dump(void)
+{
+    for (guint i = 0; i < events->len; i++) {
+        ProbeEvent *e = &g_array_index(events, ProbeEvent, i);
+
+        if (e->op[0]) {
+            fprintf(stderr, "input op=%s t=%.6f vt=%.6f at=%.6f icount=%" PRId64 "\n", e->op,
+                    e->t / 1e6, e->vt / 1e9, e->at / 1e9, e->icount);
+        } else {
+            fprintf(stderr, "frame t=%.6f vt=%.6f icount=%" PRId64 " swaps=%u hash=%08x:%08x\n",
+                    e->t / 1e6, e->vt / 1e9, e->icount, e->swaps, e->hash[0], e->hash[1]);
+        }
+    }
+    fprintf(stderr, "refreshes=%" PRIu64 " sample_ms=%.1f\n", refreshes, sample_ns / 1e6);
+    qc_gles_dump_stats();
+}
+
 static QEMUTimer *script_timer;
 static char *script_next;
 static int64_t script_base;
@@ -75,6 +145,9 @@ static int probe_every_ms = 1000;
 
 static void probe_quit(void)
 {
+    if (events) {
+        probe_dump();
+    }
     probe_screen(getenv("SPIKE_SHOT"));
 #ifdef __EMSCRIPTEN__
     emscripten_force_exit(0); /* exit() from a pthread leaves Node waiting */
@@ -102,10 +175,17 @@ static void script_step(void *opaque)
             timer_mod(script_timer, script_base + ms * 1000000LL);
             return;
         }
-        fprintf(stderr, "spike-mark op=%s t=%.3f icount=%" PRId64 " vt=%.3f\n", op,
-                (qemu_clock_get_us(QEMU_CLOCK_REALTIME) - probe_start * 1000) / 1e6,
-                icount_enabled() ? icount_get_raw() : (int64_t)-1, now / 1e9);
-        tb_trace_report(op);
+        if (events) {
+            ProbeEvent e = { .at = script_base + ms * 1000000LL };
+            g_strlcpy(e.op, op, sizeof(e.op));
+            probe_event(e);
+        }
+        if (!events || op[0] != 'm') {
+            fprintf(stderr, "spike-mark op=%s t=%.3f icount=%" PRId64 " vt=%.3f\n", op,
+                    (qemu_clock_get_us(QEMU_CLOCK_REALTIME) - probe_start * 1000) / 1e6,
+                    icount_enabled() ? icount_get_raw() : (int64_t)-1, now / 1e9);
+            tb_trace_report(op);
+        }
         if (!strcmp(op, "q")) {
             tb_trace_save();
             probe_quit();
@@ -148,6 +228,10 @@ static void probe_tick(void *opaque)
         probe_quit();
     }
     if (script_next && !script_timer && runstate_is_running()) {
+        if (getenv("SPIKE_SHIFT")) {
+            icount_set_shift(atoi(getenv("SPIKE_SHIFT")));
+        }
+        qc_gles_reset_stats();
         script_base = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
         script_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, script_step, NULL);
         script_step(NULL);
@@ -164,6 +248,10 @@ void spike_probe_init(void)
     }
     probe_quit_at = atof(env);
     script_next = g_strdup(getenv("SPIKE_SCRIPT"));
+    if (getenv("SPIKE_FRAMES")) {
+        spike_probe_frames = getenv("SPIKE_FRAMES")[0];
+        events = g_array_new(false, false, sizeof(ProbeEvent));
+    }
     if (getenv("SPIKE_EVERY_MS")) {
         probe_every_ms = MAX(atoi(getenv("SPIKE_EVERY_MS")), 10);
     }

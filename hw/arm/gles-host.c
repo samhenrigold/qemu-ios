@@ -5641,6 +5641,7 @@ static void gles_surface_fetch(GLESSurface *s, uint8_t *pixels)
 {
     unsigned rowbytes = s->width * gles_surface_bpp(s->format);
 
+    qc_gles_count((size_t)rowbytes * s->height, false);
     WITH_RCU_READ_LOCK_GUARD() {
         for (unsigned row = 0; row < s->height; row++) {
             uint64_t off = (s->base & ~TARGET_PAGE_MASK) + (uint64_t)row * s->stride;
@@ -6154,6 +6155,7 @@ static int gles_surface_writeback(CPUState *cpu, GLuint texture, GLESSurface *s)
             if (gles_guest_rw(cpu, s->base + row * s->stride, (uint8_t *)src, s->width * bpp, 1)) return -1;
             continue;
         }
+        qc_gles_count(s->width * bpp, true);
         uint64_t off = (s->base & ~TARGET_PAGE_MASK) + (uint64_t)row * s->stride;
         for (unsigned done = 0, len = s->width * bpp; done < len;) {
             uint64_t at = off + done;
