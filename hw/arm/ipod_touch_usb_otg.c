@@ -838,6 +838,9 @@ static void synopsys_usb_out_ep_write(synopsys_usb_state *_state, int _ep, hwadd
     }
 }
 
+/* The bridge refuses a new link until it has seen the old one end. */
+#define TCP_USB_REPLUG_MS 500
+
 static void synopsys_usb_write(void *opaque, hwaddr _addr, uint64_t _val, unsigned size)
 {
 	synopsys_usb_state *state = (synopsys_usb_state *)opaque;
@@ -873,8 +876,21 @@ static void synopsys_usb_write(void *opaque, hwaddr _addr, uint64_t _val, unsign
 			 * connection is established at realize now (see
 			 * synopsys_usb_tcp_start); a core soft reset just retries if we are
 			 * not connected yet.
+			 *
+			 * With an address assigned, the guest takes an enumerated device off
+			 * the bus (iOS 7 does some 10 s after "Trust This Computer?" is
+			 * answered: "taking device off USB for 50 msec"). A host would see
+			 * that and enumerate again; the bridge can't, and its next packet
+			 * was NAKed until it gave up 10 s later.
 			 */
-			synopsys_usb_tcp_start(state);
+			if (state->tcp_connected && (state->dcfg & DCFG_DEVICEADDRMSK)) {
+				tcp_usb_cleanup(&state->tcp_state);
+				state->tcp_connected = false;
+				timer_mod(state->tcp_retry_timer,
+				          qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + TCP_USB_REPLUG_MS);
+			} else {
+				synopsys_usb_tcp_start(state);
+			}
 			synopsys_usb_host_rearm(state, 2000);
 
 			state->grstctl &= ~GRSTCTL_CORESOFTRESET;
