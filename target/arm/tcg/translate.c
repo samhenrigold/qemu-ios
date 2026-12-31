@@ -1075,8 +1075,14 @@ static void gen_exception_internal_insn(DisasContext *s, int excp)
 
 static void gen_exception_el_v(int excp, uint32_t syndrome, TCGv_i32 tcg_el)
 {
+#ifdef EMSCRIPTEN
+    gen_helper_exception_and_exit(tcg_env, tcg_constant_i32(excp),
+                                  tcg_constant_i32(syndrome), tcg_el);
+    tcg_gen_exit_tb(NULL, 0);
+#else
     gen_helper_exception_with_syndrome_el(tcg_env, tcg_constant_i32(excp),
                                           tcg_constant_i32(syndrome), tcg_el);
+#endif
 }
 
 static void gen_exception_el(int excp, uint32_t syndrome, uint32_t target_el)
@@ -1086,8 +1092,12 @@ static void gen_exception_el(int excp, uint32_t syndrome, uint32_t target_el)
 
 static void gen_exception(int excp, uint32_t syndrome)
 {
+#ifdef EMSCRIPTEN
+    gen_exception_el_v(excp, syndrome, tcg_constant_i32(-1)); /* the default one */
+#else
     gen_helper_exception_with_syndrome(tcg_env, tcg_constant_i32(excp),
                                        tcg_constant_i32(syndrome));
+#endif
 }
 
 static void gen_exception_insn_el_v(DisasContext *s, int64_t pc_diff,
@@ -5268,6 +5278,23 @@ static MemOp ldst_block_memop(int words)
            MO_SPLIT_UL | MO_LE;
 }
 
+/* What all the words of a transfer are moved from or to at once (helper_ld_block), or 0. */
+static uint32_t ldst_block_desc(DisasContext *s, int n, bool user)
+{
+#ifdef EMSCRIPTEN
+    if (!user && n > 1 && ldst_block_words(s, n, 0) > 1) {
+        return n << 24 | make_memop_idx(MO_UL | MO_ALIGN | MO_LE, get_mem_index(s));
+    }
+#endif
+    return 0;
+}
+
+#ifndef EMSCRIPTEN
+#define gen_helper_ld_block(...) g_assert_not_reached()
+#define gen_helper_st_block(...) g_assert_not_reached()
+#define gen_helper_st_block_done(...) g_assert_not_reached()
+#endif
+
 static bool op_stm(DisasContext *s, arg_ldst_block *a)
 {
     int i, j, n, list, mem_idx;
@@ -5301,16 +5328,17 @@ static bool op_stm(DisasContext *s, arg_ldst_block *a)
 
     addr = op_addr_block_pre(s, a, n);
     mem_idx = get_mem_index(s);
+    uint32_t desc = ldst_block_desc(s, n, user);
 
     for (i = j = 0; i < 16; i++) {
-        TCGv_i32 w[4];
+        TCGv_i32 w[16];
         int k, words;
 
         if (!(list & (1 << i))) {
             continue;
         }
 
-        words = user ? 1 : ldst_block_words(s, n, j);
+        words = user ? 1 : desc ? n : ldst_block_words(s, n, j);
         for (k = 0; k < words; i++) {
             if (!(list & (1 << i))) {
                 continue;
@@ -5325,7 +5353,19 @@ static bool op_stm(DisasContext *s, arg_ldst_block *a)
         }
         i--;
 
-        if (words == 1) {
+        if (desc) {
+            TCGv_i32 host = tcg_temp_new_i32();
+            TCGv_i64 host64 = tcg_temp_new_i64();
+            TCGv_ptr p = tcg_temp_new_ptr();
+
+            gen_helper_st_block(host, tcg_env, addr, tcg_constant_i32(desc));
+            tcg_gen_extu_i32_i64(host64, host);
+            tcg_gen_trunc_i64_ptr(p, host64);
+            for (k = 0; k < words; k++) {
+                tcg_gen_st_i32(w[k], p, 4 * k);
+            }
+            gen_helper_st_block_done(tcg_env, addr, host, tcg_constant_i32(desc));
+        } else if (words == 1) {
             gen_aa32_st_i32(s, w[0], addr, mem_idx, MO_UL | MO_ALIGN);
         } else {
             MemOp opc = ldst_block_memop(words);
@@ -5417,20 +5457,32 @@ static bool do_ldm(DisasContext *s, arg_ldst_block *a)
     mem_idx = get_mem_index(s);
     loaded_base = false;
     loaded_var = NULL;
+    uint32_t desc = ldst_block_desc(s, n, user || exc_return);
 
     for (i = j = 0; i < 16; i++) {
-        TCGv_i32 w[4];
+        TCGv_i32 w[16];
         int k, words;
 
         if (!(list & (1 << i))) {
             continue;
         }
 
-        words = user || exc_return ? 1 : ldst_block_words(s, n, j);
+        words = user || exc_return ? 1 : desc ? n : ldst_block_words(s, n, j);
         for (k = 0; k < words; k++) {
             w[k] = tcg_temp_new_i32();
         }
-        if (words == 1) {
+        if (desc) {
+            TCGv_i32 host = tcg_temp_new_i32();
+            TCGv_i64 host64 = tcg_temp_new_i64();
+            TCGv_ptr p = tcg_temp_new_ptr();
+
+            gen_helper_ld_block(host, tcg_env, addr, tcg_constant_i32(desc));
+            tcg_gen_extu_i32_i64(host64, host);
+            tcg_gen_trunc_i64_ptr(p, host64);
+            for (k = 0; k < words; k++) {
+                tcg_gen_ld_i32(w[k], p, 4 * k);
+            }
+        } else if (words == 1) {
             gen_aa32_ld_i32(s, w[0], addr, mem_idx, MO_UL | MO_ALIGN);
         } else {
             MemOp opc = ldst_block_memop(words);
@@ -6765,6 +6817,63 @@ static void arm_post_translate_insn(DisasContext *dc)
     }
 }
 
+#ifdef EMSCRIPTEN
+/*
+ * Two loops iPhone OS 3's kernel runs each time it goes idle, a quarter of all
+ * the instructions of a light game: one cleans the data cache line by line,
+ * which does nothing here (no cache: DMA and code see each store at once), and one
+ * counts down from 1200 after a WFI, for the clock to settle. Translates one that
+ * starts at @pc as what it leaves behind; returns how many instructions it is.
+ * Not with -icount, where a loop takes the time it takes.
+ */
+static int skip_idle_spin(DisasContext *s, CPUARMState *env, uint32_t pc)
+{
+    static const uint32_t clean[] = {
+        0xee070f5a, /* 1: mcr p15, 0, r0, c7, c10, 2 */
+        0xe2800020, /*    add r0, r0, #0x20 */
+        0xe3100a01, /*    tst r0, #0x1000 */
+        0x0afffffb, /*    beq 1b */
+    }, count[] = {
+        0xe2533001, /* 1: subs r3, r3, #1 */
+        0x1afffffd, /*    bne 1b */
+        0xe1a00000, 0xe1a00000, 0xea000001, /* nop, nop, b: only this loop has them after it */
+    };
+    bool is_clean = s->insn == clean[0];
+    const uint32_t *loop = is_clean ? clean : count;
+    int n = is_clean ? ARRAY_SIZE(clean) : ARRAY_SIZE(count);
+    TCGv_i32 r, last;
+
+    if (s->insn != loop[0] || IS_USER(s) || (tb_cflags(s->base.tb) & (CF_USE_ICOUNT | CF_COUNT_MASK)) ||
+        s->ss_active || ((pc ^ (pc + 4 * n - 1)) & TARGET_PAGE_MASK)) {
+        return 0;
+    }
+    for (int i = 1; i < n; i++) {
+        if (arm_ldl_code(env, &s->base, pc + 4 * i, s->sctlr_b) != loop[i]) {
+            return 0;
+        }
+    }
+    if (is_clean) {
+        r = load_reg(s, 0);
+        last = tcg_temp_new_i32();
+        tcg_gen_addi_i32(r, r, 0x20);
+        tcg_gen_ori_i32(last, r, 0xfe0);
+        tcg_gen_addi_i32(last, last, 0x20);
+        tcg_gen_movcond_i32(TCG_COND_TSTEQ, r, r, tcg_constant_i32(0x1000), last, r);
+        store_reg(s, 0, r);
+        tcg_gen_movi_i32(cpu_NF, 0x1000);
+        tcg_gen_movi_i32(cpu_ZF, 0x1000);
+        tcg_gen_movi_i32(cpu_CF, 0);
+        return 4;
+    }
+    store_reg(s, 3, tcg_constant_i32(0));
+    tcg_gen_movi_i32(cpu_NF, 0);
+    tcg_gen_movi_i32(cpu_ZF, 0);
+    tcg_gen_movi_i32(cpu_CF, 1);
+    tcg_gen_movi_i32(cpu_VF, 0);
+    return 2;
+}
+#endif
+
 static void arm_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
 {
     DisasContext *dc = container_of(dcbase, DisasContext, base);
@@ -6802,6 +6911,14 @@ static void arm_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
     dc->insn = insn;
     dc->base.pc_next = pc + 4;
 
+#ifdef EMSCRIPTEN
+    int skipped = skip_idle_spin(dc, env, pc);
+
+    if (skipped) {
+        dc->base.pc_next = pc + 4 * skipped;
+        return;
+    }
+#endif
     if (unlikely(dc->idle_loop_pc && pc == dc->idle_loop_pc)) {
         gen_update_pc(dc, 0);       /* a halt resumes on this branch */
         gen_helper_idle_loop(tcg_env);

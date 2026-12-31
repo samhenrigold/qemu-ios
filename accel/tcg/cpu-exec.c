@@ -705,8 +705,15 @@ static void cpu_exec_exit(CPUState *cpu)
     }
 }
 
+#if defined(EMSCRIPTEN) && !defined(CONFIG_TCG_INTERPRETER)
+extern unsigned tcg_wasm_longjmps;
+#endif
+
 static void cpu_exec_longjmp_cleanup(CPUState *cpu)
 {
+#if defined(EMSCRIPTEN) && !defined(CONFIG_TCG_INTERPRETER)
+    tcg_wasm_longjmps++;
+#endif
     /* Non-buggy compilers preserve this; assert the correct value. */
     g_assert(cpu == current_cpu);
 
@@ -1225,6 +1232,11 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
             }
 
             cpu_loop_exec_tb(cpu, tb, s.pc, &last_tb, &tb_exit);
+#ifdef EMSCRIPTEN
+            if (cpu->exception_index >= 0) {
+                break; /* set by a block that left by itself, not by cpu_loop_exit() */
+            }
+#endif
 
             /* Try to align the host and virtual clocks
                if the guest is in advance */
