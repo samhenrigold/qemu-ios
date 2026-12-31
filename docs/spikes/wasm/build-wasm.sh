@@ -18,7 +18,10 @@ mkdir -p "$B"; cd "$B"
   ${TCI:+--enable-tcg-interpreter} ${MEM32:+--enable-wasm64-32bit-address-limit} \
   --extra-cflags="-I$DEPS/include" "$@"
 # The runner (run-node.mjs) mounts the Mac's /Users with NODEFS and passes environment variables through ENV.
-grep -q 'TTY,FS,ENV' build.ninja || sed -i '' 's|-sEXPORTED_RUNTIME_METHODS=addFunction,removeFunction,TTY,FS|&,ENV -lnodefs.js|' build.ninja
+# A changed meson.build regenerates build.ninja and drops the patch below: regenerate first.
+ninja build.ninja > /dev/null
+# --profiling-funcs keeps function names, for CPU profiles.
+grep -q 'TTY,FS,ENV' build.ninja || sed -i '' 's|-sEXPORTED_RUNTIME_METHODS=addFunction,removeFunction,TTY,FS|&,ENV -lnodefs.js --profiling-funcs|' build.ninja
 grep -q 'TTY,FS,ENV' build.ninja
 nice ninja -j${J:-12} qemu-system-arm.js
 ln -sf qemu-system-arm.js qemu-system-arm.mjs

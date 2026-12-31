@@ -10,7 +10,8 @@ for f in /opt/homebrew/lib/pkgconfig/*.pc /opt/homebrew/share/pkgconfig/*.pc /op
   case $(basename "$f") in libav* | libsw* | libpostproc*) ;; *) ln -sf "$f" "$PC/" ;; esac
 done
 mkdir -p "$B"; cd "$B"
-[ -f build.ninja ] || PKG_CONFIG_LIBDIR=$PC "$SRC/configure" --python=/opt/homebrew/opt/python@3.12/libexec/bin/python3 \
+export PKG_CONFIG_LIBDIR=$PC   # exported: ninja reconfigures when a meson.build changes
+[ -f build.ninja ] || "$SRC/configure" --python=/opt/homebrew/opt/python@3.12/libexec/bin/python3 \
   --target-list=arm-softmmu --disable-cocoa --disable-coreaudio --disable-sdl --disable-slirp --disable-capstone \
   --disable-pie --disable-fuse --disable-docs --disable-opengl --extra-cflags=-I/opt/homebrew/opt/openssl@3/include \
   "--extra-ldflags=-L/opt/homebrew/opt/openssl@3/lib -lcrypto" "$@"
