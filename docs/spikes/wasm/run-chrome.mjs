@@ -143,6 +143,7 @@ function stop(code, why) {
   process.stderr.write(`page: transferred ${Object.entries(sent).map(([k, n]) => `${k} ${(n / 1e6).toFixed(1)} MB`).join(', ')}\n`);
   process.exitCode = code;
   chrome.kill();
+  setTimeout(() => chrome.kill('SIGKILL'), 20000).unref();  // Chrome once ignored the first for 16 minutes
   server.close();
   server.closeAllConnections();
 }
