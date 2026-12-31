@@ -627,6 +627,26 @@ static bool snap_scan(GLuint *name, GLuint *gap)
     return *gap < SNAP_SCAN_GAP;
 }
 
+/* As snap_scan, going on past a gap with the next name a guest has bound. */
+static bool snap_scan_textures(GLuint *name, GLuint *gap)
+{
+    if (*gap >= SNAP_SCAN_GAP && *name < GLES_PRIVATE_NAME) {
+        GLuint next = GLES_PRIVATE_NAME;
+        GHashTableIter it;
+        gpointer key;
+
+        if (gles_texture_names) {
+            g_hash_table_iter_init(&it, gles_texture_names);
+            while (g_hash_table_iter_next(&it, &key, NULL)) {
+                if (GPOINTER_TO_UINT(key) >= *name) next = MIN(next, GPOINTER_TO_UINT(key));
+            }
+        }
+        *name = next;
+        *gap = 0;
+    }
+    return *gap < SNAP_SCAN_GAP;
+}
+
 static void snap_put_textures(SnapW *w)
 {
     GByteArray *body = g_byte_array_new();
@@ -638,7 +658,7 @@ static void snap_put_textures(SnapW *w)
     glGenFramebuffersEXT(1, &read_fbo);
 #endif
 
-    for (GLuint name = 1, gap = 0; snap_scan(&name, &gap); name++) {
+    for (GLuint name = 1, gap = 0; snap_scan_textures(&name, &gap); name++) {
         GLenum target = GL_TEXTURE_2D;
         if (!glIsTexture(name)) { gap++; continue; }
         gap = 0;
@@ -755,6 +775,7 @@ static void snap_get_textures(SnapR *r)
         GLint p[6];
         for (int k = 0; k < 6; k++) p[k] = sr32(r);
         glBindTexture(target, name);
+        if (name < GLES_PRIVATE_NAME) gles_texture_named(name);
         for (uint32_t lvl; (lvl = sr32(r)) && !r->bad;) {
             GLint wd = sr32(r), ht = sr32(r), ifmt = sr32(r);
             uint32_t len;

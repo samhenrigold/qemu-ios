@@ -918,6 +918,16 @@ static bool gles_guest_name_ok(uint32_t name)
     return name < GLES_PRIVATE_NAME;
 }
 
+/* Every texture name a guest has bound, in any share group: a guest may make up its own (GTA: Chinatown Wars binds 1993
+ * and 65535), and GL can't list them for a snapshot. */
+static GHashTable *gles_texture_names;
+
+static void gles_texture_named(GLuint name)
+{
+    if (!gles_texture_names) gles_texture_names = g_hash_table_new(g_direct_hash, g_direct_equal);
+    if (name) g_hash_table_add(gles_texture_names, GUINT_TO_POINTER(name));
+}
+
 static bool gles_guest_names(GLuint *ids, uint32_t n)
 {
     bool ok = true;
@@ -7198,6 +7208,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
             return gles_reject(GL_INVALID_OPERATION);
         }
         glBindTexture(a[0], a[1]);
+        gles_texture_named(a[1]);
         return 0;
 
     case GLES_ID_glGetLightfv:
