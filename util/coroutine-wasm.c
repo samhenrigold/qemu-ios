@@ -45,9 +45,20 @@ QEMU_DEFINE_STATIC_CO_TLS(Coroutine *, current);
 QEMU_DEFINE_STATIC_CO_TLS(CoroutineEmscripten *, leader);
 size_t leader_asyncify_stack_size = COROUTINE_STACK_SIZE;
 
+/*
+ * Set while this thread's stack unwinds for a switch: the wasm TCG backend's
+ * generated code, which Asyncify does not instrument, tests it after each
+ * helper call (tcg/wasm64). The declaration carries the noinline: without it
+ * the accessors inline and the flag's address is cached across a switch.
+ */
+QEMU_DECLARE_CO_TLS(uint32_t, qemu_coroutine_wasm_switching)
+QEMU_DEFINE_CO_TLS(uint32_t, qemu_coroutine_wasm_switching)
+
 static void coroutine_trampoline(void *co_)
 {
     Coroutine *co = co_;
+
+    set_qemu_coroutine_wasm_switching(0);
 
     while (true) {
         co->entry(co->entry_arg);
@@ -90,7 +101,10 @@ CoroutineAction qemu_coroutine_switch(Coroutine *from_, Coroutine *to_,
 
     set_current(to_);
     to->action = action;
+    set_qemu_coroutine_wasm_switching(1);
     emscripten_fiber_swap(&from->fiber, &to->fiber);
+    /* Perhaps on another thread now: the accessor reads its flag, not the one set above. */
+    set_qemu_coroutine_wasm_switching(0);
     return from->action;
 }
 
