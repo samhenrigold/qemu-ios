@@ -30,6 +30,7 @@ int gles_guest_rw(CPUState *cpu, vaddr a, void *p, size_t n, bool write)
     else memcpy(p, ram + (a - 0x10000000), n);
     return 0;
 }
+void qc_gles_count(size_t bytes, bool to_guest) {}
 /* The guest pages map 1:1 onto ram (RAM offset = va - 0x10000000); the VGA dirty log is
  * exact: a page is dirty while its bytes differ from what was last cleared. */
 #define TARGET_PAGE_BITS 12
