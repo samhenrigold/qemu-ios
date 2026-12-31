@@ -802,6 +802,7 @@ static int MODULES = 1024; /* IT_WASM_MODULES */
  */
 static struct WasmModule {
     struct WasmTBHeader *tbs[BATCH_MAX];
+    uint32_t exits[BATCH_MAX];
     int num;
 } modules[MODULES_MAX];
 static unsigned modules_next;
@@ -1024,6 +1025,7 @@ typedef struct ModuleFuncs {
 typedef struct Region {
     struct WasmTBHeader **tbs;
     int num;
+    uint32_t *exits; /* the exit value of each if an exit is requested */
 } Region;
 
 static int REGION = 16; /* TBs to a function, at most; IT_WASM_REGION */
@@ -1061,7 +1063,7 @@ static int by_pc(const void *a, const void *b)
  * functions there are.
  */
 static int form_regions(Region *regions, struct WasmTBHeader **sorted,
-                        struct WasmTBHeader **tbs, int num)
+                        uint32_t *exits, struct WasmTBHeader **tbs, int num)
 {
     int group[BATCH_MAX], size[BATCH_MAX], n = 0, at = 0;
 
@@ -1086,11 +1088,12 @@ static int form_regions(Region *regions, struct WasmTBHeader **sorted,
     for (int g = 0; g < num; g++) {
         Region *r = &regions[n];
 
-        *r = (Region){ .tbs = &sorted[at] };
+        *r = (Region){ .tbs = &sorted[at], .exits = &exits[at] };
         for (int i = 0; i < num; i++) {
             if (group[i] == g) {
                 tbs[i]->func = n;
                 tbs[i]->entry = r->num;
+                r->exits[r->num] = (uintptr_t)tbs[i]->tb | TB_EXIT_REQUESTED;
                 r->tbs[r->num++] = tbs[i];
             }
         }
@@ -1148,10 +1151,23 @@ static void out_region(GByteArray *b, GByteArray *hints, const ModuleFuncs *f,
                     tbs[to]->entry <= i;
         }
     }
-    out_leb128(hints, nhints);
+    out_leb128(hints, nhints + r->tbs[0]->check_left);
     g_byte_array_append(c, (uint8_t[]){ 2, n32, 0x7f, n64, 0x7e }, 5);
     if (back) {
         g_byte_array_append(c, (uint8_t[]){ 0x03, 0x7e }, 2); /* loop */
+    }
+    if (r->tbs[0]->check_left) { /* the same for all: their cflags are */
+        g_byte_array_append(c, (uint8_t[]){ 0x41, 0 }, 2);
+        out_load(c, 0x28, (uintptr_t)&env_cpu(tcg_wasm_env())->neg.icount_decr.u32);
+        g_byte_array_append(c, (uint8_t[]){ 0x41, 0, 0x48 }, 3); /* i32.lt_s 0 */
+        out_leb128(hints, c->len);
+        out8(hints, 1);
+        out8(hints, 0);
+        g_byte_array_append(c, (uint8_t[]){ 0x04, 0x40, 0x20, 0, 0x41, 2, 0x74 }, 7);
+        out_const(c, 0x41, (int32_t)(uintptr_t)r->exits);
+        g_byte_array_append(c, (uint8_t[]){ /* i32.add i64.load32_u return end */
+            0x6a, 0x35, 0, 0, 0x0f, 0x0b
+        }, 6);
     }
     if (r->num > 1 || back) {
         for (int i = 0; i < r->num; i++) {
@@ -1239,9 +1255,10 @@ static void out_region(GByteArray *b, GByteArray *hints, const ModuleFuncs *f,
 /*
  * One module of @num TBs, whose functions it puts in the table from @base.
  * Leaves in each TB's func which of those it is in; returns how many there are.
+ * They read @exits when they run.
  */
 static int build_module(GByteArray *b, GArray *helpers, uintptr_t base,
-                        struct WasmTBHeader **tbs, int num)
+                        uint32_t *exits, struct WasmTBHeader **tbs, int num)
 {
     static const uint8_t magic[] = { 0, 'a', 's', 'm', 1, 0, 0, 0 };
     /*
@@ -1267,7 +1284,7 @@ static int build_module(GByteArray *b, GArray *helpers, uintptr_t base,
     ModuleFuncs f = { .index = index, .access_index = access_index };
     guint at;
 
-    f.regions = form_regions(regions, sorted, tbs, num);
+    f.regions = form_regions(regions, sorted, exits, tbs, num);
     for (int i = 0; i < num; i++) {
         for (int k = 0; k < tbs[i]->nhelpers; k++) {
             struct WasmHelper *h = &tbs[i]->helpers[k];
@@ -1423,7 +1440,7 @@ static void instantiate_waiting(void)
     g_byte_array_set_size(wasm, 0);
     g_array_set_size(helpers, 0);
     wasm_stats.functions += build_module(wasm, helpers, module_table_base(m),
-                                         waiting, waiting_num);
+                                         m->exits, waiting, waiting_num);
     if (getenv("IT_WASM_DUMP")) {
         g_autofree char *path = g_strdup_printf("%s/%" PRIu64 ".wasm",
                                                 getenv("IT_WASM_DUMP"),

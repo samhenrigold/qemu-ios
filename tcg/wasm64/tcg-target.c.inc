@@ -261,8 +261,18 @@ typedef struct WasmBuf {
 
 static __thread WasmBuf body; /* of the TB being translated */
 
+/*
+ * Without -icount a TB leaves the test of whether an exit is requested, which is
+ * its first load and branch, to the start of its function (tcg/wasm64.c).
+ */
+static __thread bool check_left;
+static __thread bool body_ended; /* the rest is where that branch would lead */
+
 static void tcg_wasm_out8(TCGContext *s, uint8_t v)
 {
+    if (body_ended) {
+        return;
+    }
     if (body.len == body.size) {
         body.size = MAX(body.size * 2, 4096);
         body.data = g_realloc(body.data, body.size);
@@ -603,6 +613,13 @@ static void tcg_wasm_out_ld(TCGContext *s, TCGType type,
                             WasmInsn opc32, WasmInsn opc64,
                             TCGReg val, TCGReg base, intptr_t offset)
 {
+    if (!body.len && base == TCG_AREG0 && s->exitreq_label &&
+        offset == offsetof(CPUState, neg.icount_decr.u32) - (intptr_t)sizeof(CPUState) &&
+        !(s->gen_tb->cflags & CF_USE_ICOUNT)) {
+        check_left = true;
+        slots[val] = (Slot){ SLOT_CONST, WASM_I32 };
+        return;
+    }
     offset = tcg_wasm_out_addr(s, base, offset);
     tcg_wasm_out_ldst(s, type == TCG_TYPE_I32 ? opc32 : opc64, offset);
     tcg_wasm_out_set(s, val, wasm_type(type));
@@ -745,6 +762,11 @@ static void tcg_out_label_cb(TCGContext *s, TCGLabel *l)
 {
     LabelInfo *e = tcg_malloc(sizeof(*e));
 
+    if (check_left && l == s->exitreq_label) {
+        tcg_wasm_out_op(s, OPC_UNREACHABLE); /* the last op may be a call that does not return */
+        body_ended = true;
+        return;
+    }
     tcg_wasm_out_op(s, OPC_END);
     *e = (LabelInfo){ .label = l->id, .segment = ++cur_segment };
     QSIMPLEQ_INSERT_TAIL(&label_info, e, entry);
@@ -1831,6 +1853,9 @@ static void tgen_brcond(TCGContext *s, TCGType type, TCGCond cond,
 {
     tgen_setcond_tci(s, type, cond, TCG_REG_TMP, arg0, arg1);
     tcg_out_op_rl(s, INDEX_op_brcond, TCG_REG_TMP, l);
+    if (check_left && l == s->exitreq_label) {
+        return;
+    }
     tcg_wasm_out_cond(s, type, cond, arg0, arg1, true);
     tcg_wasm_out_br_to_label(s, l, true);
 }
@@ -2098,6 +2123,7 @@ static void tcg_out_tb_start(TCGContext *s)
     init_blocks();
     init_helpers();
     probe_pending = false;
+    check_left = body_ended = false;
 
     /* TB starts from a header */
     h = (struct WasmTBHeader *)(s->code_ptr);
@@ -2140,6 +2166,7 @@ static int tcg_out_tb_end(TCGContext *s)
         h->nhints++;
     }
     h->checks_exit = s->exitreq_label != NULL;
+    h->check_left = check_left;
     size = body.len;
     if (unlikely((void *)s->code_ptr + size + 8
                  + h->nhelpers * sizeof(struct WasmHelper)

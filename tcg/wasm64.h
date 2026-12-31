@@ -106,6 +106,7 @@ struct WasmTBHeader {
     int32_t counter;
     bool queued;
     bool checks_exit; /* first of all, so that it can be run for nothing */
+    bool check_left; /* to its function, which does so for the TBs in it at once */
 
     /*
      * The instantiated function (its table index on the one thread that runs

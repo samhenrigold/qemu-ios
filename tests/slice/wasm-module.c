@@ -26,6 +26,9 @@ typedef void CPUArchState;
 typedef struct { uint64_t pc, cs_base; uint32_t flags, cflags; } TranslationBlock;
 static CPUArchState *tcg_wasm_env(void) { return (void *)2048; }
 #define BATCH_MAX 64
+#define TB_EXIT_REQUESTED 3
+typedef struct { struct { union { uint32_t u32; } icount_decr; } neg; } CPUState;
+static CPUState *env_cpu(CPUArchState *env) { return env; }
 #define QEMU_BUILD_BUG_ON(x) _Static_assert(!(x), #x)
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 static const char helper_lookup_tb_ptr[1];
@@ -76,6 +79,8 @@ static void check(int region)
     const uint8_t *p, *end;
     int sections = 0, last = 0, functions = region == 1 ? 2 : 1;
 
+    uint32_t exits[2];
+
     REGION = region;
     for (int i = 0; i < 2; i++) {
         body[i][LOCAL_AT] = 1;
@@ -85,9 +90,11 @@ static void check(int region)
             .links = { { (uintptr_t)&slots[i], i ? 0x9000 : 0x1010, ADDR_AT, LINK_AT, 1 } },
         };
     }
-    assert(build_module(b, used, 0x1234, tbs, 2) == functions);
+    assert(build_module(b, used, 0x1234, exits, tbs, 2) == functions);
     assert(used->len == IMPORTS && g_array_index(used, uintptr_t, 1) == 200);
     assert(tb[1].func == functions - 1 && tb[1].entry == 2 - functions && !tb[0].func && !tb[0].entry);
+
+    assert(exits[0] == ((uint32_t)(uintptr_t)&blocks[0] | 3) && exits[1] == ((uint32_t)(uintptr_t)&blocks[1] | 3));
 
     p = b->data + 8;
     end = b->data + b->len;
