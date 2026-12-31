@@ -5,10 +5,16 @@
 <style>
   .live { margin: 0; height: 100vh; display: grid; place-items: center; background: #222; }
   .live canvas { height: min(100vh, 960px); aspect-ratio: 2 / 3; touch-action: none; user-select: none; }
+  .live:has(#apps:not([hidden])) { grid-template-columns: 1fr 20rem; }
+  #apps { align-self: stretch; margin: 0; padding: 1rem; list-style: none; background: #fff; font: 1rem system-ui; overflow: auto; }
+  #apps li { display: grid; grid-template-columns: 3rem 1fr auto; gap: .75rem; align-items: center; padding: .5rem 0; }
+  #apps img { width: 100%; border-radius: 18%; }
 </style>
 <canvas id="screen"></canvas>
+<ul id="apps" hidden></ul>
 <script type="module">
 import { drainOps, pagedOps } from './paged-file.mjs';
+import { Guest, listApps } from './apps.mjs';
 
 const queue = [];
 let sending;
@@ -176,12 +182,15 @@ function playLive(M) {
 }
 
 let lit = false, FS;
+const guest = new Guest();
 const { default: factory } = await import('/qemu-system-arm.js');
 const M = await factory({
   arguments: man.args,
   onFrame,
   onPicture,
   onAudio,
+  onAgent: guest.onAgent,
+  onTaken: guest.onTaken,
   preRun: [(M) => {
     FS = M.FS;
     for (const d of man.dirs) FS.mkdirTree(d);
@@ -215,5 +224,7 @@ const M = await factory({
 });
 log(`page: module ready ${since()}`);
 collectGarbage();
+guest.M = M;
 if (man.env.SPIKE_LIVE) playLive(M);
+if (man.apps) listApps(guest, man, log);
 </script>

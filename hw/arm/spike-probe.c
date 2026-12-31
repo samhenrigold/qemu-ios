@@ -32,6 +32,7 @@
 #include "qapi/error.h"
 #include "qapi/qapi-commands-misc.h"
 #include "hw/arm/spike-probe.h"
+#include "hw/arm/ipod-agent.h"
 #include "hw/arm/guest-services/gles.h"
 #include "qemu/bitops.h"
 #ifdef __EMSCRIPTEN__
@@ -223,32 +224,95 @@ static void probe_input(const char *op, int x, int y)
 
 #ifdef __EMSCRIPTEN__
 /* SPIKE_LIVE: input from the page's own thread, which must not wait for this one. */
-typedef struct LiveInput { char op[4]; int x, y; } LiveInput;
+typedef struct LiveInput { char op[4]; int x, y; uint8_t *data; } LiveInput;
 static LiveInput live[256];
 static uint32_t live_put, live_got;
 static QEMUTimer *live_timer;
 
-EMSCRIPTEN_KEEPALIVE void spike_live(int op, int op2, int x, int y);
-EMSCRIPTEN_KEEPALIVE void spike_live(int op, int op2, int x, int y)
+static bool live_push(LiveInput e)
 {
     uint32_t put = live_put;
 
-    if (put - qatomic_load_acquire(&live_got) < ARRAY_SIZE(live)) {
-        LiveInput e = { .op = { op, op2 }, .x = MIN(MAX(x, -320), 319), .y = MIN(MAX(y, -480), 479) };
+    if (put - qatomic_load_acquire(&live_got) == ARRAY_SIZE(live)) {
+        return false;
+    }
+    live[put % ARRAY_SIZE(live)] = e;
+    qatomic_store_release(&live_put, put + 1);
+    return true;
+}
 
-        live[put % ARRAY_SIZE(live)] = e;
-        qatomic_store_release(&live_put, put + 1);
+EMSCRIPTEN_KEEPALIVE void spike_live(int op, int op2, int x, int y);
+EMSCRIPTEN_KEEPALIVE void spike_live(int op, int op2, int x, int y)
+{
+    live_push((LiveInput){ .op = { op, op2 }, .x = MIN(MAX(x, -320), 319), .y = MIN(MAX(y, -480), 479) });
+}
+
+/* The page's way to the guest agent and to contrib/it-install (ipod-agent.h). A buffer from spike_buffer is given up to
+ * spike_send: 'r', an agent request (a string); 'b', the next LENGTH bytes of the app being installed; 'n', without
+ * a buffer, that LENGTH is the next one's stream (0: none). False when there is no room now. Pointers are doubles, which JavaScript's numbers are. */
+EMSCRIPTEN_KEEPALIVE double spike_buffer(int size);
+EMSCRIPTEN_KEEPALIVE double spike_buffer(int size)
+{
+    return (uintptr_t)g_malloc(size);
+}
+
+EMSCRIPTEN_KEEPALIVE void spike_free(double buffer);
+EMSCRIPTEN_KEEPALIVE void spike_free(double buffer)
+{
+    g_free((void *)(uintptr_t)buffer);
+}
+
+EMSCRIPTEN_KEEPALIVE bool spike_send(int op, double buffer, int length);
+EMSCRIPTEN_KEEPALIVE bool spike_send(int op, double buffer, int length)
+{
+    return live_push((LiveInput){ .op = { op }, .x = length, .data = (uint8_t *)(uintptr_t)buffer });
+}
+
+static void live_agent(LiveInput *e, IPodAgent *agent)
+{
+    if (e->op[0] == 'r') {
+        int error = ipod_agent_submit(agent, (char *)e->data);
+
+        if (error) {
+            fprintf(stderr, "spike: agent request refused: %s\n", ipod_agent_submit_error(error));
+        }
+        g_free(e->data);
+    } else if (e->op[0] == 'b') {
+        g_autoptr(GBytes) bytes = g_bytes_new_take(e->data, e->x);
+
+        ipod_agent_stream(agent, bytes);
+    } else {
+        ipod_agent_stream_open(agent, e->x);
     }
 }
 
 static void live_poll(void *opaque)
 {
+    static uint64_t told;
+    IPodAgent *agent = ipod_agent_acquire();
+
     while (live_got != qatomic_load_acquire(&live_put)) {
         LiveInput *e = &live[live_got % ARRAY_SIZE(live)];
 
-        probe_input(e->op, e->x, e->y);
+        if (strchr("rbn", e->op[0])) {
+            live_agent(e, agent);
+        } else {
+            probe_input(e->op, e->x, e->y);
+        }
         qatomic_store_release(&live_got, live_got + 1);
     }
+    uint64_t taken = ipod_agent_stream_taken(agent);
+    if (taken != told) {
+        told = taken;
+        MAIN_THREAD_ASYNC_EM_ASM({ Module.onTaken($0); }, (double)taken);
+    }
+    char *result = ipod_agent_take_result(agent);
+    if (*result) {
+        MAIN_THREAD_ASYNC_EM_ASM({ Module.onAgent(UTF8ToString($0)); Module._spike_free($0); }, (double)(uintptr_t)result);
+    } else {
+        g_free(result);
+    }
+    ipod_agent_free(agent);
     timer_mod(live_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 4);
 }
 #endif

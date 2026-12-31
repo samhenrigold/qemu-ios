@@ -8,6 +8,8 @@
 // The page's log goes to stderr, its final canvas next to SPIKE_SHOT as a .png, the blocks of IT_TB_RECORD=/FILE as
 // FILE. CHROME_SECS (900) is the time limit.
 // SERVE=PORT only serves the page there, for a browser of your own, until it is stopped (play.sh).
+// APPS=FILE lists apps beside the iPod, to be installed while it runs (IT_INSTALL: contrib/it-install's build), as JSON:
+//   [{ name, bundle, size, sha1, file, icon? }, or { name, copy } for legacystore.app's copy of that number]
 // MEM_EVERY=SECONDS logs the page process's memory footprint that often (WebKit: then each of page and GPU process).
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -31,15 +33,18 @@ for (const p of new Set([...args, ...Object.values(env)].flatMap((a) => a.split(
     else if (f !== state) files.push(f);
   }
 }
-const manifest = JSON.stringify({ args, env, files, paged, state, stateSize: state && fs.statSync(state).size, dirs: [...dirs] });
+const apps = process.env.APPS && JSON.parse(fs.readFileSync(process.env.APPS));
+const manifest = JSON.stringify({ apps, args, env, files, paged, state, stateSize: state && fs.statSync(state).size, dirs: [...dirs] });
 const here = import.meta.dirname, build = path.dirname(path.resolve(modPath));
 const routes = new Map([
   ['/', path.join(here, 'page.html')],
   ['/paged-file.mjs', path.join(here, 'paged-file.mjs')],
+  ['/apps.mjs', path.join(here, 'apps.mjs')],
+  ['/ipa.mjs', path.join(here, 'ipa.mjs')],
   ['/audio-worklet.mjs', path.join(here, 'audio-worklet.mjs')],
   ['/qemu-system-arm.js', path.join(build, 'qemu-system-arm.js')],
   ['/qemu-system-arm.wasm', path.join(build, 'qemu-system-arm.wasm')],
-  ...[...files, ...Object.keys(paged), ...(state ? [state] : [])].map((f) => [`/f${f}`, f]),
+  ...[...files, ...Object.keys(paged), ...(state ? [state] : []), ...(apps ?? []).flatMap((a) => [a.file, a.icon]).filter(Boolean)].map((f) => [`/f${f}`, f]),
 ]);
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm' };
 const sent = { emulator: 0, files: 0, NAND: 0 };
