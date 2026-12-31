@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Interaction metrics of an app that is already open, from the spike probe's record of display refreshes.
-usage: [SHIFT=N | RT=1] [FRAMES=flip] interact.py NAME STATE-PREFIX APP[-long] -- QEMU-COMMAND...
+usage: [SHIFT=N | RT=1] [FRAMES=flip] [SAMPLES=20] [COLD=1] interact.py NAME STATE-PREFIX APP[-long] -- QEMU-COMMAND...
   resumes run STATE-PREFIX-APP (save-home.py with APPS=1) and replays APP's scripted input.
   default: idle time skipped, an instruction a guest nanosecond, the same work on every build: use it for instructions per frame.
   SHIFT=N: the guest's clock then runs as a CPU of 1000/2^N MIPS would drive it, whatever the host's speed.
@@ -80,12 +80,12 @@ def zigzag(seconds, x, y, dx, dy, steps=40):
     """One finger that never stops, sampled at 60 Hz: every refresh should show a new picture."""
     ev("d", x, y)
     pos, sign = 0, 1
-    for _ in range(int(seconds * 60)):
+    for i in range(int(seconds * 60)):
         wait(1000 / 60)
         pos += sign
         if pos in (0, steps):
             sign = -sign
-        ev("m", x + dx * pos, y + dy * pos)
+        ev("m", x + dx * pos, y + dy * pos, None if i else "drag")
     wait(300)
     ev("u", x + dx * pos, y + dy * pos)
 
@@ -107,22 +107,26 @@ def flicks(n, x, y, dx, dy):
 KEYS = [(16, 295), (48, 295), (80, 295), (112, 295), (144, 295), (176, 295), (208, 295), (240, 295), (272, 295), (304, 295)]
 DIGITS = [(x, y) for y in (264, 325, 385) for x in (43, 119, 199)] + [(43, 264)]
 scroll = (160, 420, 0, -6)
+N = int(os.environ.get("SAMPLES", "20"))
+FLICKS = max(4, N * 3 // 5)
 CASES = {
-    "home": lambda: (segment("page drag", lambda: drags(20, 60, 200, 16, 0)),
-                     segment("page swipes", lambda: flicks(12, 60, 200, 36, 0)),
+    "home": lambda: (segment("page drag", lambda: drags(N, 60, 200, 16, 0)),
+                     segment("page swipes", lambda: flicks(FLICKS, 60, 200, 36, 0)),
                      segment("steady drag", lambda: zigzag(10, 60, 200, 5, 0))),
-    "settings": lambda: (segment("row press", lambda: held(20, 160, 402)),
-                         segment("list drag", lambda: drags(20, 160, 420, 0, -16)),
-                         segment("flicks", lambda: flicks(12, 160, 420, 0, -36)),
+    "settings": lambda: (segment("row press", lambda: held(N, 160, 402)),
+                         segment("list drag", lambda: drags(N, 160, 420, 0, -16)),
+                         segment("flicks", lambda: flicks(FLICKS, 160, 420, 0, -36)),
                          segment("steady drag", lambda: zigzag(10, *scroll))),
-    "calculator": lambda: segment("key taps", lambda: presses(DIGITS * 2)),
-    "notes": lambda: segment("typing", lambda: presses(KEYS * 2, hold=120, gap=280)),
-    "maps": lambda: (segment("map drag", lambda: drags(20, 160, 380, 0, -16)),
+    "calculator": lambda: segment("key taps", lambda: presses((DIGITS * 2)[:N])),
+    "notes": lambda: segment("typing", lambda: presses((KEYS * 2)[:N], hold=120, gap=280)),
+    "maps": lambda: (segment("map drag", lambda: drags(N, 160, 380, 0, -16)),
                      segment("steady drag", lambda: zigzag(10, *scroll))),
-    "safari": lambda: (segment("page drag", lambda: drags(20, 160, 400, 0, -16)),
-                       segment("flicks", lambda: flicks(12, 160, 400, 0, -36)),
+    "safari": lambda: (segment("page drag", lambda: drags(N, 160, 400, 0, -16)),
+                       segment("flicks", lambda: flicks(FLICKS, 160, 400, 0, -36)),
                        segment("steady drag", lambda: zigzag(10, 160, 400, 0, -6))),
 }
+CASES_COLD = {"calculator": lambda: presses(DIGITS + DIGITS[:4]),
+              "notes": lambda: presses((KEYS * 3)[:24], hold=120, gap=280)}
 # contrib/it-gltest's scene, saved while the job sleeps before it draws; gl200 has 200 more draws a frame.
 CASES["gl0"] = CASES["gl200"] = lambda: (segment("job start", lambda: (ev("m", 1, 1), wait(18000))),
                                          segment("animation", lambda: (ev("m", 1, 1), wait(10000))))
@@ -131,6 +135,9 @@ if long:
     for i in range(int(os.environ.get("ROUNDS", "9"))):
         segment(f"round {i + 1}", lambda: (zigzag(3, x, y, dx, dy), wait(300), flicks(4, x, y, 0, -36)))
 else:
+    if os.environ.get("COLD"):  # the first ten seconds after the restore, apart from what follows
+        moves = {"home": (60, 200, 5, 0)}.get(app, scroll)
+        segment("first 10 s", CASES_COLD.get(app, lambda: zigzag(10, *moves)))
     CASES[app]()
 script.append(f"{round(now)}:q")
 

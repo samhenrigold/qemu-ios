@@ -12,6 +12,7 @@
 #include "cpu.h"
 #include "qom/object.h"
 #include "hw/arm/guest-services/gles.h"
+#include "migration/vmstate.h"
 
 void gles_host_set_allowed(bool allowed);
 
@@ -36,8 +37,41 @@ void gles_host_set_allowed(bool allowed)
 {
 }
 
+/* With IT_GLES_NULL a state saved with the bridge resumes here too: its GL objects are read and dropped, and the
+ * guest's calls succeed without drawing, which leaves the guest's own cost of compositing through GL. */
+typedef struct DroppedObjects {
+    uint32_t len;
+    uint8_t *data;
+} DroppedObjects;
+
+static DroppedObjects dropped;
+
+static int gles_drop_objects(void *opaque, int version_id)
+{
+    g_clear_pointer(&dropped.data, g_free);
+    return 0;
+}
+
+static const VMStateDescription vmstate_gles_dropped = {
+    .name = "gles-host",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .post_load = gles_drop_objects,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(len, DroppedObjects),
+        VMSTATE_VBUFFER_ALLOC_UINT32(data, DroppedObjects, 0, NULL, len),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 void gles_host_reset(void)
 {
+    static bool done;
+
+    if (!done && getenv("IT_GLES_NULL")) {
+        done = true;
+        vmstate_register(NULL, 0, &vmstate_gles_dropped, &dropped);
+    }
 }
 
 int gles_host_context_count(void) { return 0; }
