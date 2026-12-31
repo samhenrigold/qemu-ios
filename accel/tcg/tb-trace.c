@@ -24,6 +24,7 @@
 #include "accel/tcg/tb-cpu-state.h"
 #include "qemu/timer.h"
 #include "accel/tcg/tb-trace.h"
+#include "tcg/tcg.h"
 #include "tb-internal.h"
 #include "tb-context.h"
 #include "internal-common.h"
@@ -200,9 +201,10 @@ void tb_trace_report(const char *label)
 {
     fprintf(stderr, "spike-stat %s tb_gen=%" PRIu64 " tb_gen_ms=%.1f"
             " tb_invalidated=%" PRIu64 " preloaded=%" PRIu64 " stale=%" PRIu64
-            " preload_ms=%.1f", label, stats.gen, stats.gen_ns / 1e6,
-            stats.invalidated, stats.preloaded, stats.stale,
-            stats.preload_ns / 1e6);
+            " preload_ms=%.1f code_mb=%.1f code_max_mb=%.1f flushes=%u", label,
+            stats.gen, stats.gen_ns / 1e6, stats.invalidated, stats.preloaded,
+            stats.stale, stats.preload_ns / 1e6, tcg_code_size() / 1e6,
+            tcg_code_capacity() / 1e6, qatomic_read(&tb_ctx.tb_flush_count));
     tcg_wasm_report();
     fputc('\n', stderr);
 }
