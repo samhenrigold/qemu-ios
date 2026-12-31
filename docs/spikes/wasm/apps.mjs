@@ -30,7 +30,7 @@ export class Guest {
     return new Promise((done) => this.#asked.set(id, done));
   }
 
-  async #send(op, bytes, length = bytes.length) {
+  async send(op, bytes, length = bytes.length) {
     const buffer = bytes ? this.M._spike_buffer(length) : 0;
     if (bytes) this.M.HEAPU8.set(bytes, buffer);
     while (!this.M._spike_send(op.charCodeAt(0), buffer, length)) await pause();
@@ -38,7 +38,7 @@ export class Guest {
 
   async agent(op, body = new Uint8Array()) {
     const id = `page${++this.#requests}`, answer = this.#answer(id);
-    await this.#send('r', new TextEncoder().encode(`${id} ${op}\n${body.toBase64()}\0`));
+    await this.send('r', new TextEncoder().encode(`${id} ${op}\n${body.toBase64()}\0`));
     const { status, text } = await answer;
     if (status) throw Object.assign(new Error(`${op}: ${status} ${text}`), { status });
     return text;
@@ -81,13 +81,13 @@ export class Guest {
     let outcome, shown = -1;
     this.#taken = 0;
     answer.then((said) => { outcome = said; });
-    await this.#send('n', null, stream);
+    await this.send('n', null, stream);
     await this.agent('spawn', new TextEncoder().encode(`${TOOL}\0${stream}\0`));
     const piece = new Uint8Array(PIECE);
     let filled = 0, sent = 0;
     const flush = async () => {
       while (!outcome && sent + filled - this.#taken > AHEAD) await pause();
-      if (!outcome) await this.#send('b', piece.subarray(0, filled));
+      if (!outcome) await this.send('b', piece.subarray(0, filled));
       sent += filled;
       filled = 0;
     };
@@ -97,7 +97,7 @@ export class Guest {
         if (percent === shown) return;
         shown = percent;
         sent += line.length;
-        this.#send('b', line);
+        this.send('b', line);
       });
       for await (const { bytes } of appStream(ipa)) {
         for (let at = 0; at < bytes.length && !outcome;) {
@@ -109,7 +109,7 @@ export class Guest {
       }
       await flush();
     } catch (e) {
-      await this.#send('n', null, 0);
+      await this.send('n', null, 0);
       throw e;
     }
     // shortcut: waits for good if the guest kills the installer, give up once the agent's report says so if that is ever seen

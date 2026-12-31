@@ -24,6 +24,7 @@
 <script type="module">
 import { drainOps, pagedOps } from './paged-file.mjs';
 import { Guest, listApps } from './apps.mjs';
+import { connect } from './hooks.mjs';
 
 const queue = [];
 let sending;
@@ -164,16 +165,20 @@ async function saveAudio() {
 }
 
 // SPIKE_LIVE=1: the page is played by hand. The mouse or a finger touches, H is Home, the arrow keys tilt.
-// Each of the iPod's pixels gets a whole number of the screen's, and its edges fall between two of them.
+// Each of the iPod's pixels gets a whole number of the screen's, and its edges fall between two of them. data-turn is how
+// far its picture is turned (hooks.mjs).
 function fitScreen() {
   const canvas = document.getElementById('screen'), ratio = devicePixelRatio, coarse = matchMedia('(pointer: coarse)').matches;
   const width = canvas.parentElement.clientWidth, height = innerHeight - (coarse ? 64 : 0);
-  const scale = Math.max(1, Math.floor(ratio * Math.min(width / 320, height / 480)));
+  const most = (w, h) => Math.max(1, Math.floor(ratio * Math.min(width / w, height / h)));
+  const scale = most(320, 480), turned = Number(canvas.dataset.turn ?? 0);
   canvas.style.width = `${320 * scale / ratio}px`;
   canvas.style.height = `${480 * scale / ratio}px`;
-  canvas.style.transform = '';
+  canvas.style.rotate = `${-turned}deg`;
+  canvas.style.scale = turned % 180 ? most(480, 320) / scale : 1;
+  canvas.style.translate = '';
   const { x, y } = canvas.getBoundingClientRect(), off = (at) => (Math.round((at) * ratio) - at * ratio) / ratio;
-  canvas.style.transform = `translate(${off(x + scrollX)}px, ${off(y + scrollY)}px)`;
+  canvas.style.translate = `${off(x + scrollX)}px ${off(y + scrollY)}px`;
 }
 // A phone's own tilt, once a touch has let Safari ask for it. The angles are the inverse of include/hw/arm/ipod-attitude.h.
 function followMotion(send) {
@@ -213,7 +218,8 @@ function playLive(M) {
   home.addEventListener('pointerdown', () => send('hd'));
   for (const up of ['pointerup', 'pointercancel']) home.addEventListener(up, () => send('hu'));
   followMotion(send);
-  const tilt = () => send('a', 25 * (keys.has('ArrowLeft') - keys.has('ArrowRight')), 25 * (keys.has('ArrowDown') - keys.has('ArrowUp')));
+  const roll = (from) => ((Number(canvas.dataset.turn ?? 0) + from + 540) % 360) - 180;
+  const tilt = () => send('a', roll(25 * (keys.has('ArrowLeft') - keys.has('ArrowRight'))), 25 * (keys.has('ArrowDown') - keys.has('ArrowUp')));
   for (const type of ['keydown', 'keyup']) {
     addEventListener(type, (e) => {
       if (e.repeat || e.metaKey || e.ctrlKey) return;
@@ -271,6 +277,9 @@ const M = await factory({
 log(`page: module ready ${since()}`);
 collectGarbage();
 guest.M = M;
-if (man.env.SPIKE_LIVE) playLive(M);
+if (man.env.SPIKE_LIVE) {
+  playLive(M);
+  connect(guest, M, man, log);
+}
 if (man.apps) listApps(guest, man, log, collectGarbage);
 </script>

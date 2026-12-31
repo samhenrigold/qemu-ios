@@ -40,6 +40,7 @@ const routes = new Map([
   ['/', path.join(here, 'page.html')],
   ['/paged-file.mjs', path.join(here, 'paged-file.mjs')],
   ['/apps.mjs', path.join(here, 'apps.mjs')],
+  ['/hooks.mjs', path.join(here, 'hooks.mjs')],
   ['/ipa.mjs', path.join(here, 'ipa.mjs')],
   ['/audio-worklet.mjs', path.join(here, 'audio-worklet.mjs')],
   ['/qemu-system-arm.js', path.join(build, 'qemu-system-arm.js')],
