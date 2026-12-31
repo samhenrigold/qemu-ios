@@ -136,6 +136,10 @@ caller holds or is (`hw/arm/ipod-agent.c`, `ipod_agent_allows`;
   its pid: the one window an impostor still has, and on the iPod 2G no
   third-party app runs alongside it. This holds for older packages too. Boards with
   no it_typein in their packages (every armv7 board) refuse the `QC_UI_*` ops.
+- **A focused field and web links** (`QC_UI_POLL`'s length, `QC_UI_LINK`): taken only from the app in front, as
+  above. it_typein says with each poll whether a keyboard has a field, and offers the host an `openURL:` of http or
+  https. Only a host that asks for links (`ipod_agent_take_link`, the browser page) gets them; elsewhere the call is
+  refused and Safari opens as always. The host checks scheme, length and characters.
 - **Everyone**: the GL path (`QC_GLES*`) and guest-package delivery (`QC_PKG_*`;
   it_boot is baked and never upgraded), so any process can still forge it_boot's
   report.
