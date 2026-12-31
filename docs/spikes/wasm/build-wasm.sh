@@ -1,8 +1,9 @@
 #!/bin/bash
 # Configures and builds qemu-system-arm (arm-softmmu) for wasm64 with emsdk's emcc against deps.sh's libraries.
 # usage: build-wasm.sh QEMU_SRC BUILD_DIR [extra configure args]
-# env: TCI=1 builds the interpreter instead of the wasm TCG backend; MEM32=1 lowers memory to 32-bit addresses
-#      (-sMEMORY64=2, which Safari needs and engines bounds-check for free).
+# env: TCI=1 builds the interpreter instead of the wasm TCG backend. Memory has 32-bit addresses (-sMEMORY64=2),
+#      which Safari needs and engines bounds-check for free: with 64-bit ones, MEM64=1, checks were half of the machine
+#      code V8 made of a block.
 set -euo pipefail
 SRC=$1 B=$2; shift 2
 ROOT=${ROOT:-$HOME/Developer/wasm-deps.noindex}
@@ -15,7 +16,7 @@ mkdir -p "$B"; cd "$B"
 [ -f build.ninja ] || emconfigure "$SRC/configure" --python=$PY \
   --cross-prefix=em --cc=emcc --cxx=em++ --static --cpu=wasm64 --target-list=arm-softmmu --disable-tools --disable-docs \
   --disable-slirp --disable-sdl --disable-cocoa --disable-coreaudio --disable-capstone --disable-fuse \
-  ${TCI:+--enable-tcg-interpreter} ${MEM32:+--enable-wasm64-32bit-address-limit} \
+  ${TCI:+--enable-tcg-interpreter} $([ -n "${MEM64:-}" ] || echo --enable-wasm64-32bit-address-limit) \
   --extra-cflags="-I$DEPS/include" "$@"
 # The runner (run-node.mjs) mounts the Mac's /Users with NODEFS and passes environment variables through ENV.
 # A changed meson.build regenerates build.ninja and drops the patch below: regenerate first.

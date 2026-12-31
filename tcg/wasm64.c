@@ -51,7 +51,7 @@ static struct {
 /* Room for the functions of @n TBs in this thread's table; returns the first index. */
 EM_JS_PRE(uintptr_t, reserve_table, (int n),
 {
-    return ENC_PTR(wasmTable.grow(ENC_PTR(n)));
+    return ENC_PTR(wasmTable.grow(ENC_WASM_TABLE_IDX(ENC_PTR(n))));
 });
 
 /* Empties table slots, so that nothing keeps their module alive. */
