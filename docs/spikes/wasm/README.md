@@ -90,13 +90,12 @@ Sizes:
 6. State: `save-home.py NAME build-native/qemu-system-arm` boots natively, waits for the lock screen, slides to
    unlock over QMP `input-send-event`, then runs `stop` and `migrate file:`. The resulting state loads in the wasm
    build under Node and in Chrome. The device set must match: no FFmpeg and no GLES bridge on both sides.
-7. Browser: `serve.mjs BUILD RUN OPENLOG` plus `page.html` plus `chrome.sh SECS`. A localhost server with COOP and
-   COEP serves a manifest: the argv, plus the files to preload into MEMFS at their Mac paths. The NAND pages listed
-   are those a Node run opened (`SPIKE_OPENLOG`). The page draws the probe's PPM to a canvas each second and posts
-   the canvas back. It was tested in headless Chrome only, which supports Memory64. Safari would need the
-   `--wasm64-32bit-address-limit` build, which wasn't tried. Only pages from the openlog are preloaded, so a page
-   the guest reads later in the browser would read as erased. A real product would need lazy page fetching or a
-   packed NAND image.
+7. Browser: `bench.py launch NAME -- node run-chrome.mjs build-wasm/qemu-system-arm.mjs` runs `page.html` in
+   headless Chrome with the Node runner's command line. A server on 127.0.0.1 sends COOP and COEP and serves only
+   the files the command line names. The page loads the state and boot files into MEMFS first. It fetches the NAND
+   image store in 66,560-byte ranges as the guest reads them, with synchronous requests, and keeps writes in the tab.
+   Only Chrome was tested, which supports Memory64. Safari would need the `--wasm64-32bit-address-limit` build,
+   which wasn't tried.
 
 ## The wasm TCG backend (qemu-wasm)
 
