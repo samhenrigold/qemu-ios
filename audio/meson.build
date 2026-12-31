@@ -11,6 +11,10 @@ audio_ss.add(files(
 # deprecated since v10.2, to be removed
 system_ss.add(files('audio-hmp-cmds.c', 'wavcapture.c'))
 
+if host_os == 'emscripten'
+  audio_ss.add(files('webaudio.c'))
+endif
+
 audio_modules = {}
 foreach m : [
   ['alsa', alsa, files('alsaaudio.c')],

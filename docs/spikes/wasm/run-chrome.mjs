@@ -7,6 +7,7 @@
 // Uses Chrome for Testing, or the binary CHROME names: stock Chrome wakes the user's Google updater 20 s into a run.
 // The page's log goes to stderr, its final canvas next to SPIKE_SHOT as a .png, the blocks of IT_TB_RECORD=/FILE as
 // FILE. CHROME_SECS (900) is the time limit.
+// SERVE=PORT only serves the page there, for a browser of your own, until it is stopped (play.sh).
 // MEM_EVERY=SECONDS logs the page process's memory footprint that often (WebKit: then each of page and GPU process).
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -35,6 +36,7 @@ const here = import.meta.dirname, build = path.dirname(path.resolve(modPath));
 const routes = new Map([
   ['/', path.join(here, 'page.html')],
   ['/paged-file.mjs', path.join(here, 'paged-file.mjs')],
+  ['/audio-worklet.mjs', path.join(here, 'audio-worklet.mjs')],
   ['/qemu-system-arm.js', path.join(build, 'qemu-system-arm.js')],
   ['/qemu-system-arm.wasm', path.join(build, 'qemu-system-arm.wasm')],
   ...[...files, ...Object.keys(paged), ...(state ? [state] : [])].map((f) => [`/f${f}`, f]),
@@ -52,11 +54,11 @@ const server = http.createServer(async (req, res) => {
     if (url === '/log') process.stderr.write(body);
     if (url.startsWith('/save/')) fs.writeFileSync(path.join(path.dirname(env.SPIKE_SHOT), path.basename(url)), body);
     if (url === '/shot') fs.writeFileSync(env.SPIKE_SHOT.replace(/\.ppm$/, '') + '.png', body);
-    if (url === '/done') stop(Number(body));
+    if (url === '/done' && !process.env.SERVE) stop(Number(body));
     return;
   }
   if (url === '/manifest.json') return res.end(manifest);
-  if (url === '/alive') {
+  if (url === '/alive' && !process.env.SERVE) {
     res.on('close', () => stop(1, 'the page died'));
     return res.writeHead(200).flushHeaders();
   }
@@ -73,7 +75,8 @@ const server = http.createServer(async (req, res) => {
   sent[file in paged ? 'NAND' : url.startsWith('/f/') ? 'files' : 'emulator'] += end - start + 1;
   fs.createReadStream(file, { start, end }).pipe(res);
 });
-await new Promise((ready) => server.listen(0, '127.0.0.1', ready));
+await new Promise((ready) => server.listen(process.env.SERVE ?? 0, '127.0.0.1', ready));
+if (process.env.SERVE) await new Promise(() => {});
 
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'wasmspike-chrome.'));
 const binary = process.env.CHROME ?? path.join(os.homedir(), '.cache/puppeteer/chrome/mac_arm-152.0.7977.75/chrome-mac-arm64',

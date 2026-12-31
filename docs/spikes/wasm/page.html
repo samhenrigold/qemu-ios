@@ -1,6 +1,11 @@
 <!doctype html>
 <meta charset="utf-8">
 <title>n72 wasm spike</title>
+<meta name="viewport" content="width=device-width">
+<style>
+  .live { margin: 0; height: 100vh; display: grid; place-items: center; background: #222; }
+  .live canvas { height: min(100vh, 960px); aspect-ratio: 2 / 3; touch-action: none; user-select: none; }
+</style>
 <canvas id="screen"></canvas>
 <script type="module">
 import { drainOps, pagedOps } from './paged-file.mjs';
@@ -56,7 +61,7 @@ function shownPicture() {
 }
 async function saveScreen(FS) {
   const dir = man.env.SPIKE_SHOT.replace(/[^/]*$/, '');
-  for (const name of FS.readdir(dir).filter((n) => n.endsWith('.ppm'))) {
+  for (const name of FS.readdir(dir).filter((n) => /\.(ppm|pcm|trace)$/.test(n))) {
     await fetch(`/save/${name}`, { method: 'POST', body: FS.readFile(dir + name) });
   }
   const blocks = man.env.IT_TB_RECORD;
@@ -113,12 +118,65 @@ setInterval(() => {
   } catch {}
 }, 10000);
 
+// From audio/webaudio.c, once: the ring in the emulator's memory that the worklet plays. The browser keeps the context
+// suspended until the user touches the page, and the guest does not wait for that.
+const audio = { blocks: [], samples: [] };
+const AUDIO_LEAD_MS = 25, AUDIO_MOST_MS = 70;
+async function onAudio(memory, at, frames, rate) {
+  const lead = Math.round((man.env.SPIKE_AUDIO_LEAD ?? AUDIO_LEAD_MS) * rate / 1000);
+  const most = lead + Math.round((AUDIO_MOST_MS - AUDIO_LEAD_MS) * rate / 1000);
+  const context = new AudioContext({ sampleRate: rate, latencyHint: 'interactive' });
+  for (const gesture of ['pointerdown', 'keydown']) addEventListener(gesture, () => context.resume());
+  context.onstatechange = () => log(`page: audio ${context.state} ${since()}, base latency ${(context.baseLatency * 1000).toFixed(1)} ms`);
+  await context.audioWorklet.addModule('/audio-worklet.mjs');
+  const report = 'SPIKE_AUDIO' in man.env;
+  const node = new AudioWorkletNode(context, 'ring', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { memory, at, frames, lead, most, report } });
+  node.port.onmessage = ({ data }) => {
+    audio.blocks.push(...data.blocks);
+    audio.samples.push(data.samples);
+  };
+  node.connect(context.destination);
+}
+// SPIKE_AUDIO=1: what the worklet played (audio.pcm) and when (audio.json), for audio.py.
+async function saveAudio() {
+  await fetch('/save/audio.pcm', { method: 'POST', body: new Blob(audio.samples) });
+  await fetch('/save/audio.json', { method: 'POST', body: JSON.stringify(audio.blocks) });
+}
+
+// SPIKE_LIVE=1: the page is played by hand. The mouse or a finger touches, H is Home, the arrow keys tilt.
+function playLive(M) {
+  const canvas = document.getElementById('screen'), keys = new Set();
+  const send = (op, x = 0, y = 0) => M._spike_live(op.charCodeAt(0), op.charCodeAt(1) || 0, Math.round(x), Math.round(y));
+  const at = (e) => [e.offsetX * 320 / canvas.clientWidth, e.offsetY * 480 / canvas.clientHeight];
+  document.body.classList.add('live');
+  canvas.addEventListener('pointerdown', (e) => {
+    if (!e.isPrimary) return;
+    canvas.setPointerCapture(e.pointerId);
+    send('d', ...at(e));
+  });
+  canvas.addEventListener('pointermove', (e) => { if (e.isPrimary && e.buttons) send('m', ...at(e)); });
+  for (const up of ['pointerup', 'pointercancel']) canvas.addEventListener(up, (e) => { if (e.isPrimary) send('u', ...at(e)); });
+  const tilt = () => send('a', 25 * (keys.has('ArrowRight') - keys.has('ArrowLeft')), 25 * (keys.has('ArrowDown') - keys.has('ArrowUp')));
+  for (const type of ['keydown', 'keyup']) {
+    addEventListener(type, (e) => {
+      if (e.repeat || e.metaKey || e.ctrlKey) return;
+      const down = type === 'keydown';
+      if (e.key === 'h') send(down ? 'hd' : 'hu');
+      if (!e.key.startsWith('Arrow')) return;
+      e.preventDefault();
+      keys[down ? 'add' : 'delete'](e.key);
+      tilt();
+    });
+  }
+}
+
 let lit = false, FS;
 const { default: factory } = await import('/qemu-system-arm.js');
-await factory({
+const M = await factory({
   arguments: man.args,
   onFrame,
   onPicture,
+  onAudio,
   preRun: [(M) => {
     FS = M.FS;
     for (const d of man.dirs) FS.mkdirTree(d);
@@ -144,10 +202,12 @@ await factory({
   },
   onExit: async (code) => {
     if (drawn.copied.length) log(`page: ${drawn.copied.length} pictures from refresh to canvas: ${drawnTimes()}`);
+    if (audio.blocks.length) await saveAudio();
     if (man.env.SPIKE_SHOT) await saveScreen(FS).catch((e) => log(`page: no screenshot: ${e}`));
     finish(code);
   },
   onAbort: (what) => { log(`page: abort: ${what}`); finish(1); },
 });
 log(`page: module ready ${since()}`);
+if (man.env.SPIKE_LIVE) playLive(M);
 </script>

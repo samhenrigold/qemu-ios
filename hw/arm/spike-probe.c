@@ -8,8 +8,8 @@
  * SPIKE_SCRIPT="MS:OP[:X:Y];..." injects input at guest-clock offsets from the
  * first tick that finds the machine running, so that with -icount every build
  * does the same guest work: d/m/u touch down/move/up at X,Y (320x480), hd/hu
- * Home down/up, a tilt to X degrees of roll and Y of pitch, s write the screen
- * to SPIKE_SHOT-MS.ppm, q quit, p translate the IT_TB_PRELOAD set
+ * Home down/up, ld/lu the sleep button, a tilt to X degrees of roll and Y of
+ * pitch, s write the screen to SPIKE_SHOT-MS.ppm, q quit, p translate the IT_TB_PRELOAD set
  * (accel/tcg/tb-trace.c; without a p it is done before the machine runs).
  * Each prints a "spike-mark" line and a "spike-stat" line of translation
  * counters. SPIKE_SHIFT=N makes the scripted part run at 1000/2^N MIPS on the guest's clock
@@ -199,6 +199,56 @@ static void script_key(QKeyCode q, bool down)
     qemu_input_event_send_key_qcode(NULL, q, down);
 }
 
+static void probe_input(const char *op, int x, int y)
+{
+    if (op[0] == 'h' || op[0] == 'l') {
+        bool down = op[1] == 'd';
+        /* Home is the board's Cmd+Shift+H chord, the sleep button its Cmd+Shift+L. */
+        script_key(Q_KEY_CODE_META_L, down);
+        script_key(Q_KEY_CODE_SHIFT, down);
+        script_key(op[0] == 'h' ? Q_KEY_CODE_H : Q_KEY_CODE_L, down);
+    } else if (op[0] == 'a') {
+        g_autofree char *roll = g_strdup_printf("%d", x), *pitch = g_strdup_printf("%d", y);
+        object_property_parse(qdev_get_machine(), "accel-roll", roll, &error_fatal);
+        object_property_parse(qdev_get_machine(), "accel-pitch", pitch, &error_fatal);
+    } else {
+        qemu_input_queue_abs(NULL, INPUT_AXIS_X, x, 0, 320);
+        qemu_input_queue_abs(NULL, INPUT_AXIS_Y, y, 0, 480);
+        if (op[0] != 'm') {
+            qemu_input_queue_btn(NULL, INPUT_BUTTON_LEFT, op[0] == 'd');
+        }
+        qemu_input_event_sync();
+    }
+}
+
+#ifdef __EMSCRIPTEN__
+/* SPIKE_LIVE: input from the page's own thread, which must not wait for this one. */
+static struct { char op[4]; int x, y; } live[256];
+static uint32_t live_put, live_got;
+static QEMUTimer *live_timer;
+
+EMSCRIPTEN_KEEPALIVE void spike_live(int op, int op2, int x, int y);
+EMSCRIPTEN_KEEPALIVE void spike_live(int op, int op2, int x, int y)
+{
+    uint32_t put = live_put;
+
+    if (put - qatomic_load_acquire(&live_got) < ARRAY_SIZE(live)) {
+        live[put % ARRAY_SIZE(live)] = (typeof(live[0])){ { op, op2 }, CLAMP(x, -320, 319), CLAMP(y, -480, 479) };
+        qatomic_store_release(&live_put, put + 1);
+    }
+}
+
+static void live_poll(void *opaque)
+{
+    for (; live_got != qatomic_load_acquire(&live_put); qatomic_store_release(&live_got, live_got + 1)) {
+        typeof(live[0]) *e = &live[live_got % ARRAY_SIZE(live)];
+
+        probe_input(e->op, e->x, e->y);
+    }
+    timer_mod(live_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 4);
+}
+#endif
+
 static void script_step(void *opaque)
 {
     while (script_next && *script_next) {
@@ -233,23 +283,8 @@ static void script_step(void *opaque)
             probe_screen(shot);
         } else if (op[0] == 'p') {
             tb_trace_preload(first_cpu);
-        } else if (op[0] == 'h') {
-            bool down = op[1] == 'd';
-            /* Home is the board's Cmd+Shift+H chord. */
-            script_key(Q_KEY_CODE_META_L, down);
-            script_key(Q_KEY_CODE_SHIFT, down);
-            script_key(Q_KEY_CODE_H, down);
-        } else if (op[0] == 'a') {
-            g_autofree char *roll = g_strdup_printf("%d", x), *pitch = g_strdup_printf("%d", y);
-            object_property_parse(qdev_get_machine(), "accel-roll", roll, &error_fatal);
-            object_property_parse(qdev_get_machine(), "accel-pitch", pitch, &error_fatal);
         } else {
-            qemu_input_queue_abs(NULL, INPUT_AXIS_X, x, 0, 320);
-            qemu_input_queue_abs(NULL, INPUT_AXIS_Y, y, 0, 480);
-            if (op[0] != 'm') {
-                qemu_input_queue_btn(NULL, INPUT_BUTTON_LEFT, op[0] == 'd');
-            }
-            qemu_input_event_sync();
+            probe_input(op, x, y);
         }
         script_next += n;
         script_next += *script_next == ';';
@@ -263,6 +298,7 @@ static void probe_tick(void *opaque)
     bool quit = probe_quit_at > 0 && t >= probe_quit_at;
     /* A look reads the frame back from the GPU: not while a script's frames are timed. bench.py needs the luma. */
     bool look = !script_timer || quit || getenv("SPIKE_SHOT_EVERY") || !getenv("SPIKE_FRAMES");
+    look &= !getenv("SPIKE_LIVE");
     double luma = look ? probe_screen(quit || getenv("SPIKE_SHOT_EVERY") ? getenv("SPIKE_SHOT") : NULL) : -1;
 
     fprintf(stderr, "spike t=%.2f icount=%" PRId64 " vt=%.3f luma=%.3f\n", t,
@@ -311,6 +347,12 @@ void spike_probe_init(void)
         }
 #endif
     }
+#ifdef __EMSCRIPTEN__
+    if (getenv("SPIKE_LIVE")) {
+        live_timer = timer_new_ms(QEMU_CLOCK_REALTIME, live_poll, NULL);
+        live_poll(NULL);
+    }
+#endif
     if (getenv("SPIKE_EVERY_MS")) {
         probe_every_ms = MAX(atoi(getenv("SPIKE_EVERY_MS")), 10);
     }
