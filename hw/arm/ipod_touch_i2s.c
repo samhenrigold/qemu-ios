@@ -921,7 +921,8 @@ static void it_i2s_activate(IPodTouchI2SState *s)
 
 /*
  * IT_I2S_TRACE=<path> -- a 24-byte binary record per write to the FIFO:
- * {int64 virt_ns, uint32 host_ms, uint32 dma_src, uint32 bytes, uint32 0}. Three questions
+ * {int64 virt_ns, uint32 host_ms, uint32 dma_src, uint32 bytes, uint32 0}, after a first one for what a restored
+ * state still had queued. Three questions
  * need answering together and none of them can be answered from the PCM alone:
  * when did a sample leave (virtual time), when did it leave in the world the
  * host sound card lives in (host time), and WHICH ring address did it come
@@ -941,6 +942,11 @@ static void it_i2s_trace(IPodTouchI2SState *s, unsigned len)
         if (p) {
             f = fopen(p, "wb");
             state = f ? 1 : -1;
+        }
+        if (f) {
+            rec.bytes = s->ring_level;
+            fwrite(&rec, sizeof(rec), 1, f);
+            rec.bytes = len;
         }
     }
     if (state < 0) {
