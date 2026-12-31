@@ -8,8 +8,8 @@
  * read-back, so recv answers 0xff like an undriven bus.
  *
  * The kernel's driver needs the codec to ACK its setup writes before it
- * publishes the IOAudio device mediaserverd waits for; the analog side
- * (headphone output) is not modeled.
+ * publishes the IOAudio device mediaserverd waits for. Of the analog side only
+ * the headphone output's level is modeled (wm8758_output_gain).
  *
  * The codec masters the I2S frame clock (its DT audio-data's TX config has
  * bit 20 set, the Samsung I2S's external clock; see hw/arm/s5l8930_i2s.c),
@@ -24,9 +24,11 @@
  * and plays); as the slave the codec drives no clock.
  */
 #include "qemu/osdep.h"
+#include <math.h>
 #include "hw/i2c/i2c.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/arm/ipod_touch_i2s.h"
 #include "migration/vmstate.h"
 #include "qom/object.h"
 
@@ -35,6 +37,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(WM8758State, WM8758)
 
 #define WM8758_NREGS 64
 #define WM8758_CLOCK_GEN 6      /* CLKSEL 8, MCLKDIV 7:5, MS 0 */
+#define WM8758_LOUT1     52     /* the headphone's left, then its right: MUTE 6, VOL 5:0 in dB, 57 is 0 dB */
 #define WM8758_PLL_N     36     /* PRESCALE 4, N 3:0; K in 37 (5:0), 38, 39 */
 
 struct WM8758State {
@@ -64,6 +67,13 @@ static unsigned wm8758_lrclk(const uint16_t *reg, uint32_t mclk_hz)
     }
     sysclk = sysclk * 2 / mclkdiv2[clk >> 5 & 7];
     return (sysclk + (128ull << 24)) / (256ull << 24);
+}
+
+double wm8758_output_gain(DeviceState *dev, unsigned channel)
+{
+    uint16_t out = WM8758(dev)->reg[WM8758_LOUT1 + channel];
+
+    return out & 0x40 ? 0.0 : pow(10.0, ((out & 0x3f) - 57) / 20.0);
 }
 
 static int wm8758_event(I2CSlave *i2c, enum i2c_event event)

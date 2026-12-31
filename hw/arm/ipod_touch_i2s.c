@@ -320,6 +320,10 @@ static void it_i2s_drain(IPodTouchI2SState *s, int free_bytes)
         }
         double out = s->codec ? cs42l58_output_gain(s->codec) : 1.0;
         double gain[2] = { out, out };
+        if (s->wm8758) {
+            gain[0] = wm8758_output_gain(s->wm8758, 0);
+            gain[1] = wm8758_output_gain(s->wm8758, 1);
+        }
         if (format & 0x100) {
             gain[0] *= lm48821_gain(format & 0xff, 0);
             gain[1] *= lm48821_gain(format & 0xff, 1);
@@ -717,21 +721,13 @@ static void ipod_touch_i2s_realize(DeviceState *dev, Error **errp)
     s->prebuffer = IT_I2S_PREBUFFER_BYTES;
     s->fifo_depth = IT_I2S_FIFO_BYTES;
 
-    /* A silent sink still has a defined logical sample rate. */
     s->voice_rate = s->as.freq;
-    if (!s->host_output && !s->host_input) {
-        return;     /* the DMA and its pacing run; the PCM goes nowhere */
-    }
     s->card_ok = audio_be_check(&s->audio_be, errp);
     if (s->host_input) {
         i2s_mic_realize(OBJECT(s), &s->mic, s->audio_be);
         if (s->dmac) {
             pl080_attach_paced_peripheral(s->dmac, s->dma_rx_req_id);
         }
-    }
-    if (!s->host_output) {
-        s->card_ok = false;
-        return;
     }
     if (!s->card_ok) {
         /* No audio backend registered: run silent but keep the machine alive. */
@@ -857,9 +853,6 @@ static const VMStateDescription vmstate_ipod_touch_i2s = {
 static const Property ipod_touch_i2s_properties[] = {
     DEFINE_PROP_UINT32("ready-gpio-group", IPodTouchI2SState, ready_group, IT_I2S_GPIO_INT_GROUP),
     DEFINE_PROP_UINT32("ready-gpio-bit", IPodTouchI2SState, ready_bit, IT_I2S_GPIO_INT_BIT),
-    /* Whether the PCM reaches a host voice: off where the codec's analog side
-     * is not modeled (N45's WM8758 drives only the headphone jack). */
-    DEFINE_PROP_BOOL("host-output", IPodTouchI2SState, host_output, true),
     /* Whether the guest records from this port; its dma_rx_req_id is then set too. */
     DEFINE_PROP_BOOL("host-input", IPodTouchI2SState, host_input, false),
     DEFINE_PROP_UINT32("input-rate", IPodTouchI2SState, input_rate, 0),

@@ -51,6 +51,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(IPodTouch1GMachineState, IPOD_TOUCH_1G_MACHINE)
 #define N45_I2C1_IRQ        0x16
 #define N45_UART0_IRQ       0x18
 #define N45_TVOUT_SDO_IRQ   0x1E
+#define N45_AMC_IRQ           0x12
 #define N45_ADM_IRQ         0x25
 #define N45_TVOUT_MIXER_IRQ 0x26
 #define N45_AES_IRQ         0x27
@@ -92,7 +93,6 @@ OBJECT_DECLARE_SIMPLE_TYPE(IPodTouch1GMachineState, IPOD_TOUCH_1G_MACHINE)
 typedef struct S5L8900I2SPort {
     hwaddr base;
     unsigned dmac, dma_req, ready_irq;
-    bool host_output;                /* the Mac plays its samples */
     unsigned input_rate;             /* the guest records from it at this rate, by request line dma_req + 1 (0: no) */
 } S5L8900I2SPort;
 
@@ -133,6 +133,7 @@ typedef struct S5L8900Board {
 #define N45_CLOCK0_BASE       0x38100000
 #define N45_DMAC0_BASE        0x38200000
 #define N45_USBOTG_BASE       0x38400000
+#define N45_AMC_BASE          0x38500000
 #define N45_ADM_BASE          0x38800000
 #define N45_DISPLAY_BASE      0x38900000
 #define N45_NAND_BASE         0x38A00000

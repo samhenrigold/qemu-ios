@@ -102,7 +102,6 @@ typedef struct IPodTouchI2SState {
     uint64_t ready_irqs;  /* how many ready interrupts we have asserted */
     uint32_t ready_ticks; /* ticks left in the current ready-interrupt burst */
     uint32_t ready_group, ready_bit; /* "ready-gpio-group"/"-bit" properties */
-    bool host_output;                /* "host-output" property */
 
     uint32_t enable;
     uint32_t txcon;
@@ -118,6 +117,7 @@ typedef struct IPodTouchI2SState {
     Clock *lrclk;
     LM48821State *amplifier;
     CS42L58State *codec;      /* whose headphone volume the host hears; NULL: none has one */
+    DeviceState *wm8758;      /* the same on the S5L8900 boards */
 
     uint8_t ring[IT_I2S_RING_SIZE];
     /* Rate and amplifier control when each stereo frame entered the FIFO.
@@ -163,5 +163,7 @@ typedef struct IPodTouchI2SState {
     uint64_t total_bytes; /* lifetime PCM bytes seen at the FIFO (debug) */
     uint64_t dropped;     /* bytes dropped on ring overflow (debug) */
 } IPodTouchI2SState;
+
+double wm8758_output_gain(DeviceState *codec, unsigned channel);
 
 #endif

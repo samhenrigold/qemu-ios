@@ -160,6 +160,8 @@ s5l8930_pmgr_log(const char *msg) "%s"
 s5l8930_display_log(const char *msg) "%s"
 s5l8900_fmc_log(const char *msg) "%s"
 s5l8900_adm_log(const char *msg) "%s"
+s5l8900_amc_write(uint64_t addr, uint64_t value) "offset 0x%" PRIx64 " value 0x%" PRIx64
+s5l8900_amc_frame(int codec, unsigned length, unsigned count, unsigned slot) "codec %d length %u samples %u slot %u"
 ipod_touch_i2s_log(const char *msg) "%s"
 ipod_touch_i2s_stall_log(const char *msg) "%s"
 ipod_touch_i2s_dmac_log(const char *msg) "%s"
