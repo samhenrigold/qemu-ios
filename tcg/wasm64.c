@@ -29,7 +29,7 @@
 #include "accel/tcg/tb-context.h"
 
 /* TBs executed more than this value will be compiled to wasm (IT_WASM_THRESHOLD) */
-static int INSTANTIATE_NUM = 1500;
+static int INSTANTIATE_NUM = 200;
 
 /* Guest instructions by how they ran, counted from the -icount budget. */
 static struct {
