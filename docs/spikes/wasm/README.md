@@ -173,6 +173,16 @@ guest played before that is not caught up on. The audio context runs at the gues
 - `audio.py` measures it, silently: samples against the native wav backend, delay, dropouts, touch to sound. it_play.c
   plays a file in the guest. `node --test audio-worklet.test.mjs` checks the ring's reader.
 
+## The archive
+
+`symbols.py dyld_shared_cache_armv6 > ~/Developer/ltm-scratch.noindex/wasm/archive/symbols.txt`, once, then `play.sh BUILD
+archive`: all of legacystore.app beside the iPod (archive.mjs, archive.css), and its apps install into it.
+- `ARCHIVE` is where the site is. It has to page the catalogue (`cursor=` on /api/emulator/apps), send
+  Cross-Origin-Resource-Policy with its icons, and pass downloads through (/api/emulator/ipa/ID, `IPA_PASSTHROUGH=1`).
+  A copy of it at http: is asked through run-chrome.mjs, so that a phone on the network needs only the page's address.
+- An app has to have the size and sha1 the archive lists. Then ipa.mjs refuses one that is encrypted, has no armv6 code,
+  or needs a library, class or block runtime that 3.1.3 lacks.
+
 ## Recommendation
 
 **No-go for building on TCI.** About 22 guest MIPS (4% of the device, 25x slower than native) is a demo, not an
