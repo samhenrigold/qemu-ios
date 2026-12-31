@@ -21,6 +21,7 @@ proc = subprocess.Popen(
     [f"{here}/run.sh", name, "0", "--", binary, "--", *extra, "-incoming", f"file:{runs}/{start}/state.bin",
      "-qmp", f"unix:{sock},server=on,wait=off"], env=dict(os.environ, FROM=start), start_new_session=True)
 atexit.register(lambda: proc.poll() is None and os.killpg(proc.pid, signal.SIGTERM))  # a failed step leaves nothing running
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # nor does a time limit
 
 
 def read(path):
