@@ -6807,6 +6807,63 @@ static void arm_post_translate_insn(DisasContext *dc)
     }
 }
 
+#ifdef EMSCRIPTEN
+/*
+ * Two loops iPhone OS 3's kernel runs each time it goes idle, a quarter of all
+ * the instructions of a light game: one cleans the data cache line by line,
+ * which does nothing here (no cache: DMA and code see each store at once), and one
+ * counts down from 1200 after a WFI, for the clock to settle. Translates one that
+ * starts at @pc as what it leaves behind; returns how many instructions it is.
+ * Not with -icount, where a loop takes the time it takes.
+ */
+static int skip_idle_spin(DisasContext *s, CPUARMState *env, uint32_t pc)
+{
+    static const uint32_t clean[] = {
+        0xee070f5a, /* 1: mcr p15, 0, r0, c7, c10, 2 */
+        0xe2800020, /*    add r0, r0, #0x20 */
+        0xe3100a01, /*    tst r0, #0x1000 */
+        0x0afffffb, /*    beq 1b */
+    }, count[] = {
+        0xe2533001, /* 1: subs r3, r3, #1 */
+        0x1afffffd, /*    bne 1b */
+        0xe1a00000, 0xe1a00000, 0xea000001, /* nop, nop, b: only this loop has them after it */
+    };
+    bool is_clean = s->insn == clean[0];
+    const uint32_t *loop = is_clean ? clean : count;
+    int n = is_clean ? ARRAY_SIZE(clean) : ARRAY_SIZE(count);
+    TCGv_i32 r, last;
+
+    if (s->insn != loop[0] || IS_USER(s) || (tb_cflags(s->base.tb) & (CF_USE_ICOUNT | CF_COUNT_MASK)) ||
+        s->ss_active || ((pc ^ (pc + 4 * n - 1)) & TARGET_PAGE_MASK)) {
+        return 0;
+    }
+    for (int i = 1; i < n; i++) {
+        if (arm_ldl_code(env, &s->base, pc + 4 * i, s->sctlr_b) != loop[i]) {
+            return 0;
+        }
+    }
+    if (is_clean) {
+        r = load_reg(s, 0);
+        last = tcg_temp_new_i32();
+        tcg_gen_addi_i32(r, r, 0x20);
+        tcg_gen_ori_i32(last, r, 0xfe0);
+        tcg_gen_addi_i32(last, last, 0x20);
+        tcg_gen_movcond_i32(TCG_COND_TSTEQ, r, r, tcg_constant_i32(0x1000), last, r);
+        store_reg(s, 0, r);
+        tcg_gen_movi_i32(cpu_NF, 0x1000);
+        tcg_gen_movi_i32(cpu_ZF, 0x1000);
+        tcg_gen_movi_i32(cpu_CF, 0);
+        return 4;
+    }
+    store_reg(s, 3, tcg_constant_i32(0));
+    tcg_gen_movi_i32(cpu_NF, 0);
+    tcg_gen_movi_i32(cpu_ZF, 0);
+    tcg_gen_movi_i32(cpu_CF, 1);
+    tcg_gen_movi_i32(cpu_VF, 0);
+    return 2;
+}
+#endif
+
 static void arm_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
 {
     DisasContext *dc = container_of(dcbase, DisasContext, base);
@@ -6844,6 +6901,14 @@ static void arm_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
     dc->insn = insn;
     dc->base.pc_next = pc + 4;
 
+#ifdef EMSCRIPTEN
+    int skipped = skip_idle_spin(dc, env, pc);
+
+    if (skipped) {
+        dc->base.pc_next = pc + 4 * skipped;
+        return;
+    }
+#endif
     if (unlikely(dc->idle_loop_pc && pc == dc->idle_loop_pc)) {
         gen_update_pc(dc, 0);       /* a halt resumes on this branch */
         gen_helper_idle_loop(tcg_env);
