@@ -1,5 +1,6 @@
 /* Shared production CDC backend through the USB transport (no SDIO framing).
  * SLICE include/hw/net/bcm_fullmac.h define CDC_|BDC_|WLC_|BSS_INFO_|ISCAN_|WL_CNT_|SCAN_COMPLETE|BCM_FULLMAC_
+ * SLICE include/hw/net/bcm_fullmac.h fn bcm_fake_ssid bcm_bss_info_total
  * SLICE hw/arm/bcm_fullmac.c define FAKE_SSID
  * SLICE hw/arm/bcm_fullmac.c fn cdc_hdrlen sdio_arm_autojoin bcm_fullmac_cdc
  * SLICE hw/usb/dev-bcm-hsic.c fn bcm_header_sum bcm_make_header bcm_fullmac_output bcm_fullmac_ready bcm_notification bcm_cdc_control bcm_bulk_input bcm_bulk_read
