@@ -119,8 +119,8 @@ static em_proxying_queue *webgl_queue;
 static GLuint next_id;          /* our own names of WebGL objects, 0 for none */
 static bool check_errors;
 static struct {
-    uint64_t draws, batches, presents, programs, reads;
-    double exec_ms, compile_ms, read_wait_ms, throttle_ms;
+    uint64_t draws, batches, presents, programs, reads, causes[READ_CAUSES];
+    double exec_ms, compile_ms, read_wait_ms, throttle_ms, call_ms;
 } stats;
 
 static void webgl_run(void *opaque);
@@ -2480,11 +2480,16 @@ static void hashes_finish(void *opaque)
 {
     for (unsigned i = 0; i < ARRAY_SIZE(gl.hashing); i++) hash_finish(i);
 }
+void webgl_count_call(double ms) { stats.call_ms += ms; }
+void webgl_count_read(unsigned cause) { stats.causes[cause]++; }
 void webgl_report(void)
 {
+    fprintf(stderr, "bridge call_ms=%.1f\n", stats.call_ms);
     if (webgl_state <= 0) return;
     webgl_submit();
     webgl_wait(submitted, &stats.read_wait_ms);
+    fprintf(stderr, "webgl reads: other surfaces %" PRIu64 ", rebound %" PRIu64 ", memory %" PRIu64 ", settled %" PRIu64 "\n",
+            stats.causes[READ_SURFACE], stats.causes[READ_REBOUND], stats.causes[READ_MEMORY], stats.causes[READ_SETTLED]);
     if (hashes) emscripten_proxy_sync(webgl_queue, webgl_thread, hashes_finish, NULL);
     fprintf(stderr, "webgl presents=%" PRIu64 " draws=%" PRIu64 " batches=%" PRIu64 " exec_ms=%.1f programs=%" PRIu64
             " compile_ms=%.1f reads=%" PRIu64 " read_wait_ms=%.1f throttle_ms=%.1f\n", stats.presents, stats.draws,

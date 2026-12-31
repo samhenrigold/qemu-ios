@@ -23,6 +23,9 @@
 #include "exec/target_page.h"
 #include "exec/tlb-flags.h"
 #include "hw/arm/guest-services/general.h"
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 /* The BQL protects guest access and renderer bookkeeping. Native drawing
  * needs neither, but another GL caller must not change the active context or
@@ -355,7 +358,13 @@ int64_t qc_handle_gles(CPUState *cpu, qc_gles_args_t *a)
 {
     gles_execution_enter();
     gf.armed = gf.pending = false;
+#ifdef __EMSCRIPTEN__
+    double t0 = emscripten_get_now();
     int64_t result = gles_handle_call(cpu, a);
+    webgl_count_call(emscripten_get_now() - t0);
+#else
+    int64_t result = gles_handle_call(cpu, a);
+#endif
     gles_execution_leave();
     /* A guest data abort can longjmp out of this helper. Release the renderer
      * gate first, while still holding the BQL, so that fault retries cannot

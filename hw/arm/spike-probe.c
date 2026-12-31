@@ -254,7 +254,8 @@ static void probe_tick(void *opaque)
     int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
     double t = (now - probe_start) / 1000.0;
     bool quit = probe_quit_at > 0 && t >= probe_quit_at;
-    double luma = probe_screen(quit || getenv("SPIKE_SHOT_EVERY") ? getenv("SPIKE_SHOT") : NULL);
+    bool look = !script_timer || quit || getenv("SPIKE_SHOT_EVERY");    /* a look reads the frame back from the GPU */
+    double luma = look ? probe_screen(quit || getenv("SPIKE_SHOT_EVERY") ? getenv("SPIKE_SHOT") : NULL) : -1;
 
     fprintf(stderr, "spike t=%.2f icount=%" PRId64 " vt=%.3f luma=%.3f\n", t,
             icount_enabled() ? icount_get_raw() : (int64_t)-1,

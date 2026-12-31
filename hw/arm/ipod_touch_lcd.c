@@ -1242,7 +1242,12 @@ static void refresh_timer_tick(void *opaque)
     s->ftl_last_base = s->scanout_base;
 
     int64_t t_probe = spike_probe_frames ? qemu_clock_get_ns(QEMU_CLOCK_REALTIME) : 0;
-    if (s->con && (qemu_console_is_visible(s->con) || spike_probe_frames == 'h') && !lcd_vsync_legacy()) {
+#ifdef __EMSCRIPTEN__
+    bool watched = true;        /* by the page, which is no console listener */
+#else
+    bool watched = spike_probe_frames == 'h' || (s->con && qemu_console_is_visible(s->con));
+#endif
+    if (s->con && watched && !lcd_vsync_legacy()) {
         lcd_in_vsync_present = true;
         graphic_hw_update(s->con);
         lcd_in_vsync_present = false;

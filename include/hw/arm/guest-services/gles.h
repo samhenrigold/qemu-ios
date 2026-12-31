@@ -491,6 +491,12 @@ void webgl_hash_pictures(void);
 bool webgl_picture_hash(uint32_t n, uint32_t out[2]);
 void webgl_report(void);
 void webgl_reset_report(void);
+/* Milliseconds a guest call took on the vCPU's thread. */
+void webgl_count_call(double ms);
+/* Why a frame was read back: a surface the panel does not show, one shown but bound again or deleted, its memory about
+ * to be read by the panel's model, or the picture has stood still. */
+enum { READ_SURFACE, READ_REBOUND, READ_MEMORY, READ_SETTLED, READ_CAUSES };
+void webgl_count_read(unsigned cause);
 #else
 static inline void gles_scanout_flush(hwaddr pa) {}
 #endif

@@ -6047,6 +6047,9 @@ static int64_t gles_sync_surface_1(CPUState *cpu)
 /* Texture `texture`'s pixels into its surface's guest memory. */
 static int gles_surface_writeback(CPUState *cpu, GLuint texture, GLESSurface *s)
 {
+#ifdef GLES_HOST_WEBGL
+    webgl_count_read(s->kept ? READ_REBOUND : READ_SURFACE);
+#endif
     if (s->npages) {
         /* Refresh page generations before checking ownership, as on upload.
          * Cached GPU addresses must not write into a surface's next owner. */
@@ -6311,7 +6314,10 @@ void gles_scanout_flush(hwaddr pa)
     ram_addr_t ram;
     GLESSurface *s = gles_scanout_ram(pa, &ram) ? gles_scanout_find(ram, &r) : NULL;
 
-    if (s && s->dirty) gles_scanout_write(r, s);
+    if (s && s->dirty) {
+        webgl_count_read(READ_MEMORY);
+        gles_scanout_write(r, s);
+    }
 }
 
 bool gles_scanout_present(hwaddr pa, const uint8_t (*lut)[256], bool changed)
@@ -6341,6 +6347,7 @@ bool gles_scanout_present(hwaddr pa, const uint8_t (*lut)[256], bool changed)
         es1_present(r->group->root->context, r->texture, s->window, lut);
         gles_scanout_shown = r->serial;
     } else if (s->dirty && g_get_monotonic_time() / 1000 - r->at > GLES_SCANOUT_SETTLE_MS) {
+        webgl_count_read(READ_SETTLED);
         gles_scanout_write(r, s);
     }
     return true;
