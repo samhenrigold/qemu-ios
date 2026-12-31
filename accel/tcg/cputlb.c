@@ -150,10 +150,10 @@ uint32_t tlb_flat_table(int mmu_idx, bool write)
     if (!f->read) {
         /* From sbrk(): fresh memory is 0 and takes no room until it is touched. */
         size_t size = 4 * TLB_FLAT_PAGES * sizeof(uint32_t);
-        char *p = sbrk(2 * size + 4096);
+        char *p = sbrk(2 * size + 65536);
 
         assert(p != (void *)-1);
-        f->read = (uint32_t *)QEMU_ALIGN_PTR_UP(p, 4096);
+        f->read = (uint32_t *)QEMU_ALIGN_PTR_UP(p, 65536); /* one arm64 instruction to load */
         f->write = f->read + 4 * TLB_FLAT_PAGES;
     }
     return (uintptr_t)(write ? f->write : f->read);

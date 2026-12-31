@@ -568,8 +568,11 @@ static void tcg_wasm_out_ldst(TCGContext *s, WasmInsn opc, uint32_t offset)
 static uint32_t tcg_wasm_out_addr(TCGContext *s, TCGReg base, intptr_t offset)
 {
     if (slots[base].kind == SLOT_CONST) {
-        tcg_wasm_out_const(s, WASM_I32, 0);
-        return slots[base].value + offset;
+        uint32_t addr = slots[base].value + offset;
+
+        /* JavaScriptCore checks the bounds of a large offset. */
+        tcg_wasm_out_const(s, WASM_I32, addr < WASM_LOW_END ? 0 : addr);
+        return addr < WASM_LOW_END ? addr : 0;
     }
     tcg_wasm_out_get(s, base, WASM_I32);
     if (offset < 0) { /* wasm's offsets are not */
@@ -844,8 +847,8 @@ static void tcg_wasm_out_goto_tb(
     struct WasmTBHeader *h = (struct WasmTBHeader *)s->code_buf;
     int to = spare_local(WASM_I32);
 
-    tcg_wasm_out_const(s, WASM_I32, 0);
-    tcg_wasm_out_ldst(s, OPC_I32_LOAD, get_jmp_target_addr(s, which));
+    tcg_wasm_out_const(s, WASM_I32, get_jmp_target_addr(s, which));
+    tcg_wasm_out_ldst(s, OPC_I32_LOAD, 0);
     tcg_wasm_out_op_idx(s, OPC_LOCAL_TEE, to);
 
     /*
@@ -983,7 +986,10 @@ static void tcg_wasm_out_tlb_lookup(TCGContext *s, TCGReg addr, MemOpIdx oi,
     tcg_wasm_out_const(s, WASM_I32, (TLB_FLAT_PAGES - 1) << 2 |
                                     ((1u << low) - 1) << 22);
     tcg_wasm_out_op(s, OPC_I32_AND);
-    tcg_wasm_out_ldst(s, OPC_I32_LOAD, tlb_flat_table(get_mmuidx(oi), !is_ld));
+    /* Added, not an offset: JavaScriptCore checks the bounds of a large offset. */
+    tcg_wasm_out_const(s, WASM_I32, tlb_flat_table(get_mmuidx(oi), !is_ld));
+    tcg_wasm_out_op(s, OPC_I32_ADD);
+    tcg_wasm_out_ldst(s, OPC_I32_LOAD, 0);
     if (low < MAX(a_bits, s_bits)) {
         /* 8 bytes: from a multiple of 8, or not over the page's end */
         tcg_wasm_out_const(s, WASM_I32, 0);
