@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Boots n72ap-7E18 natively (run.sh), unlocks to Home once the lock screen lights, screendumps,
 then pauses and saves the machine with QMP migrate to file: (as the helper's Stop does).
-usage: save-home.py NAME QEMU-BINARY [QEMU ARGS, e.g. -icount shift=0,sleep=off]   ->  ~/Developer/ltm-scratch.noindex/wasm/run/NAME/{state.bin,home.ppm}"""
+usage: [WARM=1] save-home.py NAME QEMU-BINARY [QEMU ARGS, e.g. -icount shift=0,sleep=off]   ->  ~/Developer/ltm-scratch.noindex/wasm/run/NAME/{state.bin,home.ppm}"""
 import json, os, shutil, socket, subprocess, sys, time
 
 name, binary = sys.argv[1], sys.argv[2]
@@ -58,6 +58,16 @@ for i in range(1, 21):
     touch(45 + i * 12, 430)
 touch(285, 430, False)
 time.sleep(4)
+if os.environ.get("WARM"):  # launch Settings once and return Home, so its files are in the guest's page cache
+    touch(45, 325, True)
+    time.sleep(0.1)
+    touch(45, 325, False)
+    time.sleep(6)
+    for down in (True, False):
+        qmp("input-send-event", events=[{"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": k}}}
+                                        for k in ("meta_l", "shift", "h")])
+        time.sleep(0.15)
+    time.sleep(5)
 print(qmp("screendump", filename=f"{run}/home.ppm"))
 print("home luma", luma()[0])
 qmp("stop")

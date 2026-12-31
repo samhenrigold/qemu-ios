@@ -22,12 +22,20 @@
 #include "tcg/tcg.h"
 #include "tcg/tcg-ldst.h"
 #include "tcg/helper-info.h"
+#include "exec/cpu-common.h"
 #include <ffi.h>
 #include <emscripten.h>
 #include "wasm64.h"
 
-/* TBs executed more than this value will be compiled to wasm */
-#define INSTANTIATE_NUM 1500
+/* TBs executed more than this value will be compiled to wasm (IT_WASM_THRESHOLD) */
+static int INSTANTIATE_NUM = 1500;
+
+/* Guest instructions by how they ran, counted from the -icount budget. */
+static struct {
+    uint64_t insns_wasm, insns_tci_cold, insns_tci_cap;
+    uint64_t instantiated, evicted;
+    double instantiate_ms;
+} wasm_stats;
 
 #define EM_JS_PRE(ret, name, args, body...) EM_JS(ret, name, args, body)
 
@@ -692,12 +700,13 @@ static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
  * If this limit is reached and a new instance is required, older instances are
  * removed to allow creation of new ones without exceeding the browser's limit.
  */
-#define MAX_INSTANCES 12000
+static int MAX_INSTANCES = 12000; /* IT_WASM_MAX_INSTANCES */
+#define INSTANCES_CAPACITY 200000
 
 static int instances_global;
 
 /* Avoid overwrapping of begin/end pointers */
-#define INSTANCES_BUF_MAX (MAX_INSTANCES + 1)
+#define INSTANCES_BUF_MAX (INSTANCES_CAPACITY + 1)
 
 static __thread struct WasmInstanceInfo instances[INSTANCES_BUF_MAX];
 static __thread int instances_begin;
@@ -729,6 +738,7 @@ static void remove_old_instances(void)
     }
     /* removes the half of the oldest instances in the buffer */
     num /= 2;
+    wasm_stats.evicted += num;
     for (int i = 0; i < num; i++) {
         EM_ASM({ removeFunction($0); }, instances[instances_begin].tb_func);
         instances[instances_begin].tb_ptr = NULL;
@@ -808,32 +818,89 @@ static void init_wasm(void)
     ctx.buf128 = g_malloc(16);
     ctx.tci_tb_ptr = (uint32_t *)&tci_tb_ptr;
     init_wasm_js(&instance_done_gc);
+    if (getenv("IT_WASM_THRESHOLD")) {
+        INSTANTIATE_NUM = atoi(getenv("IT_WASM_THRESHOLD"));
+    }
+    if (getenv("IT_WASM_MAX_INSTANCES")) {
+        MAX_INSTANCES = MIN(atoi(getenv("IT_WASM_MAX_INSTANCES")), INSTANCES_CAPACITY);
+    }
+}
+
+static wasm_tb_func instantiate_tb(void *tb_ptr)
+{
+    struct WasmTBHeader *header = tb_ptr;
+    double t0 = emscripten_get_now();
+    wasm_tb_func tb_func = (wasm_tb_func)instantiate_wasm(header->wasm_ptr,
+                                                          header->wasm_size,
+                                                          header->import_ptr,
+                                                          header->import_size);
+
+    add_instance(tb_func, tb_ptr);
+    wasm_stats.instantiated++;
+    wasm_stats.instantiate_ms += emscripten_get_now() - t0;
+    return tb_func;
 }
 
 static __thread bool initdone;
 
-uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
+static void ensure_init(void)
 {
     if (!initdone) {
         init_wasm();
         initdone = true;
     }
+}
+
+/* For a block translated ahead of time (accel/tcg/tb-trace.c). */
+void tcg_wasm_instantiate_tb(const void *tc_ptr);
+void tcg_wasm_instantiate_tb(const void *tc_ptr)
+{
+    ensure_init();
+    if (!get_instance_from_tb((void *)tc_ptr) && can_add_instance()) {
+        instantiate_tb((void *)tc_ptr);
+    }
+}
+
+void tcg_wasm_report(void);
+void tcg_wasm_report(void)
+{
+    fprintf(stderr, " insns_wasm=%" PRIu64 " insns_tci_cold=%" PRIu64
+            " insns_tci_cap=%" PRIu64 " instantiated=%" PRIu64
+            " instantiate_ms=%.1f evicted=%" PRIu64, wasm_stats.insns_wasm,
+            wasm_stats.insns_tci_cold, wasm_stats.insns_tci_cap,
+            wasm_stats.instantiated, wasm_stats.instantiate_ms,
+            wasm_stats.evicted);
+}
+
+static inline uint16_t insn_budget(CPUArchState *env)
+{
+    return env_cpu(env)->neg.icount_decr.u16.low;
+}
+
+
+uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
+{
+    ensure_init();
     ctx.env = env;
     ctx.tb_ptr = (void *)v_tb_ptr;
     while (true) {
         trysleep();
         uintptr_t res;
+        /* A block that leaves by longjmp is not counted: at most one per exception. */
+        uint16_t budget = insn_budget(env);
         wasm_tb_func tb_func = get_instance_from_tb(ctx.tb_ptr);
         if (tb_func) {
             /*
              * Call the Wasm instance
              */
             res = call_wasm_tb(tb_func, &ctx);
+            wasm_stats.insns_wasm += (uint16_t)(budget - insn_budget(env));
         } else if (!inc_counter(ctx.tb_ptr)) {
             /*
              * Run it on TCI because the counter value is small
              */
             res = tcg_qemu_tb_exec_tci(env);
+            wasm_stats.insns_tci_cold += (uint16_t)(budget - insn_budget(env));
         } else if (!can_add_instance()) {
             /*
              * Too many instances has been created, try removing older
@@ -842,17 +909,13 @@ uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
             remove_old_instances();
             check_gc_completion();
             res = tcg_qemu_tb_exec_tci(env);
+            wasm_stats.insns_tci_cap += (uint16_t)(budget - insn_budget(env));
         } else {
             /*
              * Instantiate and run the Wasm module
              */
-            struct WasmTBHeader *header = (struct WasmTBHeader *)ctx.tb_ptr;
-            tb_func = (wasm_tb_func)instantiate_wasm(header->wasm_ptr,
-                                                     header->wasm_size,
-                                                     header->import_ptr,
-                                                     header->import_size);
-            add_instance(tb_func, ctx.tb_ptr);
-            res = call_wasm_tb(tb_func, &ctx);
+            res = call_wasm_tb(instantiate_tb(ctx.tb_ptr), &ctx);
+            wasm_stats.insns_wasm += (uint16_t)(budget - insn_budget(env));
         }
         if (!ctx.tb_ptr) {
             return res;

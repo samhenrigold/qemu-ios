@@ -27,6 +27,7 @@
 #include "exec/tb-flush.h"
 #include "exec/target_page.h"
 #include "accel/tcg/cpu-ops.h"
+#include "accel/tcg/tb-trace.h"
 #include "tb-internal.h"
 #include "system/tcg.h"
 #include "tcg/tcg.h"
@@ -944,6 +945,8 @@ static void do_tb_phys_invalidate(TranslationBlock *tb, bool rm_from_page_list)
 
     assert_memory_lock();
     qemu_thread_jit_write();
+
+    tb_trace_invalidated();
 
     /* make sure no further incoming jumps will be chained to this TB */
     qemu_spin_lock(&tb->jmp_lock);

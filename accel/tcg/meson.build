@@ -13,6 +13,7 @@ tcg_ss.add(files(
   'tcg-all.c',
   'tcg-stats.c',
   'translate-all.c',
+  'tb-trace.c',
   'translator.c',
 ))
 if get_option('plugins')

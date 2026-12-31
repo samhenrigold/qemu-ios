@@ -8,12 +8,17 @@
  * SPIKE_SCRIPT="MS:OP[:X:Y];..." injects input at guest-clock offsets from the
  * first tick that finds the machine running, so that with -icount every build
  * does the same guest work: d/m/u touch down/move/up at X,Y (320x480), hd/hu
- * Home down/up, q quit. Each prints a "spike-mark" line. Inert unset.
+ * Home down/up, p translate the IT_TB_PRELOAD set (accel/tcg/tb-trace.c), q quit.
+ * Each prints a "spike-mark" line and a "spike-stat" line of translation
+ * counters. Inert unset.
  */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
 #include "ui/console.h"
 #include "ui/input.h"
+#include "hw/core/cpu.h"
+#include "exec/translation-block.h"
+#include "accel/tcg/tb-trace.h"
 #include "exec/icount.h"
 #include "system/runstate.h"
 #include "qapi/error.h"
@@ -100,8 +105,12 @@ static void script_step(void *opaque)
         fprintf(stderr, "spike-mark op=%s t=%.3f icount=%" PRId64 " vt=%.3f\n", op,
                 (qemu_clock_get_us(QEMU_CLOCK_REALTIME) - probe_start * 1000) / 1e6,
                 icount_enabled() ? icount_get_raw() : (int64_t)-1, now / 1e9);
+        tb_trace_report(op);
         if (!strcmp(op, "q")) {
+            tb_trace_save();
             probe_quit();
+        } else if (op[0] == 'p') {
+            tb_trace_preload(first_cpu);
         } else if (op[0] == 'h') {
             bool down = op[1] == 'd';
             /* Home is the board's Cmd+Shift+H chord. */

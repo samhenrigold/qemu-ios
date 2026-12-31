@@ -34,6 +34,8 @@
 #include "tb-hash.h"
 #include "tb-context.h"
 #include "tb-internal.h"
+#include "qemu/timer.h"
+#include "accel/tcg/tb-trace.h"
 #include "internal-common.h"
 #include "tcg/perf.h"
 #include "tcg/insn-start-words.h"
@@ -305,6 +307,8 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
     int64_t ti;
     void *host_pc;
 
+    int64_t trace_t0 = get_clock();
+
     assert_memory_lock();
     qemu_thread_jit_write();
 
@@ -566,6 +570,7 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
      */
     existing_tb = tb_link_page(tb);
     assert_no_pages_locked();
+    tb_trace_gen(cpu, existing_tb, get_clock() - trace_t0);
 
     /* if the TB already exists, discard what we just translated */
     if (unlikely(existing_tb != tb)) {
