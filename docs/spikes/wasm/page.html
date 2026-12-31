@@ -226,5 +226,5 @@ log(`page: module ready ${since()}`);
 collectGarbage();
 guest.M = M;
 if (man.env.SPIKE_LIVE) playLive(M);
-if (man.apps) listApps(guest, man, log);
+if (man.apps) listApps(guest, man, log, collectGarbage);
 </script>

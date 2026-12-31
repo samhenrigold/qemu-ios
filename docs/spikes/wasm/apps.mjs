@@ -2,6 +2,7 @@
 import { appStream } from './ipa.mjs';
 
 const PIECE = 256 << 10, AHEAD = 4 << 20;  // bytes of an app given at once, and given before the guest has read them
+const COLLECT_ABOVE = 32 << 20;  // the .ipa and its checked copy
 const TOOL = '/var/tmp/it_install';
 const pause = () => new Promise((done) => setTimeout(done, 10));
 
@@ -131,7 +132,7 @@ async function download({ url, size, sha1 }, onProgress) {
   return file;
 }
 
-export function listApps(guest, { apps, env }, log) {
+export function listApps(guest, { apps, env }, log, collectGarbage) {
   const list = document.getElementById('apps');
   const tool = fetch(`/f${env.IT_INSTALL}`).then((r) => r.bytes());
   let last = Promise.resolve();
@@ -145,7 +146,7 @@ export function listApps(guest, { apps, env }, log) {
     list.append(row);
     button.textContent = 'Install';
     const file = app.copy ? null : { ...app, url: `/f${encodeURI(app.file)}` };
-    let bundle = app.bundle;
+    let bundle = app.bundle, size;
     const install = async () => {
       const times = [performance.now()], stream = guest.newStream();
       const lap = () => times.push(performance.now());
@@ -154,7 +155,7 @@ export function listApps(guest, { apps, env }, log) {
       const shown = guest.agent(`dlicon add ${stream}`).then(lap).then(() => guest.showIcon()).catch((e) => log(`page: ${e.message}`));
       const getApp = async (onProgress) => {
         const source = file ?? await lookUp(app.copy);
-        bundle = source.bundle;
+        ({ bundle, size } = source);
         if (!icon.src && source.icon) icon.src = source.icon;
         const ipa = await download(source, (part) => {
           onProgress(part);
@@ -178,6 +179,7 @@ export function listApps(guest, { apps, env }, log) {
       await shown;
       await guest.agent(`dlicon cancel ${stream}`).catch((e) => log(`page: ${e.message}`));
       button.disabled = false;
+      if (size > COLLECT_ABOVE) collectGarbage();
     };
     button.onclick = () => (button.textContent === 'Open' ? guest.agent(`launch ${bundle}`).catch((e) => log(`page: ${e.message}`)) : install());
   }

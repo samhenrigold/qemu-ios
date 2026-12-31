@@ -68,7 +68,7 @@ const server = http.createServer(async (req, res) => {
     return res.writeHead(200).flushHeaders();
   }
   const file = routes.get(url);
-  if (!file) return res.writeHead(404).end();
+  if (!file || !fs.existsSync(file)) return res.writeHead(404).end();
   const size = fs.statSync(file).size;
   const range = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? '');
   const [start, end] = range ? [Number(range[1]), Number(range[2])] : [0, size - 1];
