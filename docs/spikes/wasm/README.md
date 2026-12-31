@@ -94,8 +94,6 @@ Sizes:
    headless Chrome with the Node runner's command line. A server on 127.0.0.1 sends COOP and COEP and serves only
    the files the command line names. The page loads the state and boot files into MEMFS first. It fetches the NAND
    image store in 66,560-byte ranges as the guest reads them, with synchronous requests, and keeps writes in the tab.
-   Only Chrome was tested, which supports Memory64. Safari would need the `--wasm64-32bit-address-limit` build,
-   which wasn't tried.
 
 ## The wasm TCG backend (qemu-wasm)
 
@@ -131,6 +129,22 @@ The wasm build draws the guest's GL with WebGL 2: gles-host.c as its ANGLE build
 - States saved natively with the bridge (`GL=1 build-native.sh`) restore with their textures and contexts.
 - `compare.py` draws a scene natively and in Chrome and compares every refresh. `IT_WEBGL_CHECK=1` asks WebGL for an
   error after each command. What WebGL cannot do is logged once and counted as `webgl:...` among the bridge's refusals.
+
+## In WebKit
+
+`WEBKIT=webkit-host node run-chrome.mjs ...` runs the same page in the Mac's own WebKit, unseen; `WEBKIT=webkit-sim.sh`
+in an iPhone simulator, which tests the engine and not a phone's speed or memory limit.
+- WebKit works `performance.timeOrigin` out of the wall clock on each read, so Emscripten's clock went back now and then
+  and the guest lost its timer: `get_clock()` has its own (util/qemu-timer-common.c).
+- JavaScriptCore keeps up to 336 MB of machine code (512 MB less islands and a quarter in reserve), on iOS 27.2.1 too.
+  Beyond that new code stays interpreted, without a word. `footprint` shows it as "JS JIT Generated Code".
+- It counts the whole wasm memory in each thread's JavaScript heap, so it hardly ever collects by itself: free what is big
+  by hand, and see collect_garbage() (tcg/wasm64.c).
+- Asyncify makes every local of a function that can switch coroutines live throughout it. JavaScriptCore then moves them
+  all: keep such calls out of hot loops.
+- A profile with names: `__XPC_JSC_useJITDump=1 __XPC_JSC_jitDumpDirectory=$TMPDIR` in the environment writes a jitdump
+  with the address of each function, for the addresses `sample` leaves unnamed.
+- `webkit-app.sh` builds an iOS app that serves the page from its own bundle, for a device that has no server to reach.
 
 ## Recommendation
 
