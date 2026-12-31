@@ -46,7 +46,7 @@ typedef struct A6PMU {
     qemu_irq irq, ap_power;
     qemu_irq gpio[18];
     bool ap_off, ap_waking;
-    QEMUTimer *adc_timer;
+    QEMUTimer *adc_timer, *alarm_timer;
 } A6PMU;
 /*
  * Where each of Dialog's parts keeps the same things, from their drivers'
@@ -60,15 +60,16 @@ typedef struct A6PMUMap {
     uint8_t adc;                /* control, then the result's low nibble and high byte */
     uint8_t adc_start;          /* in control, over the channel */
     uint8_t adc_event, adc_done; /* the event register, and its bit */
+    uint8_t alarm_event;        /* bit 0: the RTC alarm; the alarm's registers end 2 before rtc */
     uint8_t rtc, gpio, gpios;
     uint8_t restart, halt;      /* and what tells a restart from a halt under power */
 } A6PMUMap;
 static const A6PMUMap *a6_pmu_map(const A6PMU *s)
 {
-    static const A6PMUMap d1972 = {1, 9, 0x0a, 0x12, 0x1b, 0x48, 0x20, 2, 0x20, 0x64, 0x68, 12, 0x99, 0xb0};
-    static const A6PMUMap d1946 = {1, 9, 0x0a, 0x12, 0x1b, 0x43, 0x20, 2, 0x20, 0x5d, 0x61, 18, 0x80, 0xaf};
-    static const A6PMUMap d1974 = {1, 10, 0x0b, 0x15, 0x1f, 0x44, 0x20, 10, 0x04, 0x60, 0x64, 16, 0x82, 0xb6};
-    static const A6PMUMap d2018 = {1, 10, 0x0b, 0x15, 0x1f, 0x48, 0x40, 10, 0x04, 0x64, 0x68, 17, 0x86, 0xbb};
+    static const A6PMUMap d1972 = {1, 9, 0x0a, 0x12, 0x1b, 0x48, 0x20, 2, 0x20, 6, 0x64, 0x68, 12, 0x99, 0xb0};
+    static const A6PMUMap d1946 = {1, 9, 0x0a, 0x12, 0x1b, 0x43, 0x20, 2, 0x20, 7, 0x5d, 0x61, 18, 0x80, 0xaf};
+    static const A6PMUMap d1974 = {1, 10, 0x0b, 0x15, 0x1f, 0x44, 0x20, 10, 0x04, 8, 0x60, 0x64, 16, 0x82, 0xb6};
+    static const A6PMUMap d2018 = {1, 10, 0x0b, 0x15, 0x1f, 0x48, 0x40, 10, 0x04, 8, 0x64, 0x68, 17, 0x86, 0xbb};
 
     switch (s->chip) {
     case 0x1946: return &d1946;
@@ -168,6 +169,47 @@ static void a6_pmu_adc_complete(void *opaque)
     qemu_log_mask(LOG_UNIMP, "A6 PMU ADC channel%u raw%u completed\n",
                   channel, raw);
 }
+/* N42 D1972 getRTC at 80bddfa0 reads64..67 twice until equal.
+ * PMURTC adds its persisted offset at A5..A8 (80be56e4/80be57b4).
+ * Reuse the older Dialog model's QEMU RTC clock, with a coherent LE read. */
+static uint32_t a6_pmu_rtc_clock(const A6PMU *s)
+{
+    struct tm tm;
+    qemu_get_timedate(&tm, 0);
+    return (uint32_t)(mktimegm(&tm) + s->clock_offset);
+}
+/*
+ * The Dialog parts' RTC alarm: a counter value (LE) and the control register after it, bit 6 armed. True once it is
+ * due, else the timer is set for its second. The kernel of iOS 8 and later (AppleD1972PMURTC, 14G57 810ea954) arms it
+ * 2 s ahead to pair the counter with mach time for kern.monotonicclock_usecs and waits 2 s for the event; without one
+ * each of timed's reads stalled for those 2 s and failed, and what it was told meanwhile (lockdown's time zone) waited
+ * behind them.
+ */
+bool dialog_rtc_alarm_due(QEMUTimer *timer, const uint8_t *alarm, uint32_t now)
+{
+    int64_t left = (int64_t)ldl_le_p(alarm) - now, ms = qemu_clock_get_ms(QEMU_CLOCK_HOST);
+
+    timer_del(timer);
+    if (!(alarm[4] & 0x40)) {
+        return false;
+    }
+    if (left > 0) {
+        timer_mod(timer, ms - ms % 1000 + left * 1000);
+        return false;
+    }
+    return true;
+}
+static void a6_pmu_alarm(void *opaque)
+{
+    A6PMU *s = opaque;
+    const A6PMUMap *m = a6_pmu_map(s);
+
+    /* shortcut: an alarm doesn't wake a sleeping device, until the Clock app's alarms have to ring on one */
+    if (dialog_rtc_alarm_due(s->alarm_timer, s->regs + m->rtc - 6, a6_pmu_rtc_clock(s)) && !s->ap_off) {
+        s->regs[m->alarm_event] |= 1;
+        a6_pmu_irq_update(s);
+    }
+}
 static int a6_pmu_event(I2CSlave *dev, enum i2c_event event)
 {
     if (event == I2C_START_SEND)
@@ -228,18 +270,12 @@ static int a6_pmu_send(I2CSlave *dev, uint8_t data)
                 timer_del(s->adc_timer);
             }
         }
+        if (reg == m->rtc - 2) {
+            a6_pmu_alarm(s);
+        }
         a6_pmu_irq_update(s);
     }
     return 0;
-}
-/* N42 D1972 getRTC at 80bddfa0 reads64..67 twice until equal.
- * PMURTC adds its persisted offset at A5..A8 (80be56e4/80be57b4).
- * Reuse the older Dialog model's QEMU RTC clock, with a coherent LE read. */
-static uint32_t a6_pmu_rtc_clock(const A6PMU *s)
-{
-    struct tm tm;
-    qemu_get_timedate(&tm, 0);
-    return (uint32_t)(mktimegm(&tm) + s->clock_offset);
 }
 static uint8_t a6_pmu_recv(I2CSlave *dev)
 {
@@ -293,6 +329,7 @@ static void a6_pmu_init(Object *obj)
     qdev_init_gpio_out_named(DEVICE(obj), &s->ap_power, "ap-power", 1);
     qdev_init_gpio_out_named(DEVICE(obj), s->gpio, "gpio", ARRAY_SIZE(s->gpio));
     s->adc_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, a6_pmu_adc_complete, s);
+    s->alarm_timer = timer_new_ms(QEMU_CLOCK_HOST, a6_pmu_alarm, s);
 }
 static void a6_pmu_reset(DeviceState *dev)
 {
@@ -304,6 +341,7 @@ static void a6_pmu_reset(DeviceState *dev)
         return;
     }
     timer_del(s->adc_timer);
+    timer_del(s->alarm_timer);
     s->ap_off = false;
     s->rtc_latch = 0;
     memset(s->regs, 0, sizeof(s->regs));
@@ -316,6 +354,7 @@ static void a6_pmu_reset(DeviceState *dev)
 static void a6_pmu_finalize(Object *obj)
 {
     timer_free(((A6PMU *)obj)->adc_timer);
+    timer_free(((A6PMU *)obj)->alarm_timer);
 }
 static const Property a6_pmu_properties[] = {
     /* the part's number: 0x1946, 0x1972, 0x1974 or 0x2018 */

@@ -14,6 +14,7 @@
  *              driver also sets 0x40/0x80 for some channels), cleared after.
  *   0x44-0x45  ADC result: [3:0] of 0x44 are the low nibble, 0x45 the high
  *              byte of a 12-bit value (_readADCGated: (lo & 0xf) | hi << 4).
+ *   0x57-0x5b  the RTC alarm (dialog_rtc_alarm_due); its event is EVENT_F bit 0 (13G37).
  *   0x5d-0x60  the RTC counter, 32-bit little-endian seconds, read twice
  *              until stable (FUN_80aec388); 0xa4-0xa7 is the offset the RTC
  *              class adds to it (setCurrentDateTime writes it).
@@ -73,6 +74,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(S5L8940D1881State, S5L8940_D1881)
 #define D1881_ADC_START     0x20
 #define D1881_ADC_RES_L     0x44
 #define D1881_ADC_RES_H     0x45
+#define D1881_RTC_ALARM     0x57
+#define D1881_RTC_CTRL      0x5b
 #define D1881_RTC_COUNT     0x5d
 #define D1881_GPIO              0x61    /* one register a pin; 10B329 resets the Wi-Fi chip, pin 10, by 6b */
 #define D1881_GPIOS             11
@@ -91,6 +94,7 @@ struct S5L8940D1881State {
     uint8_t ptr;
     bool ptr_set;           /* the first byte of a write names the register */
     uint32_t rtc_latch;     /* the counter as of the read of its first byte */
+    QEMUTimer *alarm_timer;
     int64_t clock_offset;   /* the machine's rtc-epoch less the host's clock, 0 without one */
     uint32_t vbat_mv;       /* "vbat-mv": the battery's voltage, ADC muxes 0 and 4 */
 };
@@ -148,6 +152,21 @@ static void d1881_adc_start(S5L8940D1881State *s, uint8_t ctrl)
     d1881_update_irq(s);
 }
 
+static uint32_t d1881_rtc_clock(S5L8940D1881State *s)
+{
+    return qemu_clock_get_ns(QEMU_CLOCK_HOST) / NANOSECONDS_PER_SECOND + s->clock_offset;
+}
+
+static void d1881_alarm(void *opaque)
+{
+    S5L8940D1881State *s = opaque;
+
+    if (dialog_rtc_alarm_due(s->alarm_timer, s->regs + D1881_RTC_ALARM, d1881_rtc_clock(s))) {
+        s->regs[D1881_EVENT_A + 5] |= 1;
+        d1881_update_irq(s);
+    }
+}
+
 static int d1881_event(I2CSlave *i2c, enum i2c_event event)
 {
     S5L8940D1881State *s = S5L8940_D1881(i2c);
@@ -179,6 +198,8 @@ static int d1881_send(I2CSlave *i2c, uint8_t data)
         s5l8950_guest_shutdown();
     } else if (s->ptr == D1881_ADC_CTRL && (data & D1881_ADC_START)) {
         d1881_adc_start(s, data);
+    } else if (s->ptr == D1881_RTC_CTRL) {
+        d1881_alarm(s);
     } else if (s->ptr >= D1881_IRQ_MASK_A && s->ptr < D1881_IRQ_MASK_A + D1881_EVENT_COUNT) {
         d1881_update_irq(s);
     } else if (s->ptr >= D1881_GPIO && s->ptr < D1881_GPIO + D1881_GPIOS) {
@@ -195,7 +216,7 @@ static uint8_t d1881_recv(I2CSlave *i2c)
     uint8_t v;
 
     if (s->ptr == D1881_RTC_COUNT) {
-        s->rtc_latch = qemu_clock_get_ns(QEMU_CLOCK_HOST) / NANOSECONDS_PER_SECOND + s->clock_offset;
+        s->rtc_latch = d1881_rtc_clock(s);
     }
     if (s->ptr >= D1881_RTC_COUNT && s->ptr < D1881_RTC_COUNT + 4) {
         v = s->rtc_latch >> (8 * (s->ptr - D1881_RTC_COUNT));
@@ -215,6 +236,7 @@ static void d1881_reset(DeviceState *dev)
 {
     S5L8940D1881State *s = S5L8940_D1881(dev);
 
+    timer_del(s->alarm_timer);
     memset(s->regs, 0, sizeof(s->regs));
     memset(s->regs + D1881_IRQ_MASK_A, 0xff, D1881_EVENT_COUNT);
     /*
@@ -252,14 +274,27 @@ static void d1881_init(Object *obj)
     qdev_init_gpio_out(DEVICE(obj), &s->irq, 1);
     qdev_init_gpio_out_named(DEVICE(obj), s->gpio, "gpio", D1881_GPIOS);
     qdev_init_gpio_in_named(DEVICE(obj), d1881_button, "button", 2);
+    s->alarm_timer = timer_new_ms(QEMU_CLOCK_HOST, d1881_alarm, s);
     s->vbat_mv = 4037;
     object_property_add_uint32_ptr(obj, "vbat-mv", &s->vbat_mv, OBJ_PROP_FLAG_READWRITE);
+}
+
+static void d1881_finalize(Object *obj)
+{
+    timer_free(S5L8940_D1881(obj)->alarm_timer);
+}
+
+static int d1881_post_load(void *opaque, int version_id)
+{
+    d1881_alarm(opaque);
+    return 0;
 }
 
 static const VMStateDescription vmstate_d1881 = {
     .name = TYPE_S5L8940_D1881,
     .version_id = 1,
     .minimum_version_id = 1,
+    .post_load = d1881_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_I2C_SLAVE(parent_obj, S5L8940D1881State),
         VMSTATE_UINT8_ARRAY(regs, S5L8940D1881State, 256),
@@ -292,6 +327,7 @@ static const TypeInfo d1881_info = {
     .parent        = TYPE_I2C_SLAVE,
     .instance_size = sizeof(S5L8940D1881State),
     .instance_init = d1881_init,
+    .instance_finalize = d1881_finalize,
     .class_init    = d1881_class_init,
 };
 
