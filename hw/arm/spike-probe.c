@@ -8,7 +8,8 @@
  * SPIKE_SCRIPT="MS:OP[:X:Y];..." injects input at guest-clock offsets from the
  * first tick that finds the machine running, so that with -icount every build
  * does the same guest work: d/m/u touch down/move/up at X,Y (320x480), hd/hu
- * Home down/up, p translate the IT_TB_PRELOAD set (accel/tcg/tb-trace.c), q quit.
+ * Home down/up, p translate the IT_TB_PRELOAD set (accel/tcg/tb-trace.c; without a p it is done before the
+ * machine runs), q quit.
  * Each prints a "spike-mark" line and a "spike-stat" line of translation
  * counters. SPIKE_SHIFT=N makes the scripted part run at 1000/2^N MIPS on the guest's clock
  * and skip idle time (with -icount shift=0). SPIKE_FRAMES=hash samples the scanned-out picture at every display refresh,
@@ -232,6 +233,9 @@ static void probe_tick(void *opaque)
             qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9, luma);
     /* A state saved paused (as the helper's Stop saves) loads paused: SPIKE_CONT runs it. */
     if (getenv("SPIKE_CONT") && runstate_check(RUN_STATE_PAUSED)) {
+        if (!strstr(script_next ?: "", ":p")) {
+            tb_trace_preload(first_cpu); /* before the guest runs, not at a time in the script */
+        }
         qmp_cont(&error_fatal); /* not vm_start(): an incoming machine's block devices need activating */
     }
     if (quit) {

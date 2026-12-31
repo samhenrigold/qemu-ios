@@ -192,7 +192,7 @@ static void preload_work(CPUState *cpu, run_on_cpu_data data)
 void tb_trace_preload(CPUState *cpu)
 {
     if (getenv("IT_TB_PRELOAD")) {
-        async_safe_run_on_cpu(cpu, preload_work, RUN_ON_CPU_NULL);
+        run_on_cpu(cpu, preload_work, RUN_ON_CPU_NULL);
     }
 }
 
