@@ -18,6 +18,8 @@ window.onerror = (m) => log(`page: error: ${m}`);
 window.onunhandledrejection = (e) => log(`page: rejection: ${e.reason?.stack ?? e.reason}`);
 fetch('/alive').catch(() => {});
 
+log(`page: isolated ${crossOriginIsolated}, ${document.visibilityState}, ${navigator.userAgent}`);
+
 const man = await (await fetch('/manifest.json')).json();
 const data = await Promise.all(man.files.map((p) => fetch(`/f${p}`).then((r) => r.arrayBuffer())));
 log(`page: ${man.files.length} files fetched ${since()}`);

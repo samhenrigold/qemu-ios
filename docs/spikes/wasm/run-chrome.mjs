@@ -3,9 +3,10 @@
 // V8 flags go in one argument: "--js-flags=--no-wasm-lazy-compilation --no-wasm-dynamic-tiering".
 // Every file the arguments and SPIKE_*/IT_* variables name is fetched up front, except the NAND image: the page
 // fetches its ranges as the guest reads them (paged-file.mjs). Nothing the guest writes reaches the disk.
+// WEBKIT=path/to/webkit-host runs the page in the system's WebKit instead (webkit-host.swift).
 // Uses Chrome for Testing, or the binary CHROME names: stock Chrome wakes the user's Google updater 20 s into a run.
 // The page's log goes to stderr, its final canvas next to SPIKE_SHOT as a .png. CHROME_SECS (900) is the time limit.
-// MEM_EVERY=SECONDS logs the page process's memory footprint that often.
+// MEM_EVERY=SECONDS logs the page process's memory footprint that often (WebKit: then each of page and GPU process).
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -75,19 +76,26 @@ await new Promise((ready) => server.listen(0, '127.0.0.1', ready));
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'wasmspike-chrome.'));
 const binary = process.env.CHROME ?? path.join(os.homedir(), '.cache/puppeteer/chrome/mac_arm-152.0.7977.75/chrome-mac-arm64',
   'Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing');
-const chrome = spawn(binary, [
+const url = `http://127.0.0.1:${server.address().port}/`;
+const webkit = process.env.WEBKIT;
+const chrome = webkit ? spawn(webkit, [url], { stdio: ['ignore', 'pipe', 'inherit'] }) : spawn(binary, [
   '--headless=new', `--user-data-dir=${profile}`, '--no-first-run', '--mute-audio', '--use-mock-keychain',
-  '--disable-background-networking', '--disable-component-update', '--enable-logging=stderr', ...chromeFlags,
-  `http://127.0.0.1:${server.address().port}/`,
+  '--disable-background-networking', '--disable-component-update', '--enable-logging=stderr', ...chromeFlags, url,
 ], { stdio: ['ignore', 'ignore', 'inherit'] });
+
+const webkitPids = [];
+chrome.stdout?.on('data', (out) => {
+  webkitPids.push(...`${out}`.match(/\d+/g));
+  process.stderr.write(`page: processes ${webkitPids.join(' ')}\n`);
+});
 
 async function logMemory() {
   const run = (cmd, args) => new Promise((done) => execFile(cmd, args, (_, out) => done(out ?? '')));
-  const pages = (await run('ps', ['-axo', 'pid=,ppid=,command='])).split('\n').map((l) => l.trim().split(/\s+/))
+  const pages = webkit ? webkitPids : (await run('ps', ['-axo', 'pid=,ppid=,command='])).split('\n').map((l) => l.trim().split(/\s+/))
     .filter(([, ppid, ...cmd]) => Number(ppid) === chrome.pid && cmd.includes('--type=renderer')).map(([pid]) => pid);
   const sizes = await Promise.all(pages.map((pid) => run('top', ['-l', '1', '-pid', pid, '-stats', 'mem'])));
   const mb = sizes.map((out) => /(\d+)([KMG])\S*\s*$/.exec(out)).filter(Boolean).map(([, n, u]) => n * { K: 1 / 1024, M: 1, G: 1024 }[u]);
-  if (mb.length) process.stderr.write(`page: memory t=${Math.round(performance.now() / 1000)} s ${Math.round(Math.max(...mb))} MB\n`);
+  if (mb.length) process.stderr.write(`page: memory t=${Math.round(performance.now() / 1000)} s ${Math.round(Math.max(...mb))} MB, each ${mb.map(Math.round).join(' ')}\n`);
 }
 const memory = process.env.MEM_EVERY && setInterval(logMemory, process.env.MEM_EVERY * 1000);
 
@@ -103,7 +111,7 @@ function stop(code, why) {
   server.closeAllConnections();
 }
 chrome.on('exit', (code, signal) => {
-  stop(1, `Chrome exited (${code ?? signal})`);
+  stop(1, `${webkit ? 'webkit-host' : 'Chrome'} exited (${code ?? signal})`);
   clearTimeout(limit);
   clearInterval(memory);
   fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
