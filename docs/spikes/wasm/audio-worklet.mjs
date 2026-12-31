@@ -2,6 +2,8 @@
 // is on, then 16-bit stereo frames. A stream starts once `lead` frames wait. A stream that runs dry is a dropout, and
 // waits for `lead` frames again. One that has gathered more than `most`, after a stall or before the user gesture that
 // starts the page's audio, jumps to `lead` behind the newest: the delay never grows past `most`.
+// shortcut: the sound card's clock and the guest's differ a little, which ends in a jump or a dropout every so many
+// minutes; resample by that difference if it is heard on real hardware.
 export class Ring {
   constructor({ memory, at, frames, lead, most }) {
     this.state = new Int32Array(memory, at, 2);
