@@ -318,6 +318,7 @@ static void mttcg_cpu_loop(void *arg)
         bool idle = cpu_thread_is_idle(cpu);
 
         if (idle) {
+            tcg_wasm_idle();
             qatomic_set(&cpu->idle, true);
         }
         qemu_process_cpu_events(cpu);

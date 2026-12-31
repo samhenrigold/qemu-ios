@@ -29,6 +29,7 @@ static void fail(const char *reason) {
     fprintf(stderr,"itphoto: %s\n",reason);
     _exit(1);
 }
+#include "stage.h"
 static void complete(void) {
     /* A repeated content import may have staged the JPEG again. */
     unlink(photo_path);
@@ -201,10 +202,11 @@ __attribute__((naked)) void _start(void) {
     __asm__ volatile("ldr r0, [sp]\n\tadd r1, sp, #4\n\tb _main");
 }
 int main(int argc, char **argv) {
-    if (argc != 2 || !component(argv[1])) fail("usage: itphoto staging-id");
+    if (argc < 2 || argc > 3 || !component(argv[1])) fail("usage: itphoto staging-id [file]");
     if (getuid() == 0 && (setgid(501) || setuid(501))) fail("cannot become mobile");
     if (getuid() != 501) fail("must run as root or mobile");
     setenv("HOME","/var/mobile",1);
+    if (argc == 3) stage(argv[2],argv[1],"image.jpg");
     char folder[224];
     snprintf(folder,sizeof(folder),ROOT "/%s",argv[1]);
     directory(ROOT);

@@ -26,6 +26,10 @@
 #include "exec/cpu-common.h"
 #include "exec/helper-proto-common.h"
 #include "accel/tcg/getpc.h"
+#ifdef EMSCRIPTEN
+#include "hw/core/cpu.h"
+#include "accel/tcg/cpu-ldst-common.h"
+#endif
 
 #define HELPER_H  "accel/tcg/tcg-runtime.h"
 #include "exec/helper-info.c.inc"
@@ -133,3 +137,32 @@ void HELPER(exit_atomic)(CPUArchState *env)
 {
     cpu_loop_exit_atomic(env_cpu(env), GETPC());
 }
+
+#ifdef EMSCRIPTEN
+uint32_t HELPER(ld_block)(CPUArchState *env, uint32_t addr, uint32_t desc)
+{
+    uint32_t *words = env_cpu(env)->neg.block_words;
+
+    for (int i = 0; i < desc >> 24; i++) {
+        words[i] = cpu_ldl_mmu(env, (uint32_t)(addr + 4 * i), desc & 0xffffff,
+                               GETPC());
+    }
+    return (uintptr_t)words;
+}
+
+uint32_t HELPER(st_block)(CPUArchState *env, uint32_t addr, uint32_t desc)
+{
+    return (uintptr_t)env_cpu(env)->neg.block_words;
+}
+
+void HELPER(st_block_done)(CPUArchState *env, uint32_t addr, uint32_t host,
+                           uint32_t desc)
+{
+    uint32_t *words = env_cpu(env)->neg.block_words;
+
+    for (int i = 0; host == (uintptr_t)words && i < desc >> 24; i++) {
+        cpu_stl_mmu(env, (uint32_t)(addr + 4 * i), words[i], desc & 0xffffff,
+                    GETPC());
+    }
+}
+#endif

@@ -93,7 +93,10 @@ Sizes:
 7. Browser: `bench.py launch NAME -- node run-chrome.mjs build-wasm/qemu-system-arm.mjs` runs `page.html` in
    headless Chrome with the Node runner's command line. A server on 127.0.0.1 sends COOP and COEP and serves only
    the files the command line names. The page loads the state and boot files into MEMFS first. It fetches the NAND
-   image store in 66,560-byte ranges as the guest reads them, with synchronous requests, and keeps writes in the tab.
+   as the guest reads it, 16 pages at a time with synchronous requests, and keeps writes in the tab.
+8. The NAND over a slow line: every run leaves the pages its guest read in `nand.json`. `SPIKE_NAND=FILE` fetches those
+   in the background from the start, and the run adds its own; give it two or three runs of a scene, for no two read
+   the same. `NET=50:20` serves the NAND with a 50 ms round trip at 20 Mbit/s.
 
 ## The wasm TCG backend (qemu-wasm)
 
@@ -159,6 +162,17 @@ device in its work directory; its NAND and NOR, as a run directory, are what `FR
 `IT_TB_PRELOAD`: without them the first touch waits seconds for code the page has not compiled. An app whose music goes
 through the AMC must be saved by a build with FFmpeg, or it stays silent after the restore.
 
+## Installing apps while it runs
+
+`play.sh BUILD install` is an iPod beside a list of apps: `APPS` and `IT_INSTALL`, see run-chrome.mjs. apps.mjs downloads an
+.ipa and checks it, ipa.mjs unpacks it in the page, and contrib/it-install in the guest writes the files where installd
+only has to move them. `save-app.py ... install:IPA` does the same natively. apps.mjs's `DOWNLOAD` is where the files come
+from.
+- The requests go from the page to contrib/it-agent through `spike_send` (hw/arm/spike-probe.c); nothing waits for them.
+- What the guest writes stays in the tab's memory, a NAND page at a time (paged-file.mjs).
+- A recorded block set is good after an install for everything but the app itself and what it loads first, if it was
+  recorded from the same saved state: blocks are found by physical address.
+
 ## Sound
 
 `-audio webaudio,timer-period=5000` (run.sh: `AUDIO=`) plays through the page. audio/webaudio.c overwrites a ring in shared
@@ -182,6 +196,13 @@ archive`: all of legacystore.app beside the iPod (archive.mjs, archive.css), and
   A copy of it at http: is asked through run-chrome.mjs, so that a phone on the network needs only the page's address.
 - An app has to have the size and sha1 the archive lists. Then ipa.mjs refuses one that is encrypted, has no armv6 code,
   or needs a library, class or block runtime that 3.1.3 lacks.
+## Hooks
+
+hooks.mjs connects what is neither picture, sound, touch nor tilt. It needs IT_TYPEIN (contrib/it-agent's it_typein.dylib,
+put in the guest at the start: apps opened after that have it, SpringBoard keeps the state's).
+- Typing goes to the guest while one of its fields has the focus. A computer needs nothing for it; a phone shows its
+  keyboard only for a tap, so it gets a button.
+- A copy in the guest reaches the page after the clipboard worker is up, 40 s after the guest booted.
 
 ## Recommendation
 

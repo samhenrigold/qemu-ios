@@ -2082,13 +2082,13 @@ static uint16_t qcode_to_unichar(int q, bool shift)
 	}
 }
 
-static void ipod_touch_kbd_enqueue(IPodTouchMachineState *nms, uint16_t ch)
+void ipod_touch_kbd_enqueue(IPodTouchMachineState *nms, uint16_t ch)
 {
 	unsigned next = (nms->kbd_tail + 1) % ARRAY_SIZE(nms->kbd_ring);
 	if (next == nms->kbd_head) {
 		return; /* ring full - drop, rather than overwrite unread input */
 	}
-	nms->kbd_ring[nms->kbd_tail] = ch;
+	nms->kbd_ring[nms->kbd_tail] = ch; /* bounded: kbd_tail is stored modulo the ring */
 	nms->kbd_tail = next;
 }
 

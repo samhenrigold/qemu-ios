@@ -187,6 +187,7 @@ int main(int argc, char **argv) {
     return CALL(signed char,(ID,ID,ID,signed char))(out,selector("writeToFile:atomically:"),string(argv[3]),1) ? 0 : 1;
 }
 #else
+#include "stage.h"
 static __typeof__(sqlite3_open_v2) *sql_open;
 static __typeof__(sqlite3_busy_timeout) *sql_timeout;
 static __typeof__(sqlite3_exec) *sql_exec;
@@ -483,8 +484,8 @@ __attribute__((naked)) void _start(void) {
     __asm__ volatile("ldr r0, [sp]\n\tadd r1, sp, #4\n\tb _main");
 }
 int main(int argc, char **argv) {
-    if (argc != 3 || !component(argv[2]))
-        fail("usage: itmedia metadata.plist staging-id");
+    if (argc < 3 || argc > 4 || !component(argv[2]))
+        fail("usage: itmedia metadata.plist staging-id [file]");
     if (getuid() == 0 && (setgid(501) || setuid(501))) fail("cannot become mobile");
     if (getuid() != 501) fail("must run as mobile or root");
     setenv("HOME","/var/mobile",1);
@@ -496,6 +497,7 @@ int main(int argc, char **argv) {
     ID props = item_properties(input,&filename,&artwork,&year);
     char folder[160], path[512];
     snprintf(folder,sizeof(folder),"LightTouch/%s",argv[2]);
+    if (argc == 4 && !getenv("ITMEDIA_CREATED")) stage(argv[3],argv[2],filename);
     regular_path(MEDIA "LightTouch",1);
     snprintf(path,sizeof(path),MEDIA "%s",folder);
     regular_path(path,1);

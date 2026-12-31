@@ -6,7 +6,8 @@
  * SLICE hw/arm/gles-host-snapshot.c.inc range typedef struct { GByteArray | /* ---- per-context GL state
  * SLICE hw/arm/gles-host-snapshot.c.inc define SNAP_SCAN_GAP
  * SLICE hw/arm/gles-host.c define GLES_PRIVATE_NAME
- * SLICE hw/arm/gles-host-snapshot.c.inc fn snap_scan snap_put_textures
+ * SLICE hw/arm/gles-host.c range static GHashTable *gles_texture_names; | static void gles_texture_named(
+ * SLICE hw/arm/gles-host-snapshot.c.inc fn snap_scan_textures snap_put_textures
  * CFLAGS -framework OpenGL
  * PKG glib-2.0
  */

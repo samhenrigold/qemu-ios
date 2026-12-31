@@ -20,12 +20,14 @@
 </style>
 <link rel="stylesheet" href="/archive.css">
 <canvas id="screen"></canvas>
+<p id="failed" role="alert" hidden><span></span> <button onclick="location.reload()">Reload</button></p>
 <button id="home">Home</button>
 <ul id="apps" hidden></ul>
 <script type="module">
-import { drainOps, pagedOps } from './paged-file.mjs';
+import { drainOps, Nand, PAGE, RUN } from './paged-file.mjs';
 import { Guest, listApps } from './apps.mjs';
 import { showArchive } from './archive.mjs';
+import { connect } from './hooks.mjs';
 
 const queue = [];
 let sending;
@@ -35,12 +37,53 @@ async function send() {
 }
 const log = (s) => { queue.push(s); sending ??= send(); };
 const since = () => `${(performance.now() / 1000).toFixed(2)} s after navigation`;
-const finish = async (code) => { await sending; await fetch('/done', { method: 'POST', body: `${code}` }); };
-window.onerror = (m) => log(`page: error: ${m}`);
-window.onunhandledrejection = (e) => log(`page: rejection: ${e.reason?.stack ?? e.reason}`);
+const finish = async (code) => {
+  await sending;
+  await fetch('/done', { method: 'POST', body: `${code}` });
+  location.replace('about:blank');  // a page left open in Safari keeps its memory
+};
+
+// A page that can't go on says so where the screen was, and stops the emulator's threads, which would go on without it.
+const threads = [];
+globalThis.Worker = class extends Worker {
+  constructor(...args) {
+    super(...args);
+    threads.push(this);
+  }
+};
+let failure;
+async function fail(text, why) {
+  if (failure) return;
+  failure = text;
+  threads.forEach((t) => t.terminate());
+  document.getElementById('screen').hidden = true;
+  const shown = document.getElementById('failed');
+  shown.firstChild.textContent = text;
+  shown.hidden = false;
+  log(`page: failed ${since()}: ${why}`);
+  log(`page: shows "${text}"`);
+  await sending;
+  await fetch('/done', { method: 'POST', body: '1' });
+}
+const STOPPED = 'The iPod stopped.', UNSUPPORTED = 'The iPod can’t run in this browser.', NO_MEMORY = 'There isn’t enough memory.';
+const reason = (why) => (/OOM|out of memory|allocat/i.test(why) ? NO_MEMORY : STOPPED);
+const foreign = (source) => /webkit-masked-url:|-extension:/.test(source);  // a visitor's browser extension fails in the page too
+window.onerror = (m, file, line, column, error) => {
+  if (!foreign(`${file} ${error?.stack}`)) fail(reason(`${m}`), `${m} ${error?.stack ?? ''}`);
+};
+let ready = false;
+window.onunhandledrejection = (e) => {
+  const why = `${e.reason?.stack ?? e.reason}`;
+  if (ready || foreign(why)) log(`page: rejection: ${why}`);
+  else fail(reason(`${e.reason}`), why);
+};
 fetch('/alive').catch(() => {});
 
 log(`page: isolated ${crossOriginIsolated}, ${document.visibilityState}, ${navigator.userAgent}`);
+if (!crossOriginIsolated || !new OffscreenCanvas(1, 1).getContext('webgl2')) {
+  await fail(UNSUPPORTED, crossOriginIsolated ? 'no WebGL 2' : 'not cross-origin isolated');
+  await new Promise(() => {});
+}
 
 const man = await (await fetch('/manifest.json')).json();
 const data = await Promise.all(man.files.map((p) => fetch(`/f${p}`).then((r) => r.arrayBuffer())));
@@ -51,22 +94,52 @@ for (let at = 0; at < man.stateSize; at += STATE_CHUNK) {
 }
 log(`page: ${man.files.length} files fetched ${since()}`);
 
-const nand = { requests: 0, bytes: 0, ms: 0 };
-function fetchRange(path, start, end) {
-  const t = performance.now();
+// The NAND. What the guest reads was recorded (SPIKE_NAND, a run's nand.json) and comes in one piece in the background;
+// for what was not, the guest waits. A run adds what it reads to the recording it was given: two runs differ.
+const chips = Object.entries(man.paged);
+const NAND_KEPT = 16 << 20;  // shortcut: a longer recording loses pages before they are read, raise it when one is
+let recorded = [];
+const fetches = { requests: 0, bytes: 0, ms: 0, ahead: 0 };
+function fetchRun(place) {
+  const t = performance.now(), start = place * PAGE, end = start + RUN * PAGE;
   const xhr = new XMLHttpRequest();
-  xhr.open('GET', `/f${path}`, false);
+  xhr.open('GET', '/nand', false);
   xhr.setRequestHeader('Range', `bytes=${start}-${end - 1}`);
   xhr.overrideMimeType('text/plain; charset=x-user-defined');  // a window's synchronous XHR can't return an ArrayBuffer
   xhr.send();
   const text = xhr.responseText;
-  if (xhr.status !== 206 || text.length !== end - start) throw new Error(`${path} ${start}-${end}: ${xhr.status}, ${text.length} bytes`);
-  const bytes = Uint8Array.from({ length: text.length }, (_, i) => text.charCodeAt(i));
-  nand.requests++;
-  nand.bytes += bytes.length;
-  nand.ms += performance.now() - t;
+  if (xhr.status !== 206 || text.length !== end - start) throw new Error(`NAND ${start}-${end}: ${xhr.status}, ${text.length} bytes`);
+  const bytes = new Uint8Array(text.length);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = text.charCodeAt(i);
+  fetches.requests++;
+  fetches.bytes += bytes.length;
+  fetches.ms += performance.now() - t;
   return bytes;
 }
+const nand = new Nand(chips.length, chips[0]?.[1], NAND_KEPT / PAGE, fetchRun);
+async function fetchAhead() {
+  const pages = fetch('/nand-ahead', { priority: 'low' });
+  recorded = await (await fetch(`/f${man.env.SPIKE_NAND}`)).json();
+  const reply = await pages;
+  if (!reply.ok) throw new Error(`${reply.status}`);
+  let page = new Uint8Array(PAGE), at = 0;
+  for (const reader = reply.body.getReader(); ;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    for (let p = 0; p < value.length;) {
+      const part = value.subarray(p, p + PAGE - at);
+      page.set(part, at);
+      p += part.length;
+      at += part.length;
+      if (at < PAGE) continue;
+      nand.hold(recorded[fetches.ahead++], page);
+      page = new Uint8Array(PAGE);
+      at = 0;
+    }
+  }
+  log(`page: ${fetches.ahead} NAND pages fetched ahead ${since()}`);
+}
+if (man.env.SPIKE_NAND) fetchAhead().catch((e) => log(`page: NAND not fetched ahead: ${e}`));
 
 // What the page shows, as a PPM.
 function shownPicture() {
@@ -83,6 +156,7 @@ async function saveScreen(FS) {
   }
   const blocks = man.env.IT_TB_RECORD;
   if (blocks) await fetch(`/save/${blocks.replace(/.*\//, '')}`, { method: 'POST', body: FS.readFile(blocks) });
+  await fetch('/save/nand.json', { method: 'POST', body: JSON.stringify([...new Set([...recorded, ...nand.read])]) });
   if (drawn.copied.length) await fetch('/save/canvas.ppm', { method: 'POST', body: shownPicture() });
   const ppm = FS.readFile(man.env.SPIKE_SHOT);
   const head = /^P6\n(\d+) (\d+)\n255\n/.exec(new TextDecoder().decode(ppm.subarray(0, 32)));
@@ -97,12 +171,26 @@ async function saveScreen(FS) {
 
 // SPIKE_CANVAS=1: every new picture is drawn, and the time from the guest's refresh to the next animation frame kept.
 const drawn = { copied: [], shown: [] };
+// What was shown in each minute, logged as it ends: a page that iOS stops never gets to its own end.
+const minute = { pictures: 0, last: 0, gaps: [] };
+function countPicture() {
+  const t = performance.now(), gap = t - minute.last;
+  if (minute.last && gap > 100) minute.gaps.push(`${gap.toFixed(0)} ms at ${(t / 1000).toFixed(1)} s`);
+  minute.last = t;
+  minute.pictures++;
+}
+setInterval(() => {
+  log(`page: minute to ${since()}: ${(minute.pictures / 60).toFixed(1)} pictures/s, ${minute.gaps.length} gaps over 100 ms: ${minute.gaps.slice(0, 5).join(', ')}`);
+  minute.pictures = 0;
+  minute.gaps = [];
+}, 60000);
 const now = () => performance.timeOrigin + performance.now();
 // From gles-host-webgl.c: a picture already on the GPU.
 function onPicture(picture, refreshed) {
   const canvas = document.getElementById('screen');
   if (canvas.width !== picture.width) [canvas.width, canvas.height] = [picture.width, picture.height];
   canvas.getContext('bitmaprenderer').transferFromImageBitmap(picture);
+  countPicture();
   drawn.copied.push(now() - refreshed);
   requestAnimationFrame(() => {
     drawn.shown.push(now() - refreshed);
@@ -118,6 +206,7 @@ function onFrame(bgrx, w, h, refreshed) {
     pixels[i] = 0xff000000 | (p & 0xff) << 16 | p & 0xff00 | p >> 16 & 0xff;
   }
   canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(bgrx.buffer), w, h), 0, 0);
+  countPicture();
   drawn.copied.push(now() - refreshed);
   requestAnimationFrame(() => drawn.shown.push(now() - refreshed));
 }
@@ -127,18 +216,6 @@ function drawnTimes() {
     return `${k} p50 ${v[v.length >> 1]?.toFixed(1)} p95 ${v[Math.floor(v.length * 0.95)]?.toFixed(1)} max ${v.at(-1)?.toFixed(1)} ms`;
   }).join(', ');
 }
-
-// As collect_garbage() in tcg/wasm64.c does on the vCPU's thread: here it is what the state and NAND reads leave. It
-// stops the page for up to 0.4 s in Safari, so it runs once the state is read, and then only after many NAND reads.
-const COLLECT_AFTER = 64 << 20;
-let collectedAt = 0;
-function collectGarbage() {
-  collectedAt = nand.bytes;
-  try {
-    for (let i = 0; i < 16; i++) new WebAssembly.Memory({ initial: 16384, maximum: 16384 });
-  } catch {}
-}
-setInterval(() => { if (nand.bytes - collectedAt > COLLECT_AFTER) collectGarbage(); }, 1000);
 
 // From audio/webaudio.c, once: the ring in the emulator's memory that the worklet plays. The browser keeps the context
 // suspended until the user touches the page, and the guest does not wait for that.
@@ -164,6 +241,29 @@ async function saveAudio() {
   await fetch('/save/audio.pcm', { method: 'POST', body: new Blob(audio.samples) });
   await fetch('/save/audio.json', { method: 'POST', body: JSON.stringify(audio.blocks) });
 }
+
+// As collect_garbage() in tcg/wasm64.c does on the vCPU's thread: here it is what the state's reads and then each picture
+// leave, 1.6 MB a second in a game. Doing it when the state has been read stops the page for up to 0.4 s in Safari.
+function collectGarbage() {
+  try {
+    for (let i = 0; i < 16; i++) new WebAssembly.Memory({ initial: 16384, maximum: 16384 });
+  } catch {}
+}
+setInterval(collectGarbage, 30000);
+
+// A phone whose screen goes off stops the page with it. When and how long the page stood still goes to the log.
+const stayAwake = () => navigator.wakeLock?.request('screen').then(() => log(`page: screen kept on ${since()}`), (e) => log(`page: screen may go off: ${e}`));
+addEventListener('pointerdown', stayAwake);  // Safari grants it only for a touch
+document.addEventListener('visibilitychange', () => {
+  log(`page: ${document.visibilityState} ${since()}`);
+  if (document.visibilityState === 'visible') stayAwake();
+});
+let beat = performance.now();
+setInterval(() => {
+  const stood = performance.now() - beat;
+  if (stood > 1000) log(`page: stood still for ${(stood / 1000).toFixed(1)} s until ${since()}`);
+  beat = performance.now();
+}, 200);
 
 // SPIKE_LIVE=1: the page is played by hand. The mouse or a finger touches, H is Home, the arrow keys tilt.
 // Each of the iPod's pixels gets a whole number of the screen's, and its edges fall between two of them.
@@ -255,31 +355,37 @@ const M = await factory({
       node.usedBytes = size;
       node.stream_ops = { ...node.stream_ops, ...ops };
     };
-    for (const [p, size] of Object.entries(man.paged)) withOps(p, size, pagedOps(size, (a, b) => fetchRange(p, a, b)));
+    chips.forEach(([p, size], chip) => withOps(p, size, nand.ops(chip)));
     if (man.state) withOps(man.state, man.stateSize, drainOps(state));
     Object.assign(M.ENV, man.env);
   }],
   print: () => {},
   printErr: (s) => {
-    if (s.startsWith('spike-stat')) s += ` nand_requests=${nand.requests} nand_bytes=${nand.bytes} nand_ms=${nand.ms.toFixed(1)}`;
+    if (s.startsWith('spike-stat')) s += ` nand_requests=${fetches.requests} nand_bytes=${fetches.bytes} nand_ms=${fetches.ms.toFixed(1)} nand_ahead=${fetches.ahead}`;
     log(s);
+    if (s.includes('CONTEXT LOST')) fail(STOPPED, s);
     if (!lit && +/^spike .*luma=(\S+)/.exec(s)?.[1] > 0.1) {
       lit = true;
       log(`page: screen lit ${since()}`);
     }
   },
   onExit: async (code) => {
+    if (code) return fail(STOPPED, `exit ${code}`);
     if (drawn.copied.length) log(`page: ${drawn.copied.length} pictures from refresh to canvas: ${drawnTimes()}`);
     if (audio.blocks.length) await saveAudio();
     if (man.env.SPIKE_SHOT) await saveScreen(FS).catch((e) => log(`page: no screenshot: ${e}`));
     finish(code);
   },
-  onAbort: (what) => { log(`page: abort: ${what}`); finish(1); },
+  onAbort: (what) => fail(reason(`${what}`), `abort: ${what}`),
 });
+ready = true;
 log(`page: module ready ${since()}`);
 collectGarbage();
 guest.M = M;
-if (man.env.SPIKE_LIVE) playLive(M);
+if (man.env.SPIKE_LIVE) {
+  playLive(M);
+  connect(guest, M, man, log);
+}
 if (man.apps) listApps(guest, man, log, collectGarbage);
 if (man.archive) showArchive(guest, man, log, collectGarbage);
 </script>

@@ -123,6 +123,8 @@ caller holds or is (`hw/arm/ipod-agent.c`, `ipod_agent_allows`;
   process claim, as before.
 - **The pasteboard** (`QC_PB_*`): after a v7 claim, only a caller presenting the
   token in the args' token field (the clipboard worker reads the file).
+- **An app being installed** (`QC_AG_STREAM_*`, the iPod 2G): only a caller presenting the token, and only for the
+  stream it was started for (`../it-install`, which the agent spawns as root and which reads the file).
 - **The host's keys** (`QC_POLL_INPUT`, `QC_PEEK_INPUT`, the iPod 2G): after a v7
   claim, only the address space whose it_typein polls for the app the agent's
   poll names as in front (`QC_AG_POLL`'s offset; 0, SpringBoard, at Home and
@@ -136,6 +138,10 @@ caller holds or is (`hw/arm/ipod-agent.c`, `ipod_agent_allows`;
   its pid: the one window an impostor still has, and on the iPod 2G no
   third-party app runs alongside it. This holds for older packages too. Boards with
   no it_typein in their packages (every armv7 board) refuse the `QC_UI_*` ops.
+- **A focused field and web links** (`QC_UI_POLL`'s length, `QC_UI_LINK`): taken only from the app in front, as
+  above. it_typein says with each poll whether a keyboard has a field, and offers the host an `openURL:` of http or
+  https. Only a host that asks for links (`ipod_agent_take_link`, the browser page) gets them; elsewhere the call is
+  refused and Safari opens as always. The host checks scheme, length and characters.
 - **Everyone**: the GL path (`QC_GLES*`) and guest-package delivery (`QC_PKG_*`;
   it_boot is baked and never upgraded), so any process can still forge it_boot's
   report.

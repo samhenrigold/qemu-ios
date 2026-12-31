@@ -29,6 +29,19 @@ DEF_HELPER_FLAGS_1(lookup_tb_ptr, TCG_CALL_NO_WG_SE, cptr, env)
 DEF_HELPER_FLAGS_4(lookup_tb_probe, TCG_CALL_NO_WG_SE | TCG_CALL_NO_READ_PINNED,
                    cptr, env, i64, i64, i64)
 
+#ifdef EMSCRIPTEN
+/*
+ * Moving a block of words, whose page a compiled block looks up only once. ld_block returns the host address of the
+ * words at a guest address: their own, or in a compiled block's slow path, and always here, that of
+ * CPUState::neg.block_words with their values. What st_block returns is written to by the caller, who then passes it
+ * to st_block_done, which stores the words from block_words if it is that. The last argument is a MemOpIdx for one word
+ * with how many there are in its top byte.
+ */
+DEF_HELPER_FLAGS_3(ld_block, TCG_CALL_NO_WG, i32, env, i32, i32)
+DEF_HELPER_FLAGS_3(st_block, TCG_CALL_NO_RWG, i32, env, i32, i32)
+DEF_HELPER_FLAGS_4(st_block_done, TCG_CALL_NO_WG, void, env, i32, i32, i32)
+#endif
+
 DEF_HELPER_FLAGS_1(exit_atomic, TCG_CALL_NO_WG, noreturn, env)
 
 #ifndef IN_HELPER_PROTO

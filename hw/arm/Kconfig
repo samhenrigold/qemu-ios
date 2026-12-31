@@ -710,6 +710,12 @@ config IPOD_TOUCH_2G
      bool
      select PL192
      select IPOD_TOUCH_USB
+     select I2C
+     select SSI
+     select PL080
+     select FRAMEBUFFER
+     select EXYNOS4 # its UART
+     select UNIMP
 
 # iPod touch 1G (S5L8900): the board plus the S5L8900-only blocks; every
 # other model it instantiates is the 2G's, hence the select.

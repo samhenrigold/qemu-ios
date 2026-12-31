@@ -1,44 +1,76 @@
-// Stream ops for an Emscripten MEMFS file of SIZE bytes that is too big to load: a chunk is fetched the first
-// time a page of it is read or partly written, and writes stay in memory.
-const PAGE = 4096 + 64;  // a NAND page with its spare: what the guest writes at once, and never needs fetched then
-export const CHUNK = 16 * PAGE;  // a page read is at most one fetch
+// The NAND, too big to load: a run of pages is fetched the first time one of them is read, and writes stay in memory.
+export const PAGE = 4096 + 64, RUN = 16;  // a page has its spare after it; RUN pages come at a time
 const ERASED = new Uint8Array(PAGE);
 
-export function pagedOps(size, fetchRange) {
-  const pages = new Map();
-  const load = (page) => {
-    const first = page - page % (CHUNK / PAGE), start = first * PAGE;
-    const chunk = fetchRange(start, Math.min(start + CHUNK, size));
-    for (let at = 0; at < chunk.length; at += PAGE) {
-      const i = first + at / PAGE;
-      if (!pages.has(i)) pages.set(i, chunk.subarray(at, at + PAGE));
-    }
-  };
-  const transfer = (position, length, each) => {
-    const end = Math.min(position + length, size);
-    for (let p = position; p < end;) {
-      const i = Math.floor(p / PAGE), at = p % PAGE, n = Math.min(end - p, PAGE - at);
-      each(i, at, n, p - position);
-      p += n;
-    }
-    return Math.max(end - position, 0);
-  };
-  return {
-    read: (stream, buffer, offset, length, position) => transfer(position, length, (i, at, n, done) => {
-      if (!pages.has(i)) load(i);
-      buffer.set(pages.get(i).subarray(at, at + n), offset + done);
-    }),
-    write: (stream, buffer, offset, length, position) => transfer(position, length, (i, at, n, done) => {
-      const bytes = new Uint8Array(buffer.buffer, buffer.byteOffset + offset + done, n);
-      if (n === PAGE) {
-        pages.set(i, bytes.some((b) => b) ? bytes.slice() : ERASED);
-        return;
+// The guest's pages go round the chips, a page of each, first in one block and then in the next. The NAND is served in
+// that order, so that what the guest reads in a row is one range: a page's place in it, and what is at a place.
+export const placeOf = (chips, chip, page) =>
+  ((page >> 8) * 128 + (page & 127)) * 2 * chips + ((page >> 7) & 1) * chips + chip;
+export function pageAt(chips, place) {
+  const row = Math.floor(place / (2 * chips)), n = place % (2 * chips);
+  return [n % chips, (row >> 7) * 256 + (row & 127) + (n < chips ? 0 : 128)];
+}
+
+export class Nand {
+  written = new Map();
+  held = new Map();  // the least recently used first
+  read = new Set();  // every place the guest read, in order
+
+  // fetchRun(place) returns the RUN pages from there; LIMIT is how many pages that were not written are kept.
+  constructor(chips, size, limit, fetchRun) {
+    Object.assign(this, { chips, size, limit, fetchRun });
+  }
+
+  hold(place, page) {
+    this.held.delete(place);
+    this.held.set(place, page);
+    if (this.held.size > this.limit) this.held.delete(this.held.keys().next().value);
+  }
+
+  page(place) {
+    let page = this.written.get(place);
+    if (page) return page;
+    if (!this.held.has(place)) {
+      const first = place - place % RUN, run = this.fetchRun(first);
+      for (let i = 0; i < RUN; i++) {
+        if (!this.held.has(first + i)) this.hold(first + i, run.slice(i * PAGE, (i + 1) * PAGE));
       }
-      if (!pages.has(i)) load(i);
-      if (pages.get(i) === ERASED) pages.set(i, new Uint8Array(PAGE));
-      pages.get(i).set(bytes, at);
-    }),
-  };
+    }
+    page = this.held.get(place);
+    this.hold(place, page);
+    return page;
+  }
+
+  // Emscripten stream ops for one chip's file.
+  ops(chip) {
+    const transfer = (position, length, each) => {
+      const end = Math.min(position + length, this.size);
+      for (let p = position; p < end;) {
+        const at = p % PAGE, n = Math.min(end - p, PAGE - at);
+        each(placeOf(this.chips, chip, Math.floor(p / PAGE)), at, n, p - position);
+        p += n;
+      }
+      return Math.max(end - position, 0);
+    };
+    return {
+      read: (stream, buffer, offset, length, position) =>
+        transfer(position, length, (place, at, n, done) => {
+          this.read.add(place);
+          buffer.set(this.page(place).subarray(at, at + n), offset + done);
+        }),
+      write: (stream, buffer, offset, length, position) =>
+        transfer(position, length, (place, at, n, done) => {
+          const bytes = buffer.subarray(offset + done, offset + done + n);
+          if (n === PAGE) {
+            this.written.set(place, bytes.some((b) => b) ? bytes.slice() : ERASED);
+          } else {
+            if (!this.written.has(place) || this.written.get(place) === ERASED) this.written.set(place, this.page(place).slice());
+            this.written.get(place).set(bytes, at);
+          }
+          this.held.delete(place);
+        }),
+    };
+  }
 }
 
 // Read ops for a file that is read once from start to end: each of CHUNKS goes when its last byte has been read, and
