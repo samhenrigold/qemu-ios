@@ -4,12 +4,12 @@
 <meta name="viewport" content="width=device-width">
 <style>
   .live { margin: 0; height: 100vh; display: grid; place-items: center; background: #222; }
-  .live canvas { height: min(100vh, 960px); aspect-ratio: 2 / 3; touch-action: none; user-select: none; }
+  .live canvas { image-rendering: pixelated; touch-action: none; user-select: none; }
   #home { display: none; }
   @media (pointer: coarse) {
     .live { height: auto; min-height: 100dvh; grid-template-rows: auto auto; align-content: start; justify-items: center; gap: .5rem; }
     .live:has(#apps:not([hidden])) { grid-template-columns: 1fr; }
-    .live canvas { width: min(100vw, (100dvh - 4rem) * 2 / 3); height: auto; -webkit-user-select: none; -webkit-touch-callout: none; }
+    .live canvas { -webkit-user-select: none; -webkit-touch-callout: none; }
     .live #home { display: block; font: 1rem system-ui; padding: .6rem 2rem; }
     .live #apps { width: 100%; box-sizing: border-box; }
   }
@@ -158,28 +158,44 @@ async function saveAudio() {
 }
 
 // SPIKE_LIVE=1: the page is played by hand. The mouse or a finger touches, H is Home, the arrow keys tilt.
+// Each of the iPod's pixels gets a whole number of the screen's, and its edges fall between two of them.
+function fitScreen() {
+  const canvas = document.getElementById('screen'), ratio = devicePixelRatio, coarse = matchMedia('(pointer: coarse)').matches;
+  const width = canvas.parentElement.clientWidth, height = innerHeight - (coarse ? 64 : 0);
+  const scale = Math.max(1, Math.floor(ratio * Math.min(width / 320, height / 480)));
+  canvas.style.width = `${320 * scale / ratio}px`;
+  canvas.style.height = `${480 * scale / ratio}px`;
+  canvas.style.transform = '';
+  const { x, y } = canvas.getBoundingClientRect(), off = (at) => (Math.round((at) * ratio) - at * ratio) / ratio;
+  canvas.style.transform = `translate(${off(x + scrollX)}px, ${off(y + scrollY)}px)`;
+}
 // A phone's own tilt, once a touch has let Safari ask for it. The angles are the inverse of include/hw/arm/ipod-attitude.h.
 function followMotion(send) {
-  const ask = window.DeviceMotionEvent?.requestPermission;
-  if (!ask) return;
+  if (!window.DeviceMotionEvent?.requestPermission) return;
   const degrees = (a) => Math.round(a * 180 / Math.PI);
   let last = '';
-  addEventListener('pointerup', async () => {
-    if (await DeviceMotionEvent.requestPermission().catch(() => 0) !== 'granted') return;
-    addEventListener('devicemotion', ({ accelerationIncludingGravity: { x, y, z } }) => {
-      const g = Math.hypot(x, y, z);
-      if (!g) return;
-      const angles = [degrees(Math.atan2(-x, -y)), degrees(Math.asin(-z / g))];
-      if (`${angles}` !== last) send('a', ...angles);
-      last = `${angles}`;
-    });
-  }, { once: true });
+  const follow = ({ accelerationIncludingGravity: { x, y, z } }) => {
+    const g = Math.hypot(x, y, z);
+    if (!g) return;
+    const angles = [degrees(Math.atan2(-x, -y)), degrees(Math.asin(-z / g))];
+    if (`${angles}` !== last) send('a', ...angles);
+    last = `${angles}`;
+  };
+  // Safari asks only from a finished tap: touchend or click, and not pointerup.
+  const ask = () => DeviceMotionEvent.requestPermission().then((answer) => {
+    log(`page: motion ${answer}`);
+    for (const type of ['touchend', 'click']) removeEventListener(type, ask, true);
+    if (answer === 'granted') addEventListener('devicemotion', follow);
+  }, (e) => log(`page: motion not asked: ${e}`));
+  for (const type of ['touchend', 'click']) addEventListener(type, ask, true);
 }
 function playLive(M) {
   const canvas = document.getElementById('screen'), keys = new Set();
   const send = (op, x = 0, y = 0) => M._spike_live(op.charCodeAt(0), op.charCodeAt(1) || 0, Math.round(x), Math.round(y));
   const at = (e) => [e.offsetX * 320 / canvas.clientWidth, e.offsetY * 480 / canvas.clientHeight];
   document.body.classList.add('live');
+  addEventListener('resize', fitScreen);
+  new ResizeObserver(() => requestAnimationFrame(fitScreen)).observe(document.body);
   canvas.addEventListener('pointerdown', (e) => {
     if (!e.isPrimary) return;
     canvas.setPointerCapture(e.pointerId);
