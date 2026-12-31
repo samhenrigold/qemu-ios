@@ -1075,8 +1075,14 @@ static void gen_exception_internal_insn(DisasContext *s, int excp)
 
 static void gen_exception_el_v(int excp, uint32_t syndrome, TCGv_i32 tcg_el)
 {
+#ifdef EMSCRIPTEN
+    gen_helper_exception_and_exit(tcg_env, tcg_constant_i32(excp),
+                                  tcg_constant_i32(syndrome), tcg_el);
+    tcg_gen_exit_tb(NULL, 0);
+#else
     gen_helper_exception_with_syndrome_el(tcg_env, tcg_constant_i32(excp),
                                           tcg_constant_i32(syndrome), tcg_el);
+#endif
 }
 
 static void gen_exception_el(int excp, uint32_t syndrome, uint32_t target_el)
@@ -1086,8 +1092,12 @@ static void gen_exception_el(int excp, uint32_t syndrome, uint32_t target_el)
 
 static void gen_exception(int excp, uint32_t syndrome)
 {
+#ifdef EMSCRIPTEN
+    gen_exception_el_v(excp, syndrome, tcg_constant_i32(-1)); /* the default one */
+#else
     gen_helper_exception_with_syndrome(tcg_env, tcg_constant_i32(excp),
                                        tcg_constant_i32(syndrome));
+#endif
 }
 
 static void gen_exception_insn_el_v(DisasContext *s, int64_t pc_diff,

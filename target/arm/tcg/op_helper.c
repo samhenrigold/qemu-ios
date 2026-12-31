@@ -45,8 +45,8 @@ int exception_target_el(CPUARMState *env)
     return target_el;
 }
 
-void raise_exception(CPUARMState *env, uint32_t excp,
-                     uint64_t syndrome, uint32_t target_el)
+static void set_exception(CPUARMState *env, uint32_t excp,
+                          uint64_t syndrome, uint32_t target_el)
 {
     CPUState *cs = env_cpu(env);
 
@@ -67,7 +67,13 @@ void raise_exception(CPUARMState *env, uint32_t excp,
     cs->exception_index = excp;
     env->exception.syndrome = syndrome;
     env->exception.target_el = target_el;
-    cpu_loop_exit(cs);
+}
+
+void raise_exception(CPUARMState *env, uint32_t excp,
+                     uint64_t syndrome, uint32_t target_el)
+{
+    set_exception(env, excp, syndrome, target_el);
+    cpu_loop_exit(env_cpu(env));
 }
 
 void raise_exception_ra(CPUARMState *env, uint32_t excp, uint64_t syndrome,
@@ -406,9 +412,25 @@ void HELPER(wfi)(CPUARMState *env, uint32_t insn_len)
     env->halt_reason = HALT_WFI;
     cs->exception_index = EXCP_HLT;
     cs->halted = 1;
+#ifndef EMSCRIPTEN /* there the block leaves by itself, see exception_and_exit */
     cpu_loop_exit(cs);
 #endif
+#endif
 }
+
+#ifdef EMSCRIPTEN
+/*
+ * An exception that ends its block, which then leaves for cpu_exec() as one that
+ * ends without: a longjmp is a wasm exception, slow, and JavaScriptCore records
+ * the stack for each. A game makes hundreds of system calls a second.
+ */
+void HELPER(exception_and_exit)(CPUARMState *env, uint32_t excp,
+                                uint32_t syndrome, uint32_t target_el)
+{
+    set_exception(env, excp, syndrome,
+                  target_el == UINT32_MAX ? exception_target_el(env) : target_el);
+}
+#endif
 
 /* ArchCPU::idle_loop_pc: halt as WFI does, unless an interrupt is pending or one was taken since
  * the last pass (its handler may have made a task runnable: one more turn lets yield() see it). */

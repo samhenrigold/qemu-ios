@@ -37,11 +37,14 @@
 /* TBs executed more than this value will be compiled to wasm (IT_WASM_THRESHOLD) */
 static int INSTANTIATE_NUM = 200;
 
+unsigned tcg_wasm_longjmps; /* counted in accel/tcg/cpu-exec.c */
+
 /* Guest instructions by how they ran, counted from the -icount budget. */
 static struct {
     uint64_t insns_wasm, insns_tci_cold;
     uint64_t runs_wasm, runs_tci; /* how often the dispatcher started either */
     uint64_t instantiated, functions, evicted, modules, module_bytes;
+    unsigned collections;
     double instantiate_ms;
 } wasm_stats;
 
@@ -1701,12 +1704,13 @@ void tcg_wasm_report(void)
             " runs_wasm=%" PRIu64 " runs_tci=%" PRIu64
             " instantiated=%" PRIu64 " functions=%" PRIu64
             " instantiate_ms=%.1f evicted=%" PRIu64 " modules=%" PRIu64
-            " module_bytes=%" PRIu64 " wasm_mb=%.0f", wasm_stats.insns_wasm,
+            " module_bytes=%" PRIu64 " wasm_mb=%.0f longjmps=%u collections=%u",
+            wasm_stats.insns_wasm,
             wasm_stats.insns_tci_cold, wasm_stats.runs_wasm,
             wasm_stats.runs_tci,
             wasm_stats.instantiated, wasm_stats.functions, wasm_stats.instantiate_ms,
             wasm_stats.evicted, wasm_stats.modules, wasm_stats.module_bytes,
-            (uintptr_t)sbrk(0) / 1e6);
+            (uintptr_t)sbrk(0) / 1e6, tcg_wasm_longjmps, wasm_stats.collections);
 }
 
 static inline uint16_t insn_budget(CPUArchState *env)
@@ -1714,17 +1718,47 @@ static inline uint16_t insn_budget(CPUArchState *env)
     return env_cpu(env)->neg.icount_decr.u16.low;
 }
 
-/* Some 10 s of an app that animates. */
-#define RUNS_PER_COLLECTION (1 << 19)
+/*
+ * Each longjmp leaves the engine's record of the stack behind, about 1 KB, each
+ * module what it was compiled from, and a run of blocks now and then a BigInt.
+ * Those take a minute of play to matter. Collecting takes a phone 20 ms, a frame
+ * and as much of the sound: wait for a time when the guest has nothing to do for
+ * longer than that, or for any idle moment once there is twice as much.
+ */
+#define LONGJMPS_PER_COLLECTION 16384
+#define MODULES_PER_COLLECTION 64
+#define RUNS_PER_COLLECTION (1 << 22)
+#define COLLECTION_NS (25 * SCALE_MS)
+
+void tcg_wasm_idle(void)
+{
+    static uint64_t longjmps, modules, runs;
+    uint64_t all_runs = wasm_stats.runs_wasm + wasm_stats.runs_tci;
+    /* How much there is, in percent of what is worth collecting */
+    uint64_t due = (tcg_wasm_longjmps - longjmps) * 100 / LONGJMPS_PER_COLLECTION +
+                   (wasm_stats.modules - modules) * 100 / MODULES_PER_COLLECTION +
+                   (all_runs - runs) * 100 / RUNS_PER_COLLECTION;
+    int64_t deadline;
+
+    if (due < 100 || !jit_thread) {
+        return;
+    }
+    deadline = qemu_clock_deadline_ns_all(QEMU_CLOCK_VIRTUAL, QEMU_TIMER_ATTR_ALL);
+    if (due < 200 && deadline >= 0 && deadline < COLLECTION_NS) {
+        return;
+    }
+    longjmps = tcg_wasm_longjmps;
+    modules = wasm_stats.modules;
+    runs = all_runs;
+    wasm_stats.collections++;
+    bql_unlock();
+    collect_garbage();
+    bql_lock();
+}
 
 uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
 {
-    static __thread unsigned runs;
-
     sync_instances();
-    if (++runs % RUNS_PER_COLLECTION == 0) {
-        collect_garbage();
-    }
     ctx.tb_ptr = (void *)v_tb_ptr;
     while (true) {
         struct WasmTBHeader *header = ctx.tb_ptr;
