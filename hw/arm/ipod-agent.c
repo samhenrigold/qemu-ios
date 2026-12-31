@@ -72,9 +72,19 @@ static void item_free(void *p)
 
 static void agent_vmstate(IPodAgent *a, bool on);
 
+/* g_queue_clear_full calls release with an argument too many, which traps in wasm. */
+static void queue_clear(GQueue *queue, GDestroyNotify release)
+{
+    void *item;
+
+    while ((item = g_queue_pop_head(queue))) {
+        release(item);
+    }
+}
+
 static void stream_end(IPodAgent *a)
 {
-    g_queue_clear_full(&a->stream, (GDestroyNotify)g_bytes_unref);
+    queue_clear(&a->stream, (GDestroyNotify)g_bytes_unref);
     a->stream_id = 0;
 }
 
@@ -103,8 +113,8 @@ void ipod_agent_set_clock_offset(IPodAgent *a, int64_t offset)
 void ipod_agent_reset(IPodAgent *a)
 {
     qemu_mutex_lock(&a->lock);
-    g_queue_clear_full(&a->pending, item_free);
-    g_queue_clear_full(&a->done, item_free);
+    queue_clear(&a->pending, item_free);
+    queue_clear(&a->done, item_free);
     stream_end(a);
     a->token = 0;
     a->claimed = false;
