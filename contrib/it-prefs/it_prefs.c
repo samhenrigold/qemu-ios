@@ -399,7 +399,7 @@ static unsigned defaults(void)
 
 #ifdef IT_PREFS_NO_LOCATION   /* the iPod touch 2G (build-ipod.sh) */
 #define ITSYNC "/System/Library/PrivateFrameworks/ITSync.framework/ITSync"
-#define MUSIC_LIBRARY "/var/mobile/Media/iTunes_Control/iTunes/iTunes Library.itlp/Library.itdb"
+#define MUSIC_LIBRARY "/var/mobile/Media/iTunes_Control/iTunes/iTunes Library.itlp/"
 
 /*
  * As mobile, on 3.1 to 3.1.3: the empty music library an iTunes sync would have left, where there is none. Else
@@ -410,23 +410,41 @@ static unsigned defaults(void)
  * terminates 3 s later (_delayedTerminate). The same server makes the library when asked before Music is opened.
  * Only the 2G on these versions does this: on its 3.0 and 4.2.1, the iPad's 3.2.2 and the 3GS and 3G (whose library
  * their seal boot makes) Music stays open.
+ *
+ * 3.0 beta 4 and 5 (7A300g, 7A312g; on every board) need it too, for another reason: where the library doesn't say
+ * which language it is sorted in, as a new one doesn't, their MusicLibrary asks the server to sort it and calls
+ * _exit. The signature of Locations.itdb (.cbk) is only written later, from Music's run loop, so it stays empty;
+ * the next launch takes the library for damaged, deletes it, makes another and exits again, every time. A library
+ * left like that is deleted here, as Music would, and made again.
  */
 static void music_library(void)
 {
-    char build[16] = "";
+    static const char *const files[] = { MUSIC_LIBRARY "Library.itdb", MUSIC_LIBRARY "Dynamic.itdb",
+        MUSIC_LIBRARY "Extras.itdb", MUSIC_LIBRARY "Locations.itdb", MUSIC_LIBRARY "Locations.itdb.cbk" };
+    char build[16] = "", byte;
     unsigned long n = sizeof(build);
-    int fd = open(MUSIC_LIBRARY, 0);
+    int fd, exits, empty;
+    unsigned i;
     void *itsync, *objc;
     int (*run)(const void *, int);   /* userInfo; wait for the server's reply */
     void *(*cls)(const char *), *(*sel)(const char *), *(*msg)(void *, void *, ...);
 
-    if (fd >= 0) {
-        close(fd);
+    if (sysctlbyname("kern.osversion", build, &n, 0, 0) || build[0] != '7')
         return;
+    exits = build[1] == 'A' && build[2] == '3' && build[3] < '4';   /* 7A300g and 7A312g; 3.0 is 7A341 */
+    if (build[1] < 'C' && !exits)   /* 7C, 7D and 7E: 3.1 (its betas too) to 3.1.3 */
+        return;
+    if ((fd = open(files[0], 0)) >= 0) {
+        close(fd);
+        fd = open(files[4], 0);
+        empty = fd >= 0 && read(fd, &byte, 1) == 0;
+        close(fd);
+        if (!exits || !empty)
+            return;
+        for (i = 0; i < sizeof(files) / sizeof(files[0]); i++)
+            unlink(files[i]);
     }
-    /* 7C, 7D and 7E: 3.1 (its betas too) to 3.1.3; 3.0 is 7A */
-    if (sysctlbyname("kern.osversion", build, &n, 0, 0) || build[0] != '7' || build[1] < 'C'
-        || !(itsync = dlopen(ITSYNC, 2))
+    if (!(itsync = dlopen(ITSYNC, 2))
         || !(run = dlsym(itsync, "ITDBPrepServerPostProcessRun")) || !(objc = dlopen("/usr/lib/libobjc.A.dylib", 2))
         || !(cls = dlsym(objc, "objc_getClass")) || !(sel = dlsym(objc, "sel_registerName"))
         || !(msg = dlsym(objc, "objc_msgSend")))
