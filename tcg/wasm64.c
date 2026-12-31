@@ -26,13 +26,14 @@
 #include <ffi.h>
 #include <emscripten.h>
 #include "wasm64.h"
+#include "accel/tcg/tb-context.h"
 
 /* TBs executed more than this value will be compiled to wasm (IT_WASM_THRESHOLD) */
 static int INSTANTIATE_NUM = 1500;
 
 /* Guest instructions by how they ran, counted from the -icount budget. */
 static struct {
-    uint64_t insns_wasm, insns_tci_cold, insns_tci_cap;
+    uint64_t insns_wasm, insns_tci_cold;
     uint64_t instantiated, evicted;
     double instantiate_ms;
 } wasm_stats;
@@ -64,13 +65,25 @@ EM_JS_PRE(void*, instantiate_wasm, (void *wasm_begin,
             DEC_PTR(import_vec_begin) + i * 8, true);
         helper[i] = wasmTable.get(ENC_WASM_TABLE_IDX(idx));
     }
-    const mod = new WebAssembly.Module(new Uint8Array(wasm));
-    const inst = new WebAssembly.Instance(mod, {
-            "env" : {
-                "memory" : wasmMemory,
-            },
-            "helper" : helper,
-    });
+    var inst;
+    try {
+        const mod = new WebAssembly.Module(new Uint8Array(wasm));
+        inst = new WebAssembly.Instance(mod, {
+                "env" : {
+                    "memory" : wasmMemory,
+                    "table" : wasmTable,
+                },
+                "helper" : helper,
+        });
+    } catch (e) {
+        /* A thread that dies here holds the BQL: say why, and keep the module. */
+        err("tcg/wasm64: TB module rejected: " + e);
+        if (typeof process == "object" && process.env.IT_WASM_TB_DUMP) {
+            require("fs").writeFileSync(process.env.IT_WASM_TB_DUMP,
+                                        new Uint8Array(wasm));
+        }
+        throw e;
+    }
 
     return ENC_PTR(addFunction(inst.exports.start, 'ii'));
 });
@@ -299,47 +312,24 @@ static void tci_qemu_st(CPUArchState *env, uint64_t taddr, uint64_t val,
     }
 }
 
-static __thread int thread_idx;
-
-static inline int32_t get_counter_local(void *tb_ptr)
-{
-    return get_counter(tb_ptr, thread_idx);
-}
-
-static inline void set_counter_local(void *tb_ptr, int v)
-{
-    set_counter(tb_ptr, thread_idx, v);
-}
-
-static inline struct WasmInstanceInfo *get_info_local(void *tb_ptr)
-{
-    return get_info(tb_ptr, thread_idx);
-}
-
-static inline void set_info_local(void *tb_ptr, struct WasmInstanceInfo *info)
-{
-    set_info(tb_ptr, thread_idx, info);
-}
-
 /*
  * inc_counter increments the execution counter in the specified TB.
  * If the counter reaches the limit, it returns true otherwise returns false.
  */
 static inline bool inc_counter(void *tb_ptr)
 {
-    int32_t counter = get_counter_local(tb_ptr);
-    if ((counter >= 0) && (counter < INSTANTIATE_NUM)) {
-        set_counter_local(tb_ptr, counter + 1);
-    } else {
-        return true; /* enter to wasm TB */
+    struct WasmTBHeader *h = tb_ptr;
+
+    if (h->counter < INSTANTIATE_NUM) {
+        h->counter++;
+        return false;
     }
-    return false;
+    return true; /* enter to wasm TB */
 }
 
 static __thread struct WasmContext ctx = {
     .tb_ptr = 0,
     .stack = NULL,
-    .do_init = 1,
     .buf128 = NULL,
 };
 
@@ -694,65 +684,45 @@ static uintptr_t tcg_qemu_tb_exec_tci(CPUArchState *env)
 
 /*
  * The most instances at once. At the limit the older half is dropped, and a
- * dropped TB that runs again is instantiated again at once.
+ * dropped TB that runs again is instantiated again at once. TBs reach each
+ * other through the header's func, so clearing that is enough.
  */
 static int MAX_INSTANCES = 12000; /* IT_WASM_MAX_INSTANCES */
 #define INSTANCES_CAPACITY 200000
 
+/*
+ * shortcut: one thread runs TBs as wasm (a function's table index is its
+ * thread's), any other interprets them; give each thread its own header
+ * slots and instances for a machine with more than one vCPU thread.
+ */
+static int jit_thread_claimed;
+static __thread bool jit_thread;
+
+static struct WasmInstance {
+    struct WasmTBHeader *header;
+    uintptr_t func;
+} instances[INSTANCES_CAPACITY];
 static int instances_num;
+static unsigned instances_flush_count;
 
-/* Avoid overwrapping of begin/end pointers */
-#define INSTANCES_BUF_MAX (INSTANCES_CAPACITY + 1)
-
-static __thread struct WasmInstanceInfo instances[INSTANCES_BUF_MAX];
-static __thread int instances_begin;
-static __thread int instances_end;
-
-static void add_instance(wasm_tb_func tb_func, void *tb_ptr)
+static void drop_instances(int num)
 {
-    instances[instances_end].tb_func = tb_func;
-    instances[instances_end].tb_ptr = tb_ptr;
-    set_info_local(tb_ptr, &(instances[instances_end]));
-    instances_end  = (instances_end + 1) % INSTANCES_BUF_MAX;
-
-    qatomic_inc(&instances_num);
-}
-
-static void remove_old_instances(void)
-{
-    int num = (instances_end - instances_begin + INSTANCES_BUF_MAX)
-              % INSTANCES_BUF_MAX / 2;
-
     for (int i = 0; i < num; i++) {
-        EM_ASM({ removeFunction($0); }, instances[instances_begin].tb_func);
-        instances[instances_begin].tb_ptr = NULL;
-        instances_begin = (instances_begin + 1) % INSTANCES_BUF_MAX;
+        EM_ASM({ removeFunction($0); }, instances[i].func);
     }
-    qatomic_sub(&instances_num, num);
+    instances_num -= num;
+    memmove(instances, instances + num, instances_num * sizeof(instances[0]));
     wasm_stats.evicted += num;
 }
 
-static bool can_add_instance(void)
+static void drop_old_instances(void)
 {
-    return qatomic_read(&instances_num) < MAX_INSTANCES;
-}
+    int num = instances_num / 2;
 
-static wasm_tb_func get_instance_from_tb(void *tb_ptr)
-{
-    struct WasmInstanceInfo *elm = get_info_local(tb_ptr);
-    if (elm == NULL) {
-        return NULL;
+    for (int i = 0; i < num; i++) {
+        instances[i].header->func = 0;
     }
-    if (elm->tb_ptr != tb_ptr) {
-        /*
-         * This TB was instantiated before, but has been removed. Set counter to
-         * the max value so that this will be instantiated.
-         */
-        set_counter_local(tb_ptr, INSTANTIATE_NUM);
-        set_info_local(tb_ptr, NULL);
-        return NULL;
-    }
-    return elm->tb_func;
+    drop_instances(num);
 }
 
 /*
@@ -763,22 +733,20 @@ static wasm_tb_func get_instance_from_tb(void *tb_ptr)
 
 static inline void visit_event_loop(void)
 {
-    static __thread uint64_t next_visit = INSTANCES_PER_VISIT;
+    static uint64_t next_visit = INSTANCES_PER_VISIT;
 
-    if (wasm_stats.instantiated >= next_visit) {
+    if (jit_thread && wasm_stats.instantiated >= next_visit) {
         next_visit = wasm_stats.instantiated + INSTANCES_PER_VISIT;
         emscripten_sleep(0);
     }
 }
 
-static int thread_idx_max;
-
 static void init_wasm(void)
 {
-    thread_idx = qatomic_fetch_inc(&thread_idx_max);
     ctx.stack = g_malloc(TCG_STATIC_CALL_ARGS_SIZE + TCG_STATIC_FRAME_SIZE);
     ctx.buf128 = g_malloc(16);
     ctx.tci_tb_ptr = (uint32_t *)&tci_tb_ptr;
+    jit_thread = !qatomic_xchg(&jit_thread_claimed, 1);
     if (getenv("IT_WASM_THRESHOLD")) {
         INSTANTIATE_NUM = atoi(getenv("IT_WASM_THRESHOLD"));
     }
@@ -787,28 +755,34 @@ static void init_wasm(void)
     }
 }
 
-static wasm_tb_func instantiate_tb(void *tb_ptr)
+static void instantiate_tb(struct WasmTBHeader *header)
 {
-    struct WasmTBHeader *header = tb_ptr;
     double t0 = emscripten_get_now();
     wasm_tb_func tb_func = (wasm_tb_func)instantiate_wasm(header->wasm_ptr,
                                                           header->wasm_size,
                                                           header->import_ptr,
                                                           header->import_size);
 
-    add_instance(tb_func, tb_ptr);
+    header->func = (uintptr_t)tb_func;
+    instances[instances_num++] = (struct WasmInstance){ header, header->func };
     wasm_stats.instantiated++;
     wasm_stats.instantiate_ms += emscripten_get_now() - t0;
-    return tb_func;
 }
 
 static __thread bool initdone;
 
-static void ensure_init(void)
+static void sync_instances(void)
 {
+    unsigned count = qatomic_read(&tb_ctx.tb_flush_count);
+
     if (!initdone) {
         init_wasm();
         initdone = true;
+    }
+    if (jit_thread && instances_flush_count != count) {
+        /* Every TB went, wherever the flush ran: so do their functions. */
+        drop_instances(instances_num);
+        instances_flush_count = count;
     }
 }
 
@@ -816,9 +790,11 @@ static void ensure_init(void)
 void tcg_wasm_instantiate_tb(const void *tc_ptr);
 void tcg_wasm_instantiate_tb(const void *tc_ptr)
 {
-    ensure_init();
-    if (!get_instance_from_tb((void *)tc_ptr) && can_add_instance()) {
-        instantiate_tb((void *)tc_ptr);
+    struct WasmTBHeader *header = (void *)tc_ptr;
+
+    sync_instances();
+    if (jit_thread && !header->func && instances_num < MAX_INSTANCES) {
+        instantiate_tb(header);
     }
 }
 
@@ -826,9 +802,9 @@ void tcg_wasm_report(void);
 void tcg_wasm_report(void)
 {
     fprintf(stderr, " insns_wasm=%" PRIu64 " insns_tci_cold=%" PRIu64
-            " insns_tci_cap=%" PRIu64 " instantiated=%" PRIu64
+            " instantiated=%" PRIu64
             " instantiate_ms=%.1f evicted=%" PRIu64, wasm_stats.insns_wasm,
-            wasm_stats.insns_tci_cold, wasm_stats.insns_tci_cap,
+            wasm_stats.insns_tci_cold,
             wasm_stats.instantiated, wasm_stats.instantiate_ms,
             wasm_stats.evicted);
 }
@@ -838,40 +814,33 @@ static inline uint16_t insn_budget(CPUArchState *env)
     return env_cpu(env)->neg.icount_decr.u16.low;
 }
 
-
 uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
 {
-    ensure_init();
+    sync_instances();
     ctx.env = env;
     ctx.tb_ptr = (void *)v_tb_ptr;
     while (true) {
-        visit_event_loop();
-        uintptr_t res;
-        /* A block that leaves by longjmp is not counted: at most one per exception. */
+        struct WasmTBHeader *header = ctx.tb_ptr;
+        /* Blocks that leave by longjmp are not counted, nor those chained before them. */
         uint16_t budget = insn_budget(env);
-        wasm_tb_func tb_func = get_instance_from_tb(ctx.tb_ptr);
-        if (tb_func) {
-            /*
-             * Call the Wasm instance
-             */
-            res = call_wasm_tb(tb_func, &ctx);
-            wasm_stats.insns_wasm += (uint16_t)(budget - insn_budget(env));
-        } else if (!inc_counter(ctx.tb_ptr)) {
-            /*
-             * Run it on TCI because the counter value is small
-             */
-            res = tcg_qemu_tb_exec_tci(env);
-            wasm_stats.insns_tci_cold += (uint16_t)(budget - insn_budget(env));
-        } else {
-            /*
-             * Instantiate and run the Wasm module
-             */
-            if (!can_add_instance()) {
-                remove_old_instances();
+        uint64_t *insns = &wasm_stats.insns_tci_cold;
+        uintptr_t res;
+
+        visit_event_loop();
+        if (jit_thread && !header->func && inc_counter(header)) {
+            if (instances_num >= MAX_INSTANCES) {
+                drop_old_instances();
             }
-            res = call_wasm_tb(instantiate_tb(ctx.tb_ptr), &ctx);
-            wasm_stats.insns_wasm += (uint16_t)(budget - insn_budget(env));
+            instantiate_tb(header);
         }
+        if (jit_thread && header->func) {
+            /* Runs this TB and those it reaches that are instantiated too. */
+            insns = &wasm_stats.insns_wasm;
+            res = ((wasm_tb_func)header->func)(&ctx);
+        } else {
+            res = tcg_qemu_tb_exec_tci(env);
+        }
+        *insns += (uint16_t)(budget - insn_budget(env));
         if (!ctx.tb_ptr) {
             return res;
         }
