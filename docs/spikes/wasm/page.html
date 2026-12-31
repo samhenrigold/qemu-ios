@@ -65,6 +65,8 @@ async function saveScreen(FS) {
   for (const name of FS.readdir(dir).filter((n) => n.endsWith('.ppm'))) {
     await fetch(`/save/${name}`, { method: 'POST', body: FS.readFile(dir + name) });
   }
+  const blocks = man.env.IT_TB_RECORD;
+  if (blocks) await fetch(`/save/${blocks.replace(/.*\//, '')}`, { method: 'POST', body: FS.readFile(blocks) });
   if (drawn.copied.length) await fetch('/save/canvas.ppm', { method: 'POST', body: shownPicture() });
   const ppm = FS.readFile(man.env.SPIKE_SHOT);
   const head = /^P6\n(\d+) (\d+)\n255\n/.exec(new TextDecoder().decode(ppm.subarray(0, 32)));

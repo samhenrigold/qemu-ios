@@ -146,6 +146,15 @@ in an iPhone simulator, which tests the engine and not a phone's speed or memory
   with the address of each function, for the addresses `sample` leaves unnamed.
 - `webkit-app.sh` builds an iOS app that serves the page from its own bundle, for a device that has no server to reach.
 
+## Archived apps
+
+LightTouchMac's `sessions single BASE --no-install` with `LTM_APPS_LIST=FILE` installs a list of IPAs and leaves the
+device in its work directory; its NAND and NOR, as a run directory, are what `FROM=` starts from. Then `save-home.py`,
+`save-app.py` for each app (with and without `-icount shift=0`), `interact.py NAME PREFIX APP` and
+`STATES=PREFIX compare.py`. Record an app's blocks in the page with `IT_TB_RECORD` and give them back with
+`IT_TB_PRELOAD`: without them the first touch waits seconds for code the page has not compiled. An app whose music goes
+through the AMC must be saved by a build with FFmpeg, or it stays silent after the restore.
+
 ## Recommendation
 
 **No-go for building on TCI.** About 22 guest MIPS (4% of the device, 25x slower than native) is a demo, not an

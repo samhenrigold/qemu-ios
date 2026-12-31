@@ -9,7 +9,7 @@ Prints one line per segment and appends them as JSON to run/int-results.jsonl.
 Latency counts from the input's due time to the refresh showing the first picture that differs, in the lower half
 of the screen only (the clock is in the upper one). An input less than 150 ms after another change there (a fading
 scroll bar, a blinking caret) is counted as busy and left out."""
-import json, os, re, subprocess, sys
+import json, math, os, re, subprocess, sys
 
 name, prefix, case, cmd = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[5:]
 here = os.path.dirname(os.path.abspath(__file__))
@@ -104,6 +104,28 @@ def flicks(n, x, y, dx, dy):
         wait(1000)
 
 
+def tilts(seconds, degrees, period=1.6, pitch=0):
+    """The device rocked from side to side about upright (or `pitch` degrees back), sampled at 60 Hz; it ends level."""
+    for i in range(int(seconds * 60)):
+        ev("a", round(degrees * math.sin(2 * math.pi * i / 60 / period)), pitch)
+        wait(1000 / 60)
+    ev("a", 0, pitch)
+
+
+def cube_game():
+    """One game: a second tap would pause it if it is still going."""
+    ev("d", 160, 414)
+    wait(100)
+    ev("u", 160, 414)
+    wait(400)
+    tilts(12, 12)
+
+
+def still(seconds):
+    ev("a", 0, 0)
+    wait(1000 * seconds)
+
+
 KEYS = [(16, 295), (48, 295), (80, 295), (112, 295), (144, 295), (176, 295), (208, 295), (240, 295), (272, 295), (304, 295)]
 DIGITS = [(x, y) for y in (264, 325, 385) for x in (43, 119, 199)] + [(43, 264)]
 scroll = (160, 420, 0, -6)
@@ -125,12 +147,26 @@ CASES = {
                        segment("flicks", lambda: flicks(FLICKS, 160, 400, 0, -36)),
                        segment("steady drag", lambda: zigzag(10, 160, 400, 0, -6))),
 }
+# Archived apps, saved by save-app.py. A game draws by itself: its rate is the figure, and tilt or taps only play it.
+CASES |= {
+    "cube": lambda: (segment("menu", lambda: still(5)), segment("game", cube_game)),
+    "doodle": lambda: (segment("jumping", lambda: still(8)), segment("steered", lambda: tilts(12, 6))),
+    "ibeer": lambda: (segment("at rest", lambda: still(5)), segment("rocked", lambda: tilts(20, 25))),
+    "twitterfon": CASES["notes"],
+    "tabs": lambda: (segment("open New Tweet", lambda: (ev("d", 297, 42), wait(100), ev("u", 297, 42), wait(1500))),
+                     segment("typing", lambda: presses((KEYS * 2)[:N], hold=120, gap=280))),
+    "taptap": lambda: segment("song", lambda: presses([(x, 440) for x in (60, 160, 260)] * 14, hold=100, gap=300)),
+}
 CASES_COLD = {"calculator": lambda: presses(DIGITS + DIGITS[:4]),
               "notes": lambda: presses((KEYS * 3)[:24], hold=120, gap=280)}
 # contrib/it-gltest's scene, saved while the job sleeps before it draws; gl200 has 200 more draws a frame.
 CASES["gl0"] = CASES["gl200"] = lambda: (segment("job start", lambda: (ev("m", 1, 1), wait(18000))),
                                          segment("animation", lambda: (ev("m", 1, 1), wait(10000))))
-if long:
+ARCHIVED = {"cube", "doodle", "ibeer", "taptap"}
+if long and app in ARCHIVED:
+    for _ in range(int(os.environ.get("ROUNDS", "6"))):
+        CASES[app]()
+elif long:
     x, y, dx, dy = (60, 200, 5, 0) if app == "home" else (160, 400, 0, -6)
     for i in range(int(os.environ.get("ROUNDS", "9"))):
         segment(f"round {i + 1}", lambda: (zigzag(3, x, y, dx, dy), wait(300), flicks(4, x, y, 6 * dx, 6 * dy)))
