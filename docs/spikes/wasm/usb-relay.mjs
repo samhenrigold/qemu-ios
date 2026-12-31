@@ -30,9 +30,9 @@ function request(message) {
 async function phone() {
   const [socket, list] = await request({ MessageType: 'ListDevices' });
   socket.destroy();
-  const entry = list.split('<key>DeviceID</key>').slice(1).find((d) => d.includes('>USB<') && d.includes(`<string>${udid}</string>`));
+  const entry = list.split('<key>Properties</key>').slice(1).find((d) => d.includes('>USB<') && d.includes(`<string>${udid}</string>`));
   if (!entry) throw new Error(`${udid} is not connected over USB`);
-  return Number(/<integer>(\d+)/.exec(entry)[1]);
+  return Number(/<key>DeviceID<\/key>\s*<integer>(\d+)/.exec(entry)[1]);
 }
 
 const device = await phone();
