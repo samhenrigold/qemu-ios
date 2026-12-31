@@ -1,7 +1,8 @@
 #!/bin/bash
 # WEBKIT for run-chrome.mjs, in Safari on an iPhone connected over USB, unlocked and in Developer Mode: opens URL there.
 # webkit-host.swift, an app behind Safari, and usb-relay.mjs bring it the Mac's test server as 127.0.0.1, which Safari
-# takes for secure. Starts Safari anew, and each run leaves an empty tab.
+# takes for secure. Starts Safari anew, and each run leaves an empty tab. The phone locks itself some minutes after the
+# last touch, and that stops the page: touch it once, and the page keeps the screen on.
 #   webkit-phone.sh build   signs the app with TEAM (Xcode may register the phone with it) and installs it
 # env: PHONE, its UDID; TEAM.
 set -euo pipefail
@@ -39,10 +40,16 @@ PBX
 fi
 # The app comes to the front once and stays behind Safari from then on.
 PAGE=http://127.0.0.1:8125/ PORT=${1##*:}
-xcrun devicectl device info processes --device "$PHONE" 2>/dev/null | grep -q WebKitHost ||
-  { xcrun devicectl device process launch --device "$PHONE" $ID $PAGE > /dev/null; sleep 2; }
+relay() { xcrun devicectl device info processes --device "$PHONE" 2>/dev/null | grep WebKitHost > /dev/null; }
+for _ in 1 2 3; do
+  relay && break
+  xcrun devicectl device process launch --device "$PHONE" $ID $PAGE > /dev/null || true
+  sleep 3
+done
+relay || { echo "page: the relay app does not start: is the phone unlocked?" >&2; exit 1; }
 node "$HERE/usb-relay.mjs" "$PHONE" "${PORT%/}" & RELAY=$!
 trap 'kill $RELAY 2>/dev/null' EXIT
 trap 'exit 143' TERM INT
-xcrun devicectl device process launch --terminate-existing --device "$PHONE" --payload-url "$PAGE" com.apple.mobilesafari > /dev/null
+xcrun devicectl device process launch --terminate-existing --device "$PHONE" --payload-url "$PAGE" com.apple.mobilesafari > /dev/null ||
+  { echo "page: Safari does not open: is the phone unlocked?" >&2; exit 1; }
 wait $RELAY

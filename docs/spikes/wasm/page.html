@@ -2,6 +2,7 @@
 <meta charset="utf-8">
 <title>n72 wasm spike</title>
 <canvas id="screen"></canvas>
+<p id="failed" role="alert" hidden><span></span> <button onclick="location.reload()">Reload</button></p>
 <script type="module">
 import { drainOps, pagedOps } from './paged-file.mjs';
 
@@ -18,14 +19,45 @@ const finish = async (code) => {
   await fetch('/done', { method: 'POST', body: `${code}` });
   location.replace('about:blank');  // a page left open in Safari keeps its memory
 };
-window.onerror = (m) => {
-  log(`page: error: ${m}`);
-  finish(1);
+
+// A page that can't go on says so where the screen was, and stops the emulator's threads, which would go on without it.
+const threads = [];
+globalThis.Worker = class extends Worker {
+  constructor(...args) {
+    super(...args);
+    threads.push(this);
+  }
 };
-window.onunhandledrejection = (e) => log(`page: rejection: ${e.reason?.stack ?? e.reason}`);
+let failure;
+async function fail(text, why) {
+  if (failure) return;
+  failure = text;
+  threads.forEach((t) => t.terminate());
+  document.getElementById('screen').hidden = true;
+  const shown = document.getElementById('failed');
+  shown.firstChild.textContent = text;
+  shown.hidden = false;
+  log(`page: failed ${since()}: ${why}`);
+  log(`page: shows "${text}"`);
+  await sending;
+  await fetch('/done', { method: 'POST', body: '1' });
+}
+const STOPPED = 'The iPod stopped.', UNSUPPORTED = 'The iPod can’t run in this browser.', NO_MEMORY = 'There isn’t enough memory.';
+const reason = (why) => (/OOM|out of memory|allocat/i.test(why) ? NO_MEMORY : STOPPED);
+window.onerror = (m, file, line, column, error) => fail(reason(`${m}`), `${m} ${error?.stack ?? ''}`);
+let ready = false;
+window.onunhandledrejection = (e) => {
+  const why = `${e.reason?.stack ?? e.reason}`;
+  if (ready) log(`page: rejection: ${why}`);
+  else fail(reason(`${e.reason}`), why);
+};
 fetch('/alive').catch(() => {});
 
 log(`page: isolated ${crossOriginIsolated}, ${document.visibilityState}, ${navigator.userAgent}`);
+if (!crossOriginIsolated || !new OffscreenCanvas(1, 1).getContext('webgl2')) {
+  await fail(UNSUPPORTED, crossOriginIsolated ? 'no WebGL 2' : 'not cross-origin isolated');
+  await new Promise(() => {});
+}
 
 const man = await (await fetch('/manifest.json')).json();
 const data = await Promise.all(man.files.map((p) => fetch(`/f${p}`).then((r) => r.arrayBuffer())));
@@ -83,12 +115,26 @@ async function saveScreen(FS) {
 
 // SPIKE_CANVAS=1: every new picture is drawn, and the time from the guest's refresh to the next animation frame kept.
 const drawn = { copied: [], shown: [] };
+// What was shown in each minute, logged as it ends: a page that iOS stops never gets to its own end.
+const minute = { pictures: 0, last: 0, gaps: [] };
+function countPicture() {
+  const t = performance.now(), gap = t - minute.last;
+  if (minute.last && gap > 100) minute.gaps.push(`${gap.toFixed(0)} ms at ${(t / 1000).toFixed(1)} s`);
+  minute.last = t;
+  minute.pictures++;
+}
+setInterval(() => {
+  log(`page: minute to ${since()}: ${(minute.pictures / 60).toFixed(1)} pictures/s, ${minute.gaps.length} gaps over 100 ms: ${minute.gaps.slice(0, 5).join(', ')}`);
+  minute.pictures = 0;
+  minute.gaps = [];
+}, 60000);
 const now = () => performance.timeOrigin + performance.now();
 // From gles-host-webgl.c: a picture already on the GPU.
 function onPicture(picture, refreshed) {
   const canvas = document.getElementById('screen');
   if (canvas.width !== picture.width) [canvas.width, canvas.height] = [picture.width, picture.height];
   canvas.getContext('bitmaprenderer').transferFromImageBitmap(picture);
+  countPicture();
   drawn.copied.push(now() - refreshed);
   requestAnimationFrame(() => {
     drawn.shown.push(now() - refreshed);
@@ -104,6 +150,7 @@ function onFrame(bgrx, w, h, refreshed) {
     pixels[i] = 0xff000000 | (p & 0xff) << 16 | p & 0xff00 | p >> 16 & 0xff;
   }
   canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(bgrx.buffer), w, h), 0, 0);
+  countPicture();
   drawn.copied.push(now() - refreshed);
   requestAnimationFrame(() => drawn.shown.push(now() - refreshed));
 }
@@ -125,6 +172,20 @@ function collectGarbage() {
   } catch {}
 }
 setInterval(() => { if (nand.bytes - collectedAt > COLLECT_AFTER) collectGarbage(); }, 1000);
+
+// A phone whose screen goes off stops the page with it. When and how long the page stood still goes to the log.
+const stayAwake = () => navigator.wakeLock?.request('screen').then(() => log(`page: screen kept on ${since()}`), (e) => log(`page: screen may go off: ${e}`));
+addEventListener('pointerdown', stayAwake);  // Safari grants it only for a touch
+document.addEventListener('visibilitychange', () => {
+  log(`page: ${document.visibilityState} ${since()}`);
+  if (document.visibilityState === 'visible') stayAwake();
+});
+let beat = performance.now();
+setInterval(() => {
+  const stood = performance.now() - beat;
+  if (stood > 1000) log(`page: stood still for ${(stood / 1000).toFixed(1)} s until ${since()}`);
+  beat = performance.now();
+}, 200);
 
 let lit = false, FS;
 const { default: factory } = await import('/qemu-system-arm.js');
@@ -150,18 +211,21 @@ await factory({
   printErr: (s) => {
     if (s.startsWith('spike-stat')) s += ` nand_requests=${nand.requests} nand_bytes=${nand.bytes} nand_ms=${nand.ms.toFixed(1)}`;
     log(s);
+    if (s.includes('CONTEXT LOST')) fail(STOPPED, s);
     if (!lit && +/^spike .*luma=(\S+)/.exec(s)?.[1] > 0.1) {
       lit = true;
       log(`page: screen lit ${since()}`);
     }
   },
   onExit: async (code) => {
+    if (code) return fail(STOPPED, `exit ${code}`);
     if (drawn.copied.length) log(`page: ${drawn.copied.length} pictures from refresh to canvas: ${drawnTimes()}`);
     if (man.env.SPIKE_SHOT) await saveScreen(FS).catch((e) => log(`page: no screenshot: ${e}`));
     finish(code);
   },
-  onAbort: (what) => { log(`page: abort: ${what}`); finish(1); },
+  onAbort: (what) => fail(reason(`${what}`), `abort: ${what}`),
 });
+ready = true;
 log(`page: module ready ${since()}`);
 collectGarbage();
 </script>
