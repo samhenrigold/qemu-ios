@@ -176,13 +176,10 @@ guest played before that is not caught up on. The audio context runs at the gues
 ## Hooks
 
 hooks.mjs connects what is neither picture, sound, touch nor tilt. It needs IT_TYPEIN (contrib/it-agent's it_typein.dylib,
-put in the guest at the start: apps opened after that have it, SpringBoard keeps the state's), IT_REGION
-(contrib/it-region), IT_PHOTO and IT_MEDIA (contrib/it-media).
+put in the guest at the start: apps opened after that have it, SpringBoard keeps the state's).
 - Typing goes to the guest while one of its fields has the focus. A computer needs nothing for it; a phone shows its
   keyboard only for a tap, so it gets a button.
 - A copy in the guest reaches the page after the clipboard worker is up, 40 s after the guest booted.
-- `#open=com.apple.mobilesafari` in the address opens an app. R turns the iPod on a computer.
-- Out of sight, the page holds the machine. A test can define document.hidden and dispatch visibilitychange.
 
 ## Recommendation
 
