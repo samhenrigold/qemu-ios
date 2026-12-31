@@ -875,7 +875,15 @@ void tcg_region_init(size_t tb_size, int splitwx, unsigned max_threads)
         if (phys_mem == 0) {
             tb_size = DEFAULT_CODE_GEN_BUFFER_SIZE;
         } else {
-            tb_size = QEMU_ALIGN_DOWN(phys_mem / 8, page_size);
+            size_t share = 8;
+#ifdef EMSCRIPTEN
+            /*
+             * This is the wasm memory's maximum, not a machine's RAM: an eighth
+             * filled after a minute of Home, and a flush is a cold start.
+             */
+            share = 4;
+#endif
+            tb_size = QEMU_ALIGN_DOWN(phys_mem / share, page_size);
             tb_size = MIN(DEFAULT_CODE_GEN_BUFFER_SIZE, tb_size);
         }
     }
