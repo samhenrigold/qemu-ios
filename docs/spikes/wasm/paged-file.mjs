@@ -25,3 +25,21 @@ export function pagedOps(size, fetchRange) {
         chunk.set(buffer.subarray(offset + done, offset + done + chunk.length))),
   };
 }
+
+// Read ops for a file that is read once from start to end: each of CHUNKS goes when its last byte has been read.
+export function drainOps(chunks) {
+  let start = 0;
+  return {
+    read: (stream, buffer, offset, length, position) => {
+      if (position < start) throw new Error(`read at ${position}, but what is before ${start} is gone`);
+      let done = 0;
+      while (chunks.length && done < length) {
+        const at = position + done - start, part = chunks[0].subarray(at, at + length - done);
+        buffer.set(part, offset + done);
+        done += part.length;
+        if (at + part.length >= chunks[0].length) start += chunks.shift().length;
+      }
+      return done;
+    },
+  };
+}

@@ -2,7 +2,7 @@
 //   node run-chrome.mjs [CHROME-FLAGS...] path/to/qemu-system-arm.mjs [qemu args...]
 // V8 flags go in one argument: "--js-flags=--no-wasm-lazy-compilation --no-wasm-dynamic-tiering".
 // Every file the arguments and SPIKE_*/IT_* variables name is fetched up front, except the NAND image: the page
-// fetches its ranges as the guest reads them (paged-file.mjs). Nothing the guest writes reaches the disk.
+// fetches its ranges as the guest reads them (paged-file.mjs), and drops a state's bytes as it reads them. Nothing the guest writes reaches the disk.
 // WEBKIT=path/to/webkit-host runs the page in the system's WebKit instead (webkit-host.swift).
 // Uses Chrome for Testing, or the binary CHROME names: stock Chrome wakes the user's Google updater 20 s into a run.
 // The page's log goes to stderr, its final canvas next to SPIKE_SHOT as a .png. CHROME_SECS (900) is the time limit.
@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { CHUNK } from './paged-file.mjs';
 
 const argv = process.argv.slice(2);
 const chromeFlags = argv.splice(0, argv.findIndex((a) => !a.startsWith('--')));
@@ -19,24 +20,50 @@ const [modPath, ...args] = argv;
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(SPIKE|IT)_/.test(k)));
 
 const files = [], paged = {}, dirs = new Set();
+const state = args[args.indexOf('-incoming') + 1]?.match(/^file:(.*)/)?.[1];
 for (const p of new Set([...args, ...Object.values(env)].flatMap((a) => a.split(/[,=:]/)).filter((a) => a.startsWith('/')))) {
   const isDir = fs.statSync(p, { throwIfNoEntry: false })?.isDirectory();
   dirs.add(isDir ? p : path.dirname(p));
   for (const f of isDir ? fs.readdirSync(p).map((n) => path.join(p, n)) : [p]) {
     if (!fs.existsSync(f)) continue;
     if (f.endsWith('.pages')) paged[f] = fs.statSync(f).size;
-    else files.push(f);
+    else if (f !== state) files.push(f);
   }
 }
-const manifest = JSON.stringify({ args, env, files, paged, dirs: [...dirs] });
+const manifest = JSON.stringify({ args, env, files, paged, state, dirs: [...dirs] });
 const here = import.meta.dirname, build = path.dirname(path.resolve(modPath));
 const routes = new Map([
   ['/', path.join(here, 'page.html')],
   ['/paged-file.mjs', path.join(here, 'paged-file.mjs')],
   ['/qemu-system-arm.js', path.join(build, 'qemu-system-arm.js')],
   ['/qemu-system-arm.wasm', path.join(build, 'qemu-system-arm.wasm')],
-  ...[...files, ...Object.keys(paged)].map((f) => [`/f${f}`, f]),
+  ...[...files, ...Object.keys(paged), ...(state ? [state] : [])].map((f) => [`/f${f}`, f]),
 ]);
+// SITE=DIR writes what the page fetches to DIR and runs nothing: webkit-device.sh puts it in an app, which serves it
+// itself. The NAND image, 8.7 GB of mostly holes, goes there as its used chunks, end to end, and the page knows which.
+if (process.env.SITE) {
+  const used = {};
+  for (const f of Object.keys(paged)) {
+    const to = path.join(process.env.SITE, 'f', f), chunk = Buffer.alloc(CHUNK), from = fs.openSync(f);
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    const out = fs.openSync(to, 'w');
+    used[f] = [];
+    for (let i = 0, n; (n = fs.readSync(from, chunk, 0, CHUNK, i * CHUNK)); i++) {
+      if (chunk.subarray(0, n).every((b) => !b)) continue;
+      used[f].push(i);
+      fs.writeSync(out, chunk, 0, CHUNK);
+    }
+    fs.closeSync(out);
+  }
+  for (const [url, file] of routes) {
+    const to = path.join(process.env.SITE, url === '/' ? 'index.html' : url);
+    if (file in paged) continue;
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.copyFileSync(file, to, fs.constants.COPYFILE_FICLONE);
+  }
+  fs.writeFileSync(path.join(process.env.SITE, 'manifest.json'), JSON.stringify({ ...JSON.parse(manifest), used }));
+  process.exit();
+}
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm' };
 const sent = { emulator: 0, files: 0, NAND: 0 };
 
