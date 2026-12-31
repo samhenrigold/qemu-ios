@@ -708,8 +708,11 @@ static void amc_decode_publish(IPodTouchAMCState *s)
     stw_le_p(header + 4, d->capacity / 2);
     stw_le_p(header + 0xa + slot * 4, 1);
     stw_le_p(header + 0xc + slot * 4, bytes / 2);
-    if (address_space_write(&address_space_memory, base, MEMTXATTRS_UNSPECIFIED,
-                            header, sizeof(header))) {
+    /* Not the other slot's status: the guest clears it from its own thread when it is done with that buffer. Written
+     * back as read above, a slot freed meanwhile was full again, and the driver waited for its release for good. */
+    if (address_space_write(&address_space_memory, base + 2, MEMTXATTRS_UNSPECIFIED, header + 2, 4) ||
+        address_space_write(&address_space_memory, base + 0xa + slot * 4, MEMTXATTRS_UNSPECIFIED,
+                            header + 0xa + slot * 4, 4)) {
         return;
     }
     d->cursor += bytes;
