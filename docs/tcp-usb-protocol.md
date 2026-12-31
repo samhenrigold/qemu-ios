@@ -20,6 +20,11 @@ The transport carries USB device-mode traffic over a TCP socket so that
 connects at device realize and retries on each core soft reset, so the bridge
 may be started before or after the guest.
 
+A guest that takes its enumerated device off the bus (iOS 7 does for 50 ms,
+some 10 s after "Trust This Computer?" is answered) shows up as a core soft
+reset with an address assigned. The emulator then closes the link and dials
+again half a second later: to the host, a replug.
+
 Configure the emulator with the `usb-tcp-addr=host:port` machine option. An
 empty value disables the link entirely.
 
