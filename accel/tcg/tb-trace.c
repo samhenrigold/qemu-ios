@@ -215,20 +215,23 @@ static void preload_work(CPUState *cpu, run_on_cpu_data data)
     tcg_wasm_instantiate_tb(NULL);
     int64_t t1 = get_clock();
     int warm = env_int("IT_WARM_ALL", 0), top = MIN(env_int("IT_WARM_TOP", 0), hot->len);
+    int64_t until = t1 + env_int("IT_WARM_MS", 1000) * SCALE_MS;
+    int passes = 0;
 
     /* Not g_array_sort(), which casts the function: a trap in wasm. */
     qsort(hot->data, hot->len, sizeof(Hot), hottest_first);
-    for (int i = 0; i < hot->len && warm; i++) {
-        tcg_wasm_enter_tb(cpu, g_array_index(hot, Hot, i).tb->tc.ptr, warm);
-    }
-    int64_t t2 = get_clock();
-    for (int pass = 0; pass < 40 && top; pass++) {      /* the first passes run what is not compiled yet */
+    /* The engine's best compiler wants some 3,400 entries, and counts them only once its first one is done. */
+    for (; top && get_clock() < until; passes++) {
         for (int i = 0; i < top; i++) {
             tcg_wasm_enter_tb(cpu, g_array_index(hot, Hot, i).tb->tc.ptr, 100);
         }
     }
-    fprintf(stderr, "warm-up: %u hot, translated in %.0f ms, entered all in %.0f ms, the top %d in %.0f ms\n", hot->len,
-            (t1 - t0) / 1e6, (t2 - t1) / 1e6, top, (get_clock() - t2) / 1e6);
+    int64_t t2 = get_clock();
+    for (int i = top; i < hot->len && warm; i++) {
+        tcg_wasm_enter_tb(cpu, g_array_index(hot, Hot, i).tb->tc.ptr, warm);
+    }
+    fprintf(stderr, "warm-up: %u hot, translated in %.0f ms, the top %d entered %d times in %.0f ms, the rest in %.0f ms\n",
+            hot->len, (t1 - t0) / 1e6, top, passes * 100, (t2 - t1) / 1e6, (get_clock() - t2) / 1e6);
     preloading = false;
     tlb_flush(cpu);
     stats.preload_ns = get_clock() - t0;
