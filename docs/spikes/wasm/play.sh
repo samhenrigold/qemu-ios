@@ -20,7 +20,7 @@ for app; do
   if [ "$app" = install ] || [ "$app" = archive ]; then
     STATE=int-glrt-home BLOCKS=$W/install/blocks/home.tbs
     [ "$app" = install ] && LIST=${APPS:-$W/install/apps.json} || SITE=${ARCHIVE:-https://legacystore.app}
-    export IT_INSTALL=$W/install/it_install
+    export IT_INSTALL=$W/install/it_install IT_TYPEIN=${IT_TYPEIN:-$W/hooks/it_typein.dylib}
   fi
   [ -f "$BLOCKS" ] && export IT_TB_PRELOAD=$BLOCKS || unset IT_TB_PRELOAD
   APPS=$LIST ARCHIVE=$SITE SYMBOLS=$W/archive/symbols.txt SERVE=$PORT FROM=$STATE SPIKE_CONT=1 SPIKE_LIVE=1 SPIKE_CANVAS=1 SPIKE_FRAMES=flip AUDIO=webaudio,timer-period=5000 \

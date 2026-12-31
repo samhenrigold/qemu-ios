@@ -7,7 +7,9 @@ const IPOD = 'device=iPod2,1&os=3.1.3&limit=50';
 const TYPING_MS = 300, FLYING_MS = 100;  // typing has stopped, and the list has slowed down enough to look at
 const PAGES_KEPT = 6;
 const MOST = 512 << 20;  // bytes of an .ipa, which the page holds in memory
-const NOT_INSTALLED = 7;  // SBSLaunchApplicationWithIdentifier's
+const NEWER_IOS = 'Needs a newer iOS';  // ipa.mjs's
+const COPIES_TRIED = 5;
+const trim = ({ name, developer, bundle_id, ipa_id, icon_url, size, sha1, version, min_os, app_url }) => ({ name, developer, bundle_id, ipa_id, icon_url, size, sha1, version, min_os, app_url });
 
 const MARKUP = `
   <header>
@@ -45,7 +47,7 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
     if (!reply.ok) throw new Error(`${page.url}: ${reply.status}`);
     const { apps, next_url } = await reply.json();
     page.used = performance.now();
-    page.apps = apps.map(({ name, developer, bundle_id, ipa_id, icon_url, size, sha1 }) => ({ name, developer, bundle_id, ipa_id, icon_url, size, sha1 }));
+    page.apps = apps.map(trim);
     return next_url;
   }
   function start() {
@@ -157,51 +159,97 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
     if (!reply.ok) throw new Error(`${url}: ${reply.status}`);
     return new Uint8Array(await reply.arrayBuffer());
   };
-  async function install(app) {
-    if (app.size > MOST) return say(app, { text: 'Install', about: 'Too large', disabled: true });
+  // The .ipa of each installed app stays in the browser's cache, and the next visit installs it again (as in apps.mjs).
+  const kept = caches.open('installed'), keyOf = (app) => `/installed/archive/${encodeURIComponent(app.bundle_id)}`;
+  let busy = 0;
+  async function install(asked, before) {
+    if (asked.size > MOST) return say(asked, { text: 'Install', about: 'Too large', disabled: true });
+    let app = asked, reason, got;
     const stream = guest.newStream(), begun = performance.now(), seconds = () => ((performance.now() - begun) / 1000).toFixed(1);
     const first = ![...states.values()].some(({ text }) => text === 'Open');
+    busy++;
     say(app, { text: 'Waiting', busy: true });
     const placed = guest.agent(`dlicon add ${stream}`).then(() => first && guest.showIcon()).catch(complain);
-    let reason, got;
     const getApp = async (onProgress) => {
-      const ipa = await download({ ...app, url: `${archive}/api/emulator/ipa/${app.ipa_id}` }, (part) => {
-        onProgress(part);
-        say(app, { text: `${Math.floor(part * 100)}%`, busy: true });
-      });
-      got = seconds();
-      say(app, { text: 'Installing', busy: true });
-      system ??= symbols && new Set(new TextDecoder().decode(await read(symbols)).split('\n'));
-      reason = await refusal(ipa, system).catch((e) => {
-        complain(e);
-        return 'Damaged';
-      });
-      if (reason) throw new Error(reason);
-      return ipa;
+      if (before) return before;
+      for (;;) {
+        const ipa = await download({ ...app, url: `${archive}/api/emulator/ipa/${app.ipa_id}` }, (part) => {
+          onProgress(part);
+          say(asked, { text: `${Math.floor(part * 100)}%`, busy: true });
+        });
+        got = seconds();
+        say(asked, { text: 'Installing', busy: true });
+        system ??= symbols && new Set(new TextDecoder().decode(await read(symbols)).split('\n'));
+        reason = await refusal(ipa, system).catch((e) => {
+          complain(e);
+          return 'Damaged';
+        });
+        if (!reason) {
+          const headers = { 'X-App': encodeURIComponent(JSON.stringify(app)) };
+          await (await kept).put(keyOf(app), new Response(ipa, { headers })).catch(complain);
+          return ipa;
+        }
+        log(`page: ${app.name} (${app.ipa_id}): ${reason}`);
+        const older = reason === NEWER_IOS && await olderBuild(app);
+        if (!older) throw new Error(reason);
+        app = { ...older, about: `Version ${older.version}` };
+      }
     };
     try {
       tool ??= await read(`/f${env.IT_INSTALL}`);
       const turn = last.then(() => guest.install(stream, getApp, tool));
       last = turn.catch(() => {});
       const said = await turn;
-      say(app, { text: 'Open' });
-      log(`page: installed ${app.name} (${app.ipa_id}, ${app.size} bytes): downloaded, installed at ${got}, ${seconds()} s; ${said}`);
+      say(app, { text: 'Open', about: app.about });
+      log(`page: installed ${app.name} (${app.ipa_id}, ${app.size} bytes): downloaded, installed at ${before ? 'an earlier visit' : got}, ${seconds()} s; ${said}`);
     } catch (e) {
       log(`page: ${app.name} (${app.ipa_id}): ${e.stack}`);
-      say(app, reason ? { text: 'Install', about: reason, disabled: true } : { text: 'Try Again', about: got ? 'Could not be installed' : 'Could not be downloaded' });
+      say(asked, reason ? { text: 'Install', about: reason, disabled: true } : { text: 'Try Again', about: got ? 'Could not be installed' : 'Could not be downloaded' });
+      await (await kept).delete(keyOf(asked));
     }
     await placed;
     await guest.agent(`dlicon cancel ${stream}`).catch(complain);
+    busy--;
     if (app.size > 32 << 20) collectGarbage();
   }
-  async function open(app) {
-    const op = `launch ${app.bundle_id}`;
-    await guest.agent(op).catch((e) => {
-      if (!e.message.startsWith(`${op}: ${NOT_INSTALLED} `)) throw e;
-      states.delete(app.bundle_id);  // deleted on the Home screen
-      say(app, stateOf(app));
-    });
+  async function installKept() {
+    const cache = await kept;
+    for (const request of await cache.keys()) {
+      if (!new URL(request.url).pathname.startsWith('/installed/archive/')) continue;
+      const reply = await cache.match(request);
+      install(JSON.parse(decodeURIComponent(reply.headers.get('X-App'))), await reply.blob()).catch(complain);
+    }
   }
+
+  // The site picks the newest build that says it runs on this iOS, and some say so wrongly. The next to try is the newest
+  // that asks for less: the ones between were made with the same tools.
+  async function olderBuild({ app_url, min_os }) {
+    const ask = async (path) => {
+      const reply = await fetch(`${archive}${path}`);
+      return reply.ok ? reply.json() : {};
+    };
+    const { data = [] } = await ask(`/api/v1/apps/${app_url.split('/').at(-1)}/versions`);
+    const asksLess = (v) => v.minimum_os_version && v.minimum_os_version.localeCompare(min_os ?? '', 'en', { numeric: true }) < 0;
+    const copies = data.filter(asksLess).flatMap((v) => v.copies).filter((c) => c.install_status === 'installable' && c.architectures?.includes('armv6'));
+    for (const { ipa_id } of copies.slice(0, COPIES_TRIED)) {
+      const { apps } = await ask(`/api/emulator/apps?${IPOD}&ipa_id=${ipa_id}`);
+      if (apps) return trim(apps[0]);
+    }
+  }
+
+  // An app deleted on the Home screen goes from here too.
+  setInterval(async () => {
+    const open = [...states].filter(([, { text }]) => text === 'Open');
+    if (busy || !open.length) return;
+    const names = await guest.installed().catch(() => '');
+    if (busy || !names) return;
+    for (const [bundle_id] of open.filter(([id]) => !names.includes(id))) {
+      say({ bundle_id }, { text: 'Install' });
+      await (await kept).delete(keyOf({ bundle_id }));
+    }
+  }, 3000);
+
+  const open = (app) => guest.agent(`launch ${app.bundle_id}`);
 
   async function listGenres() {
     const reply = await fetch(`${archive}/api/v1/genres`), { data } = await reply.json();
@@ -231,6 +279,7 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
   new ResizeObserver(show).observe(list);
   start();
   listGenres().catch(complain);
+  installKept().catch(complain);
 }
 
 // The iPod in a box of its own, and the sheet's two heights: its header alone, or all that a playable iPod leaves.
@@ -240,11 +289,11 @@ function layOut(side) {
   device.id = 'device';
   glass.id = 'glass';
   device.append(inner);
-  inner.append(glass, document.getElementById('home'));
+  inner.append(glass, document.getElementById('home'), document.getElementById('hooks'));
   const screen = document.getElementById('screen');
   screen.role = 'img';
   screen.ariaLabel = 'iPod';
-  glass.append(screen);
+  glass.append(screen, document.getElementById('failed'));
   body.prepend(device, side);
   body.classList.add('with-archive');
   new ResizeObserver(() => requestAnimationFrame(() => dispatchEvent(new Event('resize')))).observe(glass);
@@ -275,6 +324,7 @@ function layOut(side) {
 
   grabber.onclick = () => settle(!up);
   input.onfocus = () => settle(true);
+  document.getElementById('typed').addEventListener('focus', () => settle(false));
   header.addEventListener('pointerdown', (e) => {
     if (e.isPrimary && getComputedStyle(grabber).display !== 'none') drag = { from: sheet, y: e.clientY, last: e.clientY, down: false };
   });

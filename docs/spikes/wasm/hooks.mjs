@@ -66,7 +66,7 @@ export function connect(guest, M, { env }, log) {
   typed.addEventListener('keydown', (e) => e.stopPropagation());
   const keyboard = add(box, 'button', { textContent: 'Keyboard', hidden: true, onclick: () => typed.focus() });
   const paste = add(box, 'button', { textContent: 'Paste', hidden: true });
-  const elsewhere = (element) => element !== typed && element?.matches?.('input, textarea');  // the page's own fields
+  const elsewhere = (element) => element !== typed && element?.matches?.('input, textarea, select');  // the page's own fields
   let wanted = false;
   const wantText = (wants) => {
     wanted = Boolean(wants);
