@@ -44,11 +44,14 @@ async function fail(text, why) {
 }
 const STOPPED = 'The iPod stopped.', UNSUPPORTED = 'The iPod can’t run in this browser.', NO_MEMORY = 'There isn’t enough memory.';
 const reason = (why) => (/OOM|out of memory|allocat/i.test(why) ? NO_MEMORY : STOPPED);
-window.onerror = (m, file, line, column, error) => fail(reason(`${m}`), `${m} ${error?.stack ?? ''}`);
+const foreign = (source) => /webkit-masked-url:|-extension:/.test(source);  // a visitor's browser extension fails in the page too
+window.onerror = (m, file, line, column, error) => {
+  if (!foreign(`${file} ${error?.stack}`)) fail(reason(`${m}`), `${m} ${error?.stack ?? ''}`);
+};
 let ready = false;
 window.onunhandledrejection = (e) => {
   const why = `${e.reason?.stack ?? e.reason}`;
-  if (ready) log(`page: rejection: ${why}`);
+  if (ready || foreign(why)) log(`page: rejection: ${why}`);
   else fail(reason(`${e.reason}`), why);
 };
 fetch('/alive').catch(() => {});
