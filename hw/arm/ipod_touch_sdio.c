@@ -818,12 +818,6 @@ static void ipod_touch_sdio_write(void *opaque, hwaddr addr, uint64_t value, uns
             break;
         case SDIO_IRQMASK:
             s->irq_mask = value;
-            /* The card holds its line for as long as it has something for the
-             * host, which shuts this one out while it serves it. What came in
-             * between is otherwise told only with the card's next frame. */
-            if ((value & 0x2) && ipod_touch_sdio_card_irq(s)) {
-                raise_irq_soon(s, 0x2);
-            }
             break;
         case SDIO_BADDR:
             s->baddr = value;
