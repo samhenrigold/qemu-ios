@@ -5,6 +5,7 @@ import http from 'node:http';
 import test from 'node:test';
 import { download, Guest } from './apps.mjs';
 
+globalThis.addEventListener ??= () => {};
 Uint8Array.prototype.toBase64 ??= function () { return Buffer.from(this).toString('base64'); };  // Node has none yet
 const file = randomBytes(300000), sha1 = createHash('sha1').update(file).digest('hex');
 let cuts, asked, sent;
@@ -63,4 +64,11 @@ out = io.BytesIO(); z = zipfile.ZipFile(out, 'w'); z.writestr('Payload/A.app/x',
   };
   await assert.rejects(guest.install(guest.newStream(), async () => ipa, new Uint8Array(4)), /installer is gone/);
   assert.deepEqual([ops.find(([op]) => op === 'n'), ops.at(-1)], [['n', 1], ['n', 0]]);
+  // One that can wait is not gone for as long as the visitor is at the iPod.
+  let playing = true, over = false;
+  const later = guest.install(guest.newStream(), async () => ipa, new Uint8Array(4), () => playing).catch((e) => e).finally(() => { over = true; });
+  await new Promise((done) => setTimeout(done, 700));
+  assert.equal(over, false);
+  playing = false;
+  assert.match((await later).message, /installer is gone/);
 });

@@ -406,7 +406,7 @@ static void live_poll(void *opaque)
         }
         qatomic_store_release(&live_got, live_got + 1);
     }
-    tb_trace_rest(live_hidden || !ipod_agent_at_home(agent));
+    tb_trace_rest(live_hidden || !ipod_agent_at_rest(agent));
     uint64_t taken = ipod_agent_stream_taken(agent);
     if (taken != told) {
         told = taken;

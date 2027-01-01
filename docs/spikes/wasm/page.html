@@ -413,7 +413,7 @@ const M = await factory({
   printErr: (s) => {
     if (s.startsWith('spike-stat')) s += ` nand_requests=${fetches.requests} nand_bytes=${fetches.bytes} nand_ms=${fetches.ms.toFixed(1)} nand_ahead=${fetches.ahead}`;
     log(s);
-    if (s.includes('CONTEXT LOST')) fail(STOPPED, s);
+    if (/CONTEXT LOST|load of migration failed/.test(s)) fail(STOPPED, s);
     if (!lit && +/^spike .*luma=(\S+)/.exec(s)?.[1] > 0.1) {
       lit = true;
       log(`page: screen lit ${since()}`);
