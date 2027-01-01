@@ -118,7 +118,7 @@ log(`page: ${man.files.length} files fetched ${since()}`);
 
 // The NAND. What the guest reads was recorded (SPIKE_NAND, a run's nand.json) and comes in one piece in the background;
 // for what was not, the guest waits. A run adds what it reads to the recording it was given: two runs differ.
-const chips = Object.entries(man.paged), PAGE = man.nandPage;
+const chips = Object.entries(man.paged), PAGE = man.device.nandPage;
 const NAND_KEPT = 16 << 20;  // shortcut: a longer recording loses pages before they are read, raise it when one is
 let recorded = [];
 const fetches = { requests: 0, bytes: 0, ms: 0, ahead: 0 };

@@ -20,7 +20,7 @@ if [ -z "${KEEP:-}" ]; then
 fi
 BOARD=(); while IFS= read -r line; do BOARD+=("$line"); done < <(python3 "$(dirname "$0")/machine.py" "$BASE" "$RUN")
 START=$(python3 -c 'import time;print(time.time())')
-IT_TVOUT_READY=1 SPIKE_PROBE=$SECS SPIKE_SHOT=$RUN/screen.ppm "${CMD[@]}" "${BOARD[@]}" -display none -no-shutdown \
+DEVICE=$RUN/device.json IT_TVOUT_READY=1 SPIKE_PROBE=$SECS SPIKE_SHOT=$RUN/screen.ppm "${CMD[@]}" "${BOARD[@]}" -display none -no-shutdown \
   -audio "${AUDIO:-none}" -serial "file:$RUN/serial.log" "$@" 2> "$RUN/stderr.log" || true
 END=$(python3 -c 'import time;print(time.time())')
 # First lit second (luma > 0.03 after a dark spell) and the process's wall time.

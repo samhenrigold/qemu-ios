@@ -8,6 +8,7 @@
 // The page's log goes to stderr, its final canvas next to SPIKE_SHOT as a .png, the blocks of IT_TB_RECORD=/FILE as
 // FILE. CHROME_SECS (900) is the time limit.
 // SERVE=PORT only serves the page there, for a browser of your own, until it is stopped (play.sh).
+// DEVICE=FILE describes the device to the page (machine.py, which run.sh calls).
 // APPS=FILE lists apps beside the iPod, to be installed while it runs (IT_INSTALL: contrib/it-install's build), as JSON:
 //   [{ name, bundle, size, sha1, file, icon? }, or { name, copy } for legacystore.app's copy of that number]
 // SETS=DIR has what was recorded for apps, SHA1-OF-THE-EXECUTABLE.tbs and .jsonl (sets.mjs).
@@ -40,9 +41,8 @@ for (const p of new Set([...args, ...Object.values(env)].flatMap((a) => a.split(
 }
 const apps = process.env.APPS && JSON.parse(fs.readFileSync(process.env.APPS));
 const site = process.env.ARCHIVE, through = site?.startsWith('http:'), symbols = process.env.SYMBOLS && '/symbols.txt';
-const geometry = files.find((f) => f.endsWith('/geometry.json'));
-const { page_bytes = 4096, spare_bytes = 64 } = geometry ? JSON.parse(fs.readFileSync(geometry)) : {}, PAGE = page_bytes + spare_bytes;
-const manifest = JSON.stringify({ nandPage: PAGE, archive: through ? '/archive' : site, symbols, apps, args, env, files, paged, state, stateSize: state && fs.statSync(state).size, dirs: [...dirs] });
+const device = JSON.parse(fs.readFileSync(process.env.DEVICE)), PAGE = device.nandPage;
+const manifest = JSON.stringify({ device, archive: through ? '/archive' : site, symbols, apps, args, env, files, paged, state, stateSize: state && fs.statSync(state).size, dirs: [...dirs] });
 const here = import.meta.dirname, build = path.dirname(path.resolve(modPath));
 const routes = new Map([
   ['/', path.join(here, 'page.html')],

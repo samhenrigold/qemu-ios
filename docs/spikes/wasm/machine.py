@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""The emulator's arguments for a prepared device, one a line, as LightTouchMac's BootRecipe has them.
+"""The emulator's arguments for a prepared device, one a line, as LightTouchMac's BootRecipe has them; and what a page has
+to know of the device, as RUN/device.json, which run-chrome.mjs hands it as the manifest's `device`:
+  screen: points, `scale` pixels a point, `turn` degrees to turn the picture by to see it upright
+  nandPage: bytes of a NAND page with its spare    agent: contrib/it-agent answers    typing: its apps have it_typein
+  tilt: the line of the agent's report with the interface's angle, or null    files: it-media and it-region were seen to work
+  install: what legacystore.app is asked for, or null; symbols: symbols.py's list of this firmware, without which nothing can be checked
 usage: machine.py BASE RUN  (BASE: firmwarekit's output; RUN: the directory with the NAND and NOR the guest writes)"""
 import json, os, sys
 
@@ -28,5 +33,22 @@ else:
             "gid-blobs": None if kboot else blobs, "die-id": ":".join(identity["die-id"]), "wifi": "off"}
     if board in ("n88ap", "n90ap"):
         args["baseband"] = "on"
+SHAPES = {"k48ap": (1024, 768, 1), "n81ap": (320, 480, 2), "n90ap": (320, 480, 2)}
+# shortcut: the iPad's turn is a guess until its Home has been seen in a page
+width, height, scale = SHAPES.get(board, (320, 480, 1))
+version = tuple(map(int, lock["product_version"].split(".")))
+armv6, agent = board in ("n45ap", "m68ap", "n72ap"), version >= (2, 0)
+geometry = json.load(open(f"{base}/nand/geometry.json"))
+symbols = os.path.expanduser(f"~/Developer/ltm-scratch.noindex/wasm/archive/symbols-{lock['build']}.txt")
+json.dump({
+    "id": f"{board}-{lock['build']}", "model": lock["product_type"], "os": lock["product_version"],
+    "screen": {"width": width, "height": height, "scale": scale, "turn": 90 if board == "k48ap" else 0},
+    "nandPage": geometry["page_bytes"] + geometry["spare_bytes"], "buttons": ["home", "lock"],
+    "agent": agent, "typing": agent and armv6,
+    "tilt": "uidegrees" if version == (3, 1, 3) else "interface" if (3, 2) <= version < (8, 0) else None,
+    "files": f"{board}-{lock['build']}" == "n72ap-7E18",
+    "install": {"device": lock["product_type"], "os": lock["product_version"], "families": [1, 2] if board == "k48ap" else [1],
+                "symbols": symbols if os.path.exists(symbols) else None} if agent else None,
+}, open(f"{run}/device.json", "w"), indent=1)
 args = {k: v for k, v in args.items() if v is not None} | options
 print("-M", ",".join([MACHINES[board], *(f"{k}={str(v).replace(',', ',,')}" for k, v in args.items())]), *more, sep="\n")
