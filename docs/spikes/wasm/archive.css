@@ -33,7 +33,7 @@ html { overflow: hidden; overscroll-behavior: none; }
   display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: var(--round-size); height: var(--round-size); padding: 0; border: 1px solid rgb(255 255 255 / .12); border-radius: 50%;
   background: var(--fill); color: inherit; cursor: pointer; transition: background .15s, scale .12s;
 }
-.round svg { width: 48%; height: 48%; }
+.round svg { width: 55%; height: 55%; }
 .round:active { background: rgb(255 255 255 / .16); scale: .95; }
 .round:disabled { opacity: .5; }
 .round[aria-expanded=true] { background: rgb(255 255 255 / .16); border-color: rgb(255 255 255 / .24); }
@@ -230,7 +230,8 @@ body:not([data-body=ipod-touch]) #shell .home:active { background: linear-gradie
 #carrier :is(h3, p, ul, div, form > label:only-of-type:has(+ textarea)) { grid-column: 1 / -1; }
 #carrier label { display: grid; grid-template-columns: 4rem minmax(0, 1fr); gap: .5rem; align-items: center; }
 #carrier :is(input, textarea, button) { font: inherit; min-width: 0; min-height: 2.25rem; box-sizing: border-box; }
-#carrier textarea { resize: none; }
+#carrier textarea { resize: none; padding-block: .5rem; }
+#carrier :is(input:not([type=range]), textarea) { padding-inline: .75rem; border: 0; border-radius: 11px; background: var(--field); color: inherit; -webkit-user-select: text; user-select: text; }
 #carrier form > button { align-self: end; min-width: 4.5rem; }
 #carrier output { min-width: 4.5rem; text-align: end; font-variant-numeric: tabular-nums; }
 #carrier div { display: flex; gap: .5rem; }
