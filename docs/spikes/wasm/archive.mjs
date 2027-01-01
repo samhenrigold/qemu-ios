@@ -161,7 +161,9 @@ export function showArchive(guest, { archive, symbols, env, device }, log, colle
     return new Uint8Array(await reply.arrayBuffer());
   };
   // The .ipa of each installed app stays in the browser's cache, and the next visit installs it again (as in apps.mjs).
-  const kept = caches.open('installed'), keyOf = (app) => `/installed/archive/${encodeURIComponent(app.bundle_id)}`;
+  // Each device has its own; the iPod touch 2G's are where the first visitors' are.
+  const place = `/installed/${device.id === 'n72ap-7E18' ? 'archive' : device.id}/`;
+  const kept = caches.open('installed'), keyOf = (app) => place + encodeURIComponent(app.bundle_id);
   let busy = 0, hurry = 0;  // installs under way, and those the visitor waits for
   async function install(asked, before) {
     if (asked.size > MOST) return say(asked, { text: 'Install', about: 'Too large', disabled: true });
@@ -222,7 +224,7 @@ export function showArchive(guest, { archive, symbols, env, device }, log, colle
   async function installKept() {
     const cache = await kept;
     for (const request of await cache.keys()) {
-      if (!new URL(request.url).pathname.startsWith('/installed/archive/')) continue;
+      if (!new URL(request.url).pathname.startsWith(place)) continue;
       const reply = await cache.match(request), app = JSON.parse(decodeURIComponent(reply.headers.get('X-App')));
       waiting.push({ app, reply });
       say(app, { text: 'Open', about: app.about, waiting: true });
