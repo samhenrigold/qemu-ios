@@ -121,6 +121,9 @@ Run as root (drops to mobile) or mobile:
 /tmp/itmedia /tmp/song.plist staging-id
 ```
 
+`itmedia PLIST ID FILE` and `itphoto ID FILE` first move FILE, owned by mobile, to its place in the staging tree, for
+a host that has only the agent and no AFC.
+
 Title, filename and duration are required. The helper rounds fractional milliseconds
 to a positive whole-millisecond NSNumber at the native purchase boundary: 7E18
 silently stores zero duration for a fractional value. Optional: `artist`, `album`,

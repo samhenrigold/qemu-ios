@@ -58,4 +58,9 @@ int64_t ipod_agent_call(IPodAgent *a, unsigned op, uint64_t token,
  * token) and the host's keys (QC_POLL_INPUT, QC_PEEK_INPUT: the address space of the app the agent says is in front).
  * Everything, until a v7 agent claims. */
 bool ipod_agent_allows(IPodAgent *a, unsigned op, uint64_t token, uint64_t space, int64_t now_ms);
+/* The app in front has a focused text field, as its it_typein says (a poll's length; an older one's is 0). */
+bool ipod_agent_wants_text(IPodAgent *a, int64_t now_ms);
+/* The http or https address the app in front last opened (at most IT_AGENT_CHUNK_MAX printable ASCII characters), or
+ * NULL. Once a host has called this, the guest leaves those addresses to it and no longer opens them in Safari. */
+char *ipod_agent_take_link(IPodAgent *a);
 #endif

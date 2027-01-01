@@ -190,6 +190,14 @@ guest played before that is not caught up on. The audio context runs at the gues
 - `audio.py` measures it, silently: samples against the native wav backend, delay, dropouts, touch to sound. it_play.c
   plays a file in the guest. `node --test audio-worklet.test.mjs` checks the ring's reader.
 
+## Hooks
+
+hooks.mjs connects what is neither picture, sound, touch nor tilt. It needs IT_TYPEIN (contrib/it-agent's it_typein.dylib,
+put in the guest at the start: apps opened after that have it, SpringBoard keeps the state's).
+- Typing goes to the guest while one of its fields has the focus. A computer needs nothing for it; a phone shows its
+  keyboard only for a tap, so it gets a button.
+- A copy in the guest reaches the page after the clipboard worker is up, 40 s after the guest booted.
+
 ## Recommendation
 
 **No-go for building on TCI.** About 22 guest MIPS (4% of the device, 25x slower than native) is a demo, not an

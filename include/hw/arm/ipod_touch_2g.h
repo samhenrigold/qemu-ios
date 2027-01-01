@@ -313,6 +313,9 @@ typedef struct {
     uint64_t rtc_epoch;       /* "rtc-epoch": pcf50633_set_rtc_epoch */
 } IPodTouchMachineState;
 
+/* A character typed on the host: the app in front takes it (QC_POLL_INPUT), or drops it without a focused field. */
+void ipod_touch_kbd_enqueue(IPodTouchMachineState *nms, uint16_t ch);
+
 /*
  * The Bluetooth HCI that lives on UART1 (hw/arm/ipod_touch_bt.c). Returns
  * `user` unchanged if the user pointed -serial at that port, so the HCI can be
