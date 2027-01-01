@@ -245,6 +245,17 @@ put in the guest at the start: apps opened after that have it, SpringBoard keeps
   and some name the wrong side, so neither is enough alone. The iPod is held the same way. R turns it by hand.
 - Out of sight, the page holds the machine. A test can define document.hidden and dispatch visibilitychange.
 
+## A kept iPod and a new build
+
+keep.mjs keeps a visitor's iPod for the build and the Home state it came from, so another of either starts afresh. A build
+with `saves-as.wasm` beside it, a copy of an older build's qemu-system-arm.wasm, takes that one's iPods, and the older one
+takes its. That is allowed only if since then
+- no device's vmstate changed, nor what the GL bridge, the NAND's controller and spike-keep.c write, and
+- the board's devices and memory are the same.
+
+The Home state needs no care: another one still makes another iPod. A third build gets the first one's wasm again, not the
+second's. Try it both ways before it goes out.
+
 ## Recommendation
 
 **No-go for building on TCI.** About 22 guest MIPS (4% of the device, 25x slower than native) is a demo, not an
