@@ -122,7 +122,7 @@ const server = http.createServer(async (req, res) => {
     if (url === '/shot') fs.writeFileSync(env.SPIKE_SHOT.replace(/\.ppm$/, '') + '.png', body);
     if (url === '/done' && !process.env.SERVE) {
       ended = Number(body);
-      setTimeout(stop, 5000, ended);  // a page that failed stays
+      setTimeout(stop, 5000, ended).unref();  // a page that failed stays
     }
     return;
   }
