@@ -29,6 +29,7 @@ class Connection {
   #away = 0;
   #window = WINDOW;
   #tries = 0;
+  #again = 0;
   #idle = 0;
   #age = 0;
   #waiting = [];
@@ -98,6 +99,9 @@ class Connection {
     if (flags & RST) return this.drop();
     if (flags & SYN) return this.#queue[0]?.flags & SYN ? this.#emit(this.#queue[0]) : undefined;
     if (flags & ACK) {
+      // Three times the same answer to what came after a lost segment: that one again.
+      if (!this.#away || data.length || acked !== this.#queue[0].at || window !== this.#window) this.#again = 0;
+      else if (++this.#again === 3) this.#emit(this.#queue[0]);
       this.#window = window;
       while (this.#away && ((acked - this.#queue[0].end) | 0) >= 0) {
         this.#queue.shift();

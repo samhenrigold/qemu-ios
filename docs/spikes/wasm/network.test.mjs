@@ -51,7 +51,7 @@ class Guest {
     assert.equal(total, 65535, 'checksum');
     const at = p.readUInt32BE(38), flags = p[47], data = p.subarray(54);
     if (data.length && this.lose(this.seen++)) return;
-    if (!(flags & SYN) && ((at - this.next) | 0) > 0) return;
+    if (!(flags & SYN) && ((at - this.next) | 0) > 0) return flags & RST ? undefined : this.tcp(ACK);
     this.flags |= flags;
     if (flags & RST) return;
     if (flags & SYN) this.next = at;
@@ -86,9 +86,10 @@ test('a request in pieces gets its reply, and the connection is let go', async (
   assert(guest.flags & RST);
 });
 
-test('a long reply goes through a small window, and a lost segment is sent again', async () => {
+test('a long reply goes through a small window, and a lost segment is sent again at once', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
   const body = Buffer.alloc(300000, 'abcdefghij\n');
-  const guest = new Guest(page(body), { lose: (n) => n === 3 || n === 90 });
+  const guest = new Guest(page(body), { lose: (n) => n === 40 || n === 90 });
   guest.window = 8000;
   const reply = await guest.ask('GET http://plain.test/ HTTP/1.0\r\n\r\n');
   assert.equal(reply.slice(reply.indexOf('\r\n\r\n') + 4), body.toString());
