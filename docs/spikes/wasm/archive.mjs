@@ -1,6 +1,6 @@
 // legacystore.app's whole archive beside the iPod: a sidebar, or on a narrow screen a sheet to drag up. Its answers hold only
 // what this iPod runs, so nothing else is listed: it could not be installed, and most of the archive is made for later ones.
-import { download } from './apps.mjs';
+import { download, GAVE_WAY } from './apps.mjs';
 import { refusal } from './ipa.mjs';
 
 const IPOD = 'device=iPod2,1&os=3.1.3&limit=50';
@@ -198,15 +198,22 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
     };
     try {
       tool ??= await read(`/f${env.IT_INSTALL}`);
-      const turn = last.then(() => guest.install(stream, getApp, tool, before && (() => guest.playing() && !hurry)));
+      // One that comes back makes way for what the visitor asks for, and starts again after it.
+      const later = () => guest.playing() && !hurry, givesWay = () => hurry && opening !== app.bundle_id;
+      const turn = last.then(() => guest.install(stream, getApp, tool, before && later, before && givesWay));
       last = turn.catch(() => {});
       const said = await turn;
       say(app, { text: 'Open', about: app.about });
       log(`page: installed ${app.name} (${app.ipa_id}, ${app.size} bytes): downloaded, installed at ${before ? 'an earlier visit' : got}, ${seconds()} s; ${said}`);
     } catch (e) {
-      log(`page: ${app.name} (${app.ipa_id}): ${e.stack}`);
-      say(asked, reason ? { text: 'Install', about: reason, disabled: true } : { text: 'Try Again', about: got ? 'Could not be installed' : 'Could not be downloaded' });
-      await (await kept).delete(keyOf(asked));
+      if (e === GAVE_WAY) {
+        say(app, { text: 'Open', about: app.about, waiting: true });
+        waiting.splice(opening ? 1 : 0, 0, { app, reply: new Response(before) });
+      } else {
+        log(`page: ${app.name} (${app.ipa_id}): ${e.stack}`);
+        say(asked, reason ? { text: 'Install', about: reason, disabled: true } : { text: 'Try Again', about: got ? 'Could not be installed' : 'Could not be downloaded' });
+        await (await kept).delete(keyOf(asked));
+      }
     }
     await placed;
     await guest.agent(`dlicon cancel ${stream}`).catch(complain);
@@ -227,7 +234,7 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
       say(app, { text: 'Open', about: app.about, waiting: true });
     }
     while (waiting.length) {
-      while (guest.playing() && !hurry) await new Promise((done) => setTimeout(done, 500));
+      while (hurry ? !opening : guest.playing()) await new Promise((done) => setTimeout(done, 500));
       const { app, reply } = waiting.shift();
       await install(app, await reply.blob());
       if (opening !== app.bundle_id) continue;
