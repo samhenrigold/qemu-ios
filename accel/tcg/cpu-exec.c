@@ -244,7 +244,7 @@ static inline TranslationBlock *tb_lookup(CPUState *cpu, TCGTBCPUState s)
         it_acct_lookups++;
     }
     for (int way = 0; way < 2; way++) {
-        tb = qatomic_read(&jc->array[hash + way].tb);
+        tb = tb_jmp_cache_tb(jc, hash + way);
         if (likely(tb &&
                    jc->array[hash + way].pc == s.pc &&
                    tb->cs_base == s.cs_base &&
@@ -254,7 +254,7 @@ static inline TranslationBlock *tb_lookup(CPUState *cpu, TCGTBCPUState s)
         }
     }
     if (unlikely(it_acct_on)) {
-        tb = qatomic_read(&jc->array[hash].tb);
+        tb = tb_jmp_cache_tb(jc, hash);
         it_acct_jc_misses++;
         if (!tb) {
             it_acct_jc_empty++;
@@ -452,7 +452,7 @@ const void *HELPER(lookup_tb_probe)(CPUArchState *env, uint64_t pc,
     uint32_t h = tb_jmp_cache_hash_func(pc, cs_base) & ~1;
 
     for (int way = 0; way < 2; way++) {
-        TranslationBlock *tb = qatomic_read(&jc->array[h + way].tb);
+        TranslationBlock *tb = tb_jmp_cache_tb(jc, h + way);
 
         if (likely(tb && jc->array[h + way].pc == pc &&
                    tb->cs_base == cs_base && tb->flags == (uint32_t)key &&

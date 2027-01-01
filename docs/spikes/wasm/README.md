@@ -90,14 +90,16 @@ Sizes:
 6. State: `save-home.py NAME build-native/qemu-system-arm` boots natively, waits for the lock screen, slides to
    unlock over QMP `input-send-event`, then runs `stop` and `migrate file:`. The resulting state loads in the wasm
    build under Node and in Chrome. The device set must match: no FFmpeg and no GLES bridge on both sides.
+   A state that a page downloads is a third smaller with its free memory zeroed: save-app.py with `put:it_empty:755:/var/tmp/it_empty
+   run:/var/tmp/it_empty:48:2` last (it_empty.c, built as contrib/it-install is). Keep the old state: what visitors saved
+   is on its NAND.
 7. Browser: `bench.py launch NAME -- node run-chrome.mjs build-wasm/qemu-system-arm.mjs` runs `page.html` in
    headless Chrome with the Node runner's command line. A server on 127.0.0.1 sends COOP and COEP and serves only
    the files the command line names. The page loads the state and boot files into MEMFS first. It fetches the NAND
-   as the guest reads it, with synchronous requests of 16 pages, twice as many each time it reads on, and keeps writes
-   in the tab.
+   as the guest reads it, with synchronous requests of 64 pages, and keeps writes in the tab.
 8. The NAND over a slow line: every run leaves the pages its guest read in `nand.json`. `SPIKE_NAND=FILE` fetches those
-   in the background once the saved state is there, and the run adds its own; give it two or three runs of a scene, for no
-   two read the same. `NET=50:20` serves the NAND with a 50 ms round trip at 20 Mbit/s, and `NET=50:20:all`
+   in the background once the saved state is there; give it the pages of two or three runs of a scene, for no two read the
+   same. `NET=50:20` serves the NAND with a 50 ms round trip at 20 Mbit/s, and `NET=50:20:all`
    everything. `PACK=DIR` packs what a site would: the saved state comes in pieces of 4 MB, each a file of its own
    (`/state/N`), for a range of a packed file can't be unpacked.
 
@@ -157,6 +159,21 @@ Safari on an iPhone. Safari's page process may use 2 GB on an iPhone 15 Pro and 
   by hand, and see collect_garbage() (tcg/wasm64.c).
 - A profile with names: `__XPC_JSC_useJITDump=1 __XPC_JSC_jitDumpDirectory=$TMPDIR` in the environment writes a jitdump
   with the address of each function, for the addresses `sample` leaves unnamed.
+- `xcrun xctrace record --template 'CPU Counters' --attach PID` says what the vCPU waits for. In a Real Racing 2 race that
+  was code (about 40%) and data (a quarter); a fifth of its cycles or less did work. So fewer instructions bring little,
+  and what counts is how much code and how many cache lines a run through a few thousand blocks touches.
+- A tail call costs 5 to 8 ns, most of it a chain of signing, storing, loading and checking the return address. Returning
+  to a loop that calls the next function costs 3 to 4 (out_run() in tcg/wasm64.c).
+- It ignores branch hints, and lays both ways of an `if` in front of what follows it, whichever is the rare one.
+- A memory access at a constant address takes an instruction more in the optimized tier than in the one before.
+- It optimizes a function after 50,000 / 15 calls (Options::thresholdForOMGOptimizeAfterWarmUp); the source of January 2027
+  counts up to 240 a call instead of 15, by the function's size. Compiled code and that count belong to a module, not to
+  its instances: calls in one worker optimize a function for another that was sent the same module.
+- Tried without gain on a quiet Mac: that many calls ahead of time (one run of Real Racing 2); and, in Cube Runner too,
+  the slow paths of accesses in a module of their own, as WebKit copies a function into a caller that calls it in 0.3% of its runs, but not
+  from another module; one exit for all blocks of a function.
+- Time builds with nothing else running, or next to a load that is always the same: a busy Mac, which takes cache away from
+  the page, made the vCPU's time 1.6 times as long, and the calls ahead of time looked like a gain of 7 to 14% there.
 
 ## Coroutines
 
@@ -187,7 +204,9 @@ from.
   (`SETS=DIR`), and for `SHA1.jsonl`, its WebGL programs, and hands the blocks over once the app is installed: what is in memory is then compiled while the iPod has nothing
   to do and the page is seen, before the app is opened. `SHA1.nand.json` names the pages of the system that the app reads:
   they are fetched while it is installed, those of Home's list (`SPIKE_NAND`, which play.sh passes) before that, and neither
-  while an app downloads. A list fits only the NAND it was recorded with. Files from before 2027 do not load, and the log says so.
+  while an app downloads. For an app without a list `common.nand.json` comes instead, once, which is what all the recorded ones read. A list fits only the NAND it was recorded with.
+  What a site stores is files: the NAND in runs of 64 pages (`/nand/N`), and the pages a list names, 256 in a piece
+  (`SHA1.nand.json.N`), each packed by itself (paged-file.mjs, runFile and listFile). Home's 17.6 MB are 5.4 that way. Files from before 2027 do not load, and the log says so.
 
 ## Sound
 

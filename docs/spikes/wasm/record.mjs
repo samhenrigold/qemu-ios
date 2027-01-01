@@ -3,7 +3,7 @@
 // from its launch on; without, it is Home, and the iPod's own apps are opened too.
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 const START = 9000;  // from a launch to the app's first own screen
-const OWN = ['com.apple.Preferences', 'com.apple.mobilenotes', 'com.apple.mobilesafari', 'com.apple.mobileslideshow-Photos', 'com.apple.mobileipod-MediaPlayer'];
+const OWN = ['com.apple.Preferences', 'com.apple.mobilenotes', 'com.apple.mobilesafari', 'com.apple.mobileslideshow-Photos', 'com.apple.mobileipod-AudioPlayer'];
 const SPOTS = [[160, 240], [160, 330], [160, 414], [80, 240], [240, 240], [160, 150], [40, 440], [280, 40]];
 
 export async function record(guest, { apps, env }, log) {

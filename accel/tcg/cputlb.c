@@ -289,7 +289,7 @@ static void tb_jmp_cache_clear_page(CPUState *cpu, vaddr page_addr)
             continue;
         }
         for (i = 0; i < TB_JMP_PAGE_SIZE; i++) {
-            qatomic_set(&each->array[i0 + i].tb, NULL);
+            tb_jmp_cache_drop(each, i0 + i);
         }
     }
 }

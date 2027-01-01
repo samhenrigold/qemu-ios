@@ -43,10 +43,9 @@
 <button id="home">Home</button>
 <ul id="apps" hidden></ul>
 <script type="module">
-import { Ahead, drainOps, fetchBytes, LIST_MAX, Nand, PIECE, placesIn } from './paged-file.mjs';
+import { drainOps, fetchListed, fetchRun, Nand, PIECE, RUN } from './paged-file.mjs';
 import { claimKept, eraseButton, eraseKept, findKept, forgetOld, isThere, keepIn, keepIpod, keptPicture, readOps } from './keep.mjs';
 import { Guest, listApps } from './apps.mjs';
-import { fetchAtMost } from './sets.mjs';
 import { layOut, showArchive } from './archive.mjs';
 import { fitScreen, GLASS, takeControls } from './controls.mjs';
 import { fetchManifest, kindOf, nameOf } from './devices.mjs';
@@ -186,47 +185,48 @@ const state = man.state && drainOps(man.stateSize, fetchState, collectGarbage, (
 log(`page: ${man.files.length} files fetched ${since()}`);
 
 // The NAND. What the guest reads was recorded, for Home (SPIKE_NAND, a run's nand.json) and for apps (sets.mjs), and comes in
-// the background once the saved state has; for what was not, the guest waits. A run adds what it reads to the recording it
-// was given: two runs differ.
-const chips = Object.entries(man.paged), PAGE = man.device.nandPage, NAND = `/${man.device.id}/nand`;
+// the background once the saved state has; for what was not, the guest waits.
+const chips = Object.entries(man.paged), PAGE = man.device.nandPage;
 const NAND_KEPT = 32 << 20;
-let recorded = [], restoring = Boolean(man.state);
-const fetches = { requests: 0, bytes: 0, ms: 0, ahead: 0 };
-function fetchRun(place, count) {
-  const t = performance.now(), start = place * PAGE, bytes = fetchBytes(NAND, start, start + count * PAGE);
+let restoring = Boolean(man.state), appLists = 0;
+const fetches = { requests: 0, ms: 0, ahead: 0 };
+const nand = new Nand(chips.length, chips[0]?.[1], NAND_KEPT / PAGE, (n) => {
+  const t = performance.now(), run = fetchRun(`/${man.device.id}/nand/${n}`, PAGE);
   fetches.requests++;
-  fetches.bytes += bytes.length;
   fetches.ms += performance.now() - t;
-  return bytes;
-}
-const fetchPages = (place, count) => pagesFrom(NAND, place, count).then((pages) => {
-  fetches.ahead += count;
-  return pages;
-});
-async function pagesFrom(url, place, count) {
-  const start = place * PAGE;
-  // Not in the browser's cache: Chrome lets one request at a time at a cached address, and the guest's would wait too.
-  const reply = await fetch(url, { priority: 'low', cache: 'no-store', headers: { Range: `bytes=${start}-${start + count * PAGE - 1}` } });
-  if (reply.status !== 206) throw new Error(`the NAND: ${reply.status}`);
-  return new Uint8Array(await reply.arrayBuffer());
-}
-const nand = new Nand(chips.length, chips[0]?.[1], NAND_KEPT / PAGE, fetchRun, PAGE);
-const ahead = new Ahead(nand, fetchPages, () => restoring || guest.downloads > 0);
-async function fetchAhead(url) {
+  return run;
+}, PAGE);
+// A run of another disk than this device's own (rescue.mjs).
+const runsOf = (id) => async (n) => {
+  const reply = await fetch(`/${id}/nand/${n}`, { priority: 'low' });
+  const file = new Uint8Array(await reply.arrayBuffer());
+  if (!reply.ok || file.length !== 1 + RUN * PAGE) throw new Error(`the old disk: ${reply.status}, ${file.length} bytes`);
+  return file.subarray(1);
+};
+const lineTaken = () => restoring || guest.downloads > 0;
+// Whether there is such a list.
+async function fetchAhead(name, waits) {
+  const list = `/${man.device.id}/sets/${name}.nand.json`;
   try {
-    const list = await fetchAtMost(url, LIST_MAX);
-    if (!list) return [];
-    const places = placesIn(new TextDecoder().decode(list), chips.length * chips[0][1] / PAGE);
-    await ahead.add(places);
-    log(`page: ${places.length} NAND pages ahead, ${fetches.ahead} fetched ${since()}`);
-    return places;
+    fetches.ahead += await fetchListed(nand, async (n) => {
+      const reply = await fetch(`${list}.${n}`, { priority: 'low' });
+      if (!reply.ok) throw Object.assign(new Error(reply.status), { none: reply.status === 404 && !n });
+      return new Uint8Array(await reply.arrayBuffer());
+    }, waits);
+    log(`page: ${fetches.ahead} NAND pages fetched ahead ${since()}`);
   } catch (e) {
-    log(`page: NAND not fetched ahead: ${e}`);
-    return [];
+    log(`page: no NAND pages of ${list} ahead: ${e.message}`);
+    return !e.none;
   }
+  return true;
 }
-guest.onProgram = (name) => fetchAhead(`/${man.device.id}/sets/${name}.nand.json`);
-if (man.env.SPIKE_NAND) fetchAhead(`/f${man.env.SPIKE_NAND}`).then((places) => { recorded = places; });
+let common;  // what apps read, for the first one that has no list
+guest.onProgram = async (name) => {
+  appLists++;
+  if (!await fetchAhead(name, lineTaken)) await (common ??= fetchAhead('common', lineTaken));
+  appLists--;
+};
+if (man.env.SPIKE_NAND) fetchAhead('home', () => lineTaken() || appLists > 0);
 
 // What the page shows, as a PPM.
 function shownPicture() {
@@ -242,7 +242,7 @@ async function saveScreen(FS) {
     await fetch(`/save/${name}`, { method: 'POST', body: FS.readFile(dir + name) });
   }
   for (const record of [man.env.IT_TB_RECORD, man.env.IT_WEBGL_RECORD, man.env.IT_VIDEO_DUMP]) if (record && FS.analyzePath(record).exists) await fetch(`/save/${record.replace(/.*\//, '')}`, { method: 'POST', body: FS.readFile(record) });
-  await fetch('/save/nand.json', { method: 'POST', body: JSON.stringify([...new Set([...recorded, ...nand.read])]) });
+  await fetch('/save/nand.json', { method: 'POST', body: JSON.stringify([...nand.read]) });
   if (drawn.copied.length) await fetch('/save/canvas.ppm', { method: 'POST', body: shownPicture() });
   const ppm = FS.readFile(man.env.SPIKE_SHOT);
   const head = /^P6\n(\d+) (\d+)\n255\n/.exec(new TextDecoder().decode(ppm.subarray(0, 32)));
@@ -432,7 +432,7 @@ const M = await factory({
   }],
   print: () => {},
   printErr: (s) => {
-    if (s.startsWith('spike-stat')) s += ` nand_requests=${fetches.requests} nand_bytes=${fetches.bytes} nand_ms=${fetches.ms.toFixed(1)} nand_ahead=${fetches.ahead}`;
+    if (s.startsWith('spike-stat')) s += ` nand_requests=${fetches.requests} nand_bytes=${fetches.requests * RUN * PAGE} nand_ms=${fetches.ms.toFixed(1)} nand_ahead=${fetches.ahead}`;
     log(s);
     if (s.startsWith('spike: the kept iPod loaded')) {
       loadingKept = false;
@@ -480,7 +480,7 @@ if (man.env.SPIKE_LIVE) {
     keep();
   }
   else if (keeps) {
-    const back = bringBack(man, nand.erased, (id) => (place, count) => pagesFrom(`/${id}/nand`, place, count), log);
+    const back = bringBack(man, nand.erased, runsOf, log);
     guest.stash = back.then((b) => b.files ?? new Map());
     back.then(async ({ lost, old, aside }) => {
       if (lost === undefined) return;  // nothing takes the old one's place in this visit

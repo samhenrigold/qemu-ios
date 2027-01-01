@@ -1,6 +1,7 @@
-/* it_empty MB [KEEP]: fills memory with zeros until it holds MB of it or KEEP MB (4) are left, and gives it back: the kernel
- * drops its file caches for that, and a saved state has nothing of a page of zeros. save-app.py starts it, before the apps
- * whose files the state is to have. No CRT: contrib/armv6-toolchain/README.md. */
+/* it_empty MB [KEEP]: fills memory with zeros until it holds MB of it or KEEP MB (4) are left, gives it back and removes its
+ * own file. A saved state has nothing of a page of zeros, and the old bytes in free memory are a third of one: with MB a
+ * little under the "free" it prints, they go and the iPod stays as warm as it is. With more the kernel drops its file caches
+ * too. save-app.py runs it last: an app opened after it leaves old bytes again. No CRT: contrib/armv6-toolchain/README.md. */
 #include <mach/mach.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +30,7 @@ int main(int argc, char **argv)
 {
     unsigned most = argc > 1 ? atoi(argv[1]) : 0, keep = argc > 2 ? atoi(argv[2]) : 4, held = 0;
 
+    unlink(argv[0]);
     left("before", 0);
     while (held < most && left(NULL, held) > keep) {
         vm_address_t at = 0;
