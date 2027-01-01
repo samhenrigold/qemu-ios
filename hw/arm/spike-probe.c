@@ -32,6 +32,7 @@
 #include "exec/icount.h"
 #include "system/runstate.h"
 #include "qapi/error.h"
+#include "qemu/error-report.h"
 #include "qapi/qapi-commands-misc.h"
 #include "hw/arm/spike-probe.h"
 #include "hw/arm/ipod-agent.h"
@@ -304,7 +305,7 @@ static void spike_running(void *opaque, bool running, RunState state)
  * a buffer, that LENGTH is the next one's stream (0: none); 't', the blocks
  * recorded for it; 'q', whether the page is hidden. For hooks.mjs: 'g', tell the page what the guest does
  * (Module.onGuest), with 2 also taking the web links it opens; 'k', type the character LENGTH; 'v', a string for the
- * guest's pasteboard; 'z', hold the machine (1) or let it go on (0). False when there is no room now. Pointers are
+ * guest's pasteboard; 'z', hold the machine (1) or let it go on (0); 's', give the page what it keeps (Module.onKept), all of the NAND's if LENGTH is 2. False when there is no room now. Pointers are
  * doubles, which JavaScript's numbers are. */
 EMSCRIPTEN_KEEPALIVE double spike_buffer(int size);
 EMSCRIPTEN_KEEPALIVE double spike_buffer(int size)
@@ -379,6 +380,32 @@ static void live_tell_guest(IPodAgent *agent)
 
 static bool live_hidden;
 
+/* To the page's Module.onKept, which copies them before this returns: the memory, what the NAND and NOR hold, and the
+ * devices in /keep.dev, all of one moment. */
+static void live_keep(bool all)
+{
+    bool runs = runstate_is_running();
+    int64_t start = qemu_clock_get_us(QEMU_CLOCK_REALTIME);
+    Error *err = NULL;
+    uint32_t pages = 0;
+
+    if (runs) {
+        vm_stop(RUN_STATE_PAUSED);
+    }
+    SpikeKept *changed = spike_keep_save("/keep.dev", all, &pages, &err);
+    int64_t collected = qemu_clock_get_us(QEMU_CLOCK_REALTIME);
+    if (err) {
+        warn_report_err(err);
+    }
+    MAIN_THREAD_EM_ASM({ Module.onKept($0, $1); }, (double)(uintptr_t)changed, pages);
+    g_free(changed);
+    if (runs) {
+        vm_start();
+    }
+    fprintf(stderr, "spike: kept: collected in %.1f ms, stood still for %.1f ms, %u pages of memory\n", (collected - start) / 1e3,
+            (qemu_clock_get_us(QEMU_CLOCK_REALTIME) - start) / 1e3, pages);
+}
+
 static void live_agent(LiveInput *e, IPodAgent *agent)
 {
     IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(qdev_get_machine());
@@ -408,6 +435,8 @@ static void live_agent(LiveInput *e, IPodAgent *agent)
         g_free(e->data);
     } else if (e->op[0] == 'z') {
         live_hold(e->x);
+    } else if (e->op[0] == 's') {
+        live_keep(e->x == 2);
     } else if (e->op[0] == 'w') {
         lis302dl_apply_motion(nms->lis302dl_state, (double[3]){ e->x / 64.0, e->y / 64.0, (int8_t)e->op[1] / 64.0 });
     } else {
@@ -441,7 +470,7 @@ static void live_poll(void *opaque)
         } else if (e->op[0] == 'e') {
             tb_trace_save();
             probe_quit();
-        } else if (strchr("rbngkvwztq", e->op[0])) {
+        } else if (strchr("rbngkvwzstq", e->op[0])) {
             live_agent(e, agent);
         } else {
             probe_input(e->op, e->x, e->y);
@@ -515,6 +544,20 @@ static void probe_cont(void *opaque)
         timer_mod(cont_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 10);
         return;
     }
+#ifdef __EMSCRIPTEN__
+    if (getenv("SPIKE_KEEP")) {
+        spike_keep_base();
+        if (!access("/keep.mem", R_OK)) {
+            int64_t start = qemu_clock_get_us(QEMU_CLOCK_REALTIME);
+            spike_keep_load("/keep.mem", "/keep.dev", &error_fatal);
+            unlink("/keep.mem");
+            unlink("/keep.dev");
+            unlink("/keep.gl");
+            unlink("/keep.phys");
+            fprintf(stderr, "spike: the kept iPod loaded in %.1f ms\n", (qemu_clock_get_us(QEMU_CLOCK_REALTIME) - start) / 1e3);
+        }
+    }
+#endif
     if (getenv("SPIKE_LIVE") && events) {
         preload_due = true;             /* it takes a second or more: the visitor sees the picture first */
     } else if (!strstr(script_next ?: "", ":p")) {

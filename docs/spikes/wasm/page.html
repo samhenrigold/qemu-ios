@@ -37,7 +37,8 @@
 <button id="home">Home</button>
 <ul id="apps" hidden></ul>
 <script type="module">
-import { drainOps, fetchBytes, Nand, PAGE, RUN } from './paged-file.mjs';
+import { drainOps, ERASED, fetchBytes, Nand, PAGE, RUN } from './paged-file.mjs';
+import { claimKept, eraseButton, eraseKept, findKept, keepIpod, readOps } from './keep.mjs';
 import { Guest, listApps } from './apps.mjs';
 import { showArchive } from './archive.mjs';
 import { fitScreen, takeControls } from './controls.mjs';
@@ -67,14 +68,22 @@ globalThis.Worker = class extends Worker {
     threads.push(this);
   }
 };
-let failure;
+let failure, keeps = false, loadingKept = false;
 async function fail(text, why) {
   if (failure) return;
   failure = text;
   threads.forEach((t) => t.terminate());
+  if (loadingKept && !/CONTEXT LOST/.test(why) && reason(why) !== NO_MEMORY) {  // damaged in a way its checksums don't show: start with the one before
+    log(`page: the kept iPod did not load: ${why}`);
+    await sending;
+    await eraseKept(kept.name);
+    location.reload();
+    return;
+  }
   document.getElementById('screen').hidden = true;
   const shown = document.getElementById('failed');
   shown.firstChild.textContent = text;
+  if (keeps) shown.append(' ', eraseButton(eraseKept));  // in case it's the kept iPod that can't go on
   shown.hidden = false;
   log(`page: failed ${since()}: ${why}`);
   log(`page: shows "${text}"`);
@@ -320,6 +329,22 @@ if (warmed) {
 
 let lit = false, FS;
 const guest = new Guest();
+const nor = man.files.find((p) => p.endsWith('/nor-rw.bin'));
+let kept = null;
+keeps = !!man.env.SPIKE_KEEP && !!navigator.storage?.getDirectory && await claimKept();
+if (keeps) {
+  const begun = performance.now();
+  kept = await findKept(man.identity, ERASED, log).catch((e) => log(`page: ${e.stack}`));
+  if (kept) nand.written = kept.nand;
+  log(`page: ${kept ? 'a kept iPod' : 'no kept iPod'}, looked and checked in ${(performance.now() - begun).toFixed(0)} ms`);
+  navigator.storage.persist().then((yes) => log(`page: storage persists: ${yes}`), () => {});
+}
+const withOps = (p, size, ops) => {
+  FS.writeFile(p, '');
+  const { node } = FS.lookupPath(p);
+  node.usedBytes = size;
+  node.stream_ops = { ...node.stream_ops, ...ops };
+};
 const { default: factory } = await import('/qemu-system-arm.js');
 const M = await factory({
   arguments: man.args,
@@ -333,20 +358,24 @@ const M = await factory({
     FS = M.FS;
     for (const d of man.dirs) FS.mkdirTree(d);
     man.files.forEach((p, i) => FS.writeFile(p, new Uint8Array(data[i]), { canOwn: true }));
-    const withOps = (p, size, ops) => {
-      FS.writeFile(p, '');
-      const { node } = FS.lookupPath(p);
-      node.usedBytes = size;
-      node.stream_ops = { ...node.stream_ops, ...ops };
-    };
     chips.forEach(([p, size], chip) => withOps(p, size, nand.ops(chip)));
     if (man.state) withOps(man.state, man.stateSize, state);
     Object.assign(M.ENV, man.env);
+    if (kept) {
+      loadingKept = true;
+      for (const name of ['mem', 'dev', 'gl', 'phys']) withOps(`/keep.${name}`, kept[name].reduce((sum, b) => sum + b.length, 0), readOps(kept[name]));
+      FS.writeFile(nor, kept.nor[0], { canOwn: true });
+      kept = { name: kept.name, at: kept.at, streams: kept.streams };
+    }
   }],
   print: () => {},
   printErr: (s) => {
     if (s.startsWith('spike-stat')) s += ` nand_requests=${fetches.requests} nand_bytes=${fetches.bytes} nand_ms=${fetches.ms.toFixed(1)} nand_ahead=${fetches.ahead}`;
     log(s);
+    if (s.startsWith('spike: the kept iPod loaded')) {
+      loadingKept = false;
+      collectGarbage();
+    }
     if (/CONTEXT LOST|load of migration failed/.test(s)) fail(STOPPED, s);
     if (!lit && +/^spike .*luma=(\S+)/.exec(s)?.[1] > 0.1) {
       lit = true;
@@ -374,6 +403,7 @@ if (man.env.SPIKE_LIVE) {  // the page is played by hand
   new ResizeObserver(() => requestAnimationFrame(fitScreen)).observe(document.body);
   takeControls(M, log);
   connect(guest, M, man, log);
+  if (keeps) keepIpod(guest, { M, FS, withOps, nand, blank: ERASED, nor, identity: man.identity, kept, log });
 }
 if (man.env.SPIKE_RECORD) import('./record.mjs').then(({ record }) => record(guest, man, log));
 else if (man.apps) listApps(guest, man, log, collectGarbage);

@@ -1,6 +1,6 @@
 // The NAND, too big to load: a run of pages is fetched the first time one of them is read, and writes stay in memory.
 export const PAGE = 4096 + 64, RUN = 16;  // a page has its spare after it; RUN pages come at a time
-const ERASED = new Uint8Array(PAGE);
+export const ERASED = new Uint8Array(PAGE);
 
 // The guest's pages go round the chips, a page of each, first in one block and then in the next. The NAND is served in
 // that order, so that what the guest reads in a row is one range: a page's place in it, and what is at a place.
@@ -34,6 +34,7 @@ export function fetchBytes(url, start, end) {
 export class Nand {
   written = new Map();
   held = new Map();  // the least recently used first
+  unsaved = new Set();  // the places written since the last save (keep.mjs)
   read = new Set();  // every place the guest read, in order
 
   // fetchRun(place) returns the RUN pages from there; LIMIT is how many pages that were not written are kept.
@@ -84,10 +85,12 @@ export class Nand {
           if (n === PAGE) {
             this.written.set(place, bytes.some((b) => b) ? bytes.slice() : ERASED);
           } else {
-            if (!this.written.has(place) || this.written.get(place) === ERASED) this.written.set(place, this.page(place).slice());
-            this.written.get(place).set(bytes, at);
+            const page = this.page(place).slice();  // keep.mjs may still be writing the one before
+            page.set(bytes, at);
+            this.written.set(place, page);
           }
           this.held.delete(place);
+          this.unsaved.add(place);
         }),
     };
   }

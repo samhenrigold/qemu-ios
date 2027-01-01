@@ -142,4 +142,9 @@ typedef struct IPodTouchFMSSState
     GTree *phys_pages;
 } IPodTouchFMSSState;
 
+/* The pages it holds, for hw/arm/spike-keep.c: out of its state while that is saved or loaded, and as records in a file. */
+void ipod_fmss_keep_apart(IPodTouchFMSSState *s, bool apart);
+void ipod_fmss_keep_to(IPodTouchFMSSState *s, FILE *out, bool all);
+bool ipod_fmss_keep_from(IPodTouchFMSSState *s, FILE *in);
+
 #endif

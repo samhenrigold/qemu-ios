@@ -46,14 +46,14 @@ export function webLink(text) {
 }
 
 // Which way the picture is turned after a report. An app that says it runs on its side is turned by that at once, for some
-// never tell the guest, and the others only when they have loaded. What the guest then changes counts more. A turn by hand
+// never tell the guest, and the others only when they have loaded (or have already, in an iPod that was kept). What the guest then changes counts more. A turn by hand
 // lasts as long as the app it was made in; `turning` is the time the guest takes to follow one, when it still tells what
 // came before.
 export function facingNext(was, { front, degrees }, sideways, turning) {
   const now = { ...was, front, degrees };
   const told = degrees !== was.degrees;
   if (front === was.front) return told && !turning ? { ...now, turn: degrees, by: 'guest' } : now;
-  if (sideways.has(front)) return { ...now, turn: sideways.get(front), by: 'app' };
+  if (sideways.has(front)) return { ...now, turn: degrees % 180 ? degrees : sideways.get(front), by: 'app' };
   return told || was.by !== 'guest' ? { ...now, turn: degrees, by: 'guest' } : now;
 }
 

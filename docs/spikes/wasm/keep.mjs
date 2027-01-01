@@ -1,0 +1,317 @@
+// The iPod between visits, in the browser's private files; nothing of it leaves the browser. Two files take turns, each a
+// description and then the memory, the devices, the GL bridge's pictures and the NOR of one moment. What the NAND held goes
+// to the end of two logs, the page's and its controller's (spike-keep.c), each time only what was written since. A description is written last, and names all that belongs to it: what was
+// cut short leaves the one before. It only fits the build and the saved state that IDENTITY names.
+const SLOTS = ['kept-0', 'kept-1'];
+const LOGS = { nand: ['kept-nand-0', 'kept-nand-1'], phys: ['kept-phys-0', 'kept-phys-1'] };
+const HEAD = 256 << 10, MOST_CHUNKS = 400;  // bytes of a description, and the chunks of a log it always has room for
+const SLACK = 16 << 20;  // bytes of a log that were written again since, before it is made anew
+const BLOCK = 4 << 20;  // bytes of a part handled at once, so that none needs its size in one piece more than once
+const RAM_PAGE = 4096, MAGIC = 0x6b656570;  // spike-keep.c's
+const ERASED_BIT = 0x80000000;
+const files = () => navigator.storage.getDirectory();
+const digest = async (bytes) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
+
+async function describe(root, name) {
+  const file = await root.getFileHandle(name).then((h) => h.getFile(), () => null);
+  try {
+    const head = new Uint8Array(await file.slice(0, HEAD).arrayBuffer()), about = JSON.parse(new TextDecoder().decode(head.subarray(0, head.indexOf(0))));
+    return { ...about, name, file };
+  } catch {
+    return null;
+  }
+}
+const described = async (root) => (await Promise.all(SLOTS.map((name) => describe(root, name)))).filter(Boolean).sort((a, b) => b.at - a.at);
+
+async function readPart(file, { at, size, sha256 }) {
+  const bytes = new Uint8Array(await file.slice(at, at + size).arrayBuffer());
+  if (bytes.length !== size || await digest(bytes) !== sha256) throw new Error('not what was written');
+  return bytes;
+}
+
+// The newest whole one, or null: { mem, dev, gl, nor, phys } in blocks, and the NAND's pages as a Map.
+export async function findKept(identity, blank, log) {
+  const root = await files();
+  for (const about of await described(root)) {
+    if (about.identity !== identity) continue;
+    try {
+      const found = { name: about.name, at: about.at, streams: about.streams, nand: new Map() };
+      for (const { name, ...block } of about.parts) (found[name] ??= []).push(await readPart(about.file, block));
+      const log = async (name) => (await root.getFileHandle(about.logs[name].name)).getFile(), nand = await log('nand'), phys = await log('phys');
+      for (const chunk of about.logs.nand.chunks) unpackPages(await readPart(nand, chunk), blank, found.nand);
+      found.phys = [];
+      for (const chunk of about.logs.phys.chunks) found.phys.push(await readPart(phys, chunk));
+      return found;
+    } catch (e) {
+      log(`page: a kept iPod is damaged: ${about.name}: ${e}`);
+      await eraseKept(about.name);  // so that the next save goes on from the one before
+    }
+  }
+  return null;
+}
+
+export async function eraseKept(...names) {
+  if (!names.length) names = [...SLOTS, ...LOGS.nand, ...LOGS.phys];
+  const root = await files();
+  for (const name of names) {
+    await root.removeEntry(name).catch((e) => {
+      if (e.name !== 'NotFoundError') throw e;
+    });
+  }
+}
+
+// PAGES, each [place, bytes]: how many, where (with ERASED_BIT where the iPod only erased one), and then the others' bytes.
+export function packPages(pages, blank) {
+  const head = new Uint32Array([pages.length, ...pages.map(([place, page]) => (page === blank ? (place | ERASED_BIT) >>> 0 : place))]);
+  const full = pages.filter(([, page]) => page !== blank), out = new Uint8Array(head.byteLength + full.length * blank.length);
+  out.set(new Uint8Array(head.buffer));
+  full.forEach(([, page], i) => out.set(page, head.byteLength + i * blank.length));
+  return out;
+}
+export function unpackPages(bytes, blank, written) {
+  const [count] = new Uint32Array(bytes.buffer, 0, 1);
+  let at = 4 + 4 * count;
+  for (const place of new Uint32Array(bytes.buffer, 4, count)) {
+    if (place & ERASED_BIT) written.set((place & ~ERASED_BIT) >>> 0, blank);
+    else written.set(place, bytes.subarray(at, at += blank.length));
+  }
+}
+
+// In the worker, which alone can have an access handle. One save: begin(), its blocks and the logs', end().
+class Save {
+  logs = {};
+
+  async begin({ identity, after, streams }) {
+    this.begun = performance.now();
+    this.root = await files();
+    const [newest] = await described(this.root), goesOn = after && newest?.at === after && newest.identity === identity;
+    if (after && !goesOn) throw new Error('not the save before');  // erased, or another build's
+    this.about = { identity, streams, at: (newest?.at ?? 0) + 1, parts: [], logs: {}, whole: goesOn ? newest.whole : undefined };
+    this.slot = await this.open(SLOTS.find((name) => name !== newest?.name));
+    this.slot.write(new Uint8Array(HEAD), { at: 0 });
+    this.slot.flush();
+    this.at = HEAD;
+    for (const [name, files] of Object.entries(LOGS)) {
+      const log = goesOn ? newest.logs[name] : { name: files.find((file) => file !== newest?.logs?.[name].name), chunks: [] }, last = log.chunks.at(-1);
+      this.about.logs[name] = log;
+      const handle = await this.open(log.name), size = last ? last.at + last.size : 0;
+      handle.truncate(size);
+      this.logs[name] = { handle, size, chunks: log.chunks };
+    }
+  }
+
+  async open(name) {
+    return (await this.root.getFileHandle(name, { create: true })).createSyncAccessHandle();
+  }
+
+  async put(handle, bytes, at) {
+    const part = { at, size: bytes.length, sha256: await digest(bytes) };
+    if (handle.write(bytes, { at }) !== bytes.length) throw new Error('no room');
+    bytes.buffer.transfer(0);  // now, for WebKit collects it late
+    return part;
+  }
+
+  async block({ name, bytes }) {
+    const part = await this.put(this.slot, bytes, this.at);
+    this.about.parts.push({ name, ...part });
+    this.at += part.size;
+  }
+
+  async log({ name, bytes }) {
+    const log = this.logs[name], chunk = await this.put(log.handle, bytes, log.size);
+    log.chunks.push(chunk);
+    log.size += chunk.size;
+  }
+
+  fail() {
+    throw new Error('the emulator could not save');
+  }
+
+  end() {
+    this.slot.truncate(this.at);
+    this.slot.flush();
+    const logs = Object.values(this.logs), logged = logs.reduce((sum, l) => sum + l.size, 0), chunks = Math.max(...logs.map((l) => l.chunks.length));
+    for (const { handle } of logs) handle.flush();
+    this.about.whole ??= logged;
+    const head = new Uint8Array(HEAD), { written, read } = new TextEncoder().encodeInto(JSON.stringify(this.about), head);
+    if (written === HEAD || !read) throw new Error('too many parts');
+    this.slot.write(head, { at: 0 });
+    this.slot.flush();
+    const wasteful = chunks >= MOST_CHUNKS || logged > 2 * this.about.whole + SLACK;
+    return { at: wasteful ? undefined : this.about.at, chunks, logged, bytes: this.at, ms: performance.now() - this.begun };
+  }
+
+  close() {
+    for (const handle of [this.slot, ...Object.values(this.logs).map((l) => l.handle)]) handle?.close();
+  }
+}
+if (globalThis.WorkerGlobalScope && globalThis.name === 'keep') {
+  let save, last = Promise.resolve();
+  const run = async ({ step, ...data }) => {
+    if (step === 'erase') return postMessage(await eraseKept().then(() => ({ erased: true }), (e) => ({ error: `${e}` })));
+    if (step === 'begin') save = new Save();
+    let done;
+    try {
+      if (!save.error) done = await save[step](data);
+    } catch (e) {
+      save.error = `${e}`;
+    }
+    if (data.more) postMessage({ more: true });
+    if (step !== 'end') return;
+    save.close();
+    postMessage(save.error ? { error: save.error } : done);
+  };
+  onmessage = ({ data }) => { last = last.then(() => run(data)); };
+}
+
+// One tab keeps the iPod: a second one starts without it, and leaves it alone. One that is loaded again may find the old
+// page not gone yet.
+export const claimKept = () => new Promise((done) => {
+  navigator.locks.request('kept', { signal: AbortSignal.timeout(1000) }, () => {
+    done(true);
+    return new Promise(() => {});
+  }).catch(() => done(false));
+});
+
+// A file that is written once, from start to end, and goes to each(bytes) in blocks as it comes: one in Emscripten's own
+// file system is copied each time it grows, 500 MB for one of 60.
+export function blockOps(each) {
+  let block, filled = 0;
+  return {
+    write: (stream, buffer, offset, length) => {
+      for (let done = 0; done < length;) {
+        block ??= new Uint8Array(BLOCK);
+        const n = Math.min(length - done, BLOCK - filled);
+        block.set(buffer.subarray(offset + done, offset + done + n), filled);
+        done += n;
+        if ((filled += n) < BLOCK) continue;
+        each(block);
+        [block, filled] = [null, 0];
+      }
+      return length;
+    },
+    end: () => filled && each(block.slice(0, filled)),
+  };
+}
+
+// And one of BLOCKS that is read once, from start to end: each goes when its last byte has been read.
+export function readOps(blocks) {
+  let start = 0;
+  return {
+    read: (stream, buffer, offset, length, position) => {
+      if (position < start) throw new Error(`read at ${position}, but what is before ${start} is gone`);
+      let done = 0;
+      while (blocks.length && done < length) {
+        const at = position + done - start, part = blocks[0].subarray(at, at + length - done);
+        buffer.set(part, offset + done);
+        done += part.length;
+        if (at + part.length < blocks[0].length) break;
+        start += blocks[0].length;
+        blocks.shift().buffer.transfer(0);
+      }
+      return done;
+    },
+  };
+}
+
+// save() asks the emulator, which stands still until onKept is done; the NAND's pages follow while it runs, for they are
+// never changed, only replaced.
+function keeper({ guest, M, FS, withOps, nand, blank, nor, identity, kept, log }) {
+  const worker = new Worker('/keep.mjs', { type: 'module', name: 'keep' }), tell = (message, ...given) => worker.postMessage(message, given);
+  let after = kept?.at, busy = false, again = false, ended = false, sizes, files, pages;
+  const give = (step, name) => (bytes) => {
+    sizes[name] = (sizes[name] ?? 0) + bytes.length;
+    tell({ step, name, bytes }, bytes.buffer);
+  };
+  const save = () => {
+    if (ended) return;
+    again = busy;
+    if (busy || !M._spike_send('s'.charCodeAt(0), 0, after ? 1 : 2)) return;
+    busy = true;
+    sizes = {};
+    files = [['block', 'dev'], ['block', 'gl'], ['log', 'phys']].map(([step, name]) => {
+      const ops = blockOps(give(step, name));
+      withOps(`/keep.${name}`, 0, ops);
+      return ops;
+    });
+    tell({ step: 'begin', identity, after, streams: { last: guest.streams.last, open: [...guest.streams.open] } });
+  };
+  const more = () => {
+    if (!pages.length) return tell({ step: 'end' });
+    const bytes = packPages(pages.splice(0, Math.floor(BLOCK / blank.length)), blank);
+    tell({ step: 'log', name: 'nand', bytes, more: true }, bytes.buffer);
+  };
+  worker.onmessage = ({ data }) => {
+    if (data.more) return more();
+    busy = false;
+    const retry = data.error && after;
+    after = data.at;  // none after an error, or when the logs are longer than they're worth: the next time they're written whole
+    if (data.error) log(`page: not kept: ${data.error}`);
+    else log(`page: kept ${(data.bytes / 1e6).toFixed(1)} MB in ${data.ms.toFixed(0)} ms, the NAND's logs are ${(data.logged / 1e6).toFixed(1)} MB in ${data.chunks}`);
+    if (again || retry) save();
+  };
+  // COUNT pages of memory as spike-keep.c lists them AT; 0: the emulator could not.
+  M.onKept = (at, count) => {
+    for (const ops of files) ops.end();
+    if (at) {
+      const list = new Uint32Array(M.HEAPU8.buffer, at, 3 * count), head = new Uint32Array(2 + 2 * count), memory = blockOps(give('block', 'mem'));
+      head.set([MAGIC, count]);
+      for (let i = 0; i < count; i++) head.set([list[3 * i], list[3 * i + 1]], 2 + 2 * i);
+      memory.write(null, new Uint8Array(head.buffer), 0, head.byteLength);
+      for (let i = 0; i < count; i++) memory.write(null, M.HEAPU8, list[3 * i + 2], RAM_PAGE);
+      memory.end();
+      give('block', 'nor')(FS.readFile(nor));
+    } else {
+      tell({ step: 'fail' });
+    }
+    pages = (after ? [...nand.unsaved] : [...nand.written.keys()]).map((place) => [place, nand.written.get(place)]);
+    nand.unsaved.clear();
+    log(`page: to keep: ${Object.entries(sizes).map(([name, size]) => `${name} ${(size / 1e6).toFixed(1)}`).join(', ')}, nand ${(pages.length * blank.length / 1e6).toFixed(1)} MB`);
+    more();
+  };
+  return {
+    save,
+    erase() {
+      ended = true;
+      return new Promise((done, fail) => {
+        worker.onmessage = ({ data }) => {
+          if (data.more) tell({ step: 'end' });
+          else if (data.erased) done();
+          else if (data.error) fail(new Error(data.error));
+        };
+        tell({ step: 'erase' });
+      });
+    },
+  };
+}
+
+const HOME_MS = 3500;  // from a press of Home until it is at rest
+const HOME_KEPT_MS = 60_000;  // between two saves at Home, for a phone's storage and battery
+
+// The iPod is kept when the page goes out of sight, for it may not come back, and when it has come to rest at Home.
+export function keepIpod(guest, options) {
+  if (options.kept) guest.goOn(options.kept.streams).catch((e) => options.log(`page: ${e.stack}`));
+  const { save, erase } = keeper({ guest, ...options });
+  let last = -HOME_KEPT_MS;
+  const keep = () => {
+    last = performance.now();
+    save();
+  };
+  document.addEventListener('visibilitychange', () => { if (document.hidden) keep(); });
+  const atHome = () => setTimeout(() => {
+    if (!guest.playing() && !document.hidden && performance.now() - last > HOME_KEPT_MS) keep();
+  }, HOME_MS);
+  for (const home of document.querySelectorAll('#home, #shell .home')) home.addEventListener('click', atHome);
+  document.getElementById('menu').append(eraseButton(erase));
+}
+
+export function eraseButton(erase) {
+  const button = Object.assign(document.createElement('button'), { id: 'erase', textContent: 'Erase iPod' });
+  button.onclick = async () => {
+    if (!confirm('Erase all apps, notes and other data on this iPod?')) return;
+    await erase();
+    await caches.delete('installed');
+    location.reload();
+  };
+  return button;
+}

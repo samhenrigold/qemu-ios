@@ -217,7 +217,7 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
       }
     }
     await placed;
-    await guest.agent(`dlicon cancel ${stream}`).catch(complain);
+    await guest.endStream(stream).catch(complain);
     busy--;
     if (!before) hurry--;
     if (app.size > 32 << 20) collectGarbage();
@@ -234,15 +234,26 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
       waiting.push({ app, reply });
       say(app, { text: 'Open', about: app.about, waiting: true });
     }
+    // The iPod itself may have been kept (keep.mjs), and have them.
+    const names = await guest.installed().catch(() => '');
+    for (const { app, reply } of waiting.filter(({ app }) => names.includes(app.bundle_id))) {
+      waiting.splice(waiting.findIndex((w) => w.app === app), 1);
+      say(app, { text: 'Open', about: app.about });
+      await guest.learnFacing(await reply.blob());
+      await openIfAsked(app);
+    }
     while (waiting.length) {
       while (hurry ? !opening : guest.playing()) await new Promise((done) => setTimeout(done, 500));
       const { app, reply } = waiting.shift();
       await install(app, await reply.blob());
-      if (opening !== app.bundle_id) continue;
-      opening = null;
-      hurry--;
-      if (stateOf(app).text === 'Open') await open(app);
+      await openIfAsked(app);
     }
+  }
+  async function openIfAsked(app) {
+    if (opening !== app.bundle_id) return;
+    opening = null;
+    hurry--;
+    if (stateOf(app).text === 'Open') await open(app);
   }
   async function openNext({ bundle_id }) {
     if (!opening) hurry++;

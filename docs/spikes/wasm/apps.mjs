@@ -20,10 +20,10 @@ export class Guest {
   stalled = 6000;  // pauses without a byte read or an outcome, after which the installer counts as gone
   #asked = new Map();
   #requests = 0;
-  #streams = 0;
   #taken = 0;
   #hasTool = false;
   #touched = -PLAYING_MS;
+  streams = { last: 0, open: new Set() };  // the installs' numbers, and those not over, whose icons wait
   sideways = new Map();  // by an installed app's bundle, the degrees it is turned by if it starts on its side
 
   constructor() {
@@ -84,6 +84,11 @@ export class Guest {
     visitor.abort();
   }
 
+  async learnFacing(ipa) {
+    const { bundle, turn } = await facing(ipa).catch(() => ({}));
+    if (turn) this.sideways.set(bundle, turn);
+  }
+
   // installd's list, which names every app by its bundle.
   installed() {
     return this.agent('get /private/var/mobile/Library/Caches/com.apple.mobile.installation.plist');
@@ -110,7 +115,20 @@ export class Guest {
 
   // The number of the next install, which its icon carries too.
   newStream() {
-    return ++this.#streams;
+    this.streams.open.add(++this.streams.last);
+    return this.streams.last;
+  }
+
+  async endStream(stream) {
+    await this.agent(`dlicon cancel ${stream}`);
+    this.streams.open.delete(stream);
+  }
+
+  // An iPod that was kept (keep.mjs) while it installed apps: their installers are told that no more comes, and end.
+  async goOn({ last, open }) {
+    this.streams = { last, open: new Set(open) };
+    await this.send('n', null, 0);
+    for (const stream of open) await this.endStream(stream);
   }
 
   // getApp(onProgress) downloads the .ipa: the installer is started first, for it is what fills the icon's bar. While
@@ -142,8 +160,7 @@ export class Guest {
         sent += line.length;
         this.send('b', line);
       });
-      const { bundle, turn } = await facing(ipa).catch(() => ({}));
-      if (turn) this.sideways.set(bundle, turn);
+      await this.learnFacing(ipa);
       for await (const { bytes, program } of appStream(ipa)) {
         if (program) blocks = this.#recorded(bytes).catch(() => {});
         for (let at = 0; at < bytes.length && !outcome;) {
@@ -261,7 +278,7 @@ export function listApps(guest, { apps, env }, log, collectGarbage) {
       await (await kept).delete(key);
     }
     await placed;
-    await guest.agent(`dlicon cancel ${stream}`).catch(complain);
+    await guest.endStream(stream).catch(complain);
     button.disabled = false;
     busy--;
     if (row.source?.size > COLLECT_ABOVE) collectGarbage();

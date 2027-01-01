@@ -40,7 +40,9 @@ for (const p of new Set([...args, ...Object.values(env)].flatMap((a) => a.split(
 }
 const apps = process.env.APPS && JSON.parse(fs.readFileSync(process.env.APPS));
 const site = process.env.ARCHIVE, through = site?.startsWith('http:'), symbols = process.env.SYMBOLS && '/symbols.txt';
-const manifest = JSON.stringify({ archive: through ? '/archive' : site, symbols, apps, args, env, files, paged, state, stateSize: state && fs.statSync(state).size, dirs: [...dirs] });
+// What a kept iPod (keep.mjs) has to come from: this build and this saved state.
+const identity = [path.join(path.dirname(path.resolve(modPath)), 'qemu-system-arm.wasm'), ...(state ? [state] : [])].map((f) => fs.statSync(f)).map((s) => `${s.size}-${Math.round(s.mtimeMs)}`).join('-');
+const manifest = JSON.stringify({ identity, archive: through ? '/archive' : site, symbols, apps, args, env, files, paged, state, stateSize: state && fs.statSync(state).size, dirs: [...dirs] });
 const here = import.meta.dirname, build = path.dirname(path.resolve(modPath));
 const routes = new Map([
   ['/', path.join(here, 'page.html')],
@@ -49,6 +51,7 @@ const routes = new Map([
   ['/sets.mjs', path.join(here, 'sets.mjs')],
   ['/apps.mjs', path.join(here, 'apps.mjs')],
   ['/hooks.mjs', path.join(here, 'hooks.mjs')],
+  ['/keep.mjs', path.join(here, 'keep.mjs')],
   ['/controls.mjs', path.join(here, 'controls.mjs')],
   ['/ipa.mjs', path.join(here, 'ipa.mjs')],
   ['/warm-programs.mjs', path.join(here, 'warm-programs.mjs')],
