@@ -157,6 +157,21 @@ Safari on an iPhone. Safari's page process may use 2 GB on an iPhone 15 Pro and 
   by hand, and see collect_garbage() (tcg/wasm64.c).
 - A profile with names: `__XPC_JSC_useJITDump=1 __XPC_JSC_jitDumpDirectory=$TMPDIR` in the environment writes a jitdump
   with the address of each function, for the addresses `sample` leaves unnamed.
+- `xcrun xctrace record --template 'CPU Counters' --attach PID` says what the vCPU waits for. In a Real Racing 2 race that
+  was code (about 40%) and data (a quarter); a fifth of its cycles or less did work. So fewer instructions bring little,
+  and what counts is how much code and how many cache lines a run through a few thousand blocks touches.
+- A tail call costs 5 to 8 ns, most of it a chain of signing, storing, loading and checking the return address. Returning
+  to a loop that calls the next function costs 3 to 4 (out_run() in tcg/wasm64.c).
+- It ignores branch hints, and lays both ways of an `if` in front of what follows it, whichever is the rare one.
+- A memory access at a constant address takes an instruction more in the optimized tier than in the one before.
+- It optimizes a function after 50,000 / 15 calls (Options::thresholdForOMGOptimizeAfterWarmUp); the source of January 2027
+  counts up to 240 a call instead of 15, by the function's size. Compiled code and that count belong to a module, not to
+  its instances: calls in one worker optimize a function for another that was sent the same module.
+- Tried without gain on a quiet Mac: that many calls ahead of time (one run of Real Racing 2); and, in Cube Runner too,
+  the slow paths of accesses in a module of their own, as WebKit copies a function into a caller that calls it in 0.3% of its runs, but not
+  from another module; one exit for all blocks of a function.
+- Time builds with nothing else running, or next to a load that is always the same: a busy Mac, which takes cache away from
+  the page, made the vCPU's time 1.6 times as long, and the calls ahead of time looked like a gain of 7 to 14% there.
 
 ## Coroutines
 
