@@ -84,6 +84,13 @@ if (!crossOriginIsolated || !new OffscreenCanvas(1, 1).getContext('webgl2')) {
 }
 
 const man = await (await fetch('/manifest.json')).json();
+// IT_WEBGL_PROGRAMS=FILE: what the app draws with, compiled while the rest downloads.
+const warmed = man.env.IT_WEBGL_PROGRAMS && new Promise((done) => {
+  const worker = new Worker('/warm-programs.mjs', { type: 'module' });
+  worker.onmessage = ({ data }) => done(data);
+  worker.onerror = ({ message }) => done(`failed: ${message}`);
+  worker.postMessage(`/f${man.env.IT_WEBGL_PROGRAMS}`);
+});
 const data = await Promise.all(man.files.map((p) => fetch(`/f${p}`).then((r) => r.arrayBuffer())));
 const STATE_CHUNK = 4 << 20, state = [];
 for (let at = 0; at < man.stateSize; at += STATE_CHUNK) {
@@ -152,8 +159,7 @@ async function saveScreen(FS) {
   for (const name of FS.readdir(dir).filter((n) => /\.(ppm|pcm|trace)$/.test(n))) {
     await fetch(`/save/${name}`, { method: 'POST', body: FS.readFile(dir + name) });
   }
-  const blocks = man.env.IT_TB_RECORD;
-  if (blocks) await fetch(`/save/${blocks.replace(/.*\//, '')}`, { method: 'POST', body: FS.readFile(blocks) });
+  for (const record of [man.env.IT_TB_RECORD, man.env.IT_WEBGL_RECORD]) if (record) await fetch(`/save/${record.replace(/.*\//, '')}`, { method: 'POST', body: FS.readFile(record) });
   await fetch('/save/nand.json', { method: 'POST', body: JSON.stringify([...new Set([...recorded, ...nand.read])]) });
   if (drawn.copied.length) await fetch('/save/canvas.ppm', { method: 'POST', body: shownPicture() });
   const ppm = FS.readFile(man.env.SPIKE_SHOT);
@@ -325,6 +331,11 @@ function playLive(M) {
       tilt();
     });
   }
+}
+
+if (warmed) {
+  const t = performance.now(), result = await warmed;
+  log(`page: WebGL ${result}; waited ${(performance.now() - t).toFixed(0)} ms for that, ${since()}`);
 }
 
 let lit = false, FS;

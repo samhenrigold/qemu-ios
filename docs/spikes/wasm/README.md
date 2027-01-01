@@ -129,7 +129,15 @@ The wasm build draws the guest's GL with WebGL 2: gles-host.c as its ANGLE build
   every picture presented stayed allocated: 36 MB a second in Chrome 152.
 - A finished display frame goes to the page from the GPU; gles-host.c's "What the panel scans out" says when it is read
   back to guest memory. `webgl reads:` in stderr.log counts that by cause, `bridge call_ms` the vCPU's time in GL calls.
+  `IT_GLES_READBACK=1` sends every presented frame through guest memory instead, to compare.
 - States saved natively with the bridge (`GL=1 build-native.sh`) restore with their textures and contexts.
+- PVRTC goes to the page's GPU as it is where there is `WEBGL_compressed_texture_pvrtc`, which takes square powers of two
+  only; anything else is decoded, and everything with `IT_GLES_DECODE_PVRTC=1`. Saved states keep the compressed blocks, so
+  they load either way. Save an app's state again to shrink it: an older state holds its textures decoded, and they stay so.
+- A browser takes 75 to 200 ms for a shader it has not seen, and keeps it for later visits. `IT_WEBGL_RECORD=FILE` writes
+  down the shaders an app uses; `IT_WEBGL_PROGRAMS=FILE` has the page compile such a list, all at once, before the emulator
+  starts. Record again after a change to the shaders' text in gles-host-webgl.c. `IT_WEBGL_SALT=N` makes every shader
+  unseen, to measure a first visit.
 - `compare.py` draws a scene natively and in Chrome and compares every refresh. `IT_WEBGL_CHECK=1` asks WebGL for an
   error after each command. What WebGL cannot do is logged once and counted as `webgl:...` among the bridge's refusals.
 

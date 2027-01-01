@@ -10,6 +10,10 @@
  * SLICE hw/arm/gles-host.c range /* ---------------------------------------------------------- GPU memory | /*\n * Profiling and strictness
  * SLICE hw/arm/gles-host.c fn gles_unpack_tight gles_guest_name_ok gles_guest_names
  * SLICE hw/arm/gles-host.c range static GLESPVRTC *gles_pvrtc_texture( | /* IOSurface-backed textures
+ * SLICE:snap hw/arm/gles-host-snapshot.c.inc range typedef struct { GByteArray | /* ---- per-context GL state
+ * SLICE:snap hw/arm/gles-host-snapshot.c.inc define SNAP_SCAN_GAP
+ * SLICE:snap hw/arm/gles-host.c range static GHashTable *gles_texture_names; | static bool gles_guest_names(
+ * SLICE:snap hw/arm/gles-host-snapshot.c.inc fn snap_scan_textures snap_put_packed snap_put_textures snap_texture_ifmt snap_get_textures
  * SLICE:cases hw/arm/gles-host.c range case GLES_SLOT_COMPRESSED_TEX_SUB_IMAGE_2D: | case GLES_SLOT_ALPHA_FUNC:
  * PKG glib-2.0
  * CFLAGS -framework OpenGL -I$ROOT/hw/arm
@@ -36,7 +40,7 @@ static uint32_t ldl_le_p(const uint8_t*p) {return p[0]|p[1]<<8|p[2]<<16|(uint32_
 #define QEMU_BUILD_BUG_ON(x)
 typedef struct { int unused;
 #include "types.h"
-typedef struct {GHashTable *pvrtc,*surfaces,*charged,*own_charged; GLESPVRTC default_pvrtc; GLenum error;} State;
+typedef struct {GHashTable *pvrtc,*packed,*surfaces,*charged,*own_charged; GLESPVRTC default_pvrtc; GLenum error;} State;
 static State first, second, *current=&first;
 #define gh (*current)
 static uint8_t *guest, *decoded;
@@ -72,8 +76,68 @@ static void load_decoder(void)
     decoder = (bool (*)(const uint8_t *, uint32_t, uint32_t, int, bool, bool, uint8_t *))dlsym(dylib, "ltm_pvrtc_decode");
     assert(decoder);
 }
+static int64_t gles_pvrtc_store(uint32_t target, uint32_t level, uint32_t format, uint32_t w, uint32_t h, uint32_t size,
+                                const uint8_t *src, bool replace);
 #include "slice.h"
 static void gles_surface_forget(GLenum target) { (void)target; }   /* no IOSurfaces here */
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define gles_fixed_host() true
+#include "snap.h"
+/* A saved state keeps a PVRTC level as the guest sent it, and a load decodes it to the same pixels; a level written over
+ * since is saved as what it became. */
+static void snapshot_round_trip(void)
+{
+    GLuint name;
+    uint8_t before[16 * 16 * 4], small[8 * 8 * 4], after[16 * 16 * 4], grey[8 * 8 * 4];
+    memset(grey, 99, sizeof(grey));
+    gh.packed = g_hash_table_new_full(NULL, NULL, NULL, g_free);
+    glGenTextures(1, &name);
+    glBindTexture(GL_TEXTURE_2D, name);
+    free(guest); guest = malloc(guest_size = 16 * 16 / 2);
+    for (size_t i = 0; i < guest_size; i++) guest[i] = i * 37 + (i % 8 == 5 || i % 8 == 7 ? 128 : 0);
+    assert(!gles_pvrtc_upload(NULL, GL_TEXTURE_2D, 0, PVRTC_RGBA_4BPP, 16, 16, 0, guest_size, 1, false));
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, before);
+    guest_size = 32;
+    assert(!gles_pvrtc_upload(NULL, GL_TEXTURE_2D, 1, PVRTC_RGBA_4BPP, 8, 8, 0, guest_size, 1, false));
+    for (int written = 0; written < 2; written++) {
+        SnapW w = { g_byte_array_new() };
+        if (written) {
+            gles_texture_begin();
+            glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, grey);
+            assert(!gles_texture_end(GL_TEXTURE_2D, 1, (GLESPVRTCLevel){ 0 }));
+        }
+        glGetTexImage(GL_TEXTURE_2D, 1, GL_RGBA, GL_UNSIGNED_BYTE, small);
+        assert(!written || !memcmp(small, grey, sizeof(grey)));
+        snap_put_textures(&w);
+        assert(memmem(w.b->data, w.b->len, guest, 128));
+        assert(!memmem(w.b->data, w.b->len, before, sizeof(before)));
+        glDeleteTextures(1, &name);
+        g_hash_table_remove_all(gh.packed);
+        SnapR r = { w.b->data, w.b->len, 0, false };
+        snap_get_textures(&r);
+        assert(!r.bad && r.off == r.n && glIsTexture(name));
+        glBindTexture(GL_TEXTURE_2D, name);
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, after);
+        assert(!memcmp(before, after, sizeof(before)));
+        glGetTexImage(GL_TEXTURE_2D, 1, GL_RGBA, GL_UNSIGNED_BYTE, after);
+        assert(!memcmp(small, after, sizeof(small)));
+        assert(gles_packed_level(name, 0) && (gles_packed_level(name, 1) == NULL) == written);
+        g_byte_array_free(w.b, true);
+    }
+    /* blocks cut short do not reach the decoder */
+    SnapW w = { g_byte_array_new() };
+    const uint32_t head[] = { 1, name, GL_TEXTURE_2D, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT, 0, 0, 1, 16, 16, PVRTC_RGBA_4BPP };
+    for (unsigned i = 0; i < ARRAY_SIZE(head); i++) sw32(&w, head[i]);
+    swbytes(&w, guest, 31);
+    sw32(&w, 0);
+    SnapR r = { w.b->data, w.b->len, 0, false };
+    g_hash_table_remove_all(gh.packed);
+    snap_get_textures(&r);
+    assert(!r.bad && !gles_packed_level(name, 0));
+    g_byte_array_free(w.b, true);
+    glDeleteTextures(1, &name);
+    g_clear_pointer(&gh.packed, g_hash_table_destroy);
+}
 static int64_t dispatch(unsigned slot,const uint32_t*a) {CPUState*cpu=NULL;switch(slot) {
 #include "cases.h"
 default: abort();}}
@@ -92,6 +156,7 @@ int main(void) {
     assert(!CGLChoosePixelFormat(attrs,&format,&count));
     assert(!CGLCreateContext(format,NULL,&ctx));assert(!CGLCreateContext(format,ctx,&other));
     CGLDestroyPixelFormat(format);assert(!CGLSetCurrentContext(ctx));
+    snapshot_round_trip();
     GLuint texture;glGenTextures(1,&texture);glBindTexture(GL_TEXTURE_2D,texture);
     words(4);
     assert(!gles_pvrtc_upload(NULL,GL_TEXTURE_2D,0,PVRTC_RGB_4BPP,8,8,0,32,1,false));

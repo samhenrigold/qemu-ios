@@ -45,6 +45,7 @@ const routes = new Map([
   ['/apps.mjs', path.join(here, 'apps.mjs')],
   ['/hooks.mjs', path.join(here, 'hooks.mjs')],
   ['/ipa.mjs', path.join(here, 'ipa.mjs')],
+  ['/warm-programs.mjs', path.join(here, 'warm-programs.mjs')],
   ['/audio-worklet.mjs', path.join(here, 'audio-worklet.mjs')],
   ['/qemu-system-arm.js', path.join(build, 'qemu-system-arm.js')],
   ['/qemu-system-arm.wasm', path.join(build, 'qemu-system-arm.wasm')],
