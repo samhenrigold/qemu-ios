@@ -36,7 +36,7 @@
 <button id="home">Home</button>
 <ul id="apps" hidden></ul>
 <script type="module">
-import { drainOps, Nand, PAGE, RUN } from './paged-file.mjs';
+import { drainOps, fetchBytes, Nand, PAGE, RUN } from './paged-file.mjs';
 import { Guest, listApps } from './apps.mjs';
 import { showArchive } from './archive.mjs';
 import { connect } from './hooks.mjs';
@@ -123,16 +123,7 @@ const NAND_KEPT = 16 << 20;  // shortcut: a longer recording loses pages before 
 let recorded = [];
 const fetches = { requests: 0, bytes: 0, ms: 0, ahead: 0 };
 function fetchRun(place) {
-  const t = performance.now(), start = place * PAGE, end = start + RUN * PAGE;
-  const xhr = new XMLHttpRequest();
-  xhr.open('GET', '/nand', false);
-  xhr.setRequestHeader('Range', `bytes=${start}-${end - 1}`);
-  xhr.overrideMimeType('text/plain; charset=x-user-defined');  // a window's synchronous XHR can't return an ArrayBuffer
-  xhr.send();
-  const text = xhr.responseText;
-  if (xhr.status !== 206 || text.length !== end - start) throw new Error(`NAND ${start}-${end}: ${xhr.status}, ${text.length} bytes`);
-  const bytes = new Uint8Array(text.length);
-  for (let i = 0; i < bytes.length; i++) bytes[i] = text.charCodeAt(i);
+  const t = performance.now(), start = place * PAGE, bytes = fetchBytes('/nand', start, start + RUN * PAGE);
   fetches.requests++;
   fetches.bytes += bytes.length;
   fetches.ms += performance.now() - t;

@@ -67,14 +67,18 @@ const ahead = env.SPIKE_NAND ? JSON.parse(fs.readFileSync(env.SPIKE_NAND)) : [];
 const [roundTrip, mbit] = (process.env.NET ?? '0:Infinity').split(':').map(Number);
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 let lineFree = 0;
+function readPages(count, placeAt) {
+  const run = Buffer.alloc(count * PAGE);
+  for (let i = 0; i < count; i++) {
+    const [chip, page] = pageAt(chips.length, placeAt(i));
+    fs.readSync(chips[chip].fd, run, i * PAGE, PAGE, page * PAGE);
+  }
+  return run;
+}
 async function sendPages(res, count, placeAt) {
   if (roundTrip) await wait(roundTrip);
   for (let i = 0; i < count && !res.destroyed; i += RUN) {
-    const run = Buffer.alloc(Math.min(RUN, count - i) * PAGE);
-    for (let at = 0; at < run.length; at += PAGE) {
-      const [chip, page] = pageAt(chips.length, placeAt(i + at / PAGE));
-      fs.readSync(chips[chip].fd, run, at, PAGE, page * PAGE);
-    }
+    const run = readPages(Math.min(RUN, count - i), (at) => placeAt(i + at));
     lineFree = Math.max(lineFree, performance.now()) + run.length * 8 / mbit / 1000;
     if (lineFree > performance.now()) await wait(lineFree - performance.now());
     res.write(run);
@@ -128,8 +132,10 @@ const server = http.createServer(async (req, res) => {
   }
   const range = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? '');
   if (url === '/nand') {
-    const total = chips.length * chips[0].pages * PAGE, [first, count] = [Number(range[1]) / PAGE, (Number(range[2]) + 1 - range[1]) / PAGE];
-    res.writeHead(206, { 'Content-Length': count * PAGE, 'Content-Range': `${range[0].replace('=', ' ')}/${total}` });
+    const total = chips.length * chips[0].pages * PAGE, [start, end] = [Number(range[1]), Number(range[2]) + 1];
+    const first = Math.floor(start / PAGE), count = Math.ceil(end / PAGE) - first;
+    res.writeHead(206, { 'Content-Length': end - start, 'Content-Range': `${range[0].replace('=', ' ')}/${total}` });
+    if (end - start < count * PAGE) return res.end(readPages(count, (i) => first + i).subarray(start - first * PAGE, end - first * PAGE));
     return sendPages(res, count, (i) => first + i);
   }
   if (url === '/nand-ahead') {
