@@ -2,7 +2,7 @@
 //   node run-chrome.mjs [CHROME-FLAGS...] path/to/qemu-system-arm.mjs [qemu args...]
 // V8 flags go in one argument: "--js-flags=--no-wasm-lazy-compilation --no-wasm-dynamic-tiering".
 // Every file the arguments and SPIKE_*/IT_* variables name is fetched up front, except the NAND image: the page
-// fetches its ranges as the guest reads them (paged-file.mjs), and drops a state's bytes as it reads them. Nothing the guest writes reaches the disk.
+// fetches its pages as the guest reads them (paged-file.mjs), those of SPIKE_NAND ahead of it, and drops a state's bytes as it reads them. Nothing the guest writes reaches the disk.
 // WEBKIT=path/to/webkit-host runs the page in the system's WebKit instead (webkit-host.swift).
 // Uses Chrome for Testing, or the binary CHROME names: stock Chrome wakes the user's Google updater 20 s into a run.
 // The page's log goes to stderr, its final canvas next to SPIKE_SHOT as a .png, the blocks of IT_TB_RECORD=/FILE as
@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { PAGE, pageAt, RUN } from './paged-file.mjs';
 
 const argv = process.argv.slice(2);
 const chromeFlags = argv.splice(0, argv.findIndex((a) => !a.startsWith('--')));
@@ -31,7 +32,7 @@ for (const p of new Set([...args, ...Object.values(env)].flatMap((a) => a.split(
   for (const f of isDir ? fs.readdirSync(p).map((n) => path.join(p, n)) : [p]) {
     if (!fs.existsSync(f)) continue;
     if (f.endsWith('.pages')) paged[f] = fs.statSync(f).size;
-    else if (f !== state) files.push(f);
+    else if (f !== state && f !== env.SPIKE_NAND) files.push(f);
   }
 }
 const apps = process.env.APPS && JSON.parse(fs.readFileSync(process.env.APPS));
@@ -45,8 +46,30 @@ const routes = new Map([
   ['/audio-worklet.mjs', path.join(here, 'audio-worklet.mjs')],
   ['/qemu-system-arm.js', path.join(build, 'qemu-system-arm.js')],
   ['/qemu-system-arm.wasm', path.join(build, 'qemu-system-arm.wasm')],
-  ...[...files, ...Object.keys(paged), ...(state ? [state] : []), ...(apps ?? []).flatMap((a) => [a.file, a.icon]).filter(Boolean)].map((f) => [`/f${f}`, f]),
+  ...[...files, ...(state ? [state] : []), ...(env.SPIKE_NAND ? [env.SPIKE_NAND] : []), ...(apps ?? []).flatMap((a) => [a.file, a.icon]).filter(Boolean)].map((f) => [`/f${f}`, f]),
 ]);
+// The NAND in the order of paged-file.mjs, as a site would serve it from one file; and only the pages of SPIKE_NAND.
+// NET=MS:MBIT serves it as over a line with that round trip and speed.
+const chips = Object.entries(paged).map(([f, size]) => ({ fd: fs.openSync(f), pages: size / PAGE }));
+const ahead = env.SPIKE_NAND ? JSON.parse(fs.readFileSync(env.SPIKE_NAND)) : [];
+const [roundTrip, mbit] = (process.env.NET ?? '0:Infinity').split(':').map(Number);
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+let lineFree = 0;
+async function sendPages(res, count, placeAt) {
+  if (roundTrip) await wait(roundTrip);
+  for (let i = 0; i < count && !res.destroyed; i += RUN) {
+    const run = Buffer.alloc(Math.min(RUN, count - i) * PAGE);
+    for (let at = 0; at < run.length; at += PAGE) {
+      const [chip, page] = pageAt(chips.length, placeAt(i + at / PAGE));
+      fs.readSync(chips[chip].fd, run, at, PAGE, page * PAGE);
+    }
+    lineFree = Math.max(lineFree, performance.now()) + run.length * 8 / mbit / 1000;
+    if (lineFree > performance.now()) await wait(lineFree - performance.now());
+    res.write(run);
+    sent.NAND += run.length;
+  }
+  res.end();
+}
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm' };
 const sent = { emulator: 0, files: 0, NAND: 0 };
 
@@ -68,18 +91,27 @@ const server = http.createServer(async (req, res) => {
     res.on('close', () => stop(1, 'the page died'));
     return res.writeHead(200).flushHeaders();
   }
+  const range = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? '');
+  if (url === '/nand') {
+    const total = chips.length * chips[0].pages * PAGE, [first, count] = [Number(range[1]) / PAGE, (Number(range[2]) + 1 - range[1]) / PAGE];
+    res.writeHead(206, { 'Content-Length': count * PAGE, 'Content-Range': `${range[0].replace('=', ' ')}/${total}` });
+    return sendPages(res, count, (i) => first + i);
+  }
+  if (url === '/nand-ahead') {
+    res.writeHead(200, { 'Content-Length': ahead.length * PAGE });
+    return sendPages(res, ahead.length, (i) => ahead[i]);
+  }
   const set = process.env.SETS && /^\/sets\/[0-9a-f]{40}\.tbs$/.test(url) && path.join(process.env.SETS, path.basename(url));
   const file = set || routes.get(url);
   if (!file || !fs.existsSync(file)) return res.writeHead(404).end();
   const size = fs.statSync(file).size;
-  const range = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? '');
   const [start, end] = range ? [Number(range[1]), Number(range[2])] : [0, size - 1];
   if (start > end || end >= size) return res.writeHead(size ? 416 : 200).end();
   res.writeHead(range ? 206 : 200, {
     'Content-Type': types[path.extname(file)] ?? 'application/octet-stream', 'Content-Length': end - start + 1,
     ...(range && { 'Content-Range': `bytes ${start}-${end}/${size}` }),
   });
-  sent[file in paged ? 'NAND' : url.startsWith('/f/') ? 'files' : 'emulator'] += end - start + 1;
+  sent[url.startsWith('/f/') ? 'files' : 'emulator'] += end - start + 1;
   fs.createReadStream(file, { start, end }).pipe(res);
 });
 await new Promise((ready) => server.listen(process.env.SERVE ?? 0, '127.0.0.1', ready));

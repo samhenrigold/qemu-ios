@@ -89,12 +89,22 @@ final class Host: PageWatcher {
 
 /// Serves the page's address on the phone itself, so that WebKit counts it as secure and isolates it. The bytes come
 /// from the Mac, which can only connect to the phone and not the other way: usb-relay.mjs keeps some connections open to
-/// `macPort`, and each connection the page makes takes one. Safari is in front meanwhile: iOS keeps an app behind it
-/// running while that plays audio, here silence that mixes with whatever else plays.
+/// `macPort`, and each connection the page makes takes one. The app stays behind Safari from one run to the next: iOS
+/// keeps it running while it plays audio, here silence that mixes with whatever else plays.
 final class Relay {
     static let macPort: NWEndpoint.Port = 8124
+
+    private final class Tunnel {
+        let mac: NWConnection
+        var page: NWConnection?
+
+        init(mac: NWConnection) {
+            self.mac = mac
+        }
+    }
+
     private var listeners: [NWListener] = []
-    private var idle: [NWConnection] = []
+    private var idle: [Tunnel] = []
     private var waiting: [NWConnection] = []
     private let engine = AVAudioEngine()
     private let silence = AVAudioPlayerNode()
@@ -108,7 +118,9 @@ final class Relay {
         try engine.start()
         silence.play()
         try listen(on: Self.macPort) { [self] in
-            idle.append($0)
+            let tunnel = Tunnel(mac: $0)
+            idle.append(tunnel)
+            answer(tunnel)
             pair()
         }
         try listen(on: NWEndpoint.Port(rawValue: pagePort)!) { [self] in
@@ -132,25 +144,40 @@ final class Relay {
 
     private func pair() {
         while !idle.isEmpty, !waiting.isEmpty {
-            let mac = idle.removeFirst(), page = waiting.removeFirst()
-            copy(from: page, to: mac)
-            copy(from: mac, to: page)
+            let tunnel = idle.removeFirst()
+            tunnel.page = waiting.removeFirst()
+            ask(tunnel)
         }
     }
 
-    private func copy(from source: NWConnection, to sink: NWConnection) {
+    private func close(_ tunnel: Tunnel) {
+        idle.removeAll {
+            $0 === tunnel
+        }
+        tunnel.mac.cancel()
+        tunnel.page?.cancel()
+    }
+
+    private func ask(_ tunnel: Tunnel) {
+        copy(from: tunnel.page!, to: { tunnel.mac }, of: tunnel)
+    }
+
+    /// Reads from the Mac before there is a page too: nothing but its end can come then.
+    private func answer(_ tunnel: Tunnel) {
+        copy(from: tunnel.mac, to: { tunnel.page }, of: tunnel)
+    }
+
+    private func copy(from source: NWConnection, to sink: @escaping () -> NWConnection?, of tunnel: Tunnel) {
         source.receive(minimumIncompleteLength: 1, maximumLength: 1 << 18) { [self] data, _, done, error in
-            guard let data, !data.isEmpty else {
-                source.cancel()
-                sink.cancel()
+            guard let data, !data.isEmpty, let to = sink() else {
+                close(tunnel)
                 return
             }
-            sink.send(content: data, completion: .contentProcessed { [self] failed in
+            to.send(content: data, completion: .contentProcessed { [self] failed in
                 if done || error != nil || failed != nil {
-                    source.cancel()
-                    sink.cancel()
+                    close(tunnel)
                 } else {
-                    copy(from: source, to: sink)
+                    copy(from: source, to: sink, of: tunnel)
                 }
             })
         }
@@ -176,8 +203,6 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         host.processes.watch(web)
         #else
         relay = try! Relay(pagePort: UInt16(url.port!))
-        print("relaying")
-        fflush(stdout)
         #endif
     }
 }
