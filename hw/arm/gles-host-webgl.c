@@ -94,7 +94,7 @@ QEMU_BUILD_BUG_ON(U_AMBIENT != 34 || U_DIFFUSE != 35);     /* vertex_lighting sp
 typedef struct { GLfloat pos[4], color[4], tex[DRAW_UNITS][4], normal[3]; } Vertex;
 
 enum { C_RASTER, C_DRAW, C_CLEAR, C_TEX_IMAGE, C_TEX_PACKED, C_TEX_SUB, C_TEX_PARAM, C_TEX_DELETE, C_MIPMAP, C_COPY, C_RB_STORAGE,
-       C_RB_DELETE, C_FBO, C_FBO_DELETE, C_READ, C_PRESENT, C_LINK, C_PROGRAM_DELETE, C_UNIFORM, C_DRAW2, C_NONE };
+       C_RB_DELETE, C_FBO, C_FBO_DELETE, C_READ, C_PRESENT, C_LINK, C_LINKED, C_PROGRAM_DELETE, C_UNIFORM, C_DRAW2, C_NONE };
 typedef struct { uint32_t op, size; } Cmd;
 typedef struct { Cmd c; Raster raster; } CRaster;
 typedef struct { Cmd c; Key key; GLuint fbo, tex[DRAW_UNITS]; GLenum mode; uint32_t first, count, nu; bool indexed;
@@ -1963,6 +1963,7 @@ EM_JS(int, webgl_open, (int w, int h), {
         canvas.addEventListener('webglcontextlost', () => err('[webgl] CONTEXT LOST: nothing draws from here on'));
         const info = GLctx.getExtension('WEBGL_debug_renderer_info');
         err('[webgl] ' + (info ? GLctx.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'unnamed renderer'));
+        GLctx.getExtension('KHR_parallel_shader_compile');  /* without it WebKit links one at a time */
         return GLctx.getExtension('WEBGL_compressed_texture_pvrtc') ? 3 : 1;
     } catch (e) {
         err('[webgl] none here: ' + e);
@@ -2518,6 +2519,7 @@ static void run(Cmd *cmd)
     case C_READ: run_read((CRead *)cmd); break;
     case C_PRESENT: run_present((CPresent *)cmd); break;
     case C_LINK: run_link((CLink *)cmd); break;
+    case C_LINKED: run_linked((CLinked *)cmd); break;
     case C_PROGRAM_DELETE: {
         GLuint *name = name_of(((CId *)cmd)->id);
         if (gl.program == *name) glUseProgram(gl.program = 0);
