@@ -334,7 +334,10 @@ let kept = null;
 keeps = !!man.env.SPIKE_KEEP && !!navigator.storage?.getDirectory && await claimKept();
 if (keeps) {
   const begun = performance.now();
-  kept = await findKept(man.identity, ERASED, log).catch((e) => log(`page: ${e.stack}`));
+  kept = await findKept(man.identity, ERASED, log).catch((e) => {  // Safari's private windows have no place for it
+    log(`page: nothing can be kept here: ${e}`);
+    keeps = false;
+  });
   if (kept) nand.written = kept.nand;
   log(`page: ${kept ? 'a kept iPod' : 'no kept iPod'}, looked and checked in ${(performance.now() - begun).toFixed(0)} ms`);
   navigator.storage.persist().then((yes) => log(`page: storage persists: ${yes}`), () => {});
