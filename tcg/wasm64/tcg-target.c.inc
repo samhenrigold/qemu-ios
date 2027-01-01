@@ -904,13 +904,13 @@ static void tcg_wasm_out_goto_tb(TCGContext *s, int which)
     for (int i = 0; i < WASM_ADDRESS_LEN; i++) {
         tcg_wasm_out8(s, 0);
     }
-    tcg_wasm_out_ldst(s, OPC_I64_LOAD, 0);
-    tcg_wasm_out_op(s, OPC_I64_CONST);
+    tcg_wasm_out_ldst(s, OPC_I32_LOAD, 0);
+    tcg_wasm_out_op(s, OPC_I32_CONST);
     l->value_at = body.len;
-    for (int i = 0; i < WASM_VALUE_LEN; i++) {
+    for (int i = 0; i < WASM_ADDRESS_LEN; i++) {
         tcg_wasm_out8(s, 0);
     }
-    tcg_wasm_out_op(s, OPC_I64_EQ);
+    tcg_wasm_out_op(s, OPC_I32_EQ);
     tcg_wasm_out_op_block(s, OPC_IF, WASM_VOID);
     l->code_at = body.len;
     l->depth = 1 - cur_segment; /* and what tcg_out_tb_end adds */
@@ -2151,7 +2151,7 @@ void tb_target_set_jmp_target(const TranslationBlock *tb, int n,
 
     if (h->cells) {
         smp_mb(); /* go_on() fills the cell, then reads the target again */
-        qatomic_set(&h->cells[n], 0);
+        qatomic_set(&h->cells[n].code, 0);
     }
 }
 
