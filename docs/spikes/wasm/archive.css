@@ -79,7 +79,11 @@ body.with-archive.alone { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
   width: calc(var(--home) * var(--pixel)); height: calc(var(--home) * var(--pixel));
   border-radius: 50%; background: linear-gradient(#060606, #3f4447); box-shadow: 0 0 0 1px #1b1d1f;
 }
-[data-body=iphone] #shell .home { background: linear-gradient(#060606 71%, #4b4e51 71%, #2b2d2f); }
+/* Its glass mirrors the light below an arc under the square. */
+[data-body=iphone] #shell .home:not(:active) {
+  background: radial-gradient(circle at 50% calc(-71.5 * var(--pixel)), #000 calc(122.5 * var(--pixel)), #454545 calc(123.5 * var(--pixel)), #535252 calc(141.5 * var(--pixel)));
+}
+[data-body=iphone] #shell .home::after { inset: 32%; }
 #shell .home::after {
   content: ''; position: absolute; inset: 30%; border: calc(1.5 * var(--pixel)) solid #a3a6a8; border-radius: calc(6 * var(--pixel));
 }
