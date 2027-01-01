@@ -703,7 +703,7 @@ typedef struct H264WebPicture {
     IPodH264State *s;
     uint32_t y, uv, reference[2];
     unsigned width, height, count, range;
-    int cabac, result;          /* result: 1 decoded, 0 no decoder for this, -1 damaged */
+    int result;                 /* 1 decoded, 0 no decoder for this, -1 damaged */
     GByteArray *stream;
     uint32_t ends[17];          /* of the references, each a picture, and then this one */
     uint8_t *pixels;
@@ -715,10 +715,9 @@ enum { H264_WEB_PICTURES = 4 }; /* a guest that never waits for one gets errors 
  * decoder the browser took away meanwhile is asked of another. WebKit hands out full range and stretches what is not, Chrome
  * keeps what the stream says: whichever the frame has is what the next stream claims, and the values stay as they are.
  * What is late may still come, when the picture's memory is no longer ours: such a try (`turn`) touches nothing of it. */
-EM_JS(void, h264_web_page, (double picture, double stream, double ends, int count, double pixels, int width, int height, int range, int cabac), {
-  const web = Module.h264 ||= { queue: Promise.resolve(), supported: {}, fullRange: false };
-  const codec = cabac ? 'avc1.4D4033' : 'avc1.42C033';
-  const config = { codec, optimizeForLatency: true };
+EM_JS(void, h264_web_page, (double picture, double stream, double ends, int count, double pixels, int width, int height, int range), {
+  const web = Module.h264 ||= { queue: Promise.resolve(), fullRange: false };
+  const config = { codec: 'avc1.42C033', optimizeForLatency: true };
   const late = (ms) => new Promise((_, no) => setTimeout(() => no(new Error('late')), ms));
   const close = () => {
     if (web.decoder && web.decoder.state !== 'closed') web.decoder.close();
@@ -726,14 +725,13 @@ EM_JS(void, h264_web_page, (double picture, double stream, double ends, int coun
     web.decoder = web.frame = null;
   };
   const decode = async (turn) => {
-    if (!(codec in web.supported)) web.supported[codec] = !!globalThis.VideoDecoder && (await VideoDecoder.isConfigSupported(config)).supported;
+    web.supported ||= globalThis.VideoDecoder ? await VideoDecoder.isConfigSupported(config) : { supported: false };
     if (web.turn !== turn) throw new Error('late');
-    if (!web.supported[codec]) return null;
-    if (web.codec !== codec || web.decoder?.state !== 'configured') {
+    if (!web.supported.supported) return null;
+    if (web.decoder?.state !== 'configured') {
       close();
       web.decoder = new VideoDecoder({ output: (frame) => { web.frame?.close(); web.frame = frame; }, error: () => {} });
       web.decoder.configure(config);
-      web.codec = codec;
     }
     for (let i = 0, from = stream; i < count; i++) {
       const to = stream + HEAPU32[ends / 4 + i], data = HEAPU8.slice(from, to);
@@ -790,7 +788,7 @@ static void h264_web_send(void *opaque)
     H264WebPicture *p = opaque;
 
     h264_web_page((uintptr_t)p, (uintptr_t)p->stream->data, (uintptr_t)p->ends, p->count, (uintptr_t)p->pixels,
-                  p->width, p->height, p->range, p->cabac);
+                  p->width, p->height, p->range);
 }
 
 static void h264_web_finish(void *opaque)
@@ -845,6 +843,12 @@ static bool h264_web_submit(IPodH264State *s)
     unsigned references = s->partial_reference_count;
     H264WebPicture *p;
 
+    /* shortcut: no CABAC (Main profile), which the iPod does not promise and no app of ours has: both engines decode
+     * the whole stream as its first picture, and the references are CAVLC. Write their I_PCM in CABAC if it is wanted. */
+    if (s->regs[0x1020 / 4]) {
+        warn_report_once("H264: no Main profile in the browser");
+        return false;
+    }
     if (s->web_pictures == H264_WEB_PICTURES || !h264_size_ok(s)) return false;
     s->frame_num_bits = 0;
     for (unsigned i = 0; i < s->partial_slices->len; i++) {
@@ -858,17 +862,13 @@ static bool h264_web_submit(IPodH264State *s)
         }
     }
     p = g_new0(H264WebPicture, 1);
-    *p = (H264WebPicture){ .s = s, .y = s->partial_key[0], .uv = s->partial_key[1], .cabac = s->regs[0x1020 / 4],
+    *p = (H264WebPicture){ .s = s, .y = s->partial_key[0], .uv = s->partial_key[1],
                            .width = s->regs[0x1030 / 4] * 16, .height = s->regs[0x1034 / 4] * 16,
                            .stream = g_byte_array_new() };
     p->pixels = g_malloc(p->width * p->height * 3 / 2);
     p->range = (4 + sps->len) * 8 - ctz32(sps->data[sps->len - 1]) - 9;
     h264_web_nal(p, sps);
     h264_web_nal(p, pps);
-    if (p->cabac) {
-        g_autoptr(GByteArray) seed_pps = h264_pps(0, false, false, false, 1);
-        h264_web_nal(p, seed_pps);
-    }
     for (unsigned i = 0; i < references; i++) {
         uint32_t *at = s->partial_references[references - 1 - i];
         g_autoptr(GByteArray) reference = h264_reference_pixels(s, at[0], at[1], i);

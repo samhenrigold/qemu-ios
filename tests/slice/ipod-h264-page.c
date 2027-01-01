@@ -67,7 +67,7 @@ static void qemu_irq_lower(int irq) {}
 #define EM_JS(type, name, params, ...) static type name params
 static struct { double picture; uint8_t *pixels; GByteArray *stream; } page[8];
 static int asked;
-EM_JS(void, h264_web_page, (double picture, double stream, double ends, int count, double pixels, int width, int height, int range, int cabac), {})
+EM_JS(void, h264_web_page, (double picture, double stream, double ends, int count, double pixels, int width, int height, int range), {})
 {
     uint8_t *sps = (uint8_t *)(uintptr_t)stream;
     assert(width == 32 && height == 32);
