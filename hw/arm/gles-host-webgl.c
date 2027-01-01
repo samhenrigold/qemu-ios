@@ -1962,6 +1962,7 @@ EM_JS(int, webgl_open, (int w, int h), {
         canvas.addEventListener('webglcontextlost', () => err('[webgl] CONTEXT LOST: nothing draws from here on'));
         const info = GLctx.getExtension('WEBGL_debug_renderer_info');
         err('[webgl] ' + (info ? GLctx.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'unnamed renderer'));
+        GLctx.getExtension('KHR_parallel_shader_compile');  /* without it WebKit links one at a time */
         return GLctx.getExtension('WEBGL_compressed_texture_pvrtc') ? 3 : 1;
     } catch (e) {
         err('[webgl] none here: ' + e);
