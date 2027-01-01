@@ -1055,6 +1055,8 @@ static uint8_t *to_rgba(unsigned base, GLsizei w, GLsizei h, GLenum fmt, GLenum 
         }
     }
     if (opaque) for (size_t i = 0; i < (size_t)w * h; i++) out[i * 4 + 3] = 255;
+    /* A state saved on the Mac holds a luminance as red alone, as desktop GL reads it back. */
+    if (base == BASE_LUMINANCE || base == BASE_LA) for (size_t i = 0; i < (size_t)w * h; i++) out[i * 4 + 1] = out[i * 4 + 2] = out[i * 4];
     return g_steal_pointer(&out);
 }
 
