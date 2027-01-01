@@ -33,7 +33,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { brotliCompress } from 'node:zlib';
-import { hashOf, keepsOf } from './identity.mjs';
+import { hashOf, keepsOf, online } from './serving.mjs';
 import { LISTED, listFile, pageAt, PIECE, RUN, runFile } from './paged-file.mjs';
 import { ask } from './ask.mjs';
 import { relay } from './relay.mjs';
@@ -92,6 +92,7 @@ const routes = new Map([
   ['/keep.mjs', path.join(here, 'keep.mjs')],
   ['/rescue.mjs', path.join(here, 'rescue.mjs')],
   ['/downloads.mjs', path.join(here, 'downloads.mjs')],
+  ['/first-disk.mjs', path.join(here, 'first-disk.mjs')],
   ['/sqlite.mjs', path.join(here, 'sqlite.mjs')],
   ['/disk.mjs', path.join(here, 'disk.mjs')],
   ['/controls.mjs', path.join(here, 'controls.mjs')],
@@ -127,14 +128,13 @@ for (const name of had.filter((f) => f.startsWith('page-home-'))) {
 }
 // The NAND in the order of paged-file.mjs, as a site would serve it from one file.
 for (const d of homes) {
-  const machine = d.args.indexOf('-M') + 1, on = answer && !d.args[machine].includes(',wifi=off');  // a state without the card (machine.py) stays without a network
-  if (on) d.args[machine] = `${d.args[machine].replace(',wifi=on', '')},wifi=on`;
-  if (on) d.args.push('-netdev', 'user,id=wifi0');
+  const network = answer && online(d.args);
+  if (network) d.args = network.args;
   const symbols = d.symbols && `/${d.at}/symbols.txt`;
   if (symbols) routes.set(symbols, d.symbols);
   if (process.env.SPIKE_KEEP) d.env.SPIKE_KEEP = process.env.SPIKE_KEEP;
   const bytes = [...d.files, path.join(build, 'qemu-system-arm.wasm')].reduce((sum, f) => sum + fs.statSync(f).size, d.stateSize ?? 0);
-  d.manifest = JSON.stringify({ ...d, relay: on ? '/net' : undefined, bytes, identity: identity(d), goesOn: goesOn(homes.filter(({ device }) => device.id === d.device.id)), home: d.state && hashOf(d.state), disks: Object.keys(disks), olds, symbols, devices, archive: through ? '/archive' : site });
+  d.manifest = JSON.stringify({ ...d, relay: network?.any ? '/net' : undefined, bytes, identity: identity(d), goesOn: goesOn(d, homes), home: d.state && hashOf(d.state), disks: Object.keys(disks), olds, symbols, devices, archive: through ? '/archive' : site });
   d.chips = Object.entries(d.paged).map(([f, size]) => ({ fd: fs.openSync(f), pages: size / d.device.nandPage }));
 }
 const [roundTrip, mbit, all] = (process.env.NET ?? '0:Infinity').split(':').map((s) => (s === 'all' ? true : Number(s)));

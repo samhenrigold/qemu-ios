@@ -95,6 +95,9 @@ Sizes:
    is on its NAND.
    Make every device's Home state from one in which Notes, Safari, Clock and Weather were never opened, nothing was searched
    for and no photo added: rescue.mjs gives a visitor's own files only to a system that has none yet.
+   The first iPhone's has the agent and its Wi-Fi card: PACKAGE=DIR (agent-1x.sh DIR) for run.sh, and "WiFi: Joined" in
+   serial.log before it is saved. Save with a build without slirp, for the page can't load the state of one with it. Then
+   `first-places.mjs RUN/nand RUN/places.bin`: play.sh goes by that file, and Download needs it.
    The Home states of 4.2.1 and 5.1.1 have a SpringBoard of their own (long-start.py). iOS ends an app that is not up 20 s
    after its tap. In the page Minecraft PE takes 11 s on an idle M4 Max and 32 to 42 s on a busy one; there it has 120 s. Home gets out
    of a hung app meanwhile, and iOS's limits for leaving and closing are as they were: a hung app that is left still ends.
@@ -311,7 +314,9 @@ put in the guest at the start: apps opened after that have it, SpringBoard keeps
 - A copy in the guest reaches the page after the clipboard worker is up, 40 s after the guest booted.
 - `#open=com.apple.mobilesafari` in the address opens an app.
 - Download in the menu lists the photos, the notes and each app with something in Documents (downloads.mjs). They are read from
-  the iPod's disk, as the page has it, after the guest's `sync`; it works for the iPod touch 2G, whose disk disk.mjs can find.
+  the iPod's disk, as the page has it, after the guest's `sync`; it works for the iPod touch 2G, whose disk disk.mjs can find,
+  and for the first iPhone (first-disk.mjs, with the table IT_PLACES).
+- Photos go into 1.0 by contrib/it-media's itphoto1x, with a thumbnail that the page makes. It takes no songs yet.
 - 4.2.1's Home state has a typing library that does not tell of a focused field. IT_TYPEIN gives it the current one, but an app
   that was open in an iPod kept before that has the old one until it ends.
 - On a phone that tells its tilt the picture stays put. Elsewhere it turns with the app in front: first as the app's
@@ -323,8 +328,8 @@ put in the guest at the start: apps opened after that have it, SpringBoard keeps
 
 `WEB=any` for the server gives the guest a network, as `play.sh devices` does: Safari opens any address, and apps reach what they ask for.
 Without it the emulator has no network card, the page makes no network, and `/net` is not there. A device whose machine has wifi=off has none either way:
-the iPod touch 1G, the 3G, and an iPhone of a Home state from before its card.
-- The first iPhone's modem can carry the network too: with `-netdev user,id=cell0` Weather loads over EDGE. After that the phone had no service, once, so it is not on.
+the iPod touch 1G and the 3G. An iPhone of a Home state from before its card has EDGE.
+- The first iPhone also has EDGE, by its modem (cell0): one kept from before its Wi-Fi card has a network that way, and one with the card where Wi-Fi is off.
 - The emulator hands the guest's Ethernet frames to the page (net/web.c) and the page is the network (network.mjs): an address by DHCP,
   names, and the end of each connection to the proxy of the guest's PAC or to a port where a web server can be. The guest asks for
   an address by itself. The Home states of 3.1.3 and 4.2.1 need no change, nor do iPods that were kept while the network was off. 1.0 needs a

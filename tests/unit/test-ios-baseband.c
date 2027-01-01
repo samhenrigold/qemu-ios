@@ -312,8 +312,19 @@ static void h5_rx_pkt(const uint8_t *p, unsigned n)
         return;
     }
     if (test_mux_on) {
-        CHECK(len >= 2 && info[0] == 0xf9 && info[len - 1] == 0xf9);   /* flagged, as 1.0 wants */
-        mux_payload(info, len);
+        /* Frames are flagged, as 1.0 wants; one that is longer than a packet goes on in the next. */
+        static uint8_t stream[4096];
+        static unsigned have;
+
+        CHECK(len >= 2 && (have || info[0] == 0xf9) && have + len <= sizeof(stream));
+        memcpy(stream + have, info, len);
+        have += len;
+        if (len == 1024 && info[len - 1] != 0xf9) {
+            return;
+        }
+        CHECK(info[len - 1] == 0xf9);
+        mux_payload(stream, have);
+        have = 0;
     } else {
         ev_add(EV_RAW, 0, 0, info, len);
     }
@@ -1552,6 +1563,52 @@ static void test_packet_data(void)
     pump();
     CHECK(evs[ev_i].dlci == 6 && evs[ev_i].plen == 40 && memcmp(evs[ev_i].payload, ip, 40) == 0);
     ev_i = nev;
+
+    /* The Ethernet padding of a short one stays behind: the guest reads a stream of packets. */
+    {
+        uint8_t padded[46] = { 0 };
+
+        memcpy(padded, ip, 40);
+        CHECK(ios_bb_data_input(&bb, padded, 46));
+        pump();
+        CHECK(evs[ev_i].plen == 40);
+        ev_i = nev;
+    }
+    /* 1.0's largest: its frame is longer than an H5 packet. Cut short, it took the next answers with it, and the phone
+     * had no service from then on. */
+    {
+        uint8_t big[1024] = { 0x45, 0, 4, 0 };
+        int sent = 0, came = 0;
+
+        for (int i = 20; i < 1024; i++) {
+            big[i] = i * 7 & 0x7f;
+        }
+        CHECK(ios_bb_data_input(&bb, big, 1024));
+        c_mux_str(5, "at+cgact?\r");
+        pump();
+        CHECK(evs[ev_i].dlci == 6 && evs[ev_i].plen == 1024 && memcmp(evs[ev_i].payload, big, 1024) == 0);
+        ev_i++;
+        expect_frame(5, "\r\n+CGACT: 1,1\r\n");
+        expect_frame(5, "\r\nOK\r\n");
+
+        /* More than it can hold: the network has to wait, and an answer still has its place. */
+        for (; ios_bb_data_room(&bb) && sent < 100; sent++) {
+            ios_bb_data_input(&bb, big, 1024);
+        }
+        CHECK(sent < 100);
+        c_mux_str(5, "at+cgact?\r");
+        for (int i = 0; i < 8; i++) {
+            pump();
+        }
+        CHECK(ios_bb_data_room(&bb));
+        for (; ev_i < nev && evs[ev_i].dlci == 6; ev_i++) {
+            came += evs[ev_i].plen == 1024;
+        }
+        CHECK(came == sent);
+        expect_frame(5, "\r\n+CGACT: 1,1\r\n");
+        expect_frame(5, "\r\nOK\r\n");
+        expect_none();
+    }
 
     c_mux_str(5, "at+cgact=0,1\r");
     pump();

@@ -235,18 +235,26 @@ static void iosbb_vibrator_update(IosBasebandState *s)
     qemu_set_irq(s->vibrator, ios_bb_vibrating(&s->bb));
 }
 
+static bool iosbb_net_can_receive(NetClientState *nc);
+
 static void iosbb_tick_timer(void *opaque)
 {
     IosBasebandState *s = opaque;
     int64_t now = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);
     int64_t due;
 
+    if (s->out_len) {
+        s->bb.h5_last_tx_ms = now;              /* still on its way: no acknowledgement is late yet */
+    }
     ios_bb_tick(&s->bb, now);
     iosbb_vibrator_update(s);
     if (s->ifx_version) {
         iosbb_srdy_update(s);
     } else {
         iosbb_flush(s);
+    }
+    if (s->nic && iosbb_net_can_receive(qemu_get_queue(s->nic))) {
+        qemu_flush_queued_packets(qemu_get_queue(s->nic));
     }
 
     due = ios_bb_next_due(&s->bb);
@@ -284,7 +292,8 @@ static void iosbb_chr_accept_input(Chardev *chr)
 {
     IosBasebandState *s = IOS_BB_CHARDEV(chr)->dev;
 
-    iosbb_arm(s, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + IOS_BB_LATENCY_MS);
+    /* The rest of what the FIFO couldn't hold follows at once: 2 ms for each of its fills made 8 KB/s of 750 kbaud. */
+    iosbb_arm(s, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + (s->out_len ? 0 : IOS_BB_LATENCY_MS));
 }
 
 static bool iosbb_chr_open(Chardev *chr, ChardevBackend *backend,
@@ -336,6 +345,14 @@ static void iosbb_data_out(void *opaque, const uint8_t *buf, size_t len)
     qemu_send_packet(qemu_get_queue(s->nic), f, 14 + len);
 }
 
+static bool iosbb_net_can_receive(NetClientState *nc)
+{
+    IosBasebandState *s = qemu_get_nic_opaque(nc);
+    size_t room = s->ifx_version ? sizeof(s->ifx.txq) - s->ifx.txq_len : sizeof(s->out) - s->out_len;
+
+    return ios_bb_data_room(&s->bb) && room > 4096;
+}
+
 static ssize_t iosbb_net_receive(NetClientState *nc, const uint8_t *buf, size_t len)
 {
     IosBasebandState *s = qemu_get_nic_opaque(nc);
@@ -367,6 +384,7 @@ static ssize_t iosbb_net_receive(NetClientState *nc, const uint8_t *buf, size_t 
 static NetClientInfo iosbb_net_info = {
     .type = NET_CLIENT_DRIVER_NIC,
     .size = sizeof(NICState),
+    .can_receive = iosbb_net_can_receive,
     .receive = iosbb_net_receive,
 };
 

@@ -14,7 +14,7 @@ W=$HOME/Developer/ltm-scratch.noindex/wasm PORT=${PORT:-8201}
 trap 'kill $(jobs -p) 2>/dev/null' EXIT
 DEVICES=${DEVICES:-n72ap-7E18 m68ap-1A543a n45ap-4A102 n72ap-8C148 n18ap-9B206} T=${TOOLS:-$W/tools}
 # Home states that were served before, for who kept a device that came from them (OLDER, run-chrome.mjs).
-BEFORE=${BEFORE-n72ap-7E18=../keep-forever/page-home-279d7e48fb n72ap-8C148=n72ap-8C148-home n18ap-9B206=n18ap-9B206-home}
+BEFORE=${BEFORE-n72ap-7E18=../keep-forever/page-home-279d7e48fb m68ap-1A543a=m68ap-1A543a-home n72ap-8C148=n72ap-8C148-home n18ap-9B206=n18ap-9B206-home}
 if [ "$1" = devices ]; then
   LIST= OLDER=
   for home in $DEVICES $BEFORE; do
@@ -33,6 +33,9 @@ if [ "$1" = devices ]; then
       [ -f "${BLOCKS%.tbs}.jsonl" ] && export IT_WEBGL_PROGRAMS=${BLOCKS%.tbs}.jsonl
       [ -f "${BLOCKS%.tbs}.nand.json" ] && export SPIKE_NAND=${BLOCKS%.tbs}.nand.json
       [ -n "$SYMBOLS" ] && export SYMBOLS || unset SYMBOLS
+      if [ -f "$W/run/$STATE/places.bin" ]; then  # the first iPhone's, in a state with the agent (agent-1x.sh)
+        export IT_PHOTO=$T/itphoto1x IT_PLACES=$W/run/$STATE/places.bin
+      fi
       [ -n "$TYPEIN" ] && export IT_TYPEIN=$TYPEIN
       [ -n "$FILES" ] && export IT_PHOTO=$T/itphoto IT_MEDIA=$T/itmedia
       SETS=$SETS IT_INSTALL=$T/it_install IT_REGION=$T/it_region DESCRIBE=$W/run/$NAME.json FROM=$STATE SPIKE_CONT=1 SPIKE_LIVE=1 SPIKE_CANVAS=1 SPIKE_FRAMES=flip \

@@ -7,10 +7,12 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+#ifndef ARMV6_LEGACY_H  /* for 1.x, LEGACY_LINK=1, crt1old.c has one */
 __attribute__((naked)) void _start(void)
 {
     __asm__ volatile("ldr r0, [sp]\n\tadd r1, sp, #4\n\tb _main");
 }
+#endif
 
 static unsigned left(const char *when, unsigned held)
 {

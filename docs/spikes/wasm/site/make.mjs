@@ -13,14 +13,22 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { brotliCompress, constants } from 'node:zlib';
-import { hashOf, keepsOf } from '../identity.mjs';
+import { hashOf, keepsOf, online } from '../serving.mjs';
 import { LISTED, listFile, pageAt, PIECE, RUN, runFile } from '../paged-file.mjs';
 
 const [out, buildDir, ...described] = process.argv.slice(2), here = path.join(import.meta.dirname, '..');
 const MOST_PACK = 200e6;  // wrangler takes 300 MB in one object
-const PAGE = ['apps.mjs', 'archive.css', 'archive.mjs', 'audio-worklet.mjs', 'carrier.mjs', 'collect.mjs', 'controls.mjs', 'devices.mjs', 'disk.mjs', 'downloads.mjs', 'hooks.mjs', 'ipa.mjs',
-  'ipod-frame.png', 'iphone-frame.png', 'keep.mjs', 'network.mjs', 'paged-file.mjs', 'rescue.mjs', 'services.mjs', 'sets.mjs', 'sheet-physics.mjs', 'sheet.mjs', 'sqlite.mjs', 'stage.mjs',
-  'warm-programs.mjs', 'watch.mjs', 'qemu-system-arm.js'];
+// The page's own files: what page.html names, and what those name in turn. record.mjs is for recording here.
+const PAGE = ['qemu-system-arm.js'];
+for (const todo = ['page.html'], seen = new Set(['record.mjs']); todo.length;) {
+  const text = fs.readFileSync(path.join(here, todo.shift()), 'utf8');
+  for (const [, name] of text.matchAll(/['"`(]\.?\/([\w-]+\.(?:mjs|css|png))(?=['"`)#?])/g)) {
+    if (seen.has(name) || name === 'home.png') continue;
+    seen.add(name);
+    PAGE.push(name);
+    if (!name.endsWith('.png')) todo.push(name);
+  }
+}
 const digest = (...bytes) => bytes.reduce((hash, b) => hash.update(b), createHash('sha256')).digest('hex');
 const short = (...bytes) => digest(...bytes).slice(0, 20);
 const assets = path.join(out, 'assets'), packs = path.join(out, 'packs'), homes = path.join(out, 'homes');
@@ -156,18 +164,14 @@ for (const d of all) {
   const named = [...from].sort((a, b) => b[0].length - a[0].length), rename = (text) => named.reduce((t, [a, b]) => t.replaceAll(a, b), text);
   const { install } = device, symbols = d.symbols && `/x/${short(fs.readFileSync(d.symbols))}.txt`;
   if (symbols) write(symbols, fs.readFileSync(d.symbols));
-  const args = d.args.map(rename), machine = args.indexOf('-M') + 1, network = !args[machine].includes(',wifi=off');
-  if (network) {
-    args[machine] = `${args[machine].replace(',wifi=on', '')},wifi=on`;
-    args.push('-netdev', 'user,id=wifi0');
-  }
+  const { args, any } = online(d.args.map(rename));
   const names = d.files.map((p) => from.get(p));
   manifests.push({
-    at, args, files: names, state: '/run/state.bin', stateSize: d.stateSize, relay: network ? '/net' : undefined, symbols,
+    at, args, files: names, state: '/run/state.bin', stateSize: d.stateSize, relay: any ? '/net' : undefined, symbols,
     device: { ...device, install: install && { device: install.device, os: install.os, families: install.families } },
     env: Object.fromEntries(Object.entries({ ...d.env, SPIKE_KEEP: '1' }).map(([k, v]) => [k, rename(v)])), paged: Object.fromEntries(Object.entries(d.paged).map(([p, size]) => [from.get(p), size])),
     dirs: [...new Set(['/run', ...names.map((p) => path.posix.dirname(p))])],
-    bytes: d.files.reduce((sum, p) => sum + (p === unread ? 0 : fs.statSync(p).size), wasm.length + d.stateSize), identity: identity(d), home: hashOf(d.state), goesOn: goesOn([{ state: d.state, at }]), disks: [], olds: {}, archive: '/archive',
+    bytes: d.files.reduce((sum, p) => sum + (p === unread ? 0 : fs.statSync(p).size), wasm.length + d.stateSize), identity: identity(d), home: hashOf(d.state), goesOn: goesOn(d, all), disks: [], olds: {}, archive: '/archive',
   });
   devices.push({ id: device.id, name: device.name, os: device.os, install: install && { device: install.device, os: install.os } });
   const ppm = path.join(path.dirname(d.state), 'screen.ppm'), png = path.join(out, 'home.png');
