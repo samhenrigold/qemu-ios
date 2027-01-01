@@ -231,7 +231,7 @@ server. Without it the emulator has no network card, the page makes no network, 
 - services.mjs answers what the Mac app's WebProxyAdapters answers. Weather asks Open-Meteo from the visitor's browser. Its terms
   (open-meteo.com/en/terms, read 2026-12-31): noncommercial use only, which a site with advertising or subscriptions is not and one that takes
   donations is; 600 calls a minute and 10,000 a day for an address; CC BY 4.0, so it has to be named; coordinates and addresses in its logs for 90 days.
-- Only Safari's own requests go out, and only reading ones, as `GET /net?url=`. The page never fetches an address the guest chose, so nothing
+- Only Safari's own requests go out, and only reading ones, as `GET /net?url=`. An app that calls itself Safari gets as far, and no further. The page never fetches an address the guest chose, so nothing
   reaches the visitor's own network: network.test.mjs has private, loopback and link-local addresses, names for them, and a redirect to one.
 - relay.mjs is the site's end, written for any server with `Request` and `Response`. It asks only its list of places, and what it connects
   to is never the request's choice. It sends no cookies, lets none back, follows no redirect out of the archive, and ends a reply after 8 MB or 20 s.
@@ -244,7 +244,8 @@ server. Without it the emulator has no network card, the page makes no network, 
 - 5 MB come in 2.3 s (Chrome on this Mac, five in a row). It was 35 s: the guest's driver waited to be told of frames that it had not
   taken (ipod_touch_sdio.c, update_irq()), and of a burst of 45 segments the guest keeps the first few, so no more than 10 are on their way.
 - A site that turns this on needs its own limit by visitor (`allow`).
-- YouTube, Stocks, the App Store, iTunes and Maps get an error at once. For YouTube and Stocks the Mac app has nothing either.
+- YouTube, the App Store and iTunes say at once that they can't connect, Stocks has no chart, and Maps stays an empty grid without a word.
+  For YouTube and Stocks the Mac app has nothing either.
 - Maps: the Mac app passes the app's own requests to Google, whose server allows no other site's page; passing them on through a relay would
   rehost its tiles, which its terms forbid (cloud.google.com/maps-platform/terms, 3.2.3). Another source needs a translator for Google's private
   format, which nobody here has read. Tiles that a page may use: tile.openstreetmap.org (operations.osmfoundation.org/policies/tiles: from the
