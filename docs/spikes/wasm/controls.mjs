@@ -8,7 +8,9 @@ const PINCH_APART = 0.12, PINCH_LEAST = 0.01, PINCH_MOST = 0.6;  // of the width
 const GRAVITY = 9.81, SHAKE_G = 2;
 // iPhone OS looks ten times a second. A push wakes it, and it takes for a shake what then differs each time, for less than
 // a second, and ends.
-const PUSH_MS = 100, SHAKE = [1, 0, 0, 0, 1, 0, -1, 0, 1, 0, -1, 0];
+const PUSH_MS = 100, SHAKE = [1, 0, 0, 0, 1, 0, -1, 0, 1, 0, -1, 0, 0, 0];
+// A hand's shake: so strong, one after the other within these times, so many. Steering, steps and a phone set down stay out.
+const SWING_G = 2, SWING_MS = [50, 180], SWINGS = 5;
 const WHEEL_ENDS = 120;       // ms without a wheel event: the browser does not tell that the fingers left
 const clamp = (value, least, most) => Math.min(Math.max(value, least), most);
 const onGlass = (x, y) => [clamp(x, 0, GLASS.width - 1), clamp(y, 0, GLASS.height - 1)];
@@ -106,6 +108,26 @@ export class Stroke {
     const point = this.#point;
     this.#point = null;
     return point ? [['u', ...point]] : [];
+  }
+}
+
+// A hand that shakes the phone: how many pushes back and forth so far, SWINGS of them at the end; 0 while it only moves.
+export class Swings {
+  #held = null;
+  #last = null;
+  #at = -Infinity;
+  #count = 0;
+
+  feel(g, now) {
+    this.#held = this.#held?.map((along, i) => along + (g[i] - along) / 20) ?? g;
+    const push = g.map((along, i) => along - this.#held[i]), back = this.#last?.reduce((sum, along, i) => sum + along * push[i], 0) < 0;
+    if (Math.hypot(...push) < SWING_G) return 0;
+    const since = now - this.#at, goesOn = this.#count < SWINGS && since < SWING_MS[1];
+    if (goesOn && (!back || since < SWING_MS[0])) return this.#count;
+    this.#count = goesOn ? this.#count + 1 : 1;
+    this.#last = push;
+    this.#at = now;
+    return this.#count;
   }
 }
 
@@ -207,7 +229,8 @@ export function takeControls(M, log) {
     if (felt === (felt = `${[x, y, z]}`)) return;  // a phone that lies still tells it 60 times a second
     M._spike_live(119, z & 255, x, y);
   };
-  // A computer's: back and forth across gravity, then held as before.
+  // Back and forth across gravity, then held as before. A phone's shake becomes this too: of a hand's own pushes, looked at
+  // ten times a second, 3.1.3 takes few. So the strong ones wait until it is clear what they are.
   let shaking;
   const shake = () => {
     if (shaking) return;
@@ -253,7 +276,13 @@ export function takeControls(M, log) {
       : { inset: `${bottom + 8}px auto auto ${left}px`, maxHeight: `${innerHeight - bottom - 16}px` });
   });
 
-  followMotion(feel, log);
+  const swings = new Swings();
+  followMotion((...g) => {
+    if (shaking) return;
+    const count = swings.feel(g, performance.now());
+    if (!count) feel(...g);
+    else if (count === SWINGS) shake();
+  }, log);
 
   const KEYS = { h: 'h', l: 'l', '=': '+', '+': '+', '-': '-' }, arrows = new Set();
   const roll = (from) => ((Number(canvas.dataset.turn ?? 0) + from + 540) % 360) - 180;
