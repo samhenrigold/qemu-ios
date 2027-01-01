@@ -91,9 +91,17 @@ async function weather(body, signal) {
   return listed(list);
 }
 
+// Google answers no search of a browser this old any more (tried 2027-01-01): Safari's field and Google's front page lead to
+// DuckDuckGo's plain page instead. To undo it, take this function out and the line that calls it.
+function elsewhere({ hostname, pathname, searchParams }) {
+  const words = /^(www\.)?google(\.com?)?(\.\w\w)?$/.test(hostname) && /^(\/m)?\/search$/.test(pathname) && !searchParams.has('tbm') && searchParams.get('q');
+  return words && new Response(null, { status: 302, headers: { Location: `http://lite.duckduckgo.com/lite/?${new URLSearchParams({ q: words })}` } });
+}
+
 // Network's answer(): these, and for all else what the site's relay brings.
 export const answers = (pages) => async (request, signal) => {
-  const { hostname, pathname, searchParams } = new URL(request.url);
+  const url = new URL(request.url), { hostname, pathname, searchParams } = url, search = elsewhere(url);
+  if (search) return search;
   if (request.url === PROBE) return new Response('<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>', { headers: { 'Content-Type': 'text/html' } });
   if (OVER.includes(hostname)) fail(410, 'Gone');
   if (request.method === 'POST' && hostname === 'iphone-wu.apple.com' && pathname === '/dgw') {

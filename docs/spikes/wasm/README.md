@@ -310,38 +310,36 @@ put in the guest at the start: apps opened after that have it, SpringBoard keeps
 
 ## Network
 
-Off unless run-chrome.mjs gets `WEB=`: `WEB=20100401` is the web as web.archive.org has it from about that day, `WEB=NAME=ORIGIN` one
-server. Without it the emulator has no network card, the page makes no network, and `/net` is not there.
+`WEB=any` gives the guest a network: Safari opens any address, and apps reach what they ask for. Without it the emulator has no network
+card, the page makes no network, and `/net` is not there.
 - The emulator hands the guest's Ethernet frames to the page (net/web.c) and the page is the network (network.mjs): an address by DHCP,
-  names, and the end of each connection to the proxy of the guest's PAC or to port 80. All else gets a reset. The guest asks for
+  names, and the end of each connection to the proxy of the guest's PAC or to a port where a web server can be. The guest asks for
   an address by itself. The Home states of 3.1.3 and 4.2.1 need no change, nor do iPods that were kept while the network was off. 1.0 needs a
   state that was booted with wifi=on (machine.py), for its kernel looks for the card only then; one saved without it still loads, without Wi-Fi.
+- relay.mjs is the server's end, `POST /net`, written for any server with `Request` and `Response`. It asks for what the page wants asked, with the
+  guest's own headers, and has no list and no blocks: the guest reaches whatever the computer with the relay does. On a public server that
+  is the server's own network too, so whoever publishes it decides about that then.
+- The relay keeps nothing and logs nothing, and what it is asked is in the request's body, for a server in front may log addresses. What is typed on a page,
+  passwords too, goes through it in the clear. The page's log has no addresses either, unless `SPIKE_NET=1`.
+- The guest's TLS is too old for anybody, and ends nowhere here. So all is http: to the guest: links and addresses in pages, scripts and headers
+  become that, and the relay finds out by https: first, then http:, how a server is reached. An address typed with https: fails, as does a script that
+  insists on it. The Mac app ends the guest's TLS (GuestTLS.c).
+- Cookies are the guest's own, in its storage: a secure one is handed to it as a plain one. The relay has none.
+- What keeps the page alive: 48 connections at once and 100 new ones a second, 15 s to ask, 6 replies at once, 128 KB waiting for the guest on each,
+  20 s without an answer from it, 10 minutes, 32 MB a reply. Frames beyond what the emulator or the page takes are lost.
 - services.mjs answers what the Mac app's WebProxyAdapters answers. Weather asks Open-Meteo from the visitor's browser. Its terms
   (open-meteo.com/en/terms, read 2026-12-31): noncommercial use only, which a site with advertising or subscriptions is not and one that takes
   donations is; 600 calls a minute and 10,000 a day for an address; CC BY 4.0, so it has to be named; coordinates and addresses in its logs for 90 days.
-- Only Safari's own requests go out, and only reading ones, as `GET /net?url=`. An app that calls itself Safari gets as far, and no further. The page never fetches an address the guest chose, so nothing
-  reaches the visitor's own network: network.test.mjs has private, loopback and link-local addresses, names for them, and a redirect to one.
-- relay.mjs is the site's end, written for any server with `Request` and `Response`. It asks only its list of places, and what it connects
-  to is never the request's choice. It sends no cookies, lets none back, follows no redirect out of the archive, and ends a reply after 8 MB or 20 s.
-  Its replies are marked as data and sandboxed: an old page opened from the site's own address would otherwise run as one of the site's.
-- One guest gets 48 connections at once and 100 new ones a second, 15 s to ask, 6 replies at once, 128 KB waiting for it on each, and
-  two minutes; then a reset. Frames beyond what the emulator or the page takes are lost.
-- No https: for the guest. Its TLS is too old, and the page has no end for it, as the Mac app has (GuestTLS.c). Links in pages become http:.
 - At Home with nobody using it, off and on, medians of three runs of each in Chrome, on a busy Mac: 3.1.3 13.3 and 11.6 % of a core, 580 and 597 MB;
   4.2.1 18.8 and 18.5 %, 610 and 617 MB; 1.0 12.3 and 12.3 %, 325 and 389 MB. The runs of one kind differ by up to 2.4 points and 30 MB.
 - 5 MB come in 2.3 s (Chrome on this Mac, five in a row). It was 35 s: the guest's driver waited to be told of frames that it had not
   taken (ipod_touch_sdio.c, update_irq()), and of a burst of 45 segments the guest keeps the first few, so no more than 10 are on their way.
-- A site that turns this on needs its own limit by visitor (`allow`).
-- YouTube, the App Store and iTunes say at once that they can't connect, Stocks has no chart, and Maps stays an empty grid without a word.
+- Google tells browsers this old to update, and answers no search (2027-01-01). So a search from Safari's field or Google's front page is led to
+  DuckDuckGo's plain page, elsewhere() in services.mjs: a few lines to take out. The Mac app has nothing for it. The rest of google.com is untouched.
+- YouTube, the App Store and iTunes can't connect, Stocks has no chart, and Maps stays an empty grid. For YouTube and Stocks the Mac app has nothing either.
   4.2.1's Weather says "Network unavailable" over the cities it found, as it also asks for the place it is in by https:.
-  For YouTube and Stocks the Mac app has nothing either.
-- Maps: the Mac app passes the app's own requests to Google, whose server allows no other site's page; passing them on through a relay would
-  rehost its tiles, which its terms forbid (cloud.google.com/maps-platform/terms, 3.2.3). Another source needs a translator for Google's private
-  format, which nobody here has read. Tiles that a page may use: tile.openstreetmap.org (operations.osmfoundation.org/policies/tiles: from the
-  visitor's browser, with its Referer, its credit always in view, only what is on screen, no promise), or OpenFreeMap's vectors, to be drawn.
-- The web of 2010: web.archive.org answers plain programs with 429 and names them as bots since September 2026 (blog.archive.org, "An update on
-  Wayback Machine access"). It publishes no rate and no rule for a relay, and a relay is one address for all visitors. So ask
-  info@archive.org before a site uses it. Here `archive()` is tested against made-up answers only, and rests after a 429 for as long as it is told.
+- Maps: tiles that a page may use are tile.openstreetmap.org's (operations.osmfoundation.org/policies/tiles: from the visitor's browser, with its
+  Referer, its credit always in view, only what is on screen, no promise), or OpenFreeMap's vectors, to be drawn.
 
 ## A kept iPod and a new build
 

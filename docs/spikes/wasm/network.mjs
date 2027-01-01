@@ -309,7 +309,7 @@ export class Network {
   #serve = async (connection, head, body) => {
     const { signal } = connection.gone, began = performance.now();
     const start = (status, text, headers) => encode(`HTTP/1.0 ${status} ${text}\r\n${headers.map(([name, value]) => `${name}: ${value}\r\n`).join('')}Connection: close\r\n\r\n`);
-    let request, size = 0, status, hasTurn, reader;
+    let request, size = 0, status, type = '', hasTurn, reader;
     try {
       request = readRequest(head, body);
       if (this.#replies >= MOST_REPLIES) await new Promise((done) => this.#turns.push(done));
@@ -318,6 +318,7 @@ export class Network {
       signal.throwIfAborted();
       const reply = await this.answer(request, signal);
       ({ status } = reply);
+      type = [...reply.headers].find(([name]) => /^content-type$/i.test(name))?.[1].split(';')[0].slice(0, 40) ?? '';
       await connection.write(start(status, 'OK', [...reply.headers]));
       reader = request.method !== 'HEAD' ? reply.body?.getReader() : null;
       for (let part; reader && !(part = await reader.read()).done;) {
@@ -334,7 +335,7 @@ export class Network {
       reader?.cancel().catch(() => {});
       if (hasTurn && !this.#turns.length) this.#replies--;
       if (hasTurn) this.#turns.shift()?.();
-      this.log(`${status}, ${size} bytes in ${(performance.now() - began).toFixed(0)} ms`, request ? `${request.method} ${request.url}` : head?.split('\r\n', 1)[0].slice(0, 200));
+      this.log(`${status} ${type}, ${size} bytes in ${(performance.now() - began).toFixed(0)} ms`, request ? `${request.method} ${request.url}` : head?.split('\r\n', 1)[0].slice(0, 200));
     }
   };
 }
