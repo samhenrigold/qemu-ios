@@ -14,7 +14,8 @@ export const PHOTOS = 'com.apple.mobileslideshow';
 export const SYSTEM = new Map([
   ['com.apple.mobilenotes', ['notes', ['Library/Notes', /./, 'Notes/']]],
   ['com.apple.mobilesafari', ['bookmarks', ['Library/Safari', /^Bookmarks\.plist$/, ''], ['Library/Preferences', /^com\.apple\.mobilesafari\.plist$/, '']]],
-  ['com.apple.mobiletimer', ['alarms and clocks', ['Library/Preferences', /^com\.apple\.mobiletimer\.plist$/, '']]],
+  ['com.apple.mobiletimer', ['world clocks', ['Library/Preferences', /^com\.apple\.mobiletimer\.plist$/, '']]],
+  ['com.apple.springboard', ['alarms', ['Library/Preferences', /^com\.apple\.springboard\.plist$/, '']]],
   ['com.apple.weather', ['cities', ['Library/Preferences', /^com\.apple\.weather\.plist$/, '']]],
 ]);
 const USER = ['private/var/mobile', 'mobile'];

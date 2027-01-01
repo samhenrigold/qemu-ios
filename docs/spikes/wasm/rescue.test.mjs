@@ -101,10 +101,10 @@ shutil.copy(sys.argv[1], sys.argv[1] + '.copy'); shutil.copy(sys.argv[1] + '-jou
   };
   lay(volume);
   const { got, said, lost } = await read();
-  assert.deepEqual(Object.keys(got).sort(), ['com.a.game', NOTES, 'com.apple.mobilesafari', PHOTOS, 'com.apple.weather', 'com.b.broken']);
+  assert.deepEqual(Object.keys(got).sort(), ['com.a.game', NOTES, 'com.apple.mobilesafari', PHOTOS, 'com.apple.springboard', 'com.apple.weather', 'com.b.broken']);
   assert.deepEqual(got[NOTES], { 'Notes/notes.db': Buffer.from('the notes') });
   assert.deepEqual(got['com.apple.mobilesafari'], { 'Bookmarks.plist': Buffer.from('bookmarks'), 'com.apple.mobilesafari.plist': Buffer.from('deleted ones') });
-  assert.match(said.at(-1), /Library: AddressBook\/AddressBook.sqlitedb, Preferences\/com.apple.springboard.plist$/);
+  assert.match(said.at(-1), /Library: AddressBook\/AddressBook.sqlitedb$/);
   assert.deepEqual(got['com.apple.weather'], { 'com.apple.weather.plist': Buffer.from('cities') });
   assert.deepEqual(got[PHOTOS], { '100APPLE/IMG_0002.JPG': Buffer.from('a new one') });
   assert.equal(lostText('iPod', lost), 'Your iPod was updated. Settings and the Home screen start over. Files of The Game and contacts could not be brought over.');
