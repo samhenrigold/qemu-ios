@@ -1068,9 +1068,10 @@ static void out_access(GByteArray *b, const struct WasmHelper *h, uint32_t to)
     g_byte_array_append(b, c->data, c->len);
 }
 
+/* A load into 32 and one into 64 bits may have the helper and the operand in common, but not the slow path's result. */
 static void *access_key(const struct WasmHelper *h)
 {
-    return (void *)((uintptr_t)h->func << 32 | h->oi);
+    return (void *)((uintptr_t)h->func << 32 | (uintptr_t)h->access << 28 | h->oi);
 }
 
 /* A module's functions after those of its TBs, before those for accesses: goto, probe, follow. */

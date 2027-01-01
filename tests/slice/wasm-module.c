@@ -160,6 +160,10 @@ static void check(int region)
 
 int main(void)
 {
+    struct WasmHelper narrow = { .func = 200, .oi = 5, .access = WASM_LD_I32 }, wide = narrow;
+
+    wide.access = WASM_LD_I64;      /* iOS 5's vld1.8 beside an ldrb: the module was rejected */
+    assert(access_key(&narrow) != access_key(&wide));
     check(1);
     check(16);
     return 0;
