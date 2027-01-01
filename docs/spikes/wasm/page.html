@@ -1,6 +1,15 @@
 <!doctype html>
 <meta charset="utf-8">
 <title>n72 wasm spike</title>
+<script>
+  // WebKit keeps the emulator's memory when its page is loaded again in the same tab, 400 MB of it in use each time, and
+  // iOS soon ends the page for that. So that load goes through /again (run-chrome.mjs): it has no
+  // Cross-Origin-Opener-Policy and this page has one, which takes a new process each way and ends the old one.
+  const [{ type }] = performance.getEntriesByType('navigation'), came = document.referrer === `${location.origin}/again`;
+  const leaving = type === 'reload' || (sessionStorage.ran && !came);
+  sessionStorage.ran = 1;
+  if (leaving) location.replace('/again');
+</script>
 <meta name="viewport" content="width=device-width, viewport-fit=cover">
 <style>
   .live { margin: 0; height: 100vh; display: grid; place-items: center; background: #222; }
@@ -28,6 +37,8 @@ import { drainOps, Nand, PAGE, RUN } from './paged-file.mjs';
 import { Guest, listApps } from './apps.mjs';
 import { showArchive } from './archive.mjs';
 import { connect } from './hooks.mjs';
+
+if (leaving) await new Promise(() => {});
 
 const queue = [];
 let sending;

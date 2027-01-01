@@ -101,6 +101,7 @@ async function askSite(req, res) {
 }
 
 const server = http.createServer(async (req, res) => {
+  if (req.url === '/again') return res.writeHead(200, { 'Content-Type': 'text/html' }).end("<script>location.replace('/')</script>");
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
   if (through && req.method === 'GET' && req.url.startsWith('/archive/')) return askSite(req, res);
