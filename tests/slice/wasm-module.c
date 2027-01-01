@@ -1,6 +1,6 @@
 /* The module the wasm TCG backend builds of a batch of blocks: every section is as long as it says, each block's
  * helper call and slow path reach the function they name, a link to a block in the same function is a branch to where that
- * starts, and the code for a link that leads elsewhere is left out.
+ * starts, the code for a link that leads elsewhere is left out, and leaving by a goto_tb gives back its cell and PC.
  * SLICE include/tcg/wasm64-low.h define WASM_LOW_
  * SLICE tcg/wasm64.h range struct WasmContext { | typedef uintptr_t (*wasm_tb_func)
  * SLICE tcg/wasm64.h define WASM_
@@ -46,8 +46,11 @@ static uint64_t leb(const uint8_t **p)
     return v;
 }
 
-/* Bodies of one call, one i64 local and one link; only the places to fill in matter. */
-enum { CALL_AT = 0, LOCAL_AT = 2, START = 3, ADDR_AT = 4, LINK_AT = 9, END = 17, SIZE = 19, IMPORTS = 2 };
+/* Bodies of one call, one i64 local, one link and its exit; only the places to fill in matter. */
+enum { CALL_AT = 0, LOCAL_AT = 2, START = 3, CELL_AT = 4, VALUE_AT = 10, LINK_AT = 21, END = 30, LEAVE_AT = 31, SIZE = 42,
+       IMPORTS = 2 };
+
+static uint64_t cells[2][2];
 
 /* The body at @p of the @n-th block, whose link leads to @to in its function, or is left out; returns its end. */
 static const uint8_t *check_body(const uint8_t *p, int n, struct WasmTBHeader *to, int functions)
@@ -58,11 +61,15 @@ static const uint8_t *check_body(const uint8_t *p, int n, struct WasmTBHeader *t
     assert(leb(&q) == (n ? IMPORTS + functions : 0)); /* its helper by import, or the slow path that calls it */
     assert(p[LOCAL_AT] == 1 + 3 + 1); /* after the argument and as many i32 locals as the most of a block here */
     if (to) {
-        q = p + ADDR_AT;
-        assert(leb(&q) == (uint32_t)(uintptr_t)to);
+        q = p + CELL_AT;
+        assert(leb(&q) == (uint32_t)(uintptr_t)&cells[n][0]);
+        q = p + VALUE_AT;
+        assert(leb(&q) == (0x1234 | 1ull << 32)); /* the same function, its second block */
         q = p + LINK_AT;
         assert(*q++ == 0x0c && leb(&q) == 1); /* br, out of the link's if, to the next block */
     }
+    q = p + LEAVE_AT - cut;
+    assert(leb(&q) == ((uint64_t)(n ? 0x9000 : 0x1010) << 32 | (uintptr_t)&cells[n][0] | WASM_GO | WASM_GO_LINK));
     return p + SIZE - cut;
 }
 
@@ -72,8 +79,8 @@ static void check(int region)
     struct WasmHelper helpers[2] = {
         { 100, 0, WASM_NO_ACCESS, 3, { 0x60, 0, 0 } }, { 200, 5, WASM_LD_I32, 3, { 0x60, 0, 0 } },
     };
-    struct WasmReloc relocs[2] = {
-        { CALL_AT, 0 }, { LOCAL_AT, WASM_LOCAL64 },
+    struct WasmReloc relocs[3] = {
+        { CALL_AT, 0 }, { LOCAL_AT, WASM_LOCAL64 }, { LEAVE_AT, WASM_LEAVE },
     };
     uint32_t hints[1] = { 2 << 1 | 1 };
     TranslationBlock blocks[2] = { { 0x1000, 0, 1, 2 }, { 0x1010, 0, 1, 2 } };
@@ -91,11 +98,11 @@ static void check(int region)
         body[i][LOCAL_AT] = 1;
         tb[i] = (struct WasmTBHeader){
             .tb = &blocks[i], .body = body[i], .body_size = SIZE, .helpers = &helpers[i], .nhelpers = 1,
-            .relocs = relocs, .nrelocs = 2, .hints = hints, .nhints = 1, .n32 = 3, .n64 = 2,
-            .links = { { (uintptr_t)&slots[i], i ? 0x9000 : 0x1010, START, ADDR_AT, LINK_AT, END, 1, 0 } },
+            .relocs = relocs, .nrelocs = 3, .hints = hints, .nhints = 1, .n32 = 3, .n64 = 2,
+            .links = { { (uintptr_t)&slots[i], i ? 0x9000 : 0x1010, START, CELL_AT, VALUE_AT, LINK_AT, END, 1, 0 } },
         };
     }
-    assert(build_module(b, used, 0x1234, exits, tbs, 2) == functions);
+    assert(build_module(b, used, 0x1234, exits, cells, tbs, 2) == functions);
     assert(used->len == IMPORTS && g_array_index(used, uintptr_t, 1) == 200);
     assert(tb[1].func == functions - 1 && tb[1].entry == 2 - functions && !tb[0].func && !tb[0].entry);
 
