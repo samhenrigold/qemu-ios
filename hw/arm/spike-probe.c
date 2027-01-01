@@ -387,6 +387,24 @@ static void live_tell_guest(IPodAgent *agent)
 
 static bool live_hidden;
 
+#define KEEP_FRAME_MS 50
+
+/* A state has no depth buffers: what an app still draws into half a frame would lie in the wrong order. So an iPod is
+ * kept at the end of its app's frame, if that comes soon. */
+static bool live_awaits_frame(int64_t now)
+{
+    static int64_t until;
+    bool waits = runstate_is_running() && gles_stop_when_drawn(true) && (!until || now < until);
+
+    if (!waits) {
+        gles_stop_when_drawn(false);
+        until = 0;
+    } else if (!until) {
+        until = now + KEEP_FRAME_MS;
+    }
+    return waits;
+}
+
 /* To the page's Module.onKept, which copies them before this returns: the memory, what the NAND and NOR hold, and the
  * devices in /keep.dev, all of one moment. */
 static void live_keep(bool all)
@@ -474,7 +492,11 @@ static void live_poll(void *opaque)
     while (live_got != qatomic_load_acquire(&live_put)) {
         LiveInput *e = &live[live_got % ARRAY_SIZE(live)];
 
-        if (e->op[0] == 'f') {            /* for record.mjs: the recording starts, and ends */
+        /* Out of sight the machine is held, and then kept. What comes after either waits too. */
+        if ((e->op[0] == 's' || (e->op[0] == 'z' && e->x)) && live_awaits_frame(now)) {
+            timer_mod(live_timer, now + 1);
+            break;
+        } else if (e->op[0] == 'f') {     /* for record.mjs: the recording starts, and ends */
             tb_trace_forget(first_cpu);
         } else if (e->op[0] == 'e') {
             tb_trace_save();

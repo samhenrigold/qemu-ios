@@ -154,7 +154,7 @@ async function askSite(req, res) {
   try {
     const { range } = req.headers;
     const reply = await fetch(site + req.url.slice('/archive'.length), { headers: range ? { range } : {}, signal: gone.signal });
-    for (const name of ['content-type', 'content-length', 'content-range', 'cache-control']) if (reply.headers.has(name)) res.setHeader(name, reply.headers.get(name));
+    for (const name of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control']) if (reply.headers.has(name)) res.setHeader(name, reply.headers.get(name));
     if (reply.headers.get('content-type')?.startsWith('application/json')) {
       res.removeHeader('content-length');
       return res.writeHead(reply.status).end((await reply.text()).replaceAll(site, '/archive'));

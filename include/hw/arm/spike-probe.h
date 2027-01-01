@@ -15,6 +15,8 @@ void spike_keep_base(void);
 void gles_snapshot_apart(bool apart);
 void gles_snapshot_to(FILE *out);
 bool gles_snapshot_from(FILE *in, size_t size);
+/* gles-host.c: whether an app is in the middle of a frame, and if WANTed, its processor stops once it shows it. */
+bool gles_stop_when_drawn(bool want);
 SpikeKept *spike_keep_save(const char *devices, bool all, uint32_t *count, Error **errp);
 bool spike_keep_load(const char *memory, const char *devices, Error **errp);
 
