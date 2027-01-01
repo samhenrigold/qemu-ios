@@ -11,8 +11,9 @@ const BUILT_FOR = { armv6: 6, armv7: 9 };  // by the cpusubtype that runs it, as
 const TYPING_MS = 300, FLYING_MS = 100;  // typing has stopped, and the list has slowed down enough to look at
 const PAGES_KEPT = 6;
 const MOST = 512 << 20;  // bytes of an .ipa
-const NEWER_IOS = 'Needs a newer iOS';  // ipa.mjs's
-const COPIES_TRIED = 5;
+const NEWER_IOS = 'Needs a newer iOS', DAMAGED = 'Damaged';  // ipa.mjs's
+const MOST_DOWNLOADS = 3;  // of one app, when its copies are damaged
+const COPIES_ASKED = 20;  // for one that runs here: only the site knows what each needs (14 of WhatsApp want a telephone)
 const LEFT_MS = 3600_000;
 const trim = ({ name, developer, bundle_id, ipa_id, icon_url, size, sha1, version, min_os, app_url }) => ({ name, developer, bundle_id, ipa_id, icon_url, size, sha1, version, min_os, app_url });
 
@@ -27,6 +28,18 @@ const MARKUP = `
     </form>
   </header>
   <div id="list"><ul role="list"></ul><p id="message"></p></div>`;
+
+// The copies to try after APP's turned out to be what REASON says, the best first. VERSIONS is the site's list, and TRIED has
+// the SHA-1 of each file that was. Where one needs a newer iOS than it says, so do the ones made with the same tools: the
+// next is the newest that asks for less. Where it is damaged: another of that version, then the newest before it.
+export function copiesAfter(versions, app, reason, tried, cpu) {
+  const order = (a, b) => `${a ?? ''}`.localeCompare(`${b ?? ''}`, 'en', { numeric: true });
+  const next = reason === DAMAGED ? versions.filter((v) => order(v.version, app.version) <= 0).sort((a, b) => order(b.version, a.version))
+    : versions.filter((v) => v.minimum_os_version && order(v.minimum_os_version, app.min_os) < 0);
+  const files = new Set(tried);
+  return next.flatMap((v) => v.copies).filter(({ sha1, install_status, architectures }) => install_status === 'installable' && architectures?.some((name) => BUILT_FOR[name] <= cpu)
+    && !files.has(sha1) && files.add(sha1));
+}
 
 export function showArchive(guest, man, log, collectGarbage) {
   const { archive, symbols, env, device, devices } = man;
@@ -198,6 +211,7 @@ export function showArchive(guest, man, log, collectGarbage) {
   async function install(asked, before) {
     if (asked.size > MOST) return say(asked, { text: 'Install', about: 'Too large', disabled: true });
     let app = asked, reason, got, received;
+    const tried = new Set();
     const begun = performance.now(), seconds = () => ((performance.now() - begun) / 1000).toFixed(1);
     const first = ![...states.values()].some(({ text, waiting }) => text === 'Open' && !waiting);
     busy++;
@@ -219,9 +233,10 @@ export function showArchive(guest, man, log, collectGarbage) {
         if (received.why) complain(received.why);
         if (!reason) return received.ipa;
         log(`page: ${app.name} (${app.ipa_id}): ${reason}`);
-        const older = reason === NEWER_IOS && await olderBuild(app);
-        if (!older) throw new Error(reason);
-        app = { ...older, about: `Version ${older.version}` };
+        tried.add(app.sha1);
+        const other = (reason === NEWER_IOS || reason === DAMAGED && tried.size < MOST_DOWNLOADS) && await otherCopy(app, reason, tried);
+        if (!other) throw new Error(reason);
+        app = { ...other, about: `Version ${other.version}` };
       }
     };
     try {
@@ -300,17 +315,14 @@ export function showArchive(guest, man, log, collectGarbage) {
     say(waiting[0].app, { text: 'Waiting', busy: true });
   }
 
-  // The site picks the newest build that says it runs on this iOS, and some say so wrongly. The next to try is the newest
-  // that asks for less: the ones between were made with the same tools.
-  async function olderBuild({ app_url, min_os }) {
+  // The site picks the newest build that says it runs on this iOS, and some say so wrongly or are damaged.
+  async function otherCopy(app, reason, tried) {
     const ask = async (path) => {
       const reply = await fetch(`${archive}${path}`);
       return reply.ok ? reply.json() : {};
     };
-    const { data = [] } = await ask(`/api/v1/apps/${app_url.split('/').at(-1)}/versions`);
-    const asksLess = (v) => v.minimum_os_version && v.minimum_os_version.localeCompare(min_os ?? '', 'en', { numeric: true }) < 0;
-    const copies = data.filter(asksLess).flatMap((v) => v.copies).filter((c) => c.install_status === 'installable' && c.architectures?.some((name) => BUILT_FOR[name] <= device.cpu));
-    for (const { ipa_id } of copies.slice(0, COPIES_TRIED)) {
+    const { data = [] } = await ask(`/api/v1/apps/${app.app_url.split('/').at(-1)}/versions`);
+    for (const { ipa_id } of copiesAfter(data, app, reason, tried, device.cpu).slice(0, COPIES_ASKED)) {
       const { apps } = await ask(`/api/emulator/apps?${forDevice}&ipa_id=${ipa_id}`);
       if (apps) return trim(apps[0]);
     }
