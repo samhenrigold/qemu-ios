@@ -6,6 +6,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <pthread.h>
+#include <sys/sysctl.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <errno.h>
@@ -116,11 +117,60 @@ static int foreground_state(void)
     return front==pid;
 }
 
+/* SpringBoard's prototype settings (SBPrototypeController, iOS 7 on) open with the volume buttons while its default
+ * SBPrototypeSettingsEnabled is on, on Apple's internal installs only. Its check of the two sees an internal install
+ * here; everything else that asks still gets the stock answer. */
+static void (*stock_prototyping_check)(ID,ID);
+static ID prototyping_controller,prototyping_command;
+static int internal_offset,prototyping_checked,prototyping_shared;
+
+static void prototyping_check(ID self,ID command)
+{
+    ID platform=msg(getClass("SBPlatformController"),sel("sharedInstance"));
+    prototyping_checked=1;
+    if(!platform) {
+        stock_prototyping_check(self,command);
+        return;
+    }
+    unsigned char *internal=(unsigned char *)platform+internal_offset,stock=*internal;
+    *internal=1;
+    stock_prototyping_check(self,command);
+    *internal=stock;
+}
+
+/* Before SpringBoard makes the check as it starts: one made for it earlier than that finds SpringBoard's own globals
+ * empty, and the volume buttons then never reach the settings. */
+static void allow_prototyping(void *objc)
+{
+    ID (*variable)(ID,const char *)=dlsym(objc,"class_getInstanceVariable");
+    int (*offset)(ID)=dlsym(objc,"ivar_getOffset");
+    ID (*classMethod)(ID,ID)=dlsym(objc,"class_getClassMethod"),(*method)(ID,ID)=dlsym(objc,"class_getInstanceMethod");
+    void *(*implementation)(ID)=dlsym(objc,"method_getImplementation");
+    void *(*implement)(ID,void *)=dlsym(objc,"method_setImplementation");
+    ID controller=getClass("SBPrototypeController"),platform=getClass("SBPlatformController");
+    ID internal=platform ? variable(platform,"_internalInstall") : 0;
+    if(!controller||!internal)return;
+    ID check=sel("reloadDefaults"),found=classMethod(controller,check);
+    if(!found) { /* 10.x */
+        prototyping_shared=1;
+        check=sel("_maybeToggleEnablement");found=method(controller,check);
+    }
+    if(!found)return;
+    internal_offset=offset(internal);
+    stock_prototyping_check=implementation(found);
+    implement(found,prototyping_check);
+    prototyping_command=check;
+    prototyping_controller=controller;
+}
+
 static void tick(ID timer,void *unused)
 {
     ID pool=msg(msg(getClass("NSAutoreleasePool"),sel("alloc")),sel("init"));
     ID app=msg(getClass("UIApplication"),sel("sharedApplication"));
     if(!app)goto out;
+    /* SpringBoard made it before allow_prototyping was there. */
+    if(prototyping_controller && !prototyping_checked)
+        msg(prototyping_shared ? msg(prototyping_controller,sel("sharedInstance")) : prototyping_controller,prototyping_command);
     if(ask_app) {
         int active=(int)msg(app,sel("applicationState"))==0;
         pthread_mutex_lock(&focus_lock);cached_foreground=active;pthread_mutex_unlock(&focus_lock);
@@ -202,11 +252,19 @@ out:
 
 static void *setup(void *unused)
 {
-    sleep(2);
+    char release[16]={0};
+    size_t size=sizeof(release)-1;
+    int prototypes=!sysctlbyname("kern.osrelease",release,&size,0,0) && atoi(release)>=14; /* iOS 7 on */
+    if(!prototypes)sleep(2);
     void *objc=dlopen("/usr/lib/libobjc.A.dylib",2);
     if(!objc)return 0;
     getClass=dlsym(objc,"objc_getClass");sel=dlsym(objc,"sel_registerName");msg=dlsym(objc,"objc_msgSend");
-    if(!getClass||!sel||!msg||!getClass("UIApplication"))return 0;
+    if(!getClass||!sel||!msg)return 0;
+    if(prototypes) {
+        allow_prototyping(objc);
+        sleep(2);
+    }
+    if(!getClass("UIApplication"))return 0;
     void *cf=dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",2);
     void *sbs=dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices",2);
     if(!cf||!sbs)return 0;
