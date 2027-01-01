@@ -15,6 +15,10 @@
 #include <sys/stat.h>
 #include "trace.h"
 #include "hw/trace-printf.h"
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#include "hw/arm/spike-probe.h"
+#endif
 
 /*
  * Cached env lookups.
@@ -199,6 +203,7 @@ static uint8_t find_bit_index(uint8_t num) {
  */
 #define FMSS_CHIP_ID      0xb614d5adu
 #define FMSS_CHIPS        4
+#define FMSS_CHIP_BLOCKS  4096
 #define FMSS_SCRIPT_STEPS 100000
 
 static uint32_t fmss_var_read(IPodTouchFMSSState *s, uint32_t reg, bool *ok)
@@ -1799,6 +1804,97 @@ static void coroutine_fn fmss_transfer_co(void *opaque)
     aio_wait_kick();
 }
 
+#ifdef __EMSCRIPTEN__
+/*
+ * The page fetches the image in pieces (docs/spikes/wasm/paged-file.mjs), and a read of one that is not there yet stops
+ * everything until it comes: picture, sound and the guest's other threads. So a transfer first asks for what it lacks
+ * and begins when that is there; the guest goes on meanwhile, as it does while a real chip reads. What goes missing
+ * again in between is read the old way.
+ */
+#define FMSS_LOOK_AGAIN_MS 2
+#define FMSS_CHIP_PAGES (FMSS_CHIP_BLOCKS * NAND_PAGES_PER_BLOCK)
+static uint8_t *fmss_here;      /* a bit for each page of each chip, set by the page */
+static IPodTouchFMSSState *fmss_waiting;        /* the one disk there is */
+
+/* Where the page says what is there, or 0 for a disk of another size, which is another controller's. */
+EMSCRIPTEN_KEEPALIVE double fmss_pages_here(int pages);
+EMSCRIPTEN_KEEPALIVE double fmss_pages_here(int pages)
+{
+    if (!fmss_here && pages == FMSS_CHIPS * FMSS_CHIP_PAGES) {
+        fmss_here = g_malloc0(FMSS_CHIPS * FMSS_CHIP_PAGES / 8);
+    }
+    return (uintptr_t)fmss_here;
+}
+
+static bool fmss_lacks(IPodTouchFMSSState *s, bool ask)
+{
+    bool lacks = false;
+
+    if (!fmss_here || !s->image || s->transfer_op != 0xa01) {
+        return false;
+    }
+    for (uint32_t i = 0; i < s->reg_num_pages; i++) {
+        uint32_t page, cs, at;
+
+        if (!fmss_read_dma_word(s->reg_pages_in_addr + i * sizeof(uint32_t), &page) ||
+            !fmss_read_dma_word(s->reg_cs_buf_addr + i * sizeof(uint32_t), &cs)) {
+            return false;
+        }
+        cs = find_bit_index(cs);
+        if (cs >= FMSS_CHIPS || page >= FMSS_CHIP_PAGES) {
+            continue;
+        }
+        if (fmss_at_home && g_hash_table_contains(fmss_at_home, fmss_block_key(cs, page))) {
+            continue;
+        }
+        at = cs * FMSS_CHIP_PAGES + page;
+        if (qatomic_read(&fmss_here[at / 8]) >> at % 8 & 1 ||
+            (s->phys_pages && g_tree_lookup(s->phys_pages, fmss_block_key(cs, page)))) {
+            continue;
+        }
+        if (!ask) {
+            return true;
+        }
+        lacks = true;
+        MAIN_THREAD_ASYNC_EM_ASM({ Module.onDiskWanted($0, $1); }, cs, page);
+    }
+    return lacks;
+}
+
+static void fmss_begin(IPodTouchFMSSState *s)
+{
+    timer_del(s->wait_timer);
+    s->waits = false;
+    qemu_coroutine_enter(qemu_coroutine_create(fmss_transfer_co, s));
+}
+
+static void fmss_look_again(void *opaque)
+{
+    IPodTouchFMSSState *s = opaque;
+
+    if (fmss_lacks(s, false)) {
+        timer_mod(s->wait_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + FMSS_LOOK_AGAIN_MS);
+    } else {
+        fmss_begin(s);
+    }
+}
+
+/* A machine that stops, to be saved say, has no transfer under way: this one ends now, if need be with a wait. */
+static void fmss_vm_state(void *opaque, bool running, RunState state)
+{
+    IPodTouchFMSSState *s = opaque;
+
+    if (!running && s->waits) {
+        fmss_begin(s);
+    }
+}
+
+bool fmss_awaits_page(void)
+{
+    return fmss_waiting && fmss_waiting->waits;
+}
+#endif
+
 static void fmss_transfer(IPodTouchFMSSState *s, uint32_t op)
 {
     if (s->transferring) {
@@ -1808,11 +1904,23 @@ static void fmss_transfer(IPodTouchFMSSState *s, uint32_t op)
     }
     s->transferring = true;
     s->transfer_op = op;
+#ifdef __EMSCRIPTEN__
+    if (fmss_lacks(s, true)) {
+        s->waits = true;
+        timer_mod(s->wait_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + FMSS_LOOK_AGAIN_MS);
+        return;
+    }
+#endif
     qemu_coroutine_enter(qemu_coroutine_create(fmss_transfer_co, s));
 }
 
 static void fmss_quiesce(IPodTouchFMSSState *s)
 {
+#ifdef __EMSCRIPTEN__
+    if (s->waits) {
+        fmss_begin(s);
+    }
+#endif
     AIO_WAIT_WHILE(NULL, s->transferring);
 }
 
@@ -1937,7 +2045,7 @@ static void ipod_touch_fmss_realize(DeviceState *dev, Error **errp)
     IPodTouchFMSSState *s = IPOD_TOUCH_FMSS(dev);
     static const NANDImageGeometry geo = {
         .chips = FMSS_CHIPS, .page_bytes = NAND_BYTES_PER_PAGE, .spare_bytes = NAND_BYTES_PER_SPARE,
-        .pages_per_block = NAND_PAGES_PER_BLOCK, .blocks_per_chip = 4096,
+        .pages_per_block = NAND_PAGES_PER_BLOCK, .blocks_per_chip = FMSS_CHIP_BLOCKS,
     };
 
     if (s->nand_path && nand_image_is_store(s->nand_path)) {
@@ -1963,6 +2071,11 @@ static void ipod_touch_fmss_init(Object *obj)
     sysbus_init_irq(sbd, &s->irq);
     notifier_list_init(&s->before_read);
     s->completion_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, fmss_complete, s);
+#ifdef __EMSCRIPTEN__
+    s->wait_timer = timer_new_ms(QEMU_CLOCK_REALTIME, fmss_look_again, s);
+    qemu_add_vm_change_state_handler(fmss_vm_state, s);
+    fmss_waiting = s;
+#endif
 
     s->snapshot_mode = fmss_physical() | (fmss_erase_on() << 1) |
                        (fmss_usedspare() << 2) | (fmss_basespare() << 3) |

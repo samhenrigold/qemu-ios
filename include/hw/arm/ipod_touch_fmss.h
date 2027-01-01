@@ -81,6 +81,8 @@ typedef struct IPodTouchFMSSState
     /* A page transfer in its coroutine (fmss_transfer), the one written meanwhile, and a go waiting for it;
      * transient, never migrated. */
     bool transferring, go_pending;
+    bool waits;                   /* the browser: the transfer begins when its pages are there */
+    QEMUTimer *wait_timer;
     uint32_t transfer_op, transfer_next;
     char *nand_path;
     char *nand_overlay;   /* writable COW overlay dir, or NULL to discard writes */

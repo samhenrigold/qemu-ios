@@ -69,6 +69,8 @@ export class Nand {
   unread = new Map();  // what was fetched ahead and not read yet: it stays longer, as the guest itself keeps what it has read
   unsaved = new Set();  // the places written since the last save (keep.mjs)
   read = new Set();  // every place the guest read that it had not written, in order
+  coming = new Set();  // the runs that want() asked for
+  onHere = () => {};  // (place, whether it is here), at each change; here() says it all
 
   // fetchRun(n) returns the pages of run N; LIMIT is how many pages that were not written are kept; BYTES is a page's size
   // with the spare after it, which is the device's.
@@ -80,21 +82,47 @@ export class Nand {
     return !this.written.has(place) && !this.held.has(place) && !this.unread.has(place);
   }
 
+  here() {
+    return [this.written, this.held, this.unread].flatMap((pages) => [...pages.keys()]);
+  }
+
+  // For a guest that goes on meanwhile: PLACE's run comes with fetchLater(n), a promise, unless it is on its way.
+  async want(place, fetchLater) {
+    const n = Math.floor(place / RUN);
+    if (this.coming.has(n) || !this.lacks(place)) return;
+    this.coming.add(n);
+    try {
+      this.#holdRun(n, await fetchLater(n));
+    } finally {
+      this.coming.delete(n);
+    }
+  }
+
+  #holdRun(n, run) {
+    for (let i = 0; i < RUN; i++) {
+      if (this.lacks(n * RUN + i)) this.hold(n * RUN + i, run.slice(i * this.bytes, (i + 1) * this.bytes));
+    }
+  }
+
   hold(place, page) {
     this.held.delete(place);
     this.held.set(place, page);
+    this.onHere(place, true);
     this.#fit();
   }
 
   holdUnread(place, page) {
     this.unread.set(place, page);
+    this.onHere(place, true);
     this.#fit();
   }
 
   #fit() {
     if (this.held.size + this.unread.size <= this.limit) return;
     const first = this.held.size > RUN ? this.held : this.unread;  // the run that was just fetched is about to be read
-    first.delete(first.keys().next().value);
+    const [place] = first.keys();
+    first.delete(place);
+    this.onHere(place, false);
   }
 
   page(place) {
@@ -103,10 +131,8 @@ export class Nand {
     page = this.unread.get(place);
     if (page) this.unread.delete(place);
     else if (!this.held.has(place)) {
-      const first = place - place % RUN, run = this.fetchRun(first / RUN);
-      for (let i = 0; i < RUN; i++) {
-        if (this.lacks(first + i)) this.hold(first + i, run.slice(i * this.bytes, (i + 1) * this.bytes));
-      }
+      const n = Math.floor(place / RUN);
+      this.#holdRun(n, this.fetchRun(n));
     }
     page ??= this.held.get(place);
     this.hold(place, page);
@@ -140,6 +166,7 @@ export class Nand {
             page.set(bytes, at);
             this.written.set(place, page);
           }
+          this.onHere(place, true);
           this.unsaved.add(place);
           this.held.delete(place);
           this.unread.delete(place);
