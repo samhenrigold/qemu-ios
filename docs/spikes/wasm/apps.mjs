@@ -5,8 +5,10 @@ import { appStream, facing } from './ipa.mjs';
 // need a CORS header: archive.org's own downloads redirect and send none, only its /cors/ does.
 const DOWNLOAD = 'https://archive.org/cors/{item}/{file}';
 const PIECE = 256 << 10, AHEAD = 4 << 20;  // bytes of an app given at once, and given before the guest has read them
+const AHEAD_LATER = 512 << 10;  // the same for an app that can wait
 const COLLECT_ABOVE = 32 << 20;  // the .ipa and its checked copy
 const TOOL = '/var/tmp/it_install';
+const PLAYING_MS = 3000;  // after a touch or a key, the iPod is left to the visitor
 const pause = () => new Promise((done) => setTimeout(done, 10));
 
 export class Guest {
@@ -15,7 +17,20 @@ export class Guest {
   #streams = 0;
   #taken = 0;
   #hasTool = false;
+  #touched = -PLAYING_MS;
   sideways = new Map();  // by an installed app's bundle, the degrees it is turned by if it starts on its side
+
+  constructor() {
+    const touched = (e) => {
+      if (e.type === 'pointermove' && !e.buttons) return;
+      if (e.target.id === 'screen' || e.target.id === 'typed') this.#touched = performance.now();
+    };
+    for (const type of ['pointerdown', 'pointermove', 'pointerup', 'keydown', 'input']) addEventListener(type, touched, { capture: true, passive: true });
+  }
+
+  // The visitor is at the iPod: what can wait, waits.
+  // shortcut: a game played by tilt alone does not count, use the app in front if that is ever felt
+  playing = () => performance.now() - this.#touched < PLAYING_MS;
 
   onAgent = (reply) => {
     const [, id, status, body] = /^(\S+) (-?\d+)\n(.*)$/s.exec(reply);
@@ -73,8 +88,9 @@ export class Guest {
     return ++this.#streams;
   }
 
-  // getApp(onProgress) downloads the .ipa: the installer is started first, for it is what fills the icon's bar.
-  async install(stream, getApp, tool) {
+  // getApp(onProgress) downloads the .ipa: the installer is started first, for it is what fills the icon's bar. While
+  // later() says so, the guest gets no more of the app.
+  async install(stream, getApp, tool, later) {
     if (!this.#hasTool) await this.agent(`put ${TOOL} 755`, tool);
     this.#hasTool = true;
     const answer = this.#answer('stream');
@@ -86,7 +102,7 @@ export class Guest {
     const piece = new Uint8Array(PIECE);
     let filled = 0, sent = 0;
     const flush = async () => {
-      while (!outcome && sent + filled - this.#taken > AHEAD) await pause();
+      while (!outcome && (sent + filled - this.#taken > (later ? AHEAD_LATER : AHEAD) || later?.())) await pause();
       if (!outcome) await this.send('b', piece.subarray(0, filled));
       sent += filled;
       filled = 0;

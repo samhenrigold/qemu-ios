@@ -36,7 +36,7 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
   function say(app, state) {
     states.set(app.bundle_id, state);
     for (const row of shown.values()) if (row.app?.bundle_id === app.bundle_id) label(row);
-    if (state.about || state.text === 'Open') side.querySelector('#said').textContent = `${app.name}: ${state.about ?? state.text}`;
+    if (!state.waiting && (state.about || state.text === 'Open')) side.querySelector('#said').textContent = `${app.name}: ${state.about ?? state.text}`;
   }
 
   // The pages of the present search. Only the last few used keep their apps: the browser's cache has the others.
@@ -138,8 +138,8 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
     const button = row.querySelector('button'), icon = row.querySelector('img');
     button.hidden = false;
     button.onclick = () => {
-      const { text, busy } = stateOf(app);
-      if (!busy) (text === 'Open' ? open(app) : install(app)).catch(complain);
+      const { text, busy, waiting } = stateOf(app);
+      if (!busy) (waiting ? openNext(app) : text === 'Open' ? open(app) : install(app)).catch(complain);
     };
     icon.onerror = () => { icon.hidden = true; };
     label(row);
@@ -161,13 +161,14 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
   };
   // The .ipa of each installed app stays in the browser's cache, and the next visit installs it again (as in apps.mjs).
   const kept = caches.open('installed'), keyOf = (app) => `/installed/archive/${encodeURIComponent(app.bundle_id)}`;
-  let busy = 0;
+  let busy = 0, hurry = 0;  // installs under way, and those the visitor waits for
   async function install(asked, before) {
     if (asked.size > MOST) return say(asked, { text: 'Install', about: 'Too large', disabled: true });
     let app = asked, reason, got;
     const stream = guest.newStream(), begun = performance.now(), seconds = () => ((performance.now() - begun) / 1000).toFixed(1);
-    const first = ![...states.values()].some(({ text }) => text === 'Open');
+    const first = ![...states.values()].some(({ text, waiting }) => text === 'Open' && !waiting);
     busy++;
+    if (!before) hurry++;
     say(app, { text: 'Waiting', busy: true });
     const placed = guest.agent(`dlicon add ${stream}`).then(() => first && !before && guest.showIcon()).catch(complain);
     const getApp = async (onProgress) => {
@@ -197,7 +198,7 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
     };
     try {
       tool ??= await read(`/f${env.IT_INSTALL}`);
-      const turn = last.then(() => guest.install(stream, getApp, tool));
+      const turn = last.then(() => guest.install(stream, getApp, tool, before && (() => guest.playing() && !hurry)));
       last = turn.catch(() => {});
       const said = await turn;
       say(app, { text: 'Open', about: app.about });
@@ -210,15 +211,37 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
     await placed;
     await guest.agent(`dlicon cancel ${stream}`).catch(complain);
     busy--;
+    if (!before) hurry--;
     if (app.size > 32 << 20) collectGarbage();
   }
+  // The apps of the last visit: one at a time, and only while the visitor leaves the iPod alone, for it is slow meanwhile.
+  // One they open is the next, and goes on.
+  const waiting = [];
+  let opening;
   async function installKept() {
     const cache = await kept;
     for (const request of await cache.keys()) {
       if (!new URL(request.url).pathname.startsWith('/installed/archive/')) continue;
-      const reply = await cache.match(request);
-      install(JSON.parse(decodeURIComponent(reply.headers.get('X-App'))), await reply.blob()).catch(complain);
+      const reply = await cache.match(request), app = JSON.parse(decodeURIComponent(reply.headers.get('X-App')));
+      waiting.push({ app, reply });
+      say(app, { text: 'Open', about: app.about, waiting: true });
     }
+    while (waiting.length) {
+      while (guest.playing() && !hurry) await new Promise((done) => setTimeout(done, 500));
+      const { app, reply } = waiting.shift();
+      await install(app, await reply.blob());
+      if (opening !== app.bundle_id) continue;
+      opening = null;
+      hurry--;
+      if (stateOf(app).text === 'Open') await open(app);
+    }
+  }
+  async function openNext({ bundle_id }) {
+    if (!opening) hurry++;
+    opening = bundle_id;
+    const at = waiting.findIndex(({ app }) => app.bundle_id === bundle_id);
+    waiting.unshift(...waiting.splice(at, 1));
+    say(waiting[0].app, { text: 'Waiting', busy: true });
   }
 
   // The site picks the newest build that says it runs on this iOS, and some say so wrongly. The next to try is the newest
@@ -239,7 +262,7 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
 
   // An app deleted on the Home screen goes from here too.
   setInterval(async () => {
-    const open = [...states].filter(([, { text }]) => text === 'Open');
+    const open = [...states].filter(([, { text, waiting }]) => text === 'Open' && !waiting);
     if (busy || !open.length) return;
     const names = await guest.installed().catch(() => '');
     if (busy || !names) return;
