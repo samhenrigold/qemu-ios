@@ -18,6 +18,7 @@
  */
 #include "qemu/osdep.h"
 #include "qemu/main-loop.h"
+#include "exec/icount.h"
 #include "cpu.h"
 #include "exec/target_page.h"
 #include "helper.h"
@@ -419,6 +420,38 @@ void HELPER(wfi)(CPUARMState *env, uint32_t insn_len)
 }
 
 #ifdef EMSCRIPTEN
+/* Mach traps under sched_yield() and gettimeofday() */
+#define SWTCH_PRI ((uint32_t)-59)
+#define MACH_ABSOLUTE_TIME ((uint32_t)-3)
+#define YIELDS_BEFORE_REST 8
+#define REST_US 500
+
+/*
+ * Some games wait for their next frame by asking for the time and yielding, over
+ * and over, which keeps a core of the host busy. If a thread yields again and
+ * again with no interrupt and no system call but those two in between, nothing
+ * else wants to run: sleep a little. Not a halt, which the main loop's thread
+ * would have to end, and that one is busy just after a restore.
+ */
+static void rest_in_yield_loop(CPUARMState *env)
+{
+    static uint32_t yields, irqs;
+    uint32_t irqs_taken = env_archcpu(env)->irqs_taken;
+
+    if (env->regs[12] == MACH_ABSOLUTE_TIME) {
+        return;
+    }
+    if (env->regs[12] != SWTCH_PRI || arm_current_el(env) != 0 || irqs != irqs_taken) {
+        irqs = irqs_taken;
+        yields = 0;
+        return;
+    }
+    if (++yields > YIELDS_BEFORE_REST && !cpu_has_work(env_cpu(env)) && !icount_enabled()) {
+        yields = 0;
+        g_usleep(REST_US);
+    }
+}
+
 /*
  * An exception that ends its block, which then leaves for cpu_exec() as one that
  * ends without: a longjmp is a wasm exception, slow, and JavaScriptCore records
@@ -427,6 +460,9 @@ void HELPER(wfi)(CPUARMState *env, uint32_t insn_len)
 void HELPER(exception_and_exit)(CPUARMState *env, uint32_t excp,
                                 uint32_t syndrome, uint32_t target_el)
 {
+    if (excp == EXCP_SWI) {
+        rest_in_yield_loop(env);
+    }
     set_exception(env, excp, syndrome,
                   target_el == UINT32_MAX ? exception_target_el(env) : target_el);
 }
