@@ -21,6 +21,7 @@
  */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
+#include "qemu/doing.h"
 #include "ui/console.h"
 #include "ui/input.h"
 #include "hw/core/cpu.h"
@@ -248,6 +249,18 @@ EMSCRIPTEN_KEEPALIVE void spike_live(int op, int op2, int x, int y);
 EMSCRIPTEN_KEEPALIVE void spike_live(int op, int op2, int x, int y)
 {
     live_push((LiveInput){ .op = { op, op2 }, .x = MIN(MAX(x, -320), 319), .y = MIN(MAX(y, -480), 479) });
+}
+
+/* For watch.mjs: where doing_words is. */
+EMSCRIPTEN_KEEPALIVE double spike_doing(void);
+EMSCRIPTEN_KEEPALIVE double spike_doing(void)
+{
+    return (uintptr_t)doing_words;
+}
+
+static void spike_running(void *opaque, bool running, RunState state)
+{
+    doing_set(DOING_RUNNING, running);
 }
 
 /* The page's way to the guest agent and to contrib/it-install (ipod-agent.h). A buffer from spike_buffer is given up to
@@ -487,6 +500,8 @@ void spike_probe_init(void)
 #endif
     }
 #ifdef __EMSCRIPTEN__
+    qemu_add_vm_change_state_handler(spike_running, NULL);
+    doing_set(DOING_RUNNING, runstate_is_running());
     if (getenv("SPIKE_LIVE")) {
         live_timer = timer_new_ms(QEMU_CLOCK_REALTIME, live_poll, NULL);
         live_poll(NULL);

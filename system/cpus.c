@@ -36,6 +36,7 @@
 #include "exec/cpu-common.h"
 #include "qemu/thread.h"
 #include "qemu/main-loop.h"
+#include "qemu/doing.h"
 #include "qemu/plugin.h"
 #include "system/cpus.h"
 #include "qemu/guest-random.h"
@@ -575,13 +576,22 @@ void bql_lock_impl(const char *file, int line)
     QemuMutexLockFunc bql_lock_fn = qatomic_read(&bql_mutex_lock_func);
 
     g_assert(!bql_locked());
+    Doing before = doing(DOING_LOCK);
     bql_lock_fn(&bql, file, line);
+    doing(before);
+#ifdef EMSCRIPTEN
+    doing_set(DOING_BQL_LINE, line);
+    doing_set(DOING_BQL, (uintptr_t)file);
+#endif
 }
 
 void bql_unlock(void)
 {
     g_assert(bql_locked());
     g_assert(!bql_unlock_blocked);
+#ifdef EMSCRIPTEN
+    doing_set(DOING_BQL, 0);
+#endif
     qemu_mutex_unlock(&bql);
 }
 

@@ -30,6 +30,7 @@
 #include "exec/icount.h"
 #include "system/replay.h"
 #include "qemu/main-loop.h"
+#include "qemu/doing.h"
 #include "qemu/aio.h"
 #include "block/thread-pool.h"
 #include "qemu/error-report.h"
@@ -157,10 +158,19 @@ void qemu_notify_event(void)
 
 static GArray *gpollfds;
 
+#ifdef EMSCRIPTEN
+int32_t doing_words[DOING_WORDS];
+__thread int doing_thread;
+#endif
+
 int qemu_init_main_loop(Error **errp)
 {
     int ret;
     GSource *src;
+
+#ifdef EMSCRIPTEN
+    doing_thread = DOING_MAIN + 1;
+#endif
 
     qemu_init_clocks(qemu_timer_notify_cb);
 
@@ -305,7 +315,12 @@ static int os_host_main_loop_wait(int64_t timeout)
     bql_unlock();
     replay_mutex_unlock();
 
+#ifdef EMSCRIPTEN
+    doing_set(DOING_MAIN_UNTIL, timeout < 0 ? -1 : (g_get_real_time() / 1000 + timeout / SCALE_MS) & INT32_MAX);
+#endif
+    doing(DOING_SLEEP);
     ret = qemu_poll_ns((GPollFD *)gpollfds->data, gpollfds->len, timeout);
+    doing(DOING_RUN);
 
     replay_mutex_lock();
     bql_lock();
