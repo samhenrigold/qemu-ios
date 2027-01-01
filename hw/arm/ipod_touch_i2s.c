@@ -652,6 +652,8 @@ static void it_i2s_stall_debug(IPodTouchI2SState *s)
 
 static void it_i2s_update_voice(IPodTouchI2SState *s);
 
+#define IT_I2S_IDLE_TICKS 50     /* of IT_I2S_PACE_PERIOD_NS */
+
 static void it_i2s_pace_cb(void *opaque)
 {
     IPodTouchI2SState *s = (IPodTouchI2SState *)opaque;
@@ -664,9 +666,15 @@ static void it_i2s_pace_cb(void *opaque)
         }
         return;         /* block powered down: stop the timer */
     }
+    /* The guest leaves the block on for hours after a sound. Once nothing has
+     * come for a while there is nothing to pace: it_i2s_push() goes on. */
+    s->idle_ticks = s->fifo_bytes || s->ring_level || s->pushed_since_tick ? 0 : s->idle_ticks + 1;
     it_i2s_pace_drain(s);
     it_i2s_update_dma_req(s);
     it_i2s_stall_debug(s);
+    if (s->idle_ticks >= IT_I2S_IDLE_TICKS && !s->pace_debt) {
+        return;
+    }
     timer_mod(s->pace_timer,
               qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + IT_I2S_PACE_PERIOD_NS);
 }
@@ -969,6 +977,10 @@ static void it_i2s_push(IPodTouchI2SState *s, const uint8_t *buf, unsigned len)
      * request line we lower here is what ends the burst. */
     s->fifo_bytes += len;
     s->pushed_since_tick = true;
+    if (s->enable && s->pace_timer && !timer_pending(s->pace_timer) && it_i2s_pace_enabled()) {
+        s->pace_last_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        timer_mod(s->pace_timer, s->pace_last_ns + IT_I2S_PACE_PERIOD_NS);
+    }
     /* Only the stall log reads it, and this runs for every 4-byte element:
      * the clock read was a fifth of the main loop's time under the BQL. */
     if (trace_event_get_state_backends(TRACE_IPOD_TOUCH_I2S_STALL_LOG)) {
