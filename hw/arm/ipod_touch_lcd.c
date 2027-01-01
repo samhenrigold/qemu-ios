@@ -110,10 +110,12 @@ static int lcd_vsync_divisor(void)
 /* True while refresh_timer_tick is driving a frame out; see lcd_refresh(). */
 static bool lcd_in_vsync_present;
 
+#ifdef __EMSCRIPTEN__
 /* The last frame went from the GPU to the page (gles_scanout_present), past the console's surface. */
-static bool lcd_console_behind;
+bool lcd_console_behind;
 /* The committed frame (lcd_commit) is the GPU's copy, and `front` is behind. */
 static bool lcd_front_on_gpu;
+#endif
 
 static int lcd_vsync_legacy(void)
 {
@@ -892,7 +894,7 @@ static bool lcd_present_from_gpu(IPodTouchLCDState *lcd, const GLESScanPlane pla
 
     lcd_bright_lut_sync(lcd, bri);
     if (!gles_scanout_present(planes, bri == 255 && lcd->gamma_identity ? NULL : lcd_bright_lut,
-                              lcd->invalidate || bri != lcd->last_bright)) {
+                              lcd->invalidate || !lcd_console_behind || bri != lcd->last_bright)) {
         return false;
     }
     lcd->last_bright = bri;
@@ -951,7 +953,7 @@ static void lcd_refresh(void *opaque)
         if (lcd_front_on_gpu && lcd_in_vsync_present) {
             lcd_bright_lut_sync(lcd, bri);
             gles_scanout_present_latched(bri == 255 && lcd->gamma_identity ? NULL : lcd_bright_lut,
-                                         lcd->invalidate || bri != lcd->last_bright);
+                                         lcd->invalidate || !lcd_console_behind || bri != lcd->last_bright);
             lcd->last_bright = bri;
             lcd->last_present_ns = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
             lcd->invalidate = 0;
@@ -960,8 +962,8 @@ static void lcd_refresh(void *opaque)
         }
         if (lcd_front_on_gpu) {
             gles_scanout_read_latched(lcd->front);
-            lcd->invalidate = 1;
         }
+        lcd->invalidate |= lcd_console_behind;
 #endif
         if (lcd->front_shown_gen == lcd->front_gen && !lcd->invalidate && lcd->last_surface == surface &&
             lcd->last_bright == bri) {
@@ -1006,6 +1008,9 @@ static void lcd_refresh(void *opaque)
     if (composed) {
         int64_t t = lcd_frametrace() ? qemu_clock_get_ns(QEMU_CLOCK_REALTIME) : 0;
         lcd_refresh_composed(lcd, surface);
+#ifdef __EMSCRIPTEN__
+        lcd_console_behind = false;
+#endif
         if (t) {
             lcd_ft("blitrot",
                    (uint32_t)((qemu_clock_get_ns(QEMU_CLOCK_REALTIME) - t)/1000));

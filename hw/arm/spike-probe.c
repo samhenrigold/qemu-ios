@@ -112,7 +112,15 @@ void spike_probe_frame(QemuConsole *con, int64_t t0)
         given = webgl_presents();
         e.picture = given - 1;
         probe_event(e);
-        last.swaps = e.swaps;
+        last = (ProbeEvent){ .swaps = e.swaps, .hash = { ~0u, ~0u } };  /* the console's next picture is a new one; black is 0 */
+        return;
+    }
+    if (lcd_console_behind) {               /* the panel turned to a page that is the picture the page has */
+        if (e.swaps != last.swaps) {
+            e.picture = given - 1;
+            probe_event(e);
+            last.swaps = e.swaps;
+        }
         return;
     }
 #endif
