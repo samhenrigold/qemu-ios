@@ -313,8 +313,9 @@ put in the guest at the start: apps opened after that have it, SpringBoard keeps
 Off unless run-chrome.mjs gets `WEB=`: `WEB=20100401` is the web as web.archive.org has it from about that day, `WEB=NAME=ORIGIN` one
 server. Without it the emulator has no network card, the page makes no network, and `/net` is not there.
 - The emulator hands the guest's Ethernet frames to the page (net/web.c) and the page is the network (network.mjs): an address by DHCP,
-  names, and the end of each connection to the proxy of the guest's PAC or to port 80. All else gets a reset. The saved state needs no
-  change: the guest asks for an address by itself.
+  names, and the end of each connection to the proxy of the guest's PAC or to port 80. All else gets a reset. The guest asks for
+  an address by itself. The Home states of 3.1.3 and 4.2.1 need no change, nor do iPods that were kept while the network was off. 1.0 needs a
+  state that was booted with wifi=on (machine.py), for its kernel looks for the card only then; one saved without it still loads, without Wi-Fi.
 - services.mjs answers what the Mac app's WebProxyAdapters answers. Weather asks Open-Meteo from the visitor's browser. Its terms
   (open-meteo.com/en/terms, read 2026-12-31): noncommercial use only, which a site with advertising or subscriptions is not and one that takes
   donations is; 600 calls a minute and 10,000 a day for an address; CC BY 4.0, so it has to be named; coordinates and addresses in its logs for 90 days.
@@ -326,12 +327,13 @@ server. Without it the emulator has no network card, the page makes no network, 
 - One guest gets 48 connections at once and 100 new ones a second, 15 s to ask, 6 replies at once, 128 KB waiting for it on each, and
   two minutes; then a reset. Frames beyond what the emulator or the page takes are lost.
 - No https: for the guest. Its TLS is too old, and the page has no end for it, as the Mac app has (GuestTLS.c). Links in pages become http:.
-- At Home with nobody using it, on against off, four runs of each in Chrome: the first picture after 4.4 and 4.5 s, 15.7 and 14.5 % of a
-  core, 735 and 720 MB. Only the processor's share is more than the runs differ among themselves, and that by little.
+- At Home with nobody using it, off and on, medians of three runs of each in Chrome, on a busy Mac: 3.1.3 13.3 and 11.6 % of a core, 580 and 597 MB;
+  4.2.1 18.8 and 18.5 %, 610 and 617 MB; 1.0 12.3 and 12.3 %, 325 and 389 MB. The runs of one kind differ by up to 2.4 points and 30 MB.
 - 5 MB come in 2.3 s (Chrome on this Mac, five in a row). It was 35 s: the guest's driver waited to be told of frames that it had not
   taken (ipod_touch_sdio.c, update_irq()), and of a burst of 45 segments the guest keeps the first few, so no more than 10 are on their way.
 - A site that turns this on needs its own limit by visitor (`allow`).
 - YouTube, the App Store and iTunes say at once that they can't connect, Stocks has no chart, and Maps stays an empty grid without a word.
+  4.2.1's Weather says "Network unavailable" over the cities it found, as it also asks for the place it is in by https:.
   For YouTube and Stocks the Mac app has nothing either.
 - Maps: the Mac app passes the app's own requests to Google, whose server allows no other site's page; passing them on through a relay would
   rehost its tiles, which its terms forbid (cloud.google.com/maps-platform/terms, 3.2.3). Another source needs a translator for Google's private
