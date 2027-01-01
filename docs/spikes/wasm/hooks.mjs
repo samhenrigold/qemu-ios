@@ -207,7 +207,7 @@ export function connect(guest, M, { env, device }, log) {
   });
   screen.orientation?.addEventListener('change', turn);
   addEventListener('keydown', (e) => {
-    if (e.key !== 'r' || tilts || e.repeat || e.metaKey || e.ctrlKey || elsewhere(e.target) || e.target.closest?.('#archive')) return;
+    if (e.key !== 'r' || tilts || e.repeat || e.metaKey || e.ctrlKey || elsewhere(e.target) || e.target.closest?.('#archive, #carrier')) return;
     turnedAt = performance.now();
     face({ ...facing, turn: { 0: 90, 90: 270 }[facing.turn] ?? 0, by: facing.front ? 'hand' : 'guest' });
   });

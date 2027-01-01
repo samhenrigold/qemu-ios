@@ -329,7 +329,7 @@ export function takeControls(guest, { device, devices }, log) {
   const tilt = () => send('a', roll(25 * (arrows.has('ArrowLeft') - arrows.has('ArrowRight'))), 25 * (arrows.has('ArrowDown') - arrows.has('ArrowUp')));
   for (const type of ['keydown', 'keyup']) {
     addEventListener(type, (e) => {
-      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.('#archive, #menu, #devices')) return;
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.('#archive, #menu, #devices, #carrier')) return;
       const down = type === 'keydown';
       if (KEYS[e.key]) (down ? press : letGo)(KEYS[e.key]);
       if (e.key === 's' && down) shake();
