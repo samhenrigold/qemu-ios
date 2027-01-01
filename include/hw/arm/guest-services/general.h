@@ -111,6 +111,8 @@ typedef enum {
     QC_UI_WRITE = 0x168,
     QC_UI_DONE = 0x169,
     QC_AG_UI_ROUTE = 0x16a, // root daemon hands current request to offset = pid
+    QC_AG_STREAM_READ = 0x16b, // it_install, with the daemon's token, offset = stream: its next bytes; retval 0: none yet
+    QC_AG_STREAM_DONE = 0x16c, // offset = status, window = text
 
     // Guest packages: offer, payload windows, it_boot's report
     // (hw/arm/guest-package.h, contrib/it-boot).

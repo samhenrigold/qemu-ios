@@ -1,0 +1,155 @@
+/*
+ * it_install STREAM: installs an app the host sends, while the device runs. The agent (../it-agent) spawns it as root; it goes
+ * on by itself, so the agent stays free and its 60 s limit does not count, and reads the app's files from the host's
+ * stream (QC_AG_STREAM_READ) straight into a directory of its own: nothing is unpacked or stored twice in the guest.
+ * Then installd registers that directory, as it does a .ipa. The outcome is the agent-result "stream STATUS".
+ *
+ * The stream, whose content is untrusted and is checked here before anything is written:
+ *   % PART\n                               any number of times: how much of the app the host has, 0 to 100
+ *   TOTAL NAME.app\n                       TOTAL: the sum of the files' sizes
+ *   SIZE x|- NAME.app/PATH\n<SIZE bytes>    for each file; x: executable
+ *   .\n
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <fts.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mount.h>
+#include <sys/param.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include "../armv6-toolchain/qemu-call.h"
+
+extern void *dlopen(const char *, int);
+extern void *dlsym(void *, const char *);
+#include "install-progress.h"
+#include "install-stream.h"
+
+static unsigned long long token;
+
+static long long qc(unsigned call, void *buffer, unsigned offset, unsigned length)
+{
+    qemu_call_t q;
+    memset(&q, 0, sizeof(q));
+    q.call_number = call;
+    q.ag.token = token;
+    q.ag.buffer = (unsigned)buffer;
+    q.ag.offset = offset;
+    q.ag.length = length;
+    qemu_call_trap(&q);
+    return q.retval;
+}
+
+/* The agent's session (../it-agent/README.md, "Who may call"): root's file. */
+static int read_token(void)
+{
+    struct stat st;
+    int fd = open("/var/run/com.qemu.it-agent.token", O_RDONLY | O_NOFOLLOW);
+    int ok = fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && !st.st_uid && !(st.st_mode & 077) &&
+             read(fd, &token, sizeof(token)) == sizeof(token);
+    if (fd >= 0) close(fd);
+    return ok;
+}
+
+static void remove_tree(char *path)
+{
+    char *paths[] = { path, 0 };
+    FTS *fts = fts_open(paths, FTS_PHYSICAL | FTS_NOSTAT, 0);
+    FTSENT *e;
+    while (fts && (e = fts_read(fts))) {
+        if (e->fts_info != FTS_D) remove(e->fts_accpath);
+    }
+    if (fts) fts_close(fts);
+}
+
+static void *(*dict_get)(void *, void *), *error_key;
+static unsigned char (*string_get)(void *, char *, long, unsigned);
+static char error_text[128];
+
+static void installd_said(void *facts, void *unused)
+{
+    void *error = facts ? dict_get(facts, error_key) : 0;
+    if (error) string_get(error, error_text, sizeof(error_text), UTF8);
+}
+
+static int register_app(const char *path)
+{
+    void *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", 2);
+    void *mi = dlopen("/System/Library/PrivateFrameworks/MobileInstallation.framework/MobileInstallation", 2);
+    void *(*string)(void *, const char *, unsigned) = cf ? dlsym(cf, "CFStringCreateWithCString") : 0;
+    void *(*dictionary)(void *, void **, void **, long, void *, void *) = cf ? dlsym(cf, "CFDictionaryCreate") : 0;
+    int (*install)(void *, void *, void *, void *) = mi ? dlsym(mi, "MobileInstallationInstall") : 0;
+    dict_get = cf ? dlsym(cf, "CFDictionaryGetValue") : 0;
+    string_get = cf ? dlsym(cf, "CFStringGetCString") : 0;
+    if (!string || !dictionary || !install || !dict_get || !string_get) return -ENOSYS;
+    error_key = string(0, "Error", UTF8);
+    void *key = string(0, "PackageType", UTF8), *value = string(0, "Developer", UTF8);
+    void *options = dictionary(0, &key, &value, 1, dlsym(cf, "kCFTypeDictionaryKeyCallBacks"),
+                               dlsym(cf, "kCFTypeDictionaryValueCallBacks"));
+    return install(string(0, path, UTF8), options, installd_said, 0);
+}
+
+static unsigned now_ms(void)
+{
+    struct timeval t;
+    gettimeofday(&t, 0);
+    return t.tv_sec * 1000u + t.tv_usec / 1000;
+}
+
+int main(int argc, char **argv)
+{
+    static char stage[] = "/private/var/tmp/it-install.XXXXXX";
+    char app[NAME_MAX + 1], path[PATH_MAX], said[256];
+    int status;
+
+    if (argc == 2) {    /* once more, out of the agent's process group and pipe; not a fork, for CoreFoundation */
+        char *again[] = { argv[0], argv[1], "", 0 }, *environment[] = { 0 };
+        posix_spawnattr_t apart;
+        posix_spawn_file_actions_t closed;
+        posix_spawnattr_init(&apart);
+        posix_spawnattr_setflags(&apart, POSIX_SPAWN_SETPGROUP);
+        posix_spawnattr_setpgroup(&apart, 0);
+        posix_spawn_file_actions_init(&closed);
+        for (int fd = 0; fd < 3; fd++) posix_spawn_file_actions_addopen(&closed, fd, "/dev/null", O_RDWR, 0);
+        _exit(posix_spawn(0, argv[0], &closed, &apart, again, environment));
+    }
+    if (argc != 3 || !read_token()) _exit(1);
+    st_id = strtoul(argv[1], 0, 10);
+    unsigned start = now_ms(), received = start;
+    progress_begin(st_id);
+    if (!mkdtemp(stage) || chdir(stage)) {
+        status = -errno;
+    } else {
+        /* installd, which runs as mobile, moves the app away: the files are mobile's, and written with no more rights */
+        chown(stage, 501, 501);
+        setegid(501);
+        seteuid(501);
+        status = receive_app(app, sizeof(app));
+        seteuid(0);
+        setegid(0);
+        received = now_ms();
+        if (!status) {
+            snprintf(path, sizeof(path), "%s/%s", stage, app);
+            status = register_app(path);
+        }
+        chdir("/");
+        remove_tree(stage);
+    }
+    progress_end();
+    int n = snprintf(said, sizeof(said), "receive_ms=%u register_ms=%u %s", received - start, now_ms() - received, error_text);
+    if (status != -ECONNRESET) qc(QC_AG_STREAM_DONE, said, status, n);   /* else the host may be on its next app */
+    _exit(0);
+}
+
+__attribute__((naked, used)) void _start(void)
+{
+    __asm__ volatile("ldr r0, [sp]\n\t"
+                     "add r1, sp, #4\n\t"
+                     "bic sp, sp, #7\n\t"
+                     "bl _main");
+}

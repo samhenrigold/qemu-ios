@@ -93,7 +93,10 @@ Sizes:
 7. Browser: `bench.py launch NAME -- node run-chrome.mjs build-wasm/qemu-system-arm.mjs` runs `page.html` in
    headless Chrome with the Node runner's command line. A server on 127.0.0.1 sends COOP and COEP and serves only
    the files the command line names. The page loads the state and boot files into MEMFS first. It fetches the NAND
-   image store in 66,560-byte ranges as the guest reads them, with synchronous requests, and keeps writes in the tab.
+   as the guest reads it, 16 pages at a time with synchronous requests, and keeps writes in the tab.
+8. The NAND over a slow line: every run leaves the pages its guest read in `nand.json`. `SPIKE_NAND=FILE` fetches those
+   in the background from the start, and the run adds its own; give it two or three runs of a scene, for no two read
+   the same. `NET=50:20` serves the NAND with a 50 ms round trip at 20 Mbit/s.
 
 ## The wasm TCG backend (qemu-wasm)
 
@@ -158,6 +161,17 @@ device in its work directory; its NAND and NOR, as a run directory, are what `FR
 `STATES=PREFIX compare.py`. Record an app's blocks in the page with `IT_TB_RECORD` and give them back with
 `IT_TB_PRELOAD`: without them the first touch waits seconds for code the page has not compiled. An app whose music goes
 through the AMC must be saved by a build with FFmpeg, or it stays silent after the restore.
+
+## Installing apps while it runs
+
+`play.sh BUILD install` is an iPod beside a list of apps: `APPS` and `IT_INSTALL`, see run-chrome.mjs. apps.mjs downloads an
+.ipa and checks it, ipa.mjs unpacks it in the page, and contrib/it-install in the guest writes the files where installd
+only has to move them. `save-app.py ... install:IPA` does the same natively. apps.mjs's `DOWNLOAD` is where the files come
+from.
+- The requests go from the page to contrib/it-agent through `spike_send` (hw/arm/spike-probe.c); nothing waits for them.
+- What the guest writes stays in the tab's memory, a NAND page at a time (paged-file.mjs).
+- A recorded block set is good after an install for everything but the app itself and what it loads first, if it was
+  recorded from the same saved state: blocks are found by physical address.
 
 ## Sound
 
