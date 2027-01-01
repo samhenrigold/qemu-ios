@@ -29,6 +29,8 @@ static int add_photo(const char *media, const char *jpeg, const char *thumbnail)
 {
     char folder[PATH_MAX], to[PATH_MAX];
     int n;
+    /* a new 1.0 has no Media yet */
+    if (mkdir(media, 0755) && errno != EEXIST) return -errno;
     snprintf(folder, sizeof(folder), "%s/DCIM", media);
     if (mkdir(folder, 0755) && errno != EEXIST) return -errno;
     snprintf(folder, sizeof(folder), "%s/DCIM/100APPLE", media);
