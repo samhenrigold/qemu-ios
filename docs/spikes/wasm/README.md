@@ -248,7 +248,8 @@ archive`: all of legacystore.app beside the iPod (archive.mjs, archive.css), and
 ## Keeping the iPod between visits
 
 keep.mjs (SPIKE_KEEP=1, as play.sh's archive and devices have it) keeps a device in the browser's private files when the page
-is hidden and when the visitor rests. It loads again in the build and the saved state it was made with, and in no other.
+is hidden and when the visitor rests. It loads again in the build and the saved state it was made with, and in no other,
+unless the next section allows it.
 - **A new build:** the apps come back by themselves, and rescue.mjs gives them what they had saved. It reads that from the
   old device's disk: what the visitor's browser has of it, over the disk of the saved state the device came from.
 - **So a site has to keep every saved state's disk that it ever served, for good, and serve it at /ID/nand,** where ID is the
@@ -317,6 +318,15 @@ takes its. That is allowed only if since then
 
 The Home state needs no care: another one still makes another iPod. A third build gets the first one's wasm again, not the
 second's. Try it both ways before it goes out.
+
+When the Home state is a new one as well, `takes-NAME.wasm` beside the build, a copy of each older wasm whose saves it reads by
+the same rule, lets those iPods go on over the state they came from: nothing is lost, and nothing has to be brought over. They
+are saved under their old identity from then on, and the next visit finds the same state again.
+- **A public server needs both Home states:** the new one for everyone, and each old one whole, state.bin, nand and NOR, for
+  who still has an iPod of it. `OLDER=` has their descriptions (run-chrome.mjs), BEFORE in play.sh.
+- The page asks for the old one only when the newest save names it. If it doesn't come, the page says so and leaves the save
+  alone. A save that is damaged goes, and the next iPod starts from the new state, as after Erase.
+- Lists of an old state's NAND pages are only Home's: what was recorded for apps in the new one lies elsewhere.
 
 ## Recommendation
 

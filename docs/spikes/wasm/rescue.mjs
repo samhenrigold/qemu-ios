@@ -234,7 +234,7 @@ export async function readDisk(readBlocks, readBase, each, log) {
 // an older one or from an earlier visit that did not get to give it all back. LOST is what does not come over, null if there
 // was none, and OLD its slot, which stays until forgetOld(). ASIDE is there if the
 // storage has no room for both: aside(still) puts those away afterwards of which still(bundle) says so. False if the line to the server failed: then it has to stay too.
-export async function bringBack({ identity, home, disks, olds, device }, blank, fetchPagesOf, log) {
+export async function bringBack({ identity, home, at, disks, olds, device }, blank, fetchPagesOf, log) {
   const old = await findOld(identity, blank, log);
   if (!old) return { files: await byBundle(), lost: null };
   const from = old.home ?? olds?.[old.identity], everything = { files: await byBundle(), lost: ['everything'], old: old.name };
@@ -242,7 +242,7 @@ export async function bringBack({ identity, home, disks, olds, device }, blank, 
     if (!old.written) throw new Error('damaged');
     if (!device.id.startsWith('n72ap')) throw new Error('not from this device');
     if (from !== home && !disks?.includes(from)) throw new Error('its disk is not here');
-    const pages = fetchPagesOf(from === home ? device.id : from), read = (written) => blockReader(written, pages, device.nandPage);
+    const pages = fetchPagesOf(from === home ? at : from), read = (written) => blockReader(written, pages, device.nandPage);
     // An app that did not get its files back in the old one still has them coming, and not what it made without them.
     const before = await byBundle(old.given), held = [];
     for (const { bundle, path, read: bytes } of [...before.values()].flat()) held.push({ bundle, path, bytes: await bytes() });
