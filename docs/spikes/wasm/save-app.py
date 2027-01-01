@@ -104,6 +104,10 @@ def tilt(roll, pitch):
 
 def home():
     for down in (True, False):
+        if board in ("n18ap", "n88ap"):     # their machine has no key for it
+            qmp("qom-set", path="/machine", property="button-home", value=down)
+            time.sleep(0.15)
+            continue
         qmp("input-send-event", events=[{"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": k}}}
                                         for k in ("meta_l", "shift", "h")])
         time.sleep(0.15)

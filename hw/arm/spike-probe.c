@@ -34,6 +34,7 @@
 #include "qapi/error.h"
 #include "qapi/qapi-commands-misc.h"
 #include "hw/arm/spike-probe.h"
+#include "hw/arm/ipod_touch_buttons.h"
 #include "hw/arm/ipod-agent.h"
 #include "hw/arm/guest-services/gles.h"
 #include "qemu/bitops.h"
@@ -208,19 +209,16 @@ static void probe_quit(void)
     exit(0); /* -no-shutdown would turn a shutdown request into a pause */
 }
 
-static void script_key(QKeyCode q, bool down)
-{
-    qemu_input_event_send_key_qcode(NULL, q, down);
-}
-
 static void probe_input(const char *op, int x, int y)
 {
     if (op[0] == 'h' || op[0] == 'l') {
+        IPodTouchButton button = op[0] == 'h' ? IPOD_TOUCH_BUTTON_HOME : IPOD_TOUCH_BUTTON_POWER;
         bool down = op[1] == 'd';
-        /* Home is the board's Cmd+Shift+H chord, the sleep button its Cmd+Shift+L. */
-        script_key(Q_KEY_CODE_META_L, down);
-        script_key(Q_KEY_CODE_SHIFT, down);
-        script_key(op[0] == 'h' ? Q_KEY_CODE_H : Q_KEY_CODE_L, down);
+        /* each does nothing on a machine that is not its own */
+        ipod_touch_press_button(button, down);
+        ipod_touch_1g_press_button(button, down);
+        s5l8920_press_button(button, down);
+        ipad1_press_button(button, down);
     } else if (op[0] == 'a') {
         g_autofree char *roll = g_strdup_printf("%d", x), *pitch = g_strdup_printf("%d", y);
         object_property_parse(qdev_get_machine(), "accel-roll", roll, &error_fatal);
