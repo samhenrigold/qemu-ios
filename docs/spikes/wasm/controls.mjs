@@ -239,8 +239,9 @@ export function takeControls(M, log) {
   home.after(more, menu);
   menu.addEventListener('click', (e) => { if (e.target !== menu && !louder.includes(e.target)) menu.hidePopover(); });
   menu.addEventListener('beforetoggle', () => {
-    const { top, right } = more.getBoundingClientRect();
-    Object.assign(menu.style, { right: `${innerWidth - right}px`, bottom: `${innerHeight - top + 8}px`, maxHeight: `${top - 16}px` });
+    const { top, bottom, left, right } = more.getBoundingClientRect(), above = top > innerHeight / 2 || right > innerWidth / 2;
+    Object.assign(menu.style, above ? { inset: `auto ${innerWidth - right}px ${innerHeight - top + 8}px auto`, maxHeight: `${top - 16}px` }
+      : { inset: `${bottom + 8}px auto auto ${left}px`, maxHeight: `${innerHeight - bottom - 16}px` });
   });
 
   followMotion(feel, log);

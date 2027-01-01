@@ -6,7 +6,7 @@ body.with-archive {
   font: 1rem system-ui; overscroll-behavior: none;
 }
 #device {
-  touch-action: none;
+  position: relative; touch-action: none;
   container-type: size; min-width: 0; min-height: 0;
   padding: env(safe-area-inset-top) 0 0 env(safe-area-inset-left);
 }
@@ -41,7 +41,7 @@ body.with-archive {
 #shell { display: none; }
 .with-body #glass { grid-row: 1 / -1; }
 .with-body #home, .with-body .on-body { display: none; }
-.with-archive.with-body #more { position: absolute; top: .75rem; left: .75rem; margin: 0; }
+.with-archive.with-body #more { position: absolute; grid-area: auto; top: .75rem; left: .75rem; margin: 0; }
 .with-body #shell {
   display: block; position: absolute; left: 50%; top: 50%; translate: -50% -50%; rotate: var(--turn); box-sizing: border-box;
   width: calc(397 * var(--pixel)); height: calc(710 * var(--pixel)); border: calc(7 * var(--pixel)) solid transparent; border-radius: calc(57 * var(--pixel));
@@ -49,7 +49,7 @@ body.with-archive {
   box-shadow: inset 0 0 0 calc(1.5 * var(--pixel)) #f4f5f6, 0 0 0 calc(1 * var(--pixel)) #0b0b0b;
 }
 #shell button { position: absolute; padding: 0; border: 0; background: none; touch-action: none; }
-#shell button:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+#shell button:focus-visible { outline: 3px solid #6cb4ff; outline-offset: 2px; }
 #shell .home {
   left: calc(158.5 * var(--pixel)); bottom: calc(22 * var(--pixel)); width: calc(66 * var(--pixel)); height: calc(66 * var(--pixel));
   border-radius: 50%; background: linear-gradient(#060606, #3f4447); box-shadow: 0 0 0 1px #1b1d1f;
