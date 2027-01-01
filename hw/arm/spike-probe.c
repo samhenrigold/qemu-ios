@@ -7,7 +7,7 @@
  * machine that loaded paused. SPIKE_EVERY_MS sets the tick (default 1000).
  * SPIKE_SCRIPT="MS:OP[:X:Y];..." injects input at guest-clock offsets from the
  * first tick that finds the machine running, so that with -icount every build
- * does the same guest work: d/m/u touch down/move/up at X,Y (320x480), and with
+ * does the same guest work: d/m/u touch down/move/up at X,Y (in points: 320x480, an iPad 1024x768), and with
  * a digit after it that finger's (d1: the second), hd/hu Home down/up, ld/lu the
  * sleep button, +d/+u and -d/-u the volume buttons, a tilt to X degrees of roll
  * and Y of pitch, s write the screen to SPIKE_SHOT-MS.ppm, q quit, p translate the IT_TB_PRELOAD set
@@ -209,6 +209,9 @@ static void script_key(QKeyCode q, bool down)
 
 static void probe_input(const char *op, int x, int y)
 {
+    DisplaySurface *s = qemu_console_surface(qemu_console_lookup_by_index(0));
+    int scale = surface_width(s) == 640 ? 2 : 1, width = surface_width(s) / scale, height = surface_height(s) / scale;
+
     if (op[0] == 'h' || op[0] == 'l') {
         bool down = op[1] == 'd';
         /* Home is the board's Cmd+Shift+H chord, the sleep button its Cmd+Shift+L. */
@@ -225,14 +228,14 @@ static void probe_input(const char *op, int x, int y)
         int finger = op[1] - '0';
 
         /* its place before what happened to it, or the digitizer drops the press */
-        qemu_input_queue_mtt_abs(NULL, INPUT_AXIS_X, x, 0, 320, finger, finger);
-        qemu_input_queue_mtt_abs(NULL, INPUT_AXIS_Y, y, 0, 480, finger, finger);
+        qemu_input_queue_mtt_abs(NULL, INPUT_AXIS_X, x, 0, width, finger, finger);
+        qemu_input_queue_mtt_abs(NULL, INPUT_AXIS_Y, y, 0, height, finger, finger);
         qemu_input_queue_mtt(NULL, op[0] == 'd' ? INPUT_MULTI_TOUCH_TYPE_BEGIN : op[0] == 'm' ?
                              INPUT_MULTI_TOUCH_TYPE_UPDATE : INPUT_MULTI_TOUCH_TYPE_END, finger, finger);
         qemu_input_event_sync();
     } else {
-        qemu_input_queue_abs(NULL, INPUT_AXIS_X, x, 0, 320);
-        qemu_input_queue_abs(NULL, INPUT_AXIS_Y, y, 0, 480);
+        qemu_input_queue_abs(NULL, INPUT_AXIS_X, x, 0, width);
+        qemu_input_queue_abs(NULL, INPUT_AXIS_Y, y, 0, height);
         if (op[0] != 'm') {
             qemu_input_queue_btn(NULL, INPUT_BUTTON_LEFT, op[0] == 'd');
         }
@@ -391,7 +394,7 @@ static void live_poll(void *opaque)
     static uint64_t told;
     IPodAgent *agent;
 
-    timer_mod(live_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + (live_held ? 50 : 4));
+    timer_mod(live_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + (live_held ? 50 : lcd_backlight_is_off() ? 20 : 4));
     if (!runstate_is_running() && !live_held) {     /* restoring a state drops what the agent was asked before */
         return;
     }

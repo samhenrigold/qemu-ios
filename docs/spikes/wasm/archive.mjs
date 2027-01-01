@@ -1,6 +1,7 @@
 // legacystore.app's whole archive beside the iPod: a sidebar, or on a narrow screen a sheet to drag up. Its answers hold only
 // what this iPod runs, so nothing else is listed: it could not be installed, and most of the archive is made for later ones.
 import { download } from './apps.mjs';
+import { GLASS } from './controls.mjs';
 import { refusal } from './ipa.mjs';
 
 const IPOD = 'device=iPod2,1&os=3.1.3&limit=50';
@@ -302,7 +303,7 @@ function layOut(side) {
   const tall = () => visualViewport.height;
   const lowest = () => header.offsetHeight + parseFloat(getComputedStyle(side.querySelector('#list')).paddingBottom);
   const highest = () => {
-    const playable = 480 * Math.ceil(devicePixelRatio / 2) / devicePixelRatio;
+    const playable = GLASS.height * Math.ceil(devicePixelRatio / 2) / devicePixelRatio;
     return Math.max(tall() - playable - 16, tall() / 2);
   };
   const set = (height) => body.style.setProperty('--sheet', `${sheet = height}px`);

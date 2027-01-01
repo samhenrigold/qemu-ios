@@ -1,12 +1,14 @@
 // The iPod in the visitor's hands: fingers on the glass, a computer's trackpad and keys, tilt and shake, and the buttons.
-// Places on the glass are the guest's: 320 by 480, upright however the picture is turned.
+// Places on the glass are the guest's, in points, upright however the picture is turned.
 
+export const GLASS = { width: 320, height: 480 };
 const FINGERS = 5;            // the digitizer's
 const PRESS_MS = 100;         // the guest looks that long before it takes a button for pressed
 const PINCH_APART = 0.12, PINCH_LEAST = 0.01, PINCH_MOST = 0.6;  // of the width, from the middle: the Mac app's
 const GRAVITY = 9.81, SHAKE_G = 2.5, SHAKE_MS = 900, SWING_MS = 180;
 const WHEEL_ENDS = 120;       // ms without a wheel event: the browser does not tell that the fingers left
 const clamp = (value, least, most) => Math.min(Math.max(value, least), most);
+const onGlass = (x, y) => [clamp(x, 0, GLASS.width - 1), clamp(y, 0, GLASS.height - 1)];
 
 // The iPod around its picture, in the picture's pixels and from its corner: the Mac app's flat art. Its middle is the
 // picture's. Where there is a mouse and the whole of it fits, its own buttons are the page's.
@@ -24,13 +26,14 @@ export function fitScreen() {
   const body = whole >= ratio;
   document.body.classList.toggle('with-body', body);
   const width = box.clientWidth - (beside ? 208 : 0), height = alone ? innerHeight - (coarse && !beside ? 64 : 0) : box.clientHeight;
-  const scale = body ? whole : Math.max(1, fits(width, height, [320, 480]));
+  const scale = body ? whole : Math.max(1, fits(width, height, [GLASS.width, GLASS.height]));
   box.style.setProperty('--pixel', `${scale / ratio}px`);
   box.style.setProperty('--turn', `${-turned}deg`);
-  canvas.style.width = `${320 * scale / ratio}px`;
-  canvas.style.height = `${480 * scale / ratio}px`;
+  canvas.style.width = `${GLASS.width * scale / ratio}px`;
+  canvas.style.height = `${GLASS.height * scale / ratio}px`;
   canvas.style.rotate = `${-turned}deg`;
-  canvas.style.margin = across ? `${-80 * scale / ratio}px ${80 * scale / ratio}px` : '';
+  const aside = (GLASS.height - GLASS.width) / 2 * scale / ratio;
+  canvas.style.margin = across ? `${-aside}px ${aside}px` : '';
   canvas.style.translate = '';
   const { x, y } = canvas.getBoundingClientRect(), off = (at) => (Math.round((at) * ratio) - at * ratio) / ratio;
   canvas.style.translate = `${off(x + scrollX)}px ${off(y + scrollY)}px`;
@@ -83,12 +86,12 @@ export class Stroke {
     if (this.#thrown) return steps;
     if (!this.#point) {
       this.#point = [...at];
-      const along = Math.abs(dx) >= Math.abs(dy) ? 0 : 1, half = [160, 240][along], ahead = [dx, dy][along] > 0 ? Math.min : Math.max;
+      const along = Math.abs(dx) >= Math.abs(dy) ? 0 : 1, half = [GLASS.width, GLASS.height][along] / 2, ahead = [dx, dy][along] > 0 ? Math.min : Math.max;
       this.#point[along] = ahead(at[along], half);
       steps.push(['d', ...this.#point]);
     }
     const [x, y] = [this.#point[0] + dx, this.#point[1] + dy];
-    this.#point = [clamp(x, 0, 319), clamp(y, 0, 479)];
+    this.#point = onGlass(x, y);
     steps.push(['m', ...this.#point]);
     const fast = size / Math.max(Math.min(since, 50), 8) > 0.5, edge = x !== this.#point[0] || y !== this.#point[1];
     if (fast && size < this.#most * 0.9 && this.#falling >= (edge ? 2 : 4)) this.#thrown = true;
@@ -105,16 +108,21 @@ export class Stroke {
 export function takeControls(M, log) {
   const canvas = document.getElementById('screen'), fingers = new Fingers();
   const send = (op, x = 0, y = 0) => M._spike_live(op.charCodeAt(0), op.charCodeAt(1) || 0, Math.round(x), Math.round(y));
-  const at = (e) => [e.offsetX * 320 / canvas.clientWidth, e.offsetY * 480 / canvas.clientHeight];
+  const at = (e) => [e.offsetX * GLASS.width / canvas.clientWidth, e.offsetY * GLASS.height / canvas.clientHeight];
   const finger = (phase, id, x, y) => {
     const n = phase === 'd' ? fingers.press(id) : phase === 'u' ? fingers.release(id) : fingers.of(id);
-    if (n >= 0) send(`${phase}${n}`, clamp(x, 0, 319), clamp(y, 0, 479));
+    if (n >= 0) send(`${phase}${n}`, ...onGlass(x, y));
   };
   const still = (e) => e.preventDefault();
+  const capture = (element, { pointerId }) => {
+    try {
+      element.setPointerCapture(pointerId);
+    } catch {}  // it is gone already
+  };
 
   canvas.addEventListener('pointerdown', (e) => {
     if (e.button) return;
-    canvas.setPointerCapture(e.pointerId);
+    capture(canvas, e);
     finger('d', e.pointerId, ...at(e));
   });
   canvas.addEventListener('pointermove', (e) => finger('m', e.pointerId, ...at(e)));
@@ -123,7 +131,7 @@ export function takeControls(M, log) {
   // The trackpad's pinch: Chrome's is a wheel with Ctrl, Safari's its own events, which a phone sends as well.
   let apart = 0, middle, ending;
   const pinch = (phase) => {
-    for (const side of [-1, 1]) finger(phase, `pinch${side}`, middle[0] + side * apart * 320, middle[1]);
+    for (const side of [-1, 1]) finger(phase, `pinch${side}`, middle[0] + side * apart * GLASS.width, middle[1]);
     if (phase === 'u') apart = 0;
   };
   const pinchTo = (e, width) => {
@@ -155,7 +163,7 @@ export function takeControls(M, log) {
       ending = setTimeout(pinchEnds, WHEEL_ENDS);
       return;
     }
-    const line = e.deltaMode ? 16 : 1, scale = canvas.clientWidth / 320 / line, turn = Number(canvas.dataset.turn ?? 0) * Math.PI / 180;
+    const line = e.deltaMode ? 16 : 1, scale = canvas.clientWidth / GLASS.width / line, turn = Number(canvas.dataset.turn ?? 0) * Math.PI / 180;
     const [dx, dy] = [-e.deltaX / scale, -e.deltaY / scale], [cos, sin] = [Math.cos(turn), Math.sin(turn)];
     drag(stroke.move(dx * cos - dy * sin, dx * sin + dy * cos, at(e), e.timeStamp));
     ending = setTimeout(() => drag(stroke.end()), WHEEL_ENDS);
@@ -177,7 +185,7 @@ export function takeControls(M, log) {
   const button = (element, op) => {
     element.addEventListener('pointerdown', (e) => {
       if (e.button) return;
-      element.setPointerCapture(e.pointerId);
+      capture(element, e);
       press(op);
     });
     for (const up of ['pointerup', 'pointercancel']) element.addEventListener(up, () => letGo(op));
