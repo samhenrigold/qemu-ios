@@ -19,6 +19,7 @@ class Guest {
   window = 65535;
   flags = 0;
   seen = 0;
+  early = new Map();
   constructor(answer, { lose = () => false, port = 3128 } = {}) {
     Object.assign(this, { lose, port });
     this.network = new Network((frame) => { queueMicrotask(() => this.take(frame)); return true; }, answer, () => {});
@@ -51,7 +52,11 @@ class Guest {
     assert.equal(total, 65535, 'checksum');
     const at = p.readUInt32BE(38), flags = p[47], data = p.subarray(54);
     if (data.length && this.lose(this.seen++)) return;
-    if (!(flags & SYN) && ((at - this.next) | 0) > 0) return flags & RST ? undefined : this.tcp(ACK);
+    if (!(flags & SYN) && ((at - this.next) | 0) > 0) {
+      if (flags & RST) return;
+      this.early.set(at, frame);
+      return this.tcp(ACK);
+    }
     this.flags |= flags;
     if (flags & RST) return;
     if (flags & SYN) this.next = at;
@@ -59,7 +64,10 @@ class Guest {
     if (at !== this.next || !(data.length || flags & (SYN | FIN))) return;
     this.next = (at + data.length + (flags & (SYN | FIN) ? 1 : 0)) >>> 0;
     this.got.push(data);
-    this.tcp(ACK);
+    const held = this.early.get(this.next);
+    this.early.delete(this.next);
+    if (held) this.take(held);
+    else this.tcp(ACK);
   }
   get reply() { return Buffer.concat(this.got).toString('latin1'); }
   async ask(request) {
