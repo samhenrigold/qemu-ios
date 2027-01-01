@@ -1,0 +1,63 @@
+--- a/src/ip6_icmp.c
++++ b/src/ip6_icmp.c
+@@ -277,8 +277,9 @@
+ /*
+  * Send NDP Router Advertisement
+  */
+-static void ndp_send_ra(Slirp *slirp)
++void ndp_send_ra(Slirp *slirp)
+ {
++    slirp->ra_held = 0;
+     DEBUG_CALL("ndp_send_ra");
+ 
+     /* Build IPv6 packet */
+@@ -485,7 +486,16 @@
+             /* Gratuitous NDP */
+             ndp_table_add(slirp, ip->ip_src, eth->h_source);
+ 
+-            ndp_send_ra(slirp);
++            /*
++             * With IPv4 too, not before the guest has its address there
++             * (arp_input): iOS 7's networkd keeps the addresses it saw when
++             * IPv6 came up, and one second later, DHCP done, called every
++             * IPv4 connection unviable until the next start. A guest that
++             * asks a third time has no IPv4 to wait for.
++             */
++            if (!slirp->in_enabled || ++slirp->ra_held == 3) {
++                ndp_send_ra(slirp);
++            }
+         }
+         break;
+ 
+--- a/src/ip6_icmp.h
++++ b/src/ip6_icmp.h
+@@ -242,5 +242,7 @@
+ 
+ /* Timer handler for router advertisement, to send it and reschedule the timer */
+ void ra_timer_handler(Slirp *slirp, void *unused);
++/* Send a router advertisement, now */
++void ndp_send_ra(Slirp *slirp);
+ 
+ #endif
+--- a/src/slirp.c
++++ b/src/slirp.c
+@@ -1364,6 +1364,9 @@
+         if (ah->ar_tip == ah->ar_sip) {
+             /* Gratuitous ARP */
+             arp_table_add(slirp, ah->ar_sip, ah->ar_sha);
++            if (slirp->ra_held) {
++                ndp_send_ra(slirp);
++            }
+             return;
+         }
+ 
+--- a/src/slirp.h
++++ b/src/slirp.h
+@@ -211,6 +211,7 @@
+ 
+     GRand *grand;
+     void *ra_timer;
++    int ra_held;    /* router solicitations waiting for the guest's IPv4 address */
+ 
+     bool enable_emu;
+ 

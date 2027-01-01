@@ -27,6 +27,7 @@ void a6_pmu_button(DeviceState *dev, bool hold);
 bool a6_pmu_take_suspend(DeviceState *dev);
 void a6_pmu_cancel_resume(DeviceState *dev);
 void a6_pmu_reassert(DeviceState *dev);
+bool dialog_rtc_alarm_due(QEMUTimer *timer, const uint8_t *alarm, uint32_t now);
 
 /* The guest's PMU cut the power: ends the emulator, confirmed (s5l8950_guest_shutdown_confirmed). */
 void s5l8950_guest_shutdown(void);
