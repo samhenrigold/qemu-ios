@@ -1,10 +1,15 @@
 // The iPod in the visitor's hands: fingers on the glass, a computer's trackpad and keys, tilt and shake, and the buttons.
 // Places on the glass are the guest's, in points, upright however the picture is turned.
 
+import { devicePicker, kindOf } from './devices.mjs';
+
 export const GLASS = { width: 320, height: 480 };
 const FINGERS = 5;            // the digitizer's
 const PRESS_MS = 100;         // the guest looks that long before it takes a button for pressed
-const PINCH_APART = 0.12, PINCH_LEAST = 0.01, PINCH_MOST = 0.6;  // of the width, from the middle: the Mac app's
+// A trackpad's pinch starts with the fingers close to open, and far apart to close. In points, across what is on the glass,
+// whose ends may be bars that would take a finger. iPhone OS 3 zooms by how far they move and not by the ratio: e-fold for
+// so many points, measured in Photos.
+const PINCH_OPENS = 30, PINCH_CLOSES = 290, PINCH_LEAST = 6, ZOOMS_IN_3 = 370;
 const GRAVITY = 9.81, SHAKE_G = 2;
 // iPhone OS looks ten times a second. A push wakes it, and it takes for a shake what then differs each time, for less than
 // a second, and ends.
@@ -15,9 +20,14 @@ const WHEEL_ENDS = 120;       // ms without a wheel event: the browser does not 
 const clamp = (value, least, most) => Math.min(Math.max(value, least), most);
 const onGlass = (x, y) => [clamp(x, 0, GLASS.width - 1), clamp(y, 0, GLASS.height - 1)];
 
-// The iPod around its picture, in the picture's pixels and from its corner: the Mac app's flat art. Its middle is the
-// picture's. Where there is a mouse and the whole of it fits, its own buttons are the page's.
-const BODY = { width: 397, height: 710, edge: 12 };
+// The device around its picture, in the picture's pixels, and where in it the picture's middle is: the Mac app's flat art,
+// which archive.css draws. Where there is a mouse and the whole of it fits, its own buttons are the page's.
+const BODIES = {
+  'ipod-touch': { width: 397, height: 710, x: 198.5, y: 355 },
+  'ipod-touch-1': { width: 395, height: 706, x: 197.5, y: 353 },
+  iphone: { width: 379, height: 727, x: 191, y: 369 },
+};
+const EDGE = 12;
 
 // Each of the iPod's pixels gets a whole number of the screen's, and its edges fall between two of them. data-turn is how
 // far its picture is turned (hooks.mjs).
@@ -27,7 +37,9 @@ export function fitScreen() {
   const beside = alone && coarse && innerWidth > innerHeight;  // Home, as in the page's style
   const turned = Number(canvas.dataset.turn ?? 0), across = turned % 180 !== 0;
   const fits = (width, height, [w, h]) => ratio * Math.min(width / (across ? h : w), height / (across ? w : h));
-  const device = box.parentElement, whole = alone || coarse ? 0 : Math.floor(fits(device.clientWidth, device.clientHeight, [BODY.width + BODY.edge, BODY.height + BODY.edge]));
+  const shell = BODIES[document.body.dataset.body], device = box.parentElement;
+  const room = shell && [Math.max(shell.x, shell.width - shell.x), Math.max(shell.y, shell.height - shell.y)].map((half) => 2 * half + EDGE);
+  const whole = alone || coarse || !shell ? 0 : Math.floor(fits(device.clientWidth, device.clientHeight, room));
   const body = whole >= ratio;
   document.body.classList.toggle('with-body', body);
   const width = box.clientWidth - (beside ? 208 : 0), height = alone ? innerHeight - (coarse && !beside ? 64 : 0) : box.clientHeight;
@@ -35,6 +47,7 @@ export function fitScreen() {
   const scale = body ? whole : Math.floor(most) || most;  // smaller than its own pixels rather than cut off
   box.style.setProperty('--pixel', `${scale / ratio}px`);
   box.style.setProperty('--turn', `${-turned}deg`);
+  for (const [name, n] of Object.entries(shell ?? {})) box.style.setProperty(`--${name}`, n);
   canvas.style.width = `${GLASS.width * scale / ratio}px`;
   canvas.style.height = `${GLASS.height * scale / ratio}px`;
   canvas.style.rotate = `${-turned}deg`;
@@ -131,7 +144,7 @@ export class Swings {
   }
 }
 
-export function takeControls(M, log) {
+export function takeControls(M, { device, devices }, log) {
   const canvas = document.getElementById('screen'), fingers = new Fingers();
   const send = (op, x = 0, y = 0) => M._spike_live(op.charCodeAt(0), op.charCodeAt(1) || 0, Math.round(x), Math.round(y));
   const at = (e) => [e.offsetX * GLASS.width / canvas.clientWidth, e.offsetY * GLASS.height / canvas.clientHeight];
@@ -147,7 +160,7 @@ export function takeControls(M, log) {
   };
 
   canvas.addEventListener('pointerdown', (e) => {
-    if (e.button) return;
+    if (e.button || menu.matches(':popover-open')) return;  // that one closes the menu
     capture(canvas, e);
     finger('d', e.pointerId, ...at(e));
   });
@@ -155,27 +168,33 @@ export function takeControls(M, log) {
   for (const up of ['pointerup', 'pointercancel']) canvas.addEventListener(up, (e) => finger('u', e.pointerId, ...at(e)));
 
   // The trackpad's pinch: Chrome's is a wheel with Ctrl, Safari's its own events, which a phone sends as well.
-  let apart = 0, middle, ending;
+  let apart = 0, middle, along, ending;
   const pinch = (phase) => {
-    for (const side of [-1, 1]) finger(phase, `pinch${side}`, middle[0] + side * apart * GLASS.width, middle[1]);
+    for (const side of [-1, 1]) finger(phase, `pinch${side}`, ...middle.map((place, i) => place + (i === along ? side * apart / 2 : 0)));
     if (phase === 'u') apart = 0;
   };
-  const pinchTo = (e, width) => {
-    const starts = !apart;
-    if (starts) middle = at(e);
-    if (starts) apart = PINCH_APART;
-    if (starts) pinch('d');
-    apart = clamp(width(apart), PINCH_LEAST, PINCH_MOST);
+  const pinchBy = (e, change) => {
+    if (!apart) {
+      if (change === 1) return;
+      middle = at(e);
+      along = Number(canvas.dataset.turn ?? 0) % 180 ? 1 : 0;
+      const room = 2 * Math.min(middle[along], [GLASS.width, GLASS.height][along] - middle[along]);
+      apart = change > 1 ? PINCH_OPENS : clamp(room, PINCH_OPENS, PINCH_CLOSES);
+      pinch('d');
+    }
+    apart = clamp(device.os.startsWith('3.') ? apart + ZOOMS_IN_3 * Math.log(change) : apart * change, PINCH_LEAST, [GLASS.width, GLASS.height][along]);
     pinch('m');
   };
   const pinchEnds = () => { if (apart) pinch('u'); };
   const onPhone = matchMedia('(pointer: coarse)');
+  let scale = 1;
   for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
     canvas.addEventListener(type, (e) => {
       still(e);
       if (onPhone.matches) return;
       if (type === 'gestureend') pinchEnds();
-      else pinchTo(e, () => PINCH_APART * e.scale);
+      else pinchBy(e, type === 'gesturestart' ? 1 : e.scale / scale);
+      scale = type === 'gesturechange' ? e.scale : 1;
     });
   }
 
@@ -185,7 +204,7 @@ export function takeControls(M, log) {
     still(e);
     clearTimeout(ending);
     if (e.ctrlKey) {
-      pinchTo(e, (now) => now * Math.exp(-clamp(e.deltaY, -25, 25) / 100));
+      pinchBy(e, Math.exp(-clamp(e.deltaY, -25, 25) / 100));
       ending = setTimeout(pinchEnds, WHEEL_ENDS);
       return;
     }
@@ -246,12 +265,26 @@ export function takeControls(M, log) {
 
   const shell = document.createElement('div');
   shell.id = 'shell';
-  for (const [name, op] of [['Home', 'h'], ['Sleep', 'l'], ['Volume Up', '+'], ['Volume Down', '-']]) {
+  const hasVolume = device.buttons.includes('volume');
+  for (const [name, op] of [['Home', 'h'], ['Sleep', 'l'], ...(hasVolume ? [['Volume Up', '+'], ['Volume Down', '-']] : [])]) {
     const element = Object.assign(document.createElement('button'), { type: 'button', ariaLabel: name, className: name.toLowerCase().replace(' ', '-') });
     button(element, op);
     shell.append(element);
   }
   canvas.before(shell);
+  // The iPhone's switch, which is at either end. On the page it is in two places.
+  const switches = [];
+  const ringer = (element) => {
+    switches.push(element);
+    element.ariaPressed = false;
+    element.addEventListener('click', () => {
+      const silent = element.ariaPressed !== 'true';
+      for (const one of switches) one.ariaPressed = silent;
+      send(silent ? 'id' : 'iu');
+    });
+    return element;
+  };
+  if (device.buttons.includes('ringer')) shell.append(ringer(Object.assign(document.createElement('button'), { type: 'button', ariaLabel: 'Silent', className: 'ringer' })));
 
   const home = document.getElementById('home'), more = document.createElement('button'), menu = document.createElement('div');
   button(home, 'h');
@@ -264,12 +297,17 @@ export function takeControls(M, log) {
     else element.onclick = does;
     return element;
   };
-  item('Screenshot', () => takePicture(canvas).catch((e) => log(`page: screenshot: ${e}`)));
-  const louder = [item('Volume Up', '+'), item('Volume Down', '-')];
-  for (const element of [item('Sleep', 'l'), ...louder]) element.className = 'on-body';
-  if (!onPhone.matches) item('Shake', shake);
+  item('Screenshot', () => takePicture(canvas, kindOf(device)).catch((e) => log(`page: screenshot: ${e}`)));
+  const louder = hasVolume ? [item('Volume Up', '+'), item('Volume Down', '-')] : [];
+  const onBody = [item('Sleep', 'l'), ...louder];
+  if (device.buttons.includes('ringer')) onBody.push(ringer(item('Silent', () => {})));
+  for (const element of onBody) element.className = 'on-body';
+  if (!onPhone.matches && device.agent) item('Shake', shake);  // no iPhone OS before 2.0 tells an app of it
   home.after(more, menu);
-  menu.addEventListener('click', (e) => { if (e.target !== menu && !louder.includes(e.target)) menu.hidePopover(); });
+  const picker = devicePicker(device, devices);
+  more.after(picker);
+  picker.hidden = devices.length < 2;
+  menu.addEventListener('click', (e) => { if (e.target.matches('button') && !louder.includes(e.target)) menu.hidePopover(); });
   menu.addEventListener('beforetoggle', () => {
     const { top, bottom, left, right } = more.getBoundingClientRect(), above = top > innerHeight / 2 || right > innerWidth / 2;
     Object.assign(menu.style, above ? { inset: `auto ${innerWidth - right}px ${innerHeight - top + 8}px auto`, maxHeight: `${top - 16}px` }
@@ -289,7 +327,7 @@ export function takeControls(M, log) {
   const tilt = () => send('a', roll(25 * (arrows.has('ArrowLeft') - arrows.has('ArrowRight'))), 25 * (arrows.has('ArrowDown') - arrows.has('ArrowUp')));
   for (const type of ['keydown', 'keyup']) {
     addEventListener(type, (e) => {
-      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.('#archive, #menu')) return;
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.('#archive, #menu, #devices')) return;
       const down = type === 'keydown';
       if (KEYS[e.key]) (down ? press : letGo)(KEYS[e.key]);
       if (e.key === 's' && down) shake();
@@ -302,14 +340,14 @@ export function takeControls(M, log) {
 }
 
 // The picture as it is seen, in the iPod's own pixels: shared from a phone, saved on a computer.
-async function takePicture(canvas) {
+async function takePicture(canvas, kind) {
   const turned = Number(canvas.dataset.turn ?? 0), [w, h] = turned % 180 ? [canvas.height, canvas.width] : [canvas.width, canvas.height];
   const picture = new OffscreenCanvas(w, h), context = picture.getContext('2d');
   context.translate(w / 2, h / 2);
   context.rotate(-turned * Math.PI / 180);
   context.drawImage(canvas, -canvas.width / 2, -canvas.height / 2);
   const time = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace('T', ' at ').replaceAll(':', '.');
-  const file = new File([await picture.convertToBlob({ type: 'image/png' })], `iPod ${time}.png`, { type: 'image/png' });
+  const file = new File([await picture.convertToBlob({ type: 'image/png' })], `${kind} ${time}.png`, { type: 'image/png' });
   if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
     await navigator.share({ files: [file] }).catch((e) => { if (e.name !== 'AbortError') throw e; });
     return;

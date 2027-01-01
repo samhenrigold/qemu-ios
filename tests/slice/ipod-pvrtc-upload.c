@@ -6,6 +6,7 @@
  * SLICE hw/arm/gles-host.c range #define PVRTC_RGB_4BPP | /*\n * The paletted formats:
  * SLICE hw/arm/gles-host.c define GLES_PRIVATE_NAME
  * SLICE hw/arm/gles-host.c define GLES_MAX_GPU_BYTES
+ * SLICE hw/arm/gles-host.c fn gles_level_key
  * SLICE hw/arm/gles-host.c range /* Bytes held by every buffer object | /*\n * Grow-and-keep
  * SLICE hw/arm/gles-host.c range /* ---------------------------------------------------------- GPU memory | /*\n * Profiling and strictness
  * SLICE hw/arm/gles-host.c fn gles_unpack_tight gles_guest_name_ok gles_guest_names

@@ -170,6 +170,17 @@ static hwaddr lcd_s5l8900_offset(hwaddr addr)
     }
 }
 
+/* Where `len` bytes at a bus address are in memory, -1 if an IOMMU has their pages not in a row. */
+static hwaddr lcd_bus_pa(const IPodTouchLCDState *s, uint32_t va, uint32_t len)
+{
+    hwaddr pa = s->xlate ? s->xlate(s->xlate_opaque, va, 0) : va;
+
+    for (uint32_t off = 0x1000 - (va & 0xfff); s->xlate && pa != (hwaddr)-1 && off < len; off += 0x1000) {
+        if (s->xlate(s->xlate_opaque, va + off, 0) != pa + off) return -1;
+    }
+    return pa;
+}
+
 /* What the panel scans out: window 1, or on the S5L8900 iBoot's window 2
  * (base at 0x78) until the kernel programs window 1. */
 static uint32_t lcd_scanout_base(IPodTouchLCDState *s)
@@ -184,14 +195,10 @@ static uint32_t lcd_scanout_base(IPodTouchLCDState *s)
          * tracking); otherwise gather it a page at a time each frame.
          */
         uint32_t va = s->w1_framebuffer_base;
-        hwaddr pa = s->xlate(s->xlate_opaque, va, 0);
+        hwaddr pa = lcd_bus_pa(s, va, s->pw * s->ph * 4);
 
         s->scanout_va = va;
         s->gather = pa == (hwaddr)-1;
-        for (uint32_t off = 0x1000 - (va & 0xfff); !s->gather &&
-             off < s->pw * s->ph * 4; off += 0x1000) {
-            s->gather = s->xlate(s->xlate_opaque, va + off, 0) != pa + off;
-        }
         return s->gather ? va : pa;
     }
     return s->w1_framebuffer_base;
@@ -491,14 +498,15 @@ static void lcd_commit(IPodTouchLCDState *s)
         s->front = g_malloc(s->pw * s->ph * 4);
     }
 #ifdef __EMSCRIPTEN__
-    lcd_front_on_gpu = gles_scanout_latch(base, s->pw, s->ph);
+    hwaddr pa = lcd_bus_pa(s, base, s->pw * s->ph * 4);
+    lcd_front_on_gpu = pa != (hwaddr)-1 && gles_scanout_latch(pa, s->pw, s->ph);
     if (lcd_front_on_gpu) {
         s->front_valid = true;
         s->front_gen++;
         return;
     }
 #endif
-    gles_scanout_flush(base);
+    gles_scanout_flush(lcd_bus_pa(s, base, 4));
     lcd_bus_read(s, base, s->front, s->pw * s->ph * 4);
     s->front_valid = true;
     s->front_gen++;
@@ -869,21 +877,23 @@ static void lcd_refresh_composed(IPodTouchLCDState *lcd, DisplaySurface *surface
 }
 
 #ifdef __EMSCRIPTEN__
-/* The enabled planes, if the GPU can put them together as lcd_compose_planes() would: no video, no IOMMU. */
+/* The enabled planes, if the GPU can put them together as lcd_compose_planes() would: no video. */
 static bool lcd_gpu_planes(const IPodTouchLCDState *s, const uint32_t *r, GLESScanPlane out[2])
 {
     memset(out, 0, 2 * sizeof(*out));
-    if (s->xlate || r[1] & 8 || gles_scanout_through_memory()) return false;
+    if (r[1] & 8 || gles_scanout_through_memory()) return false;
     for (unsigned i = 0; i < 2; i++) {
         const uint32_t *p = r + (0x20 + i * 0x20) / 4;
         unsigned rotation = p[0] >> 22;
 
         if (!(r[1] & (0x10u << i))) continue;
-        out[i] = (GLESScanPlane){ .pa = p[1], .w = p[4] >> 16, .h = p[4] & 0xffff, .stride = p[2] * 4,
+        out[i] = (GLESScanPlane){ .w = p[4] >> 16, .h = p[4] & 0xffff, .stride = p[2] * 4,
                                   .x = p[5] >> 16, .y = p[5] & 0xffff, .rotation = rotation };
         if (!out[i].w || out[i].w > 2048 || !out[i].h || out[i].h > 2048 || p[2] > 8192 || p[3] ||
             (p[0] & 0xf00) != 0x700 || (rotation != 0 && rotation != 1 && rotation != 3) ||
-            !lcd_plane_range(p[1], out[i].stride, out[i].h, out[i].w * 4)) return false;
+            (!s->xlate && !lcd_plane_range(p[1], out[i].stride, out[i].h, out[i].w * 4))) return false;
+        out[i].pa = lcd_bus_pa(s, p[1], out[i].stride * (out[i].h - 1) + out[i].w * 4);
+        if (out[i].pa == (hwaddr)-1) return false;
     }
     return true;
 }
@@ -992,8 +1002,8 @@ static void lcd_refresh(void *opaque)
         if (lcd_in_vsync_present && lcd_gpu_planes(lcd, planes, gpu) && lcd_present_from_gpu(lcd, gpu)) return;
 #endif
         if (!lcd->rotbuf) lcd->rotbuf = g_malloc(lcd->pw * lcd->ph * 4);
-        gles_scanout_flush(planes[0x24 / 4]);
-        gles_scanout_flush(planes[0x44 / 4]);
+        gles_scanout_flush(lcd_bus_pa(lcd, planes[0x24 / 4], 4));
+        gles_scanout_flush(lcd_bus_pa(lcd, planes[0x44 / 4], 4));
         composed = lcd_compose_planes(lcd, planes, lcd->rotbuf);
         if (!composed) {
             static bool warned;

@@ -2,6 +2,9 @@
 // links, the visitor's clock and region, which way up the screen is, and a rest while nobody looks.
 // The guest runs apps nobody vouches for. What comes from it is text of bounded length, compared or shown as text.
 
+import { address } from './devices.mjs';
+import { PHOTOS, tell as say } from './rescue.mjs';
+
 const TYPEIN = '/usr/lib/it_typein.dylib', REGION = '/var/tmp/it_region';
 const PASTE_MOST = 65535;   // bytes: it_agent's, for a text and for the pasteboard
 const PART = 128 << 10;     // bytes of a file given to it_agent at once
@@ -46,14 +49,14 @@ export function webLink(text) {
 }
 
 // Which way the picture is turned after a report. An app that says it runs on its side is turned by that at once, for some
-// never tell the guest, and the others only when they have loaded. What the guest then changes counts more. A turn by hand
+// never tell the guest, and the others only when they have loaded (or have already, in an iPod that was kept). What the guest then changes counts more. A turn by hand
 // lasts as long as the app it was made in; `turning` is the time the guest takes to follow one, when it still tells what
 // came before.
 export function facingNext(was, { front, degrees }, sideways, turning) {
   const now = { ...was, front, degrees };
   const told = degrees !== was.degrees;
   if (front === was.front) return told && !turning ? { ...now, turn: degrees, by: 'guest' } : now;
-  if (sideways.has(front)) return { ...now, turn: sideways.get(front), by: 'app' };
+  if (sideways.has(front)) return { ...now, turn: degrees % 180 ? degrees : sideways.get(front), by: 'app' };
   return told || was.by !== 'guest' ? { ...now, turn: degrees, by: 'guest' } : now;
 }
 
@@ -80,7 +83,10 @@ function add(parent, tag, properties) {
   return element;
 }
 
-export function connect(guest, M, { env }, log) {
+// What a turn of the interface is called: in SpringBoard's degrees, or as a UIInterfaceOrientation (it_agent's report).
+const TURNED = { uidegrees: { 0: 0, 90: 90, 180: 180, '-90': 270 }, interface: { 1: 0, 2: 180, 3: 90, 4: 270 } };
+
+export function connect(guest, M, { env, device }, log) {
   const canvas = document.getElementById('screen'), coarse = matchMedia('(pointer: coarse)');
   const tell = (op, number) => M._spike_send(op.charCodeAt(0), 0, number);
   const failed = (what) => (e) => log(`page: ${what}: ${e.message}`);
@@ -94,7 +100,7 @@ export function connect(guest, M, { env }, log) {
   const EMPTY = '.';
   const typed = add(document.body, 'textarea', { id: 'typed', value: EMPTY, autocomplete: 'off', autocapitalize: 'off', spellcheck: false, tabIndex: -1 });
   typed.setAttribute('autocorrect', 'off');
-  typed.setAttribute('aria-label', 'Text for the iPod');
+  typed.setAttribute('aria-label', `Text for the ${device.name}`);
   let before = EMPTY;
   const keep = () => {
     typed.value = before = EMPTY;
@@ -120,10 +126,10 @@ export function connect(guest, M, { env }, log) {
   const elsewhere = (element) => element !== typed && element?.matches?.('input, textarea, select');  // the page's own fields
   let wanted = false;
   const wantText = (wants) => {
-    wanted = Boolean(wants);
+    wanted = Boolean(wants) && device.typing;
     keyboard.hidden = paste.hidden = !wanted || !coarse.matches;
     media.hidden = !takesFiles;
-    if (!wants) typed.blur();
+    if (!wanted) typed.blur();
     else if (!coarse.matches && !elsewhere(document.activeElement)) typed.focus({ preventScroll: true });
   };
 
@@ -140,7 +146,7 @@ export function connect(guest, M, { env }, log) {
     await guest.agent('type', bytes).catch(() => guest.send('v', utf8.encode(`${text.replaceAll('\0', '')}\0`)));
   };
   addEventListener('paste', (e) => {
-    if (elsewhere(e.target)) return;
+    if (elsewhere(e.target) || !device.typing) return;
     e.preventDefault();
     give(e.clipboardData.getData('text/plain')).catch(failed('paste'));
   });
@@ -159,7 +165,7 @@ export function connect(guest, M, { env }, log) {
     const item = new ClipboardItem({ 'text/plain': blob });
     navigator.clipboard.write([item]).then(() => log('page: copied'), () => {});
   };
-  if (navigator.clipboard && window.ClipboardItem) canvas.addEventListener('click', awaitCopy);
+  if (device.agent && navigator.clipboard && window.ClipboardItem) canvas.addEventListener('click', awaitCopy);
 
   // A web address an app opens: a link, which the visitor may follow.
   const link = add(document.body, 'a', { id: 'link', hidden: true, target: '_blank', rel: 'noopener noreferrer' });
@@ -178,7 +184,7 @@ export function connect(guest, M, { env }, log) {
   // Which way up: page.html's fitScreen turns the picture by data-turn. A phone that tells its tilt is the iPod: the
   // picture stays put on it, also when the browser turns the page. Otherwise the picture turns as facingNext() says, and
   // the iPod is held that way too, as in the Mac app.
-  let facing = { turn: 0, degrees: 0, by: 'guest' }, tilts = false, started, turnedAt = -TURNING;
+  let facing = guest.facing ?? { turn: 0, degrees: 0, by: 'guest' }, tilts = false, started, turnedAt = -TURNING;
   const turn = () => {
     const now = tilts ? screen.orientation?.angle ?? 0 : facing.turn;
     if (`${now}` === (canvas.dataset.turn ?? '0')) return;
@@ -188,10 +194,11 @@ export function connect(guest, M, { env }, log) {
   const face = (next) => {
     const turned = next.turn !== facing.turn;
     if (turned || next.by !== facing.by) log(`page: ${next.front ?? 'Home'} turned ${next.turn} by ${next.by}`);
-    facing = next;
+    guest.facing = facing = next;
     if (turned && !tilts) M._spike_live(97, 0, next.turn > 180 ? next.turn - 360 : next.turn, 0);
     turn();
   };
+  turn();  // a kept device comes back as it was
   addEventListener('devicemotion', function told({ accelerationIncludingGravity: gravity }) {
     if (gravity?.x == null) return;
     removeEventListener('devicemotion', told);
@@ -209,7 +216,7 @@ export function connect(guest, M, { env }, log) {
   let presses = 0;
   const atHome = async () => {
     const press = ++presses, { front } = facing, end = performance.now() + HOME_MS, pause = (ms) => new Promise((done) => setTimeout(done, ms, ''));
-    while (facing.turn && facing.front === front && press === presses && performance.now() < end) {
+    while (device.agent && facing.turn && facing.front === front && press === presses && performance.now() < end) {
       const answer = await Promise.race([guest.agent('frontmost').catch(() => ''), pause(end - performance.now())]);
       if (answer.endsWith('\nHome Screen\n')) break;
       await pause(ASKED_MS);
@@ -223,8 +230,7 @@ export function connect(guest, M, { env }, log) {
     started ??= start().catch(failed('start'));
     const state = Object.fromEntries(text.split('\n').map((line) => [line.slice(0, line.indexOf(' ')), line.slice(line.indexOf(' ') + 1)]));
     if (state.front !== facing.front) link.hidden = true;
-    const degrees = Number(state.uidegrees);
-    face(facingNext(facing, { front: state.front, degrees: [0, 90, 180, -90].includes(degrees) ? (degrees + 360) % 360 : facing.degrees }, guest.sideways, performance.now() - turnedAt < TURNING));
+    face(facingNext(facing, { front: state.front, degrees: TURNED[device.tilt]?.[state[device.tilt]] ?? facing.degrees }, guest.sideways, performance.now() - turnedAt < TURNING));
   };
 
   const dark = (is) => canvas.classList.toggle('dark', Boolean(is));
@@ -234,11 +240,11 @@ export function connect(guest, M, { env }, log) {
 
   // The tab out of sight: the machine rests, and its sound with it. An install goes on after it.
   const minute = () => Math.floor(Date.now() / 60000);
-  let hasRegion = false, left = minute();
+  let hasClock = false, hasRegion = false, left = minute();
   const rest = () => {
     tell('z', document.hidden ? 1 : 0);
     if (document.hidden) left = minute();
-    else if (hasRegion && left !== minute()) follow().catch(failed('region'));
+    else if (hasClock && left !== minute()) follow().catch(failed('region'));
   };
   document.addEventListener('visibilitychange', rest);
   if (document.hidden) rest();
@@ -249,8 +255,8 @@ export function connect(guest, M, { env }, log) {
   // MB, as the agent takes four parts a second; use it-install's stream when songs are common
   const run = (...argv) => guest.agent('spawn', utf8.encode([...argv, ''].join('\0')));
   const tools = new Set();
-  const bring = async (tool, path, bytes, plist) => {
-    const at = `/var/tmp/${tool}`, id = crypto.randomUUID();
+  const bring = async (tool, path, bytes, { plist, id = crypto.randomUUID() } = {}) => {
+    const at = `/var/tmp/${tool}`;
     if (!tools.has(tool)) await guest.agent(`put ${at} 755`, await file(path));
     tools.add(tool);
     for (let from = 0; from < bytes.length; from += PART) {
@@ -260,11 +266,11 @@ export function connect(guest, M, { env }, log) {
     if (plist) await guest.agent(`put ${at}.plist 644`, utf8.encode(plist));
     log(`page: ${tool}: ${(await run(at, ...(plist ? [`${at}.plist`] : []), id, `${at}.file`)).trim().split('\n').at(-1)}`);
   };
-  const photo = async (picture) => {
+  const photo = async (picture, id) => {
     const bitmap = await createImageBitmap(picture), scale = Math.min(1, PHOTO_MOST / Math.max(bitmap.width, bitmap.height));
     const small = new OffscreenCanvas(Math.max(1, Math.round(bitmap.width * scale)), Math.max(1, Math.round(bitmap.height * scale)));
     small.getContext('2d').drawImage(bitmap, 0, 0, small.width, small.height);
-    await bring('itphoto', env.IT_PHOTO, await (await small.convertToBlob({ type: 'image/jpeg', quality: 0.85 })).bytes());
+    await bring('itphoto', env.IT_PHOTO, await (await small.convertToBlob({ type: 'image/jpeg', quality: 0.85 })).bytes(), { id });
   };
   const song = async (sound) => {
     const element = new Audio(URL.createObjectURL(sound));
@@ -275,7 +281,22 @@ export function connect(guest, M, { env }, log) {
     URL.revokeObjectURL(element.src);
     const described = songPlist(sound.name, seconds);
     if (!described || sound.size > SONG_MOST) throw new Error(`cannot take ${sound.type}, ${sound.size} bytes`);
-    await bring('itmedia', env.IT_MEDIA, await sound.bytes(), described.plist);
+    await bring('itmedia', env.IT_MEDIA, await sound.bytes(), { plist: described.plist });
+  };
+  // Photos of an iPod of another build (rescue.mjs). The importer takes one with the same id once, however often a visit ends
+  // in the middle; one it does not take as it is, like a screenshot, goes the visitor's way.
+  const bringPhotos = async () => {
+    const photos = (await guest.stash).get(PHOTOS) ?? [];
+    let failures = 0;
+    for (const { path, sha256: id, read } of photos.sort((a, b) => (a.path < b.path ? -1 : 1))) {
+      const bytes = await read();
+      await bring('itphoto', env.IT_PHOTO, bytes, { id }).catch(() => photo(new Blob([bytes]), id)).catch((e) => {
+        failures++;
+        log(`page: ${path}: ${e.message}`);
+      });
+    }
+    if (failures) await say(`${failures === 1 ? 'One photo' : `${failures} photos`} could not be brought over.`);
+    if (photos.length) guest.given.add(PHOTOS);
   };
   const take = async (files) => {
     media.disabled = true;
@@ -293,22 +314,32 @@ export function connect(guest, M, { env }, log) {
     if (takesFiles) take([...e.dataTransfer.files]);
   });
 
+  // Every app in the guest takes a new region in, and for up to a second a touch has to wait for that. Later than in ten
+  // seconds the wrong clock is worse.
+  let touched = performance.now();
+  for (const type of ['pointerdown', 'pointermove', 'pointerup']) canvas.addEventListener(type, () => { touched = performance.now(); });
+  const nobodyTouches = async () => {
+    for (const until = performance.now() + 10000; performance.now() < until && performance.now() - touched < 2000;) await new Promise((done) => setTimeout(done, 200));
+  };
+
   // The clock in the status bar is otherwise as it was until the guest's next full minute.
   const follow = async () => {
     await guest.agent(`settime ${Math.round(Date.now() / 1000)}`);
+    if (!hasRegion) return;
     log(`page: region ${(await run(REGION, ...region())).trim()}`);
   };
 
   // From the agent's first report on: what it is asked while the saved state loads is lost.
   const start = async () => {
-    takesFiles = Boolean(env.IT_PHOTO);
+    takesFiles = device.files && Boolean(env.IT_PHOTO);
     wantText(wanted);
-    if (env.IT_TYPEIN) await guest.agent(`put ${TYPEIN} 755`, await file(env.IT_TYPEIN));
-    const bundle = /^#open=([\w.-]{1,255})$/.exec(location.hash)?.[1];
-    if (bundle) await guest.agent(`launch ${bundle}`).catch(failed('open'));
-    if (!env.IT_REGION) return;
-    await guest.agent(`put ${REGION} 755`, await file(env.IT_REGION));
-    hasRegion = true;
+    if (device.typing && env.IT_TYPEIN) await guest.agent(`put ${TYPEIN} 755`, await file(env.IT_TYPEIN));
+    const bundle = address().get('open');
+    if (bundle && /^[\w.-]{1,255}$/.test(bundle)) await guest.agent(`launch ${bundle}`).catch(failed('open'));
+    if (env.IT_REGION) await guest.agent(`put ${REGION} 755`, await file(env.IT_REGION)).then(() => { hasRegion = true; });
+    await nobodyTouches();
+    hasClock = true;
     await follow();
+    if (takesFiles) await bringPhotos();
   };
 }

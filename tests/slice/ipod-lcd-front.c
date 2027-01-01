@@ -22,6 +22,7 @@ typedef struct {
 static uint32_t spike_probe_swaps;
 static uint32_t lcd_scanout_base(IPodTouchLCDState *s) { return s->w1_framebuffer_base; }
 static void gles_scanout_flush(uint64_t base) {}
+static uint64_t lcd_bus_pa(IPodTouchLCDState *s, uint32_t a, uint32_t n) { return a; }
 static void lcd_bus_read(IPodTouchLCDState *s, uint32_t a, uint8_t *b, uint32_t n) { memset(b, a >> 12, n); }
 #include "slice.h"
 

@@ -785,6 +785,11 @@ EM_JS(void, h264_web_page, (double picture, double stream, double ends, int coun
       }
       postMessage({ picture: asked.picture, result: -1 });
     };
+    setInterval(() => {  // include/qemu/collect.h
+      try {
+        for (let i = 0; i < 16; i++) new WebAssembly.Memory({ initial: 16384, maximum: 16384 });
+      } catch {}
+    }, 30000);
     onmessage = ({ data }) => {
       if (data.spare) spare = data.spare;
       else queue = queue.then(() => answer(data));

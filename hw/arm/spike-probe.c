@@ -9,7 +9,7 @@
  * first tick that finds the machine running, so that with -icount every build
  * does the same guest work: d/m/u touch down/move/up at X,Y (in points: 320x480, an iPad 1024x768), and with
  * a digit after it that finger's (d1: the second), hd/hu Home down/up, ld/lu the
- * sleep button, +d/+u and -d/-u the volume buttons, a tilt to X degrees of roll
+ * sleep button, +d/+u and -d/-u the volume buttons, id/iu an iPhone's ring switch (d: silent), a tilt to X degrees of roll
  * and Y of pitch, s write the screen to SPIKE_SHOT-MS.ppm, q quit, p translate the IT_TB_PRELOAD set
  * (accel/tcg/tb-trace.c; without a p it is done before the machine runs).
  * Each prints a "spike-mark" line and a "spike-stat" line of translation
@@ -31,11 +31,14 @@
 #include "accel/tcg/tb-trace.h"
 #include "exec/icount.h"
 #include "system/runstate.h"
+#include "system/system.h"
 #include "qapi/error.h"
+#include "qemu/error-report.h"
 #include "qapi/qapi-commands-misc.h"
 #include "hw/arm/spike-probe.h"
-#include "hw/arm/ipod-agent.h"
 #include "hw/arm/ipod_touch_buttons.h"
+#include "hw/arm/ipod_touch_lis302dl.h"
+#include "hw/arm/ipod-agent.h"
 #include "hw/arm/ipod_touch_multitouch.h"
 #include "hw/arm/guest-services/gles.h"
 #include "qemu/bitops.h"
@@ -216,9 +219,17 @@ static void probe_quit(void)
     exit(0); /* -no-shutdown would turn a shutdown request into a pause */
 }
 
-static void script_key(QKeyCode q, bool down)
+static LIS302DLState *accelerometer(void)
 {
-    qemu_input_event_send_key_qcode(NULL, q, down);
+    return LIS302DL(object_resolve_path_type("", TYPE_LIS302DL, NULL));
+}
+static void press(IPodTouchButton button, bool down)
+{
+    /* each does nothing on a machine that is not its own */
+    ipod_touch_press_button(button, down);
+    ipod_touch_1g_press_button(button, down);
+    s5l8920_press_button(button, down);
+    ipad1_press_button(button, down);
 }
 
 static void probe_input(const char *op, int x, int y)
@@ -227,17 +238,14 @@ static void probe_input(const char *op, int x, int y)
     int scale = surface_width(s) == 640 ? 2 : 1, width = surface_width(s) / scale, height = surface_height(s) / scale;
 
     if (op[0] == 'h' || op[0] == 'l') {
-        bool down = op[1] == 'd';
-        /* Home is the board's Cmd+Shift+H chord, the sleep button its Cmd+Shift+L. */
-        script_key(Q_KEY_CODE_META_L, down);
-        script_key(Q_KEY_CODE_SHIFT, down);
-        script_key(op[0] == 'h' ? Q_KEY_CODE_H : Q_KEY_CODE_L, down);
+        press(op[0] == 'h' ? IPOD_TOUCH_BUTTON_HOME : IPOD_TOUCH_BUTTON_POWER, op[1] == 'd');
     } else if (op[0] == 'a') {
-        g_autofree char *roll = g_strdup_printf("%d", x), *pitch = g_strdup_printf("%d", y);
-        object_property_parse(qdev_get_machine(), "accel-roll", roll, &error_fatal);
-        object_property_parse(qdev_get_machine(), "accel-pitch", pitch, &error_fatal);
+        LIS302DLState *accel = accelerometer();
+        lis302dl_apply_attitude(accel, y, x, accel->flat_pose);
     } else if (op[0] == '+' || op[0] == '-') {
-        ipod_touch_press_button(op[0] == '+' ? IPOD_TOUCH_BUTTON_VOLUP : IPOD_TOUCH_BUTTON_VOLDOWN, op[1] == 'd');
+        press(op[0] == '+' ? IPOD_TOUCH_BUTTON_VOLUP : IPOD_TOUCH_BUTTON_VOLDOWN, op[1] == 'd');
+    } else if (op[0] == 'i') {
+        object_property_set_bool(qdev_get_machine(), "ring-switch", op[1] == 'd', NULL);    /* only an iPhone has it */
     } else if (op[1] > '0' && op[1] < '0' + MT_MAX_FINGERS) {
         int finger = op[1] - '0';
 
@@ -304,7 +312,7 @@ static void spike_running(void *opaque, bool running, RunState state)
  * a buffer, that LENGTH is the next one's stream (0: none); 't', the blocks
  * recorded for it; 'q', whether the page is hidden. For hooks.mjs: 'g', tell the page what the guest does
  * (Module.onGuest), with 2 also taking the web links it opens; 'k', type the character LENGTH; 'v', a string for the
- * guest's pasteboard; 'z', hold the machine (1) or let it go on (0). False when there is no room now. Pointers are
+ * guest's pasteboard; 'z', hold the machine (1) or let it go on (0); 's', give the page what it keeps (Module.onKept), all of the NAND's if LENGTH is 2. False when there is no room now. Pointers are
  * doubles, which JavaScript's numbers are. */
 EMSCRIPTEN_KEEPALIVE double spike_buffer(int size);
 EMSCRIPTEN_KEEPALIVE double spike_buffer(int size)
@@ -357,20 +365,20 @@ static void live_tell_guest(IPodAgent *agent)
     if (!live_tells || live_held || now < live_tells_from) {
         return;
     }
-    if ((text = ipod_agent_report(agent, now, &reported))) {
+    if (agent && (text = ipod_agent_report(agent, now, &reported))) {
         live_tell("report", text);
     }
     if ((text = guest_pb_guest_text(&copied))) {
         live_tell("copy", text);
     }
-    if (live_tells > 1 && (text = ipod_agent_take_link(agent))) {
+    if (agent && live_tells > 1 && (text = ipod_agent_take_link(agent))) {
         live_tell("link", text);
     }
     if (lcd_backlight_is_off() != dark) {     /* the last picture stays with the page */
         dark = lcd_backlight_is_off();
         live_tell("dark", g_strdup(dark ? "1" : ""));
     }
-    bool wants = ipod_agent_wants_text(agent, now);
+    bool wants = agent && ipod_agent_wants_text(agent, now);
     if (wants != wanted) {
         wanted = wants;
         live_tell("text", g_strdup(wants ? "1" : ""));
@@ -379,9 +387,35 @@ static void live_tell_guest(IPodAgent *agent)
 
 static bool live_hidden;
 
+/* To the page's Module.onKept, which copies them before this returns: the memory, what the NAND and NOR hold, and the
+ * devices in /keep.dev, all of one moment. */
+static void live_keep(bool all)
+{
+    bool runs = runstate_is_running();
+    int64_t start = qemu_clock_get_us(QEMU_CLOCK_REALTIME);
+    Error *err = NULL;
+    uint32_t pages = 0;
+
+    if (runs) {
+        vm_stop(RUN_STATE_PAUSED);
+    }
+    SpikeKept *changed = spike_keep_save("/keep.dev", all, &pages, &err);
+    int64_t collected = qemu_clock_get_us(QEMU_CLOCK_REALTIME);
+    if (err) {
+        warn_report_err(err);
+    }
+    MAIN_THREAD_EM_ASM({ Module.onKept($0, $1); }, (double)(uintptr_t)changed, pages);
+    g_free(changed);
+    if (runs) {
+        vm_start();
+    }
+    fprintf(stderr, "spike: kept: collected in %.1f ms, stood still for %.1f ms, %u pages of memory\n", (collected - start) / 1e3,
+            (qemu_clock_get_us(QEMU_CLOCK_REALTIME) - start) / 1e3, pages);
+}
+
 static void live_agent(LiveInput *e, IPodAgent *agent)
 {
-    IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(qdev_get_machine());
+    Object *machine = qdev_get_machine(), *ipod2 = object_dynamic_cast(machine, TYPE_IPOD_TOUCH_MACHINE);
 
     if (e->op[0] == 'r') {
         int error = ipod_agent_submit(agent, (char *)e->data);
@@ -402,14 +436,18 @@ static void live_agent(LiveInput *e, IPodAgent *agent)
     } else if (e->op[0] == 'g') {
         live_tells = e->x;
     } else if (e->op[0] == 'k') {
-        ipod_touch_kbd_enqueue(nms, e->x);
+        if (ipod2) {            /* shortcut: no other machine has its ring of typed characters, see QC_POLL_INPUT */
+            ipod_touch_kbd_enqueue(IPOD_TOUCH_MACHINE(ipod2), e->x);
+        }
     } else if (e->op[0] == 'v') {
-        guest_pb_set(&nms->pb, (char *)e->data);
+        object_property_set_str(machine, "pasteboard", (char *)e->data, NULL);
         g_free(e->data);
     } else if (e->op[0] == 'z') {
         live_hold(e->x);
+    } else if (e->op[0] == 's') {
+        live_keep(e->x == 2);
     } else if (e->op[0] == 'w') {
-        lis302dl_apply_motion(nms->lis302dl_state, (double[3]){ e->x / 64.0, e->y / 64.0, (int8_t)e->op[1] / 64.0 });
+        lis302dl_apply_motion(accelerometer(), (double[3]){ e->x / 64.0, e->y / 64.0, (int8_t)e->op[1] / 64.0 });
     } else {
         ipod_agent_stream_open(agent, e->x);
     }
@@ -441,14 +479,20 @@ static void live_poll(void *opaque)
         } else if (e->op[0] == 'e') {
             tb_trace_save();
             probe_quit();
-        } else if (strchr("rbngkvwztq", e->op[0])) {
+        } else if (!agent && strchr("rbn", e->op[0])) {
+            g_free(e->data);
+        } else if (strchr("rbngkvwzstq", e->op[0])) {
             live_agent(e, agent);
         } else {
             probe_input(e->op, e->x, e->y);
         }
         qatomic_store_release(&live_got, live_got + 1);
     }
-    tb_trace_rest(live_hidden || !ipod_agent_at_rest(agent));
+    tb_trace_rest(live_hidden || (agent && !ipod_agent_at_rest(agent)));
+    if (!agent) {               /* 1.x has none */
+        live_tell_guest(NULL);
+        return;
+    }
     uint64_t taken = ipod_agent_stream_taken(agent);
     if (taken != told) {
         told = taken;
@@ -515,6 +559,20 @@ static void probe_cont(void *opaque)
         timer_mod(cont_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 10);
         return;
     }
+#ifdef __EMSCRIPTEN__
+    if (getenv("SPIKE_KEEP")) {
+        spike_keep_base();
+        if (!access("/keep.mem", R_OK)) {
+            int64_t start = qemu_clock_get_us(QEMU_CLOCK_REALTIME);
+            spike_keep_load("/keep.mem", "/keep.dev", &error_fatal);
+            unlink("/keep.mem");
+            unlink("/keep.dev");
+            unlink("/keep.gl");
+            unlink("/keep.phys");
+            fprintf(stderr, "spike: the kept iPod loaded in %.1f ms\n", (qemu_clock_get_us(QEMU_CLOCK_REALTIME) - start) / 1e3);
+        }
+    }
+#endif
     if (getenv("SPIKE_LIVE") && events) {
         preload_due = true;             /* it takes a second or more: the visitor sees the picture first */
     } else if (!strstr(script_next ?: "", ":p")) {
@@ -554,13 +612,10 @@ static void probe_tick(void *opaque)
     timer_mod(probe_timer, now + probe_every_ms);
 }
 
-void spike_probe_init(void)
+static void probe_start_timer(Notifier *n, void *unused)
 {
     const char *env = getenv("SPIKE_PROBE");
 
-    if (!env) {
-        return;
-    }
     probe_quit_at = atof(env);
     script_next = g_strdup(getenv("SPIKE_SCRIPT"));
     if (getenv("SPIKE_FRAMES")) {
@@ -592,3 +647,13 @@ void spike_probe_init(void)
         timer_mod(cont_timer, probe_start);
     }
 }
+
+static void probe_register(void)
+{
+    static Notifier start = { .notify = probe_start_timer };
+
+    if (getenv("SPIKE_PROBE")) {
+        qemu_add_machine_init_done_notifier(&start);
+    }
+}
+type_init(probe_register)

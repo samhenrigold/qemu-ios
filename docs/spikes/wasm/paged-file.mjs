@@ -1,9 +1,8 @@
 // The NAND, too big to load: a run of pages is fetched the first time one of them is read, and writes stay in memory.
 // A site stores it in files, each packed on its own: runs of RUN pages (runFile), and what a recorded list names, LISTED
 // pages a piece (listFile). Those fit one NAND only: a site has to keep them together.
-export const PAGE = 4096 + 64, RUN = 64, LISTED = 256;  // a page has its spare after it
+export const RUN = 64, LISTED = 256;
 const LISTS = 32;  // pieces of a list
-const ERASED = new Uint8Array(PAGE);
 
 // The guest's pages go round the chips, a page of each, first in one block and then in the next. The NAND is served in
 // that order, so that what the guest reads in a row is one range: a page's place in it, and what is at a place.
@@ -21,13 +20,13 @@ export function runFile(pages) {
   return file;
 }
 
-// A run while its reader waits. A window's synchronous XHR can't return an ArrayBuffer, so the bytes come as text.
-export function fetchRun(url) {
+// A run, of pages with SIZE bytes, while its reader waits. A window's synchronous XHR can't return an ArrayBuffer, so the bytes come as text.
+export function fetchRun(url, size) {
   const xhr = new XMLHttpRequest();
   xhr.open('GET', url, false);
   xhr.overrideMimeType('text/plain; charset=x-user-defined');
   xhr.send();
-  const text = xhr.responseText, bytes = new Uint8Array(RUN * PAGE);
+  const text = xhr.responseText, bytes = new Uint8Array(RUN * size);
   if (xhr.status !== 200 || text.length !== 1 + bytes.length) throw new Error(`${url}: ${xhr.status}, ${text.length} bytes`);
   for (let i = 0; i < bytes.length; i++) bytes[i] = text.charCodeAt(i + 1);
   return bytes;
@@ -35,9 +34,10 @@ export function fetchRun(url) {
 
 // Piece N of a list: how many pieces there are, the places of its pages, and the pages.
 export function listFile(list, n, pageAtPlace) {
-  const places = list.slice(n * LISTED, (n + 1) * LISTED), file = new Uint8Array(4 + 4 * places.length + places.length * PAGE);
-  new Uint32Array(file.buffer, 0, 1 + places.length).set([Math.ceil(list.length / LISTED), ...places]);
-  places.forEach((place, i) => file.set(pageAtPlace(place), 4 + 4 * places.length + i * PAGE));
+  const places = list.slice(n * LISTED, (n + 1) * LISTED), head = new Uint32Array([Math.ceil(list.length / LISTED), ...places]), pages = places.map(pageAtPlace);
+  const file = new Uint8Array(head.byteLength + pages.length * pages[0].length);
+  file.set(new Uint8Array(head.buffer));
+  pages.forEach((page, i) => file.set(page, head.byteLength + i * page.length));
   return file;
 }
 
@@ -47,13 +47,13 @@ export async function fetchListed(nand, fetchPiece, waits) {
   let next = 1, got = 0;
   const fetchOne = async (n) => {
     while (waits()) await new Promise((done) => setTimeout(done, 200));
-    const file = await fetchPiece(n), count = (file.length - 4) / (4 + PAGE);
+    const file = await fetchPiece(n), count = (file.length - 4) / (4 + nand.bytes);
     if (!Number.isInteger(count) || count < 1 || count > LISTED) throw new Error(`a piece of ${file.length} bytes`);
     const [pieces, ...places] = new Uint32Array(file.buffer, file.byteOffset, 1 + count);
     if (pieces > LISTS || places.some((p) => p >= nand.pages)) throw new Error('not a list for this NAND');
     places.forEach((place, i) => {
-      const at = 4 + 4 * count + i * PAGE;
-      if (nand.lacks(place)) nand.hold(place, file.slice(at, at + PAGE));
+      const at = 4 + 4 * count + i * nand.bytes;
+      if (nand.lacks(place)) nand.hold(place, file.slice(at, at + nand.bytes));
     });
     got += count;
     return pieces;
@@ -66,11 +66,13 @@ export async function fetchListed(nand, fetchPiece, waits) {
 export class Nand {
   written = new Map();
   held = new Map();  // the least recently used first
+  unsaved = new Set();  // the places written since the last save (keep.mjs)
   read = new Set();  // every place the guest read that it had not written, in order
 
-  // fetchRun(n) returns the pages of run N; LIMIT is how many pages that were not written are kept.
-  constructor(chips, size, limit, fetchRun) {
-    Object.assign(this, { chips, size, limit, fetchRun, pages: chips * size / PAGE });
+  // fetchRun(n) returns the pages of run N; LIMIT is how many pages that were not written are kept; BYTES is a page's size
+  // with the spare after it, which is the device's.
+  constructor(chips, size, limit, fetchRun, bytes) {
+    Object.assign(this, { chips, size, limit, fetchRun, bytes, pages: chips * size / bytes, erased: new Uint8Array(bytes) });
   }
 
   lacks(place) {
@@ -89,7 +91,7 @@ export class Nand {
     if (!this.held.has(place)) {
       const first = place - place % RUN, run = this.fetchRun(first / RUN);
       for (let i = 0; i < RUN; i++) {
-        if (this.lacks(first + i)) this.hold(first + i, run.slice(i * PAGE, (i + 1) * PAGE));
+        if (this.lacks(first + i)) this.hold(first + i, run.slice(i * this.bytes, (i + 1) * this.bytes));
       }
     }
     page = this.held.get(place);
@@ -102,8 +104,8 @@ export class Nand {
     const transfer = (position, length, each) => {
       const end = Math.min(position + length, this.size);
       for (let p = position; p < end;) {
-        const at = p % PAGE, n = Math.min(end - p, PAGE - at);
-        each(placeOf(this.chips, chip, Math.floor(p / PAGE)), at, n, p - position);
+        const at = p % this.bytes, n = Math.min(end - p, this.bytes - at);
+        each(placeOf(this.chips, chip, Math.floor(p / this.bytes)), at, n, p - position);
         p += n;
       }
       return Math.max(end - position, 0);
@@ -117,12 +119,14 @@ export class Nand {
       write: (stream, buffer, offset, length, position) =>
         transfer(position, length, (place, at, n, done) => {
           const bytes = buffer.subarray(offset + done, offset + done + n);
-          if (n === PAGE) {
-            this.written.set(place, bytes.some((b) => b) ? bytes.slice() : ERASED);
+          if (n === this.bytes) {
+            this.written.set(place, bytes.some((b) => b) ? bytes.slice() : this.erased);
           } else {
-            if (!this.written.has(place) || this.written.get(place) === ERASED) this.written.set(place, this.page(place).slice());
-            this.written.get(place).set(bytes, at);
+            const page = this.page(place).slice();  // keep.mjs may still be writing the one before
+            page.set(bytes, at);
+            this.written.set(place, page);
           }
+          this.unsaved.add(place);
           this.held.delete(place);
         }),
     };

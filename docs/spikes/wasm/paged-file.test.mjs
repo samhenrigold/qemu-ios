@@ -1,9 +1,9 @@
 // node --test paged-file.test.mjs
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { drainOps, fetchListed, fetchRun, LISTED, listFile, Nand, PAGE, pageAt, placeOf, RUN, runFile } from './paged-file.mjs';
+import { drainOps, fetchListed, fetchRun, LISTED, listFile, Nand, pageAt, placeOf, RUN, runFile } from './paged-file.mjs';
 
-const CHIPS = 4, size = 512 * PAGE;
+const PAGE = 2048 + 64, CHIPS = 4, size = 512 * PAGE;
 const source = Uint8Array.from({ length: size }, (_, i) => i * 31 + (i >> 8));
 const chipPage = (chip, page) => source.slice(page * PAGE, (page + 1) * PAGE).map((b) => b ^ (chip * 85));
 
@@ -14,7 +14,7 @@ function nand(limit) {
     const run = new Uint8Array(RUN * PAGE);
     for (let i = 0; i < RUN; i++) run.set(chipPage(...pageAt(CHIPS, number * RUN + i)), i * PAGE);
     return run;
-  });
+  }, PAGE);
   return { n, fetched };
 }
 
@@ -122,10 +122,10 @@ test('a run whose pages start with a byte order mark comes whole, and another le
     const pages = source.slice(0, RUN * PAGE);
     pages.set(start);
     file = runFile(pages);
-    assert.deepEqual(fetchRun('/nand/0'), pages);
+    assert.deepEqual(fetchRun('/nand/0', PAGE), pages);
   }
   file = file.subarray(1);
-  assert.throws(() => fetchRun('/nand/0'), /bytes/);
+  assert.throws(() => fetchRun('/nand/0', PAGE), /bytes/);
 });
 
 test('the pages of a list come ahead, never in place of a write, and wait while the line is taken', async () => {
@@ -150,7 +150,7 @@ test('a piece that is cut short, or names pages that are not there, leaves nothi
   const good = listFile([1, 2], 0, () => new Uint8Array(PAGE)), high = good.slice(), many = good.slice();
   new Uint32Array(high.buffer, 0, 2)[1] = CHIPS * 512;
   new Uint32Array(many.buffer, 0, 1)[0] = 1000;
-  for (const piece of [good.subarray(0, 5000), new Uint8Array(4), new Uint8Array(0), high, many]) {
+  for (const piece of [good.subarray(0, 2000), new Uint8Array(4), new Uint8Array(0), high, many]) {
     const { n } = nand(100);
     await assert.rejects(fetchListed(n, async () => piece, () => false));
     assert.equal(n.held.size, 0);
