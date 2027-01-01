@@ -6,6 +6,7 @@ import { openDisk } from './disk.mjs';
 import { plist } from './ipa.mjs';
 import { digest, findOld, stash, stashed } from './keep.mjs';
 import { RUN } from './paged-file.mjs';
+import { rowsOf } from './sqlite.mjs';
 
 const MOST_FILE = 32 << 20, MOST_APP = 64 << 20, MOST_ALL = 256 << 20;  // bytes: larger ones are left out, the largest first
 const BLOCK = 4096, HELD = 4096;  // pages that are held
@@ -75,7 +76,7 @@ export async function infoOf(disk, app) {
   return info ? plist(await whole(info, 1 << 20)) : {};
 }
 
-async function whole(file, most) {
+export async function whole(file, most) {
   if (file.size > most) throw new Error(`${file.size} bytes`);
   const bytes = new Uint8Array(file.size);
   let at = 0;
@@ -90,45 +91,9 @@ export const fits = (path) => !/[\x00-\x1f\x7f]/.test(path) && path.split('/').e
 
 // Whether one of an SQLite database's TABLES has a row. True too for a file that is not as it should be.
 export function hasRows(db, tables) {
-  const view = new DataView(db.buffer, db.byteOffset, db.length), size = view.getUint16(16) === 1 ? 65536 : view.getUint16(16), names = new TextDecoder();
-  let left = 1000;  // pages
-  const varint = (at) => {
-    let value = 0;
-    for (let i = 0; i < 9; i++) {
-      const byte = view.getUint8(at++);
-      value = value * 128 + (byte & 127);
-      if (byte < 128) break;
-    }
-    return [value, at];
-  };
-  // each(where its record is) gets the cells of the table whose root is at that page.
-  function walk(page, each) {
-    if (!left--) throw new Error('database: too many pages');
-    const from = (page - 1) * size, head = from + (page === 1 ? 100 : 0), kind = view.getUint8(head), cells = view.getUint16(head + 3);
-    if (kind !== 5 && kind !== 13) throw new Error('database: not a table');
-    for (let i = 0; i < cells; i++) {
-      const cell = from + view.getUint16(head + (kind === 5 ? 12 : 8) + 2 * i);
-      if (kind === 5) walk(view.getUint32(cell), each);
-      else each(varint(varint(cell)[1])[1]);
-    }
-    if (kind === 5) walk(view.getUint32(head + 8), each);
-  }
   try {
-    const roots = [];
-    walk(1, (record) => {
-      let [length, at] = varint(record), value = record + length;
-      const columns = [];
-      while (at < record + length && columns.length < 4) {
-        let type;
-        [type, at] = varint(at);
-        const bytes = type > 11 ? Math.floor((type - 12) / 2) : [0, 1, 2, 3, 4, 6, 8, 8, 0, 0, 0, 0][type];
-        columns.push(db.subarray(value, value += bytes));
-      }
-      if (names.decode(columns[0]) === 'table' && tables.includes(names.decode(columns[1]))) roots.push(columns[3].reduce((n, b) => n * 256 + b, 0));
-    });
-    let rows = 0;
-    for (const root of roots) walk(root, () => { rows++; });
-    return !roots.length || rows > 0;
+    const found = tables.map((name) => rowsOf(db, name)).filter(Boolean);
+    return !found.length || found.some((rows) => !rows.next().done);
   } catch {
     return true;
   }
