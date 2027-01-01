@@ -57,6 +57,14 @@
 #define PAGE_LEN 16
 #define BLOCK_LEN 3
 #define HOT 0x8000
+/*
+ * A set comes over a network: one is as large as this at most (Home's has 0.8
+ * MB, a large app's 0.3), has at most this many pages of one content, and no
+ * more is compiled ahead once this much of the code buffer is full.
+ */
+#define SET_MAX (2 * MiB)
+#define SAME_MAX 8
+#define CODE_MAX (tcg_code_capacity() / 2)
 /* A block that starts above may reach into the next page, which need not be mapped. */
 #define LAST_OFFSET (PAGE - 4)
 
@@ -175,7 +183,7 @@ static void add_set(uint8_t *data, size_t len, bool own, const char *from)
     uint32_t nstates, npages;
     const uint8_t *states = data + at;
 
-    if (len < at || memcmp(data, SET_MAGIC, 8)) {
+    if (len < at || len > SET_MAX || memcmp(data, SET_MAGIC, 8)) {
         goto bad;
     }
     nstates = ldl_le_p(data + 8);
@@ -200,16 +208,20 @@ static void add_set(uint8_t *data, size_t len, bool own, const char *from)
     }
     for (uint32_t i = 0; i < npages; i++) {
         uint64_t key = ldq_le_p(data + at + 4);
-        TBPage *page = g_new(TBPage, 1), *have = g_hash_table_lookup(pages, &key);
+        TBPage p = { .data = data + at, .states = states, .nstates = nstates, .own = own };
+        TBPage *have = g_hash_table_lookup(pages, &key);
+        unsigned same = 0;
 
-        *page = (TBPage){ .data = data + at, .states = states, .nstates = nstates, .own = own };
-        if (have) {
-            page->next = have->next;
-            have->next = page;
-        } else {
-            g_hash_table_insert(pages, new_key(key), page);
+        for (const TBPage *q = have; q; q = q->next) {
+            same++;
         }
-        at += PAGE_LEN + blocks_of(page) * BLOCK_LEN;
+        if (have && same < SAME_MAX) {
+            p.next = have->next;
+            have->next = g_memdup2(&p, sizeof(p));
+        } else if (!have) {
+            g_hash_table_insert(pages, new_key(key), g_memdup2(&p, sizeof(p)));
+        }
+        at += PAGE_LEN + blocks_of(&p) * BLOCK_LEN;
     }
     for (uint32_t i = 0; own && i < nstates; i++) {
         uint64_t key = state_key(ldl_le_p(states + i * STATE_LEN + 8), ldq_le_p(states + i * STATE_LEN));
@@ -265,7 +277,7 @@ static void translate_page(CPUState *cpu, const TBPage *p, bool hot, const Trans
     const uint8_t *block = p->data + PAGE_LEN;
 
     /* A flush by a full buffer would leave from here by a longjmp. */
-    if (tcg_code_size() + n * 4 * KiB + MiB > tcg_code_capacity()) {
+    if (tcg_code_size() + n * 4 * KiB + MiB > CODE_MAX) {
         return;
     }
     for (uint32_t i = 0; i < n; i++, block += BLOCK_LEN) {
@@ -371,7 +383,7 @@ static void search(uint32_t n)
         }
         key = page_hash(ram[i].host + (size_t)in * PAGE);
         for (TBPage *p = g_hash_table_lookup(pages, &key); p; p = p->next) {
-            if (p->done_at != ram[i].at + in + 1) {
+            if (!p->done_at) { /* the first copy: a guest's empty pages, say, are thousands */
                 add_work(&hot_work, p, ram[i].at + in);
                 add_work(&work, p, ram[i].at + in);
                 stats.found += blocks_of(p);
@@ -652,8 +664,13 @@ static void add_new_set(CPUState *cpu, run_on_cpu_data arg)
 
 void tb_trace_add(CPUState *cpu, const void *data, size_t len)
 {
-    NewSet *set = g_malloc(sizeof(*set) + len);
+    NewSet *set;
 
+    if (len > SET_MAX) {
+        error_report("tb-trace: a set of %zu bytes is refused", len);
+        return;
+    }
+    set = g_malloc(sizeof(*set) + len);
     set->len = len;
     memcpy(set->data, data, len);
     async_run_on_cpu(cpu, add_new_set, RUN_ON_CPU_HOST_PTR(set));

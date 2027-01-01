@@ -8,6 +8,7 @@ const PIECE = 256 << 10, AHEAD = 4 << 20;  // bytes of an app given at once, and
 const COLLECT_ABOVE = 32 << 20;  // the .ipa and its checked copy
 // The blocks recorded for an app (accel/tcg/tb-trace.c), by its executable's SHA-1: its first launch does not wait then.
 const SETS = '/sets/{program}.tbs';
+const SET_MAX = 2 << 20;  // as in tb-trace.c, which refuses larger ones
 const TOOL = '/var/tmp/it_install';
 const pause = () => new Promise((done) => setTimeout(done, 10));
 
@@ -77,7 +78,19 @@ export class Guest {
   async #blocksOf(program) {
     const url = SETS.replace('{program}', hex(await crypto.subtle.digest('SHA-1', program)));
     const reply = await fetch(url, { signal: AbortSignal.timeout(10000) });
-    return reply.ok && new Uint8Array(await reply.arrayBuffer());
+    if (!reply.ok) return false;
+    const set = new Uint8Array(SET_MAX);
+    let got = 0;
+    for (const reader = reply.body.getReader(); ;) {
+      const { done, value } = await reader.read();
+      if (done) return set.slice(0, got);
+      if (got + value.length > SET_MAX) {
+        await reader.cancel();
+        return false;
+      }
+      set.set(value, got);
+      got += value.length;
+    }
   }
 
   // The number of the next install, which its icon carries too.
