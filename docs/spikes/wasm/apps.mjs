@@ -141,7 +141,7 @@ export class Guest {
       });
       const { bundle, turn } = await facing(ipa).catch(() => ({}));
       if (turn) this.sideways.set(bundle, turn);
-      for await (const { bytes, program } of appStream(ipa)) {
+      for await (const { bytes, program } of appStream(ipa, this.cpu)) {
         if (program) blocks = this.#recorded(bytes).catch(() => {});
         for (let at = 0; at < bytes.length && !outcome;) {
           const n = Math.min(PIECE - filled, bytes.length - at);

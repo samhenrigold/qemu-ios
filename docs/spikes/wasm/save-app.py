@@ -151,7 +151,7 @@ def install(ipa):
     """Through contrib/it-install, whose build IT_INSTALL names, as the page does it."""
     stream = f"{run}/app.stream"
     with open(stream, "wb") as out:
-        subprocess.run(["node", f"{here}/ipa.mjs", ipa], stdout=out, check=True)
+        subprocess.run(["node", f"{here}/ipa.mjs", ipa, str(json.load(open(f"{run}/device.json"))["cpu"])], stdout=out, check=True)
     put(os.environ["IT_INSTALL"], "755", "/var/tmp/it_install")
     agent("dlicon add 1")
     qmp("qom-set", path="/machine", property="agent-stream", value=stream)

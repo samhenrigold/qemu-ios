@@ -378,6 +378,7 @@ if (warmed) {
 
 let lit = false, FS;
 const guest = new Guest();
+guest.cpu = man.device.cpu;
 const { default: factory } = await import('/qemu-system-arm.js');
 const M = await factory({
   arguments: man.args,

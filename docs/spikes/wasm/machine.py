@@ -2,7 +2,7 @@
 """The emulator's arguments for a prepared device, one a line, as LightTouchMac's BootRecipe has them; and what a page has
 to know of the device, as RUN/device.json, which run-chrome.mjs hands it as the manifest's `device`:
   screen: points, `scale` pixels a point, `turn` degrees to turn the picture by to see it upright
-  nandPage: bytes of a NAND page with its spare    agent: contrib/it-agent answers    typing: its apps have it_typein
+  nandPage: bytes of a NAND page with its spare    cpu: the newest cpusubtype it runs, 6 armv6, 9 armv7    agent: contrib/it-agent answers    typing: its apps have it_typein
   tilt: the line of the agent's report with the interface's angle, or null    files: it-media and it-region were seen to work
   install: what legacystore.app is asked for, or null; symbols: symbols.py's list of this firmware, without which nothing can be checked
 usage: machine.py BASE RUN  (BASE: firmwarekit's output; RUN: the directory with the NAND and NOR the guest writes)"""
@@ -44,7 +44,7 @@ json.dump({
     "id": f"{board}-{lock['build']}", "model": lock["product_type"], "os": lock["product_version"],
     "screen": {"width": width, "height": height, "scale": scale, "turn": 90 if board == "k48ap" else 0},
     "nandPage": geometry["page_bytes"] + geometry["spare_bytes"], "buttons": ["home", "lock"],
-    "agent": agent, "typing": agent and armv6,
+    "cpu": 6 if armv6 else 9, "agent": agent, "typing": agent and armv6,
     "tilt": "uidegrees" if version == (3, 1, 3) else "interface" if (3, 2) <= version < (8, 0) else None,
     "files": f"{board}-{lock['build']}" == "n72ap-7E18",
     "install": {"device": lock["product_type"], "os": lock["product_version"], "families": [1, 2] if board == "k48ap" else [1],

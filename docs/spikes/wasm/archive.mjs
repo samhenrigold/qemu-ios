@@ -181,7 +181,7 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
         got = seconds();
         say(asked, { text: 'Installing', busy: true });
         system ??= symbols && new Set(new TextDecoder().decode(await read(symbols)).split('\n'));
-        reason = await refusal(ipa, system).catch((e) => {
+        reason = await refusal(ipa, system, guest.cpu).catch((e) => {
           complain(e);
           return 'Damaged';
         });
