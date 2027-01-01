@@ -144,6 +144,16 @@ def planting(seconds):
             wait(150)
 
 
+def drive(seconds):
+    """GTA: Chinatown Wars at the wheel, one finger: the accelerator, let go to steer, and out of a wall backwards."""
+    for i in range(int(seconds / 5)):
+        for x, y, ms in ((441, 246, 1500), (113, 246, 450), (441, 246, 1500), (35, 246, 300), (441, 177, 900)):
+            ev("d", 320 - y, x)
+            wait(ms)
+            ev("u", 320 - y, x)
+            wait(50)
+
+
 def still(seconds):
     ev("a", 0, 0)
     wait(1000 * seconds)
@@ -181,6 +191,7 @@ CASES |= {
     "sketchbook": lambda: segment("strokes", lambda: strokes(6, 3)),
     "beatmaker": lambda: segment("pads", lambda: presses([(320 - y, x) for y in (280, 200, 120, 40) for x in (200, 280, 360, 440)] * 4, hold=60, gap=140)),
     "pvz": lambda: segment("lawn", lambda: planting(20)),
+    "gta": lambda: segment("driving", lambda: drive(20)),
     "asphalt": lambda: segment("race", lambda: tilts(20, 10, period=3, level=90)),
     "realracing": lambda: segment("race", lambda: tilts(20, 4, period=3, level=90)),
     "taptap": lambda: segment("song", lambda: presses([(x, 440) for x in (60, 160, 260)] * 14, hold=100, gap=300)),
