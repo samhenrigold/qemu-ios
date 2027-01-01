@@ -341,6 +341,9 @@ the iPod touch 1G and the 3G. An iPhone of a Home state from before its card has
 - The guest's TLS is too old for anybody, and ends nowhere here. So all is http: to the guest: links and addresses in pages, scripts and headers
   become that, and the relay finds out by https: first, then http:, how a server is reached. An address typed with https: fails, as does a script that
   insists on it. The Mac app ends the guest's TLS (GuestTLS.c).
+- To have typed https: too, end the guest's TLS 1.0 in the page, so that it works with any relay: with a small TLS library, for browsers give scripts
+  none of its ciphers. The guest must trust a certificate of the page's: through ittrust on 3.1.3 and 4.2.1, in Security.framework's TrustStore.sqlite3 on
+  1.0 (the Mac app's TrustStore1x.swift), so probably new Home states. Then pages can keep their https:, which scripts that check the address need.
 - Cookies are the guest's own, in its storage: a secure one is handed to it as a plain one. The relay has none.
 - What keeps the page alive: 48 connections at once and 100 new ones a second, 15 s to ask, 6 replies at once, 128 KB waiting for the guest on each,
   20 s without an answer from it, 10 minutes, 32 MB a reply. Frames beyond what the emulator or the page takes are lost.
