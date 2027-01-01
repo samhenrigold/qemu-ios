@@ -11,7 +11,8 @@ import { rowsOf } from './sqlite.mjs';
 const MOST_FILE = 32 << 20, MOST_APP = 64 << 20, MOST_ALL = 256 << 20;  // bytes: larger ones are left out, the largest first
 const BLOCK = 4096, HELD = 4096;  // pages that are held
 const OWN = ['Documents', 'Library/Preferences'];
-export const PHOTOS = 'com.apple.mobileslideshow', PHOTO = /^\d{3}APPLE\/[^./][^/]*\.(jpe?g|png)$/i;  // below Media/DCIM
+export const PHOTOS = 'com.apple.mobileslideshow';
+const PHOTO = /^\d{3}APPLE\/[^./][^/]*\.(jpe?g|png)$/i;  // below Media/DCIM
 // The apps of the system that get theirs, before they first open: it_install.c has the same. [words, [folder, what, its place there], ...]
 export const SYSTEM = new Map([
   ['com.apple.mobilenotes', ['notes', ['Library/Notes', /./, 'Notes/']]],
@@ -34,31 +35,24 @@ const NOT_YET = [
 // fmss_generated_layout() (hw/arm/ipod_touch_fmss.c) puts the disk's block N at this place and N, in paged-file.mjs's order.
 export const FIRST_BLOCK = 1024;
 
-export function blockReader(written, fetchPages, bytes) {
-  const pagesAt = pageReader(written, fetchPages, bytes);
-  return async (first, count) => {
-    const out = new Uint8Array(count * BLOCK);
-    (await pagesAt(Array.from({ length: count }, (_, i) => FIRST_BLOCK + first + i))).forEach((page, i) => out.set(page.subarray(0, BLOCK), i * BLOCK));
-    return out;
-  };
-}
 // fetchPages(n) promises run N, pages of BYTES, the state's own; WRITTEN has those that count instead.
-export function pageReader(written, fetchPages, bytes) {
+export function blockReader(written, fetchPages, bytes) {
   const held = new Map();
-  return async (places) => {
+  return async (first, count) => {
+    const out = new Uint8Array(count * BLOCK), places = Array.from({ length: count }, (_, i) => FIRST_BLOCK + first + i);
     const runs = new Set(places.filter((p) => !written.has(p) && !held.has(p)).map((p) => p - p % RUN));
     await Promise.all([...runs].map(async (at) => {
       const pages = await fetchPages(at / RUN).catch((e) => { throw Object.assign(e, { line: true }); });
       for (let i = 0; i < RUN; i++) held.set(at + i, pages.subarray(i * bytes, (i + 1) * bytes));
     }));
-    const pages = places.map((p) => written.get(p) ?? held.get(p));
+    places.forEach((p, i) => out.set((written.get(p) ?? held.get(p)).subarray(0, BLOCK), i * BLOCK));
     while (held.size > HELD) held.delete(held.keys().next().value);
-    return pages;
+    return out;
   };
 }
 
 // The volume with the user's files, and their folder: the disk's table of partitions is in its block 2, and says where each begins.
-export async function volume(readBlocks) {
+async function volume(readBlocks) {
   const table = new DataView((await readBlocks(2, 1)).buffer);
   for (let at = 0; at < 8 * 128; at += 128) {
     const first = Number(table.getBigUint64(at + 32, true)), last = Number(table.getBigUint64(at + 40, true));
@@ -67,27 +61,23 @@ export async function volume(readBlocks) {
       if (first + n + count > last + 1) throw new Error('disk: outside its partition');
       return readBlocks(first + n, count);
     });
-    const found = await userOf(disk, USER);
-    if (found) return found;
+    for (const path of USER) if ((await disk.at(`${path}/Library`))?.folder) return { disk, at: (name) => disk.at(`${path}/${name}`) };
   }
   throw new Error('no user on that disk');
 }
-export async function userOf(disk, paths) {
-  for (const path of paths) if ((await disk.at(`${path}/Library`))?.folder) return { disk, at: (name) => disk.at(`${path}/${name}`) };
-}
 
-export const filesIn = async ({ disk, at }, path) => {
+const filesIn = async ({ disk, at }, path) => {
   const folder = await at(path), found = new Map();
   if (folder?.folder) for await (const [name, file] of disk.below(folder)) found.set(name, file);
   return found;
 };
 // An app's Info.plist, from the folder NAME.app.
-export async function infoOf(disk, app) {
+async function infoOf(disk, app) {
   const info = (await disk.list(app.id)).find((e) => e.name === 'Info.plist');
   return info ? plist(await whole(info, 1 << 20)) : {};
 }
 
-export async function whole(file, most) {
+async function whole(file, most) {
   if (file.size > most) throw new Error(`${file.size} bytes`);
   const bytes = new Uint8Array(file.size);
   let at = 0;
@@ -98,7 +88,7 @@ export async function whole(file, most) {
   return bytes;
 }
 // A path that leads nowhere else, here and in the guest's installer (contrib/it-install/install-stream.h).
-export const fits = (path) => !/[\x00-\x1f\x7f]/.test(path) && path.split('/').every((p) => p && p !== '.' && p !== '..') && new TextEncoder().encode(path).length < 900;
+const fits = (path) => !/[\x00-\x1f\x7f]/.test(path) && path.split('/').every((p) => p && p !== '.' && p !== '..') && new TextEncoder().encode(path).length < 900;
 
 // Whether one of an SQLite database's TABLES has a row. True too for a file that is not as it should be.
 export function hasRows(db, tables) {

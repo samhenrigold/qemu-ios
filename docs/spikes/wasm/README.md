@@ -96,8 +96,7 @@ Sizes:
    Make every device's Home state from one in which Notes, Safari, Clock and Weather were never opened, nothing was searched
    for and no photo added: rescue.mjs gives a visitor's own files only to a system that has none yet.
    The first iPhone's has the agent and its Wi-Fi card: PACKAGE=DIR (agent-1x.sh DIR) for run.sh, and "WiFi: Joined" in
-   serial.log before it is saved. Save with a build without slirp, for the page can't load the state of one with it. Then
-   `first-places.mjs RUN/nand RUN/places.bin`: play.sh goes by that file, and Download needs it.
+   serial.log before it is saved. Save with a build without slirp, for the page can't load the state of one with it.
    Every Home state needs its own `.nand.json` beside its blocks, recorded while the system's apps and a keyboard are opened: over
    a line of 50 ms and 20 Mbit/s the first keyboard in Safari took 4.2.1 more than 6 s without it and 1 s with it, and 1.0 2.5 and 0.7 s.
    The Home states of 4.2.1 and 5.1.1 have a SpringBoard of their own (long-start.py). iOS ends an app that is not up 20 s
@@ -322,15 +321,11 @@ controls.mjs is the iPod in the visitor's hands.
 
 hooks.mjs connects what is neither picture, sound, touch nor tilt. It needs IT_TYPEIN (contrib/it-agent's it_typein.dylib,
 put in the guest at the start: apps opened after that have it, SpringBoard keeps the state's), IT_REGION
-(contrib/it-region), IT_PHOTO and IT_MEDIA (contrib/it-media).
+(contrib/it-region), and IT_PHOTO (contrib/it-media), by which photos come over from an iPod of another build.
 - Typing goes to the guest while one of its fields has the focus. A computer needs nothing for it; a phone shows its
   keyboard only for a tap, so it gets a button.
 - A copy in the guest reaches the page after the clipboard worker is up, 40 s after the guest booted.
 - `#open=com.apple.mobilesafari` in the address opens an app.
-- Download in the menu lists the photos, songs, notes and crash reports, and each app with something in Documents (downloads.mjs). They are read from
-  the iPod's disk, as the page has it, after the guest's `sync`; it works for the iPod touch 2G, whose disk disk.mjs can find,
-  and for the first iPhone (first-disk.mjs, with the table IT_PLACES).
-- Photos go into 1.0 by contrib/it-media's itphoto1x, with a thumbnail that the page makes, and songs by its itsong1x.
 - 4.2.1's Home state has a typing library that does not tell of a focused field. IT_TYPEIN gives it the current one, but an app
   that was open in an iPod kept before that has the old one until it ends.
 - On a phone that tells its tilt the picture stays put. Elsewhere it turns with the app in front: first as the app's
@@ -424,18 +419,16 @@ are saved under their old identity from then on, and the next visit finds the sa
   alone. A save that is damaged goes, and the next iPod starts from the new state, as after Erase.
 - Lists of an old state's NAND pages are only Home's: what was recorded for apps in the new one lies elsewhere.
 
-## Open points: files, songs and apps (2027-01-01)
+## Open points: apps (2027-01-01)
 
 - Talking Tom Cat 2.0 (com.outfit7.talkingtom, 136782) installs on 4.2.1 and drops back to Home when it is opened. Nobody has
-  looked into it: read its crash report first (Download in the menu). It is built for 4.1 and listens to the microphone, which
-  the page doesn't have. On 3.1.3 version 1.7 opens.
+  looked into it: read its crash report first, in the guest's /private/var/mobile/Library/Logs/CrashReporter. It is built for
+  4.1 and listens to the microphone, which the page doesn't have. On 3.1.3 version 1.7 opens.
 - Tap Tap Revenge 3 on 4.2.1, kept and loaded again in the first seconds of a song, had a black background in 2 of 10 runs,
   both in WebKit with the page hidden while the song loaded. The song went on. Eight tries did not bring it back, but
   six were kept before the song began and two well into it. Whether it is older than engine 0 on AMC 2.0 (ipod_touch_amc.c) is not known.
-- Not begun: a browser for the iPod's files, videos into it, contacts as .vcf, and recordings (the last needs an encoder).
-- Songs: covers are not passed on, and an MP3 with only an ID3v1 tag goes by its file's name.
-- This part has no run on a real iPhone: photos, songs, notes and crash reports in and out (there through the share sheet), a
-  song in an app on 4.2.1, the next copy after a damaged one, and the memory that the lists of NAND pages take.
+- No run on a real iPhone yet: a song in an app on 4.2.1, the next copy after a damaged one, and the memory that the lists of
+  NAND pages take.
 
 ## Recommendation
 

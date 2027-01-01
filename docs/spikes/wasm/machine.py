@@ -5,7 +5,7 @@ to know of the device, as RUN/device.json, which run-chrome.mjs hands it as the 
   nandPage: bytes of a NAND page with its spare    cpu: the newest cpusubtype it runs, 6 armv6, 9 armv7    agent: contrib/it-agent answers    typing: the page's characters
   reach its apps, through the ring of the iPod touch 2G's board alone (QC_POLL_INPUT)    name: as Apple calls it
   buttons: volume and ringer where it has them, besides home and lock    body: what controls.mjs draws around the screen, or null
-  tilt: the line of the agent's report with the interface's angle, or null    files: it-media and it-region were seen to work
+  tilt: the line of the agent's report with the interface's angle, or null
   wifi, package: for the first iPhone, whether the machine has the card, and whether the agent is in its system (agent-1x.sh). A saved
   state keeps what it was made with, which RUN/made.json has, its own device.json    install: what legacystore.app is asked for, or null; symbols: symbols.py's list of this firmware, without which nothing can be checked
 usage: machine.py BASE RUN  (BASE: firmwarekit's output; RUN: the directory with the NAND and NOR the guest writes)"""
@@ -57,7 +57,6 @@ json.dump({
     "buttons": ["home", "lock"] + ["volume"] * (board != "n45ap") + ["ringer"] * (board in ("m68ap", "n88ap", "n90ap")),
     "cpu": 6 if armv6 else 9, "wifi": wifi, "package": packaged, "agent": agent, "typing": agent and board == "n72ap",
     "tilt": "uidegrees" if version == (3, 1, 3) else "interface" if (3, 2) <= version < (8, 0) else None,
-    "files": f"{board}-{lock['build']}" in ("n72ap-7E18", "n72ap-8C148") or packaged,
     "install": {"device": lock["product_type"], "os": lock["product_version"], "families": [1, 2] if board == "k48ap" else [1],
                 "symbols": symbols if os.path.exists(symbols) else None} if agent else None,
 }, open(f"{run}/device.json", "w"), indent=1)

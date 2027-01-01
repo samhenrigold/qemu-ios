@@ -2,7 +2,6 @@
 // links, the visitor's clock and region, which way up the screen is, and a rest while nobody looks.
 // The guest runs apps nobody vouches for. What comes from it is text of bounded length, compared or shown as text.
 
-import { NO_ARTIST, tagsOf } from './tags.mjs';
 import { address } from './devices.mjs';
 import { PHOTOS, tell as say } from './rescue.mjs';
 import { view } from './stage.mjs';
@@ -11,8 +10,6 @@ const TYPEIN = '/usr/lib/it_typein.dylib', REGION = '/var/tmp/it_region';
 const PASTE_MOST = 65535;   // bytes: it_agent's, for a text and for the pasteboard
 const PART = 128 << 10;     // bytes of a file given to it_agent at once
 const PHOTO_MOST = 1024;    // pixels on a photo's longer side: the iPod shows 480
-const THUMBNAIL = 75;       // pixels on each side of the one that 1.x's Camera Roll shows
-const SONG_MOST = 32 << 20;
 const TURNING = 3000;      // ms
 const HOME_MS = 1500, ASKED_MS = 100;  // after a press of Home, the iPod turns by then, and is asked this often
 const HOST_MOST = 60;       // characters: two lines on a phone
@@ -56,18 +53,6 @@ export function region({ timeZone, locale } = Intl.DateTimeFormat().resolvedOpti
   return [timeZone, `${-now.getTimezoneOffset() * 60}`, region ? `${language}_${region}` : language, /^h2/.test(hourCycle) ? '1' : '0'];
 }
 
-// contrib/it-media's description of a song, by its TAGS (tags.mjs) or else the file's name.
-export function songPlist(name, seconds, tags = {}) {
-  const [, called, extension] = /^(.*)\.(mp3|m4a|wav)$/is.exec(name) ?? [];
-  if (!called || !(seconds > 0)) return null;
-  const words = Object.entries({ title: called, ...tags }).map(([key, text]) => [key, text.replace(/[\0-\x1f]/g, ' ')]);
-  const entries = words.map(([key, text]) => `<key>${key}</key><string>${text.replace(/[&<>]/g, (c) => `&#${c.charCodeAt(0)};`)}</string>`).join('');
-  const filename = `audio.${extension.toLowerCase()}`, ms = Math.round(seconds * 1000);
-  return { filename, ...Object.fromEntries(words), extension: extension.toLowerCase(), ms, plist: `<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict><key>filename</key><string>${filename}</string>${entries}
-<key>duration_ms</key><integer>${ms}</integer></dict></plist>` };
-}
-
 function add(parent, tag, properties) {
   const element = Object.assign(document.createElement(tag), properties);
   parent.append(element);
@@ -107,19 +92,15 @@ export function connect(guest, M, { env, device }, log) {
   typed.addEventListener('compositionend', keep);
   typed.addEventListener('keydown', (e) => e.stopPropagation());
   // A computer has keys for both.
-  const keyboard = document.getElementById('keyboard'), button = (properties) => {
-    const element = Object.assign(document.createElement('button'), properties);
-    document.getElementById('picture').after(element);
-    return element;
-  };
+  const keyboard = document.getElementById('keyboard');
   keyboard.onclick = () => typed.focus();
-  const paste = button({ id: 'paste', textContent: 'Paste', hidden: true });
+  const paste = Object.assign(document.createElement('button'), { id: 'paste', textContent: 'Paste', hidden: true });
+  document.getElementById('menu').prepend(paste, document.createElement('hr'));
   const elsewhere = (element) => element !== typed && element?.matches?.('input, textarea, select');  // the page's own fields
   let wanted = false;
   const wantText = (wants) => {
     wanted = Boolean(wants) && device.typing;
     keyboard.hidden = paste.hidden = !wanted || !coarse.matches;
-    media.hidden = !takesFiles;
     if (!wanted) typed.blur();
     else if (!coarse.matches && !elsewhere(document.activeElement)) typed.focus({ preventScroll: true });
   };
@@ -275,97 +256,40 @@ export function connect(guest, M, { env, device }, log) {
 
   const file = async (path) => (await fetch(`/f${path}`)).bytes();
 
-  // The visitor's photos and songs into the guest's libraries, by its own importers. shortcut: a second or more for each
-  // MB, as the agent takes four parts a second; use it-install's stream when songs are common
   const run = (...argv) => guest.agent('spawn', utf8.encode([...argv, ''].join('\0')));
-  const tools = new Set();
-  const send = async (tool, path) => {
-    if (!tools.has(tool)) await guest.agent(`put /var/tmp/${tool} 755`, await file(path));
-    tools.add(tool);
-  };
-  const putFile = async (to, bytes) => {
+
+  // Photos of an iPod of another build (rescue.mjs), by contrib/it-media's importer. It takes one with the same id once,
+  // however often a visit ends in the middle; one it does not take as it is, like a screenshot, comes as a JPEG.
+  const TOOL = '/var/tmp/itphoto';
+  const bring = async (bytes, id) => {
     for (let from = 0; from < bytes.length; from += PART) {
-      await guest.agent(`putpart ${from} ${Number(from + PART >= bytes.length)} 644 ${to}`, bytes.subarray(from, from + PART));
+      await guest.agent(`putpart ${from} ${Number(from + PART >= bytes.length)} 644 ${TOOL}.file`, bytes.subarray(from, from + PART));
     }
+    await guest.agent(`chown 501 501 ${TOOL}.file`);
+    log(`page: itphoto: ${(await run(TOOL, id, `${TOOL}.file`)).trim().split('\n').at(-1)}`);
   };
-  const bring = async (tool, path, bytes, { plist, id = crypto.randomUUID() } = {}) => {
-    const at = `/var/tmp/${tool}`;
-    await send(tool, path);
-    await putFile(`${at}.file`, bytes);
-    await guest.agent(`chown 501 501 ${at}.file`);
-    if (plist) await guest.agent(`put ${at}.plist 644`, utf8.encode(plist));
-    log(`page: ${tool}: ${(await run(at, ...(plist ? [`${at}.plist`] : []), id, `${at}.file`)).trim().split('\n').at(-1)}`);
+  const asJpeg = async (bytes) => {
+    const bitmap = await createImageBitmap(new Blob([bytes])), scale = Math.min(1, PHOTO_MOST / Math.max(bitmap.width, bitmap.height));
+    const small = new OffscreenCanvas(Math.max(1, Math.round(bitmap.width * scale)), Math.max(1, Math.round(bitmap.height * scale)));
+    small.getContext('2d').drawImage(bitmap, 0, 0, small.width, small.height);
+    return (await small.convertToBlob({ type: 'image/jpeg', quality: 0.85 })).bytes();
   };
-  const jpeg = async (width, height, draw) => {
-    const canvas = new OffscreenCanvas(width, height);
-    draw(canvas.getContext('2d'));
-    return (await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 })).bytes();
-  };
-  // 1.x has no service that takes a photo: contrib/it-media's itphoto1x puts it where the Camera Roll looks, with a thumbnail.
-  const old = device.os.startsWith('1.');
-  const photo1x = async (bitmap, bytes) => {
-    const side = Math.min(bitmap.width, bitmap.height), small = await jpeg(THUMBNAIL, THUMBNAIL, (c) => {
-      c.imageSmoothingQuality = 'high';
-      c.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, THUMBNAIL, THUMBNAIL);
-    });
-    await send('itphoto', env.IT_PHOTO);
-    await guest.agent('put /var/tmp/itphoto.thm 644', small);
-    await putFile('/var/tmp/itphoto.file', bytes);
-    log(`page: itphoto: ${(await run('/var/tmp/itphoto', '/var/tmp/itphoto.file', '/var/tmp/itphoto.thm')).trim()}`);
-  };
-  const photo = async (picture, id) => {
-    const bitmap = await createImageBitmap(picture), scale = Math.min(1, PHOTO_MOST / Math.max(bitmap.width, bitmap.height));
-    const width = Math.max(1, Math.round(bitmap.width * scale)), height = Math.max(1, Math.round(bitmap.height * scale));
-    const bytes = await jpeg(width, height, (c) => c.drawImage(bitmap, 0, 0, width, height));
-    await (old ? photo1x(bitmap, bytes) : bring('itphoto', env.IT_PHOTO, bytes, { id }));
-  };
-  const song = async (sound) => {
-    const element = new Audio(URL.createObjectURL(sound));
-    const seconds = await new Promise((done) => {
-      element.onloadedmetadata = () => done(element.duration);
-      element.onerror = () => done(0);
-    });
-    URL.revokeObjectURL(element.src);
-    const bytes = sound.size > SONG_MOST ? null : await sound.bytes(), described = bytes && songPlist(sound.name, seconds, tagsOf(bytes));
-    if (!described) throw new Error(`cannot take ${sound.type}, ${sound.size} bytes`);
-    if (!old) return bring('itmedia', env.IT_MEDIA, bytes, { plist: described.plist });
-    await send('itsong', env.IT_SONG);
-    await putFile('/var/tmp/itsong.file', bytes);
-    const { extension, ms, title, artist = NO_ARTIST, album = '' } = described;
-    log(`page: itsong: ${(await run('/var/tmp/itsong', '/var/tmp/itsong.file', extension, ms, title, artist, album)).trim()}`);
-  };
-  // Photos of an iPod of another build (rescue.mjs). The importer takes one with the same id once, however often a visit ends
-  // in the middle; one it does not take as it is, like a screenshot, goes the visitor's way.
   const bringPhotos = async () => {
     const photos = (await guest.stash).get(PHOTOS) ?? [];
+    if (!photos.length) return;
+    await guest.agent(`put ${TOOL} 755`, await file(env.IT_PHOTO));
     let failures = 0;
     for (const { path, sha256: id, read } of photos.sort((a, b) => (a.path < b.path ? -1 : 1))) {
       const bytes = await read();
-      await bring('itphoto', env.IT_PHOTO, bytes, { id }).catch(() => photo(new Blob([bytes]), id)).catch((e) => {
+      await bring(bytes, id).catch(async () => bring(await asJpeg(bytes), id)).catch((e) => {
         failures++;
         log(`page: ${path}: ${e.message}`);
       });
     }
     if (failures) await say(`${failures === 1 ? 'One photo' : `${failures} photos`} could not be brought over.`);
-    if (!photos.length) return;
     guest.given.add(PHOTOS);
     (await guest.stash).delete(PHOTOS);
   };
-  const take = async (files) => {
-    media.disabled = true;
-    for (const f of files) await (f.type.startsWith('image/') ? photo(f) : song(f)).catch(failed('import'));
-    media.disabled = false;
-  };
-  const picker = document.createElement('input');
-  Object.assign(picker, { type: 'file', multiple: true, accept: 'image/*,audio/*' });
-  picker.onchange = () => take([...picker.files]).then(() => { picker.value = ''; });
-  let takesFiles = false;  // once the guest answers
-  const media = button({ id: 'files', textContent: 'Add Files', hidden: true, onclick: () => picker.click() });
-  canvas.addEventListener('dragover', (e) => e.preventDefault());
-  canvas.addEventListener('drop', (e) => {
-    e.preventDefault();
-    if (takesFiles) take([...e.dataTransfer.files]);
-  });
 
   // Every app in the guest takes a new region in, and for up to a second a touch has to wait for that. Later than in ten
   // seconds the wrong clock is worse.
@@ -384,8 +308,6 @@ export function connect(guest, M, { env, device }, log) {
 
   // From the agent's first report on: what it is asked while the saved state loads is lost.
   const start = async () => {
-    takesFiles = device.files && Boolean(env.IT_PHOTO);
-    wantText(wanted);
     if (device.typing && env.IT_TYPEIN) await guest.agent(`put ${TYPEIN} 755`, await file(env.IT_TYPEIN));
     const bundle = address().get('open');
     if (bundle && /^[\w.-]{1,255}$/.test(bundle)) await guest.agent(`launch ${bundle}`).catch(failed('open'));
@@ -393,6 +315,6 @@ export function connect(guest, M, { env, device }, log) {
     await nobodyTouches();
     hasClock = true;
     await follow();
-    if (takesFiles) await bringPhotos();
+    if (env.IT_PHOTO) await bringPhotos();
   };
 }
