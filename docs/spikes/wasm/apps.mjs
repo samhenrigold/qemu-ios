@@ -1,14 +1,12 @@
 // Installs apps in the running guest: contrib/it-agent answers, contrib/it-install takes the files.
 import { appStream } from './ipa.mjs';
+import { fetchAtMost, SET_MAX, setUrl } from './sets.mjs';
 
 // Where an app's file comes from: {copy} is its number on legacystore.app, {item} and {file} are archive.org's. Its answers
 // need a CORS header: archive.org's own downloads redirect and send none, only its /cors/ does.
 const DOWNLOAD = 'https://archive.org/cors/{item}/{file}';
 const PIECE = 256 << 10, AHEAD = 4 << 20;  // bytes of an app given at once, and given before the guest has read them
 const COLLECT_ABOVE = 32 << 20;  // the .ipa and its checked copy
-// The blocks recorded for an app (accel/tcg/tb-trace.c), by its executable's SHA-1: its first launch does not wait then.
-const SETS = '/sets/{program}.tbs';
-const SET_MAX = 2 << 20;  // as in tb-trace.c, which refuses larger ones
 const TOOL = '/var/tmp/it_install';
 const pause = () => new Promise((done) => setTimeout(done, 10));
 
@@ -74,23 +72,13 @@ export class Guest {
     }
   }
 
-  // The set for the program, an executable's bytes, if there is one.
-  async #blocksOf(program) {
-    const url = SETS.replace('{program}', hex(await crypto.subtle.digest('SHA-1', program)));
-    const reply = await fetch(url, { signal: AbortSignal.timeout(10000) });
-    if (!reply.ok) return false;
-    const set = new Uint8Array(SET_MAX);
-    let got = 0;
-    for (const reader = reply.body.getReader(); ;) {
-      const { done, value } = await reader.read();
-      if (done) return set.slice(0, got);
-      if (got + value.length > SET_MAX) {
-        await reader.cancel();
-        return false;
-      }
-      set.set(value, got);
-      got += value.length;
-    }
+  // What was recorded for the program, an executable's bytes: its WebGL programs are compiled from now on, and the blocks
+  // of its code returned, if there are any.
+  async #recorded(program) {
+    const name = hex(await crypto.subtle.digest('SHA-1', program)), worker = new Worker('/warm-programs.mjs', { type: 'module' });
+    worker.onmessage = worker.onerror = () => worker.terminate();
+    worker.postMessage(setUrl(name, 'jsonl'));
+    return fetchAtMost(setUrl(name, 'tbs'), SET_MAX);
   }
 
   // The number of the next install, which its icon carries too.
@@ -125,7 +113,7 @@ export class Guest {
         this.send('b', line);
       });
       for await (const { bytes, program } of appStream(ipa)) {
-        if (program) blocks = this.#blocksOf(bytes).catch(() => false);
+        if (program) blocks = this.#recorded(bytes).catch(() => {});
         for (let at = 0; at < bytes.length && !outcome;) {
           const n = Math.min(PIECE - filled, bytes.length - at);
           piece.set(bytes.subarray(at, at + n), filled);

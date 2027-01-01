@@ -10,7 +10,7 @@
 // SERVE=PORT only serves the page there, for a browser of your own, until it is stopped (play.sh).
 // APPS=FILE lists apps beside the iPod, to be installed while it runs (IT_INSTALL: contrib/it-install's build), as JSON:
 //   [{ name, bundle, size, sha1, file, icon? }, or { name, copy } for legacystore.app's copy of that number]
-// SETS=DIR has the blocks recorded for apps, SHA1-OF-THE-EXECUTABLE.tbs each (apps.mjs).
+// SETS=DIR has what was recorded for apps, SHA1-OF-THE-EXECUTABLE.tbs and .jsonl (sets.mjs).
 // MEM_EVERY=SECONDS logs the page process's memory footprint that often (WebKit: then each of page and GPU process).
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -42,6 +42,7 @@ const routes = new Map([
   ['/', path.join(here, 'page.html')],
   ['/paged-file.mjs', path.join(here, 'paged-file.mjs')],
   ['/record.mjs', path.join(here, 'record.mjs')],
+  ['/sets.mjs', path.join(here, 'sets.mjs')],
   ['/apps.mjs', path.join(here, 'apps.mjs')],
   ['/hooks.mjs', path.join(here, 'hooks.mjs')],
   ['/ipa.mjs', path.join(here, 'ipa.mjs')],
@@ -104,7 +105,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Length': ahead.length * PAGE });
     return sendPages(res, ahead.length, (i) => ahead[i]);
   }
-  const set = process.env.SETS && /^\/sets\/[0-9a-f]{40}\.tbs$/.test(url) && path.join(process.env.SETS, path.basename(url));
+  const set = process.env.SETS && /^\/sets\/[0-9a-f]{40}\.(tbs|jsonl)$/.test(url) && path.join(process.env.SETS, path.basename(url));
   const file = set || routes.get(url);
   if (!file || !fs.existsSync(file)) return res.writeHead(404).end();
   const size = fs.statSync(file).size;

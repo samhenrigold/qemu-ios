@@ -1,5 +1,6 @@
 #!/bin/bash
-# Records which code a guest runs, for the page to compile ahead (accel/tcg/tb-trace.c), in Chrome, unseen and silent.
+# Records what the page compiles ahead, in Chrome, unseen and silent: the code a guest runs (NAME.tbs,
+# accel/tcg/tb-trace.c) and the WebGL programs it draws with (NAME.jsonl beside it, if it draws with any).
 # usage: record.sh BUILD home              OUT/int-glrt-home.tbs: Home, and installing and opening apps (HOME_APPS)
 #        record.sh BUILD app IPA [SECONDS] OUT/apps/SHA1-OF-ITS-EXECUTABLE.tbs, from its first launch and SECONDS (20) of
 #                                          tapping about in it: what Home's set does not have
@@ -25,7 +26,8 @@ def app(path):
     return dict(name=bundle, bundle=bundle, file=path)
 print(json.dumps([app(p) for p in sys.argv[1:]]))
 PY
-  APPS=$W/run/$name.json SPIKE_RECORD=$seconds IT_TB_RECORD=$W/run/$name/$(basename "$file") CHROME_SECS=300 \
+  APPS=$W/run/$name.json SPIKE_RECORD=$seconds IT_TB_RECORD=$W/run/$name/$(basename "$file") \
+    IT_WEBGL_RECORD=$W/run/$name/$(basename "$file" .tbs).jsonl CHROME_SECS=300 \
     FROM=int-glrt-home SPIKE_CONT=1 SPIKE_LIVE=1 ./run.sh "$name" 0 -- node run-chrome.mjs "$BUILD" -- \
     -incoming "file:$W/run/int-glrt-home/state.bin"
   grep "page: recorded\|tb-trace\|page: error" "$W/run/$name/stderr.log" || true
@@ -33,8 +35,10 @@ PY
 }
 keep() {
   mv "$W/run/$1/$(basename "$2")" "$2"
+  rm -f "${2%.tbs}.jsonl"
+  mv "$W/run/$1/$(basename "$2" .tbs).jsonl" "${2%.tbs}.jsonl" 2>/dev/null || true
   rm -rf "$W/run/$1" "$W/run/$1.json"
-  echo "$2: $(stat -f %z "$2") bytes, $(gzip -9 -c "$2" | wc -c | tr -d ' ') compressed"
+  echo "$2: $(stat -f %z "$2") bytes, $(gzip -9 -c "$2" | wc -c | tr -d ' ') compressed; $(wc -l < "${2%.tbs}.jsonl" 2>/dev/null | tr -d " " || echo 0) WebGL programs"
 }
 
 case $WHAT in
@@ -49,7 +53,7 @@ case $WHAT in
   state)
     for state; do
       prefix=${state%-*} app=${state##*-}
-      RT=1 IT_TB_RECORD=$W/run/rec-$state/$state.tbs python3 "${INTERACT:-./interact.py}" "rec-$state" "$prefix" "$app" -- \
+      RT=1 IT_TB_RECORD=$W/run/rec-$state/$state.tbs IT_WEBGL_RECORD=$W/run/rec-$state/$state.jsonl python3 "${INTERACT:-./interact.py}" "rec-$state" "$prefix" "$app" -- \
         node run-chrome.mjs "$BUILD"
       keep "rec-$state" "$OUT/$state.tbs"
     done ;;

@@ -90,6 +90,7 @@ const warmed = man.env.IT_WEBGL_PROGRAMS && new Promise((done) => {
   worker.onmessage = ({ data }) => done(data);
   worker.onerror = ({ message }) => done(`failed: ${message}`);
   worker.postMessage(`/f${man.env.IT_WEBGL_PROGRAMS}`);
+  setTimeout(done, 10000, 'not ready');
 });
 const data = await Promise.all(man.files.map((p) => fetch(`/f${p}`).then((r) => r.arrayBuffer())));
 const STATE_CHUNK = 4 << 20, state = [];
@@ -159,7 +160,7 @@ async function saveScreen(FS) {
   for (const name of FS.readdir(dir).filter((n) => /\.(ppm|pcm|trace)$/.test(n))) {
     await fetch(`/save/${name}`, { method: 'POST', body: FS.readFile(dir + name) });
   }
-  for (const record of [man.env.IT_TB_RECORD, man.env.IT_WEBGL_RECORD]) if (record) await fetch(`/save/${record.replace(/.*\//, '')}`, { method: 'POST', body: FS.readFile(record) });
+  for (const record of [man.env.IT_TB_RECORD, man.env.IT_WEBGL_RECORD]) if (record && FS.analyzePath(record).exists) await fetch(`/save/${record.replace(/.*\//, '')}`, { method: 'POST', body: FS.readFile(record) });
   await fetch('/save/nand.json', { method: 'POST', body: JSON.stringify([...new Set([...recorded, ...nand.read])]) });
   if (drawn.copied.length) await fetch('/save/canvas.ppm', { method: 'POST', body: shownPicture() });
   const ppm = FS.readFile(man.env.SPIKE_SHOT);

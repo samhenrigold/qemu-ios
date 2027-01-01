@@ -2,6 +2,8 @@
 // does. Browsers compile a shader they have never seen for 100 to 200 ms, and keep the result for every context of the
 // page: compiled here, all together, while the state is still downloading, they cost the emulator a few ms each.
 // A list from another version of gles-host-webgl.c's shaders does no harm and no good: record it again.
+import { fetchPrograms } from './sets.mjs';
+
 const VERTEX = [[4, 0], [4, 16], [4, 32], [4, 48], [3, 64]], STRIDE = 76;  // its Vertex: part of what gets compiled
 
 function target(gl, depth) {
@@ -21,11 +23,14 @@ function target(gl, depth) {
   return framebuffer;
 }
 
-onmessage = async ({ data: url }) => {
-  const began = performance.now();
-  const list = (await (await fetch(url)).text()).split('\n').filter(Boolean).map((line) => JSON.parse(line));
+// Answers in every case, with what came of it.
+onmessage = ({ data: url }) => warm(url).catch((e) => `failed: ${e.message}`).then(postMessage);
+
+async function warm(url) {
+  const began = performance.now(), list = await fetchPrograms(url);
+  if (!list?.length) return 'has no list of programs';
   const gl = new OffscreenCanvas(4, 4).getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false });
-  if (!gl) return postMessage('no WebGL 2');
+  if (!gl) return 'no WebGL 2';
   const parallel = gl.getExtension('KHR_parallel_shader_compile'), fetched = performance.now();
 
   const programs = new Map();
@@ -69,6 +74,6 @@ onmessage = async ({ data: url }) => {
   }
   gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));  // waits for them
   const ms = (from, to) => `${(to - from).toFixed(0)} ms`;
-  postMessage(`${programs.size} programs in ${ms(fetched, compiled)}, ${list.length} first draws in ${ms(compiled, performance.now())}, after ${ms(began, fetched)}`);
   gl.getExtension('WEBGL_lose_context')?.loseContext();
-};
+  return `${programs.size} programs in ${ms(fetched, compiled)}, ${list.length} first draws in ${ms(compiled, performance.now())}, after ${ms(began, fetched)}`;
+}

@@ -181,7 +181,7 @@ from.
 - Recorded blocks (accel/tcg/tb-trace.c) are compiled before they are needed. `record.sh` makes them all: Home's set
   (`IT_TB_PRELOAD`), a set for each app beside it, and those of saved states. A page of code is found by its address and
   content, so a set is good for any device state. The page asks for `/sets/SHA1.tbs`, by the SHA-1 of the app's executable
-  (`SETS=DIR`), and hands it over once the app is installed: what is in memory is then compiled while the iPod has nothing
+  (`SETS=DIR`), and for `SHA1.jsonl`, its WebGL programs, and hands the blocks over once the app is installed: what is in memory is then compiled while the iPod has nothing
   to do and the page is seen, before the app is opened. Files from before 2027 do not load, and the log says so.
 
 ## Sound
