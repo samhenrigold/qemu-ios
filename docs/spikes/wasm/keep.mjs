@@ -143,7 +143,8 @@ class Save {
     throw new Error('the emulator could not save');
   }
 
-  end() {
+  // LIVE is what the page's NAND holds now, in bytes.
+  end({ live }) {
     this.slot.truncate(this.at);
     this.slot.flush();
     const logs = Object.values(this.logs), logged = logs.reduce((sum, l) => sum + l.size, 0), chunks = Math.max(...logs.map((l) => l.chunks.length));
@@ -153,7 +154,7 @@ class Save {
     if (written === HEAD || !read) throw new Error('too many parts');
     this.slot.write(head, { at: 0 });
     this.slot.flush();
-    const wasteful = chunks >= MOST_CHUNKS || logged > 2 * this.about.whole + SLACK;
+    const wasteful = chunks >= MOST_CHUNKS || logged > 2 * Math.max(this.about.whole, live) + SLACK;
     return { at: wasteful ? undefined : this.about.at, chunks, logged, bytes: this.at, wrote: this.wrote, ms: performance.now() - this.begun };
   }
 
@@ -256,7 +257,7 @@ function keeper({ guest, onKept, M, FS, withOps, nand, blank, nor, identity, kep
     tell({ step: 'begin', identity, after, streams: { last: guest.streams.last, open: [...guest.streams.open] } });
   };
   const more = () => {
-    if (!pages.length) return tell({ step: 'end' });
+    if (!pages.length) return tell({ step: 'end', live: nand.written.size * blank.length });
     const bytes = packPages(pages.splice(0, Math.floor(BLOCK / blank.length)), blank);
     tell({ step: 'log', name: 'nand', bytes, more: true }, bytes.buffer);
   };
@@ -297,7 +298,7 @@ function keeper({ guest, onKept, M, FS, withOps, nand, blank, nor, identity, kep
       ended = true;
       return new Promise((done, fail) => {
         worker.onmessage = ({ data }) => {
-          if (data.more) tell({ step: 'end' });
+          if (data.more) tell({ step: 'end', live: 0 });
           else if (data.erased) done();
           else if (data.error) fail(new Error(data.error));
         };
