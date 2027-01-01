@@ -177,12 +177,13 @@ void tlb_flush_switch_context_keep(CPUState *cpu, uint64_t from, uint64_t key,
  * @cpu: CPU whose TLB should be flushed, which must be the current CPU
  * @key: the address space to invalidate, as given to tlb_flush_switch_context
  *
- * Invalidate one address space's non-global translations (e.g. TLBIASID).
- * The softmmu TLB holds the current address space and at most one index kept
- * for the last one (tlb_flush_switch_context_keep), so it is flushed when @key
- * is current, and the kept index dropped when it is @key's; of the TB jump
- * caches, only @key's is emptied, keeping the other address spaces' and the
- * global (kernel) entries.
+ * Invalidate one address space's translations (e.g. TLBIASID). Of the TB jump
+ * caches only @key's is emptied, but the softmmu TLB goes whole, with the
+ * global entries the architecture lets a TLBIASID leave: XNU unmaps more than
+ * 68 KB of its own (global) memory with a TLBIASID of ASID 0 alone (iPhone OS
+ * 1.1.4, c005950a), and when it uses the address again it counts on a fault. A
+ * hardware TLB of 64 entries has long lost the old one; kept here, the kernel
+ * wrote through it into the page's next owner, a program's code.
  */
 void tlb_flush_context(CPUState *cpu, uint64_t key);
 
