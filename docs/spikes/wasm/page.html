@@ -531,6 +531,6 @@ if (man.env.SPIKE_LIVE) {
   }
 }
 if (man.env.SPIKE_RECORD) import('./record.mjs').then(({ record }) => record(guest, man, log));
-else if (man.apps) listApps(guest, man, log, collectGarbage);
+else if (man.apps) listApps(guest, man, log);
 guest.arrival.resolve();
 </script>

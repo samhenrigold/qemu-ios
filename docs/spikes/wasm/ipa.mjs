@@ -45,6 +45,17 @@ async function* content(ipa, e) {
   if (left) throw new Error(`wrong size: ${e.name}`);
 }
 
+async function whole({ size }, first, chunks) {
+  const all = new Uint8Array(size);
+  all.set(first);
+  let at = first.length;
+  for await (const bytes of chunks) {
+    all.set(bytes, at);
+    at += bytes.length;
+  }
+  return all;
+}
+
 // The best code for a processor that runs up to subtype CPU (6: armv6, 9: armv7), alone: 3.1.3 does not start an app whose
 // armv6 slice is off a page boundary.
 function thin(bytes, cpu) {
@@ -118,9 +129,7 @@ export async function refusal(ipa, system, cpu = 6) {
       await chunks.return();
       continue;
     }
-    const whole = [first];
-    for await (const bytes of chunks) whole.push(bytes);
-    const code = thin(new Uint8Array(await new Blob(whole).arrayBuffer()), cpu);
+    const code = thin(await whole(f, first, chunks), cpu);
     if (new DataView(code.buffer, code.byteOffset).getUint32(12, true) !== 2 && code[0] === 0xce) continue;  // a library
     flaws.push(flaw(code, system, cpu));
   }
@@ -186,9 +195,7 @@ export async function* appStream(ipa, cpu = 6) {
       for await (const bytes of chunks) yield { bytes };
       continue;
     }
-    const whole = [first];
-    for await (const bytes of chunks) whole.push(bytes);
-    const code = thin(new Uint8Array(await new Blob(whole).arrayBuffer()), cpu);
+    const code = thin(await whole(f, first, chunks), cpu);
     yield { bytes: encode(`${code.length} x ${f.path}\n`) };
     const program = code.length > 16 && f.path.indexOf('/', app.length + 1) < 0 && new DataView(code.buffer, code.byteOffset).getUint32(12, true) === 2;
     yield { bytes: code, program };

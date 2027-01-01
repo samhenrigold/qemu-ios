@@ -14,7 +14,7 @@ const server = http.createServer((req, res) => {
   if (req.url === '/gone') return res.writeHead(404).end();
   if (req.url === '/refuses') return res.writeHead(429).end();
   const from = ['/ranges', '/crawls'].includes(req.url) ? Number(/\d+/.exec(req.headers.range ?? '0')[0]) : 0, body = file.subarray(from);
-  res.writeHead(from ? 206 : 200, { 'Content-Length': body.length, ...(req.url === '/crawls' && { 'Accept-Ranges': 'bytes' }) });
+  res.writeHead(from ? 206 : 200, { 'Content-Length': body.length, Connection: 'close', ...(req.url === '/crawls' && { 'Accept-Ranges': 'bytes' }) });
   open++;
   res.on('close', () => open--);
   most = Math.max(most, open);
@@ -36,8 +36,14 @@ test.after(() => server.close());
 for (const [path, bytes] of [['/', 150000 + 100000 + 300000], ['/ranges', 300000]]) {
   test(`a file that breaks off goes on, and the progress does not go back: ${path}`, async () => {
     const shown = [];
+    let written = new Uint8Array();
+    const to = {
+      clear: () => { written = new Uint8Array(file.length); },
+      write: (bytes, at) => written.set(bytes, at),
+      whole: () => written,
+    };
     cuts = 2;
-    assert.deepEqual(Buffer.from(await (await download(at(path), (part) => shown.push(part), 3, 0)).arrayBuffer()), file);
+    assert.deepEqual(Buffer.from(await download(at(path, { to }), (part) => shown.push(part), 3, 0)), file);
     assert.deepEqual([asked, sent], [3, bytes]);
     assert.deepEqual(shown, shown.toSorted((a, b) => a - b));
     assert.equal(shown.at(-1), 1);
@@ -46,7 +52,8 @@ for (const [path, bytes] of [['/', 150000 + 100000 + 300000], ['/ranges', 300000
 
 test('where a connection crawls, another brings the rest, one at a time, if the server can begin there', async () => {
   for (const [path, crawls, requests] of [['/crawls', 1, 2], ['/crawls', 2, 3], ['/crawls', 3, 3], ['/', 1, 1]]) {
-    [asked, crawling] = [0, crawls];
+    while (open) await new Promise((done) => setTimeout(done, 1));
+    [asked, crawling, most] = [0, crawls, 0];
     const shown = [], got = await download(at(path), (part) => shown.push(part), 1, 0, 40);
     assert.deepEqual(Buffer.from(await got.arrayBuffer()), file);
     assert.deepEqual([asked, most], [requests, 1], `${path}, ${crawls} that crawl`);

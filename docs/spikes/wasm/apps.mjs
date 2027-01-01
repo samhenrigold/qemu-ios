@@ -1,13 +1,15 @@
 // Installs apps in the running guest: contrib/it-agent answers, contrib/it-install takes the files.
+import { collectGarbage } from './collect.mjs';
 import { appStream, facing } from './ipa.mjs';
 import { fetchAtMost, SET_MAX, setUrl } from './sets.mjs';
+import { Sha1 } from './sha1.mjs';
 
 // Where an app's file comes from: {copy} is its number on legacystore.app, {item} and {file} are archive.org's. Its answers
 // need a CORS header: archive.org's own downloads redirect and send none, only its /cors/ does.
 const DOWNLOAD = 'https://archive.org/cors/{item}/{file}';
 const PIECE = 256 << 10, AHEAD = 4 << 20;  // bytes of an app given at once, and given before the guest has read them
 const AHEAD_LATER = 512 << 10;  // the same for an app that can wait
-const COLLECT_ABOVE = 32 << 20;  // the .ipa and its checked copy
+const COLLECT_AFTER = 8 << 20;  // bytes given: what they were unpacked from is several times that
 const TOOL = '/var/tmp/it_install';
 const PLAYING_MS = 3000;  // after a touch or a key, the iPod is left to the visitor
 const pause = () => new Promise((done) => setTimeout(done, 10));
@@ -90,7 +92,7 @@ export class Guest {
   }
 
   async learnFacing(ipa) {
-    const { bundle, turn } = await facing(ipa).catch(() => ({}));
+    const { bundle, turn } = await Promise.resolve(ipa).then(facing).catch(() => ({}));
     if (turn) this.sideways.set(bundle, turn);
   }
 
@@ -149,7 +151,7 @@ export class Guest {
     await this.send('n', null, stream);
     await this.agent('spawn', new TextEncoder().encode([TOOL, stream, ...args, ''].join('\0')));
     const piece = new Uint8Array(PIECE);
-    let filled = 0, sent = 0;
+    let filled = 0, sent = 0, collected = 0;
     const flush = async () => {
       while (!outcome && later?.()) await pause();
       await this.#until(() => outcome || givesWay?.() || sent + filled - this.#taken <= (later ? AHEAD_LATER : AHEAD), later);
@@ -157,6 +159,9 @@ export class Guest {
       if (!outcome) await this.send('b', piece.subarray(0, filled));
       sent += filled;
       filled = 0;
+      if (sent - collected < COLLECT_AFTER) return;
+      collected = sent;
+      collectGarbage();
     };
     const write = async (bytes) => {
       for (let at = 0; at < bytes.length && !outcome;) {
@@ -251,19 +256,25 @@ async function lookUp(copy) {
 // One of some ten connections to it brings 350 KB a second where the others bring 10 MB: one that has brought little in
 // `slow` ms and would take 2.5 times that again is closed, and another goes on, if the server said that it can begin there.
 // Twice at most, as the visitor's own line may be what is slow. A refusal (429, 503) is never asked again.
-export async function download({ url, size, sha1 }, onProgress, tries = 5, rest = 3000, slow = 4000) {
-  let parts = [], got = 0, most = 0, others = 2;
+// What comes is written TO a file (receive.mjs), or stays in memory.
+const inMemory = (parts = []) => ({ clear: () => { parts = []; }, write: (bytes) => parts.push(bytes), whole: () => new Blob(parts) });
+export async function download({ url, size, sha1, to = inMemory() }, onProgress, tries = 5, rest = 3000, slow = 4000) {
+  let got = 0, most = 0, others = 2, sum = new Sha1();
   while (got < size) {
     try {
       const reply = await fetch(url, got ? { headers: { Range: `bytes=${got}-` } } : {});
       if (!reply.ok) throw Object.assign(new Error(`${url}: ${reply.status}`), { final: true });
-      if (reply.status !== 206) [parts, got] = [[], 0];
+      if (reply.status !== 206) {
+        [got, sum] = [0, new Sha1()];
+        to.clear();
+      }
       const began = performance.now(), from = got, canGoOn = reply.headers.get('Accept-Ranges') === 'bytes' || reply.status === 206;
       let crawls = false;
       for (const reader = reply.body.getReader(); got <= size;) {
         const { done, value } = await reader.read();
         if (done) break;
-        parts.push(value);
+        to.write(value, got);
+        sum.update(value);
         got += value.length;
         onProgress(most = Math.max(most, Math.min(got / size, 1)));
         const ms = performance.now() - began;
@@ -279,14 +290,13 @@ export async function download({ url, size, sha1 }, onProgress, tries = 5, rest 
       await new Promise((done) => setTimeout(done, rest));
     }
   }
-  const file = new Blob(parts);
-  if (got !== size || hex(await crypto.subtle.digest('SHA-1', await file.arrayBuffer())) !== sha1) throw new Error(`${url}: not the file the archive lists`);
-  return file;
+  if (got !== size || sum.hex() !== sha1) throw new Error(`${url}: not the file the archive lists`);
+  return to.whole();
 }
 
 // The .ipa of each installed app stays in the browser's cache, and a new visit installs it again. What an app saved is
 // lost: that takes the guest's memory and its NAND, saved together.
-export function listApps(guest, { apps, env }, log, collectGarbage) {
+export function listApps(guest, { apps, env }, log) {
   const list = document.getElementById('apps'), kept = caches.open('installed');
   const tool = fetch(`/f${env.IT_INSTALL}`).then((r) => r.arrayBuffer()).then((b) => new Uint8Array(b));
   const rows = apps.map((app) => {
@@ -346,7 +356,7 @@ export function listApps(guest, { apps, env }, log, collectGarbage) {
     await guest.endStream(stream).catch(complain);
     button.disabled = false;
     busy--;
-    if (row.source?.size > COLLECT_ABOVE) collectGarbage();
+    collectGarbage();
   }
 
   // An app deleted on the Home screen.

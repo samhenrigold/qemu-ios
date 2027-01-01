@@ -1,18 +1,19 @@
 // legacystore.app's whole archive, in the sheet or sidebar of stage.mjs. Its answers hold only
 // what this iPod runs: most of the archive is made for later ones. A search ends with what only another device here runs.
-import { download, GAVE_WAY } from './apps.mjs';
-import { appsPlace } from './keep.mjs';
+import { GAVE_WAY } from './apps.mjs';
+import { appsPlace, ipaFiles } from './keep.mjs';
+import { receive } from './receive.mjs';
 import { SYSTEM } from './rescue.mjs';
 import { address, goTo, nameOf, newest, othersWithApps, whyNot } from './devices.mjs';
-import { refusal } from './ipa.mjs';
 import { layOut } from './stage.mjs';
 
 const BUILT_FOR = { armv6: 6, armv7: 9 };  // by the cpusubtype that runs it, as device.cpu
 const TYPING_MS = 300, FLYING_MS = 100;  // typing has stopped, and the list has slowed down enough to look at
 const PAGES_KEPT = 6;
-const MOST = 512 << 20;  // bytes of an .ipa, which the page holds in memory
+const MOST = 512 << 20;  // bytes of an .ipa
 const NEWER_IOS = 'Needs a newer iOS';  // ipa.mjs's
 const COPIES_TRIED = 5;
+const LEFT_MS = 3600_000;
 const trim = ({ name, developer, bundle_id, ipa_id, icon_url, size, sha1, version, min_os, app_url }) => ({ name, developer, bundle_id, ipa_id, icon_url, size, sha1, version, min_os, app_url });
 
 const MARKUP = `
@@ -171,18 +172,32 @@ export function showArchive(guest, man, log, collectGarbage) {
     row.querySelector('.about').textContent = about ?? row.app.developer ?? '';
   }
 
-  let last = Promise.resolve(), tool, system;
+  let last = Promise.resolve(), tool;
   const read = async (url) => {
     const reply = await fetch(url);
     if (!reply.ok) throw new Error(`${url}: ${reply.status}`);
     return new Uint8Array(await reply.arrayBuffer());
   };
-  // The .ipa of each installed app stays in the browser's cache, and the next visit installs it again (as in apps.mjs).
-  const kept = caches.open('installed'), keyOf = (app) => appsPlace() + encodeURIComponent(app.bundle_id);
+  // Each installed app stays in the browser, and the next visit installs it again: its .ipa among the private files, and in
+  // the cache what it is. Those of before the .ipas had files have them in the cache too.
+  const kept = caches.open('installed'), keyOf = (app) => appsPlace() + encodeURIComponent(app.bundle_id), fileOf = (app) => encodeURIComponent(app.bundle_id);
+  const ipaOf = async (app, reply) => (reply.headers.has('X-File') ? (await (await ipaFiles()).getFileHandle(fileOf(app))).getFile() : reply.blob());
+  async function forget(app) {
+    await (await kept).delete(keyOf(app));
+    await ipaFiles().then((folder) => folder.removeEntry(fileOf(app))).catch(() => {});
+  }
+  // What a page left that ended before its app was installed. Another tab may be receiving one.
+  async function tidy() {
+    const cache = await kept, folder = await ipaFiles();
+    for await (const [name, handle] of folder.entries()) {
+      if (await cache.match(appsPlace() + name) || Date.now() - (await handle.getFile()).lastModified < LEFT_MS) continue;
+      await folder.removeEntry(name);
+    }
+  }
   let busy = 0, hurry = 0;  // installs under way, and those the visitor waits for
   async function install(asked, before) {
     if (asked.size > MOST) return say(asked, { text: 'Install', about: 'Too large', disabled: true });
-    let app = asked, reason, got;
+    let app = asked, reason, got, received;
     const begun = performance.now(), seconds = () => ((performance.now() - begun) / 1000).toFixed(1);
     const first = ![...states.values()].some(({ text, waiting }) => text === 'Open' && !waiting);
     busy++;
@@ -194,22 +209,15 @@ export function showArchive(guest, man, log, collectGarbage) {
     const getApp = async (onProgress) => {
       if (before) return before;
       for (;;) {
-        const ipa = await download({ ...app, url: `${archive}/api/emulator/ipa/${app.ipa_id}` }, (part) => {
+        const url = `${archive}/api/emulator/ipa/${app.ipa_id}`;
+        received = await receive({ app, url, device: device.id, symbols, cpu: guest.cpu }, (part) => {
           onProgress(part);
-          say(asked, { text: `${Math.floor(part * 100)}%`, busy: true });
+          say(asked, { text: part < 1 ? `${Math.floor(part * 100)}%` : 'Installing', busy: true });
         });
         got = seconds();
-        say(asked, { text: 'Installing', busy: true });
-        system ??= symbols && new Set(new TextDecoder().decode(await read(symbols)).split('\n'));
-        reason = await refusal(ipa, system, guest.cpu).catch((e) => {
-          complain(e);
-          return 'Damaged';
-        });
-        if (!reason) {
-          const headers = { 'X-App': encodeURIComponent(JSON.stringify(app)) };
-          await (await kept).put(keyOf(app), new Response(ipa, { headers })).catch(complain);
-          return ipa;
-        }
+        ({ reason } = received);
+        if (received.why) complain(received.why);
+        if (!reason) return received.ipa;
         log(`page: ${app.name} (${app.ipa_id}): ${reason}`);
         const older = reason === NEWER_IOS && await olderBuild(app);
         if (!older) throw new Error(reason);
@@ -227,17 +235,19 @@ export function showArchive(guest, man, log, collectGarbage) {
       });
       last = turn.catch(() => {});
       const said = await turn;
+      // Only now: a page that iOS ends while it installs would else do so again at each visit.
+      if (received?.ipa instanceof File) await (await kept).put(keyOf(app), new Response(null, { headers: { 'X-App': encodeURIComponent(JSON.stringify(app)), 'X-File': '1' } })).catch(complain);
       say(app, { text: 'Open', about: app.about });
       log(`page: installed ${app.name} (${app.ipa_id}, ${app.size} bytes): downloaded, installed at ${before ? 'an earlier visit' : got}, ${seconds()} s; ${said}`);
     } catch (e) {
       if (e === GAVE_WAY) {
         say(app, { text: 'Open', about: app.about, waiting: true });
-        waiting.splice(opening ? 1 : 0, 0, { app, reply: new Response(before) });
+        waiting.splice(opening ? 1 : 0, 0, { app, ipa: async () => before });
       } else {
         log(`page: ${app.name} (${app.ipa_id}): ${e.stack}`);
         const needs = reason?.startsWith('Needs') && newest(device, devices);
         say(asked, needs ? { text: 'Switch', about: reason, needs } : reason ? { text: 'Install', about: reason, disabled: true } : { text: 'Try Again', about: got ? 'Could not be installed' : 'Could not be downloaded' });
-        await (await kept).delete(keyOf(asked));
+        await forget(asked);
       }
     }
     await placed;
@@ -251,27 +261,28 @@ export function showArchive(guest, man, log, collectGarbage) {
   const waiting = [];
   let opening;
   async function installKept() {
+    await tidy().catch(complain);
     const cache = await kept;
     for (const request of await cache.keys()) {
       if (!new URL(request.url).pathname.startsWith(appsPlace())) continue;
       const reply = await cache.match(request), app = JSON.parse(decodeURIComponent(reply.headers.get('X-App')));
-      waiting.push({ app, reply });
+      waiting.push({ app, ipa: () => ipaOf(app, reply) });
       say(app, { text: 'Open', about: app.about, waiting: true });
     }
     // The iPod itself may have been kept (keep.mjs), and have them.
     const names = await guest.installed().catch(() => '');
-    for (const { app, reply } of waiting.filter(({ app }) => names.includes(app.bundle_id))) {
+    for (const { app, ipa } of waiting.filter(({ app }) => names.includes(app.bundle_id))) {
       waiting.splice(waiting.findIndex((w) => w.app === app), 1);
       // The page may have been closed between its installation and its files.
       await guest.giveBack(app.bundle_id, tool ??= await read(`/f${env.IT_INSTALL}`)).catch((e) => log(`page: ${app.name}'s files: ${e.message}`));
       say(app, { text: 'Open', about: app.about });
-      await guest.learnFacing(await reply.blob());
+      await guest.learnFacing(ipa());
       await openIfAsked(app);
     }
     while (waiting.length) {
       while (hurry ? !opening : guest.playing()) await new Promise((done) => setTimeout(done, 500));
-      const { app, reply } = waiting.shift();
-      await install(app, await reply.blob());
+      const { app, ipa } = waiting.shift();
+      await install(app, await ipa().catch(() => new Blob()));
       await openIfAsked(app);
     }
   }
@@ -313,7 +324,7 @@ export function showArchive(guest, man, log, collectGarbage) {
     if (busy || !names) return;
     for (const [bundle_id] of open.filter(([id]) => !names.includes(id))) {
       say({ bundle_id }, { text: 'Install' });
-      await (await kept).delete(keyOf({ bundle_id }));
+      await forget({ bundle_id });
     }
   }, 3000);
 
