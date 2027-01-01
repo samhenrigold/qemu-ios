@@ -305,6 +305,10 @@ put in the guest at the start: apps opened after that have it, SpringBoard keeps
   keyboard only for a tap, so it gets a button.
 - A copy in the guest reaches the page after the clipboard worker is up, 40 s after the guest booted.
 - `#open=com.apple.mobilesafari` in the address opens an app.
+- Download in the menu lists the photos, the notes and each app with something in Documents (downloads.mjs). They are read from
+  the iPod's disk, as the page has it, after the guest's `sync`; it works for the iPod touch 2G, whose disk disk.mjs can find.
+- 4.2.1's Home state has a typing library that does not tell of a focused field. IT_TYPEIN gives it the current one, but an app
+  that was open in an iPod kept before that has the old one until it ends.
 - On a phone that tells its tilt the picture stays put. Elsewhere it turns with the app in front: first as the app's
   Info.plist says (ipa.mjs, facing()), then as the guest reports (SBGetUIOrientation). Many games never tell the guest,
   and some name the wrong side, so neither is enough alone. The iPod is held the same way. R turns it by hand.
