@@ -136,6 +136,7 @@ struct WasmTBHeader {
     /* How many times the TB ran before it was queued for a module, or since. */
     int32_t counter;
     bool queued;
+    bool hot; /* it was queued at some time */
     bool checks_exit; /* first of all, so that it can be run for nothing */
     bool check_left; /* to its function, which does so for the TBs in it at once */
 

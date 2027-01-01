@@ -42,6 +42,7 @@ import { claimKept, eraseButton, eraseKept, findKept, keepIpod, readOps } from '
 import { Guest, listApps } from './apps.mjs';
 import { showArchive } from './archive.mjs';
 import { fitScreen, takeControls } from './controls.mjs';
+import { COLLECT_EVERY_MS, collectGarbage } from './collect.mjs';
 import { connect } from './hooks.mjs';
 
 if (leaving) await new Promise(() => {});
@@ -114,8 +115,8 @@ const man = await (await fetch('/manifest.json')).json();
 // IT_WEBGL_PROGRAMS=FILE: what the app draws with, compiled while the rest downloads.
 const warmed = man.env.IT_WEBGL_PROGRAMS && new Promise((done) => {
   const worker = new Worker('/warm-programs.mjs', { type: 'module' });
-  worker.onmessage = ({ data }) => done(data);
-  worker.onerror = ({ message }) => done(`failed: ${message}`);
+  worker.onmessage = ({ data }) => { worker.terminate(); done(data); };
+  worker.onerror = ({ message }) => { worker.terminate(); done(`failed: ${message}`); };
   worker.postMessage(`/f${man.env.IT_WEBGL_PROGRAMS}`);
   setTimeout(done, 10000, 'not ready');
 });
@@ -276,6 +277,9 @@ async function onAudio(memory, at, frames, rate) {
     audio.blocks.push(...data.blocks);
     audio.samples.push(data.samples);
   };
+  // It takes longer than a block lasts, so only while nothing is heard.
+  // shortcut: an app whose music never stops keeps what WebKit would free; have the worklet choose a quiet moment if that gets to be much.
+  setInterval(() => context.state === 'running' || node.port.postMessage('collect'), COLLECT_EVERY_MS);
   const gain = new GainNode(context);
   node.connect(gain).connect(context.destination);
   // Out of sight the machine rests (hooks.mjs): what it had ready fades out
@@ -291,13 +295,8 @@ async function saveAudio() {
   await fetch('/save/audio.json', { method: 'POST', body: JSON.stringify(audio.blocks) });
 }
 
-// As collect_garbage() in tcg/wasm64.c does on the vCPU's thread: here it is what each picture leaves, 1.6 MB a second in a game.
-function collectGarbage() {
-  try {
-    for (let i = 0; i < 16; i++) new WebAssembly.Memory({ initial: 16384, maximum: 16384 });
-  } catch {}
-}
-setInterval(collectGarbage, 30000);
+// Here it is what each picture leaves, 1.6 MB a second in a game.
+setInterval(collectGarbage, COLLECT_EVERY_MS);
 
 // A worker that says in the log when the guest has stopped though it should run, and if it did on the last visit.
 function watchGuest(M) {

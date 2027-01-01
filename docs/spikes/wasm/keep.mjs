@@ -1,7 +1,10 @@
 // The iPod between visits, in the browser's private files; nothing of it leaves the browser. Two files take turns, each a
 // description and then the memory, the devices, the GL bridge's pictures and the NOR of one moment. What the NAND held goes
-// to the end of two logs, the page's and its controller's (spike-keep.c), each time only what was written since. A description is written last, and names all that belongs to it: what was
-// cut short leaves the one before. It only fits the build and the saved state that IDENTITY names.
+// to the end of two logs, the page's and its controller's (spike-keep.c), each time only what was written since. A
+// description is written last, and names all that belongs to it: what was cut short leaves the one before. It only fits the
+// build and the saved state that IDENTITY names.
+import { COLLECT_EVERY_MS, collectGarbage } from './collect.mjs';
+
 const SLOTS = ['kept-0', 'kept-1'];
 const LOGS = { nand: ['kept-nand-0', 'kept-nand-1'], phys: ['kept-phys-0', 'kept-phys-1'] };
 const HEAD = 256 << 10, MOST_CHUNKS = 400;  // bytes of a description, and the chunks of a log it always has room for
@@ -80,6 +83,7 @@ export function unpackPages(bytes, blank, written) {
 // In the worker, which alone can have an access handle. One save: begin(), its blocks and the logs', end().
 class Save {
   logs = {};
+  wrote = 0;
 
   async begin({ identity, after, streams }) {
     this.begun = performance.now();
@@ -106,6 +110,7 @@ class Save {
 
   async put(handle, bytes, at) {
     const part = { at, size: bytes.length, sha256: await digest(bytes) };
+    this.wrote += part.size;
     if (handle.write(bytes, { at }) !== bytes.length) throw new Error('no room');
     bytes.buffer.transfer(0);  // now, for WebKit collects it late
     return part;
@@ -138,7 +143,7 @@ class Save {
     this.slot.write(head, { at: 0 });
     this.slot.flush();
     const wasteful = chunks >= MOST_CHUNKS || logged > 2 * this.about.whole + SLACK;
-    return { at: wasteful ? undefined : this.about.at, chunks, logged, bytes: this.at, ms: performance.now() - this.begun };
+    return { at: wasteful ? undefined : this.about.at, chunks, logged, bytes: this.at, wrote: this.wrote, ms: performance.now() - this.begun };
   }
 
   close() {
@@ -162,6 +167,7 @@ if (globalThis.WorkerGlobalScope && globalThis.name === 'keep') {
     postMessage(save.error ? { error: save.error } : done);
   };
   onmessage = ({ data }) => { last = last.then(() => run(data)); };
+  setInterval(collectGarbage, COLLECT_EVERY_MS);
 }
 
 // One tab keeps the iPod: a second one starts without it, and leaves it alone. One that is loaded again may find the old
@@ -216,7 +222,7 @@ export function readOps(blocks) {
 
 // save() asks the emulator, which stands still until onKept is done; the NAND's pages follow while it runs, for they are
 // never changed, only replaced.
-function keeper({ guest, M, FS, withOps, nand, blank, nor, identity, kept, log }) {
+function keeper({ guest, onKept, M, FS, withOps, nand, blank, nor, identity, kept, log }) {
   const worker = new Worker('/keep.mjs', { type: 'module', name: 'keep' }), tell = (message, ...given) => worker.postMessage(message, given);
   let after = kept?.at, busy = false, again = false, ended = false, sizes, files, pages;
   const give = (step, name) => (bytes) => {
@@ -249,6 +255,7 @@ function keeper({ guest, M, FS, withOps, nand, blank, nor, identity, kept, log }
     if (data.error) log(`page: not kept: ${data.error}`);
     else log(`page: kept ${(data.bytes / 1e6).toFixed(1)} MB in ${data.ms.toFixed(0)} ms, the NAND's logs are ${(data.logged / 1e6).toFixed(1)} MB in ${data.chunks}`);
     if (again || retry) save();
+    else if (data.wrote) onKept(data.wrote);
   };
   // COUNT pages of memory as spike-keep.c lists them AT; 0: the emulator could not.
   M.onKept = (at, count) => {
@@ -287,26 +294,28 @@ function keeper({ guest, M, FS, withOps, nand, blank, nor, identity, kept, log }
 
 const HOME_MS = 3500;  // from a press of Home until it is at rest
 const REST_MS = 5000;  // after the last touch
-const KEPT_MS = 60_000;  // between two saves while the page is in sight, for a phone's storage and battery
+// Between two saves while the page is in sight, for a phone's storage and battery: a minute, and one for every 30 MB written.
+const KEPT_MS = 60_000, KEPT_BYTES = 30e6;
+const pauseAfter = (wrote) => KEPT_MS * Math.max(1, wrote / KEPT_BYTES);
 
 // The iPod is kept when the page goes out of sight, for it may not come back. A page that is loaded again or closed is gone
 // before such a save is written: so it is also kept when it has come to rest at Home, and when the visitor has done
 // something and rests, unless there is sound, which would stutter.
 export function keepIpod(guest, options) {
   if (options.kept) guest.goOn(options.kept.streams).catch((e) => options.log(`page: ${e.stack}`));
-  const { save, erase } = keeper({ guest, ...options });
-  let last = -KEPT_MS;
+  let last = -KEPT_MS, pause = KEPT_MS;
+  const { save, erase } = keeper({ guest, onKept: (wrote) => { pause = pauseAfter(wrote); }, ...options });
   const keep = () => {
     last = performance.now();
     save();
   };
   document.addEventListener('visibilitychange', () => { if (document.hidden) keep(); });
   const atHome = () => setTimeout(() => {
-    if (!guest.playing() && !document.hidden && performance.now() - last > KEPT_MS) keep();
+    if (!guest.playing() && !document.hidden && performance.now() - last > pause) keep();
   }, HOME_MS);
   setInterval(() => {
     const now = performance.now();
-    if (!document.hidden && options.quiet() && guest.touched > Math.max(last, 0) && now - guest.touched > REST_MS && now - last > KEPT_MS) keep();
+    if (!document.hidden && options.quiet() && guest.touched > Math.max(last, 0) && now - guest.touched > REST_MS && now - last > pause) keep();
   }, 1000);
   for (const home of document.querySelectorAll('#home, #shell .home')) home.addEventListener('click', atHome);
   document.getElementById('menu').append(eraseButton(erase));
