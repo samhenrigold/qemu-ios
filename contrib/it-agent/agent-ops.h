@@ -91,6 +91,17 @@ static int agent_start(char *const argv[], const char *body, unsigned len)
     error = posix_spawn(&ag_child, argv[0], &actions, &attr, argv, environment);
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attr);
+    if (error == -1) {      /* 1.0's takes no file actions, and says only so */
+        error = 0;
+        if (!(ag_child = fork())) {
+            setpgid(0, 0);
+            dup2(input, 0); dup2(fds[1], 1); dup2(fds[1], 2);
+            close(input); close(fds[0]); close(fds[1]);
+            execve(argv[0], argv, environment);
+            _exit(127);
+        }
+        if (ag_child < 0) error = errno;
+    }
     close(input); close(fds[1]);
     if (error) { close(fds[0]); ag_child = 0; return error; }
     ag_output = fds[0];
