@@ -9,8 +9,8 @@
  * first tick that finds the machine running, so that with -icount every build
  * does the same guest work: d/m/u touch down/move/up at X,Y (320x480), and with
  * a digit after it that finger's (d1: the second), hd/hu Home down/up, ld/lu the
- * sleep button, +d/+u and -d/-u the volume buttons, j shake, a tilt to X degrees
- * of roll and Y of pitch, s write the screen to SPIKE_SHOT-MS.ppm, q quit, p translate the IT_TB_PRELOAD set
+ * sleep button, +d/+u and -d/-u the volume buttons, a tilt to X degrees of roll
+ * and Y of pitch, s write the screen to SPIKE_SHOT-MS.ppm, q quit, p translate the IT_TB_PRELOAD set
  * (accel/tcg/tb-trace.c; without a p it is done before the machine runs).
  * Each prints a "spike-mark" line and a "spike-stat" line of translation
  * counters. SPIKE_SHIFT=N makes the scripted part run at 1000/2^N MIPS on the guest's clock
@@ -220,8 +220,6 @@ static void probe_input(const char *op, int x, int y)
         object_property_parse(qdev_get_machine(), "accel-pitch", pitch, &error_fatal);
     } else if (op[0] == '+' || op[0] == '-') {
         ipod_touch_press_button(op[0] == '+' ? IPOD_TOUCH_BUTTON_VOLUP : IPOD_TOUCH_BUTTON_VOLDOWN, op[1] == 'd');
-    } else if (op[0] == 'j') {
-        object_property_set_bool(qdev_get_machine(), "accel-shake", true, &error_fatal);
     } else if (op[1] > '0' && op[1] < '0' + MT_MAX_FINGERS) {
         int finger = op[1] - '0';
 
@@ -260,6 +258,7 @@ static bool live_push(LiveInput e)
     return true;
 }
 
+/* As a script's input; also 'w', what a phone's accelerometer reads, in 1/64 g: x, y, and z as the op's second byte. */
 EMSCRIPTEN_KEEPALIVE void spike_live(int op, int op2, int x, int y);
 EMSCRIPTEN_KEEPALIVE void spike_live(int op, int op2, int x, int y)
 {
@@ -316,7 +315,7 @@ static void live_tell(const char *kind, char *text)
 static void live_tell_guest(IPodAgent *agent)
 {
     static uint64_t reported, copied;
-    static int wanted = -1;
+    static int wanted = -1, dark = -1;
     int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
     char *text;
 
@@ -331,6 +330,10 @@ static void live_tell_guest(IPodAgent *agent)
     }
     if (live_tells > 1 && (text = ipod_agent_take_link(agent))) {
         live_tell("link", text);
+    }
+    if (lcd_backlight_is_off() != dark) {     /* the last picture stays with the page */
+        dark = lcd_backlight_is_off();
+        live_tell("dark", g_strdup(dark ? "1" : ""));
     }
     bool wants = ipod_agent_wants_text(agent, now);
     if (wants != wanted) {
@@ -363,6 +366,8 @@ static void live_agent(LiveInput *e, IPodAgent *agent)
         g_free(e->data);
     } else if (e->op[0] == 'z') {
         live_hold(e->x);
+    } else if (e->op[0] == 'w') {
+        lis302dl_apply_motion(nms->lis302dl_state, (double[3]){ e->x / 64.0, e->y / 64.0, (int8_t)e->op[1] / 64.0 });
     } else {
         ipod_agent_stream_open(agent, e->x);
     }
@@ -381,7 +386,7 @@ static void live_poll(void *opaque)
     while (live_got != qatomic_load_acquire(&live_put)) {
         LiveInput *e = &live[live_got % ARRAY_SIZE(live)];
 
-        if (strchr("rbngkvz", e->op[0])) {
+        if (strchr("rbngkvwz", e->op[0])) {
             live_agent(e, agent);
         } else {
             probe_input(e->op, e->x, e->y);

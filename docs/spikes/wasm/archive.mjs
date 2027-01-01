@@ -289,11 +289,11 @@ function layOut(side) {
   device.id = 'device';
   glass.id = 'glass';
   device.append(inner);
-  inner.append(glass, document.getElementById('home'), document.getElementById('hooks'));
+  inner.append(glass, ...['home', 'hooks', 'more', 'menu'].map((id) => document.getElementById(id)));
   const screen = document.getElementById('screen');
   screen.role = 'img';
   screen.ariaLabel = 'iPod';
-  glass.append(screen, document.getElementById('failed'));
+  glass.append(document.getElementById('shell'), screen, document.getElementById('failed'));
   body.prepend(device, side);
   body.classList.add('with-archive');
   new ResizeObserver(() => requestAnimationFrame(() => dispatchEvent(new Event('resize')))).observe(glass);

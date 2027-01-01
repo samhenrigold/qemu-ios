@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Fingers, Shake, Stroke } from './controls.mjs';
+import { Fingers, Stroke } from './controls.mjs';
 
 const events = (stroke, steps, at = [160, 400], start = 0) => steps.flatMap(([dx, dy], i) => stroke.move(dx, dy, at, start + 16 * i));
 const shape = (steps) => steps.map(([phase]) => phase).join('');
@@ -33,14 +33,4 @@ test('scroll: a second flick during the first one\'s inertia counts', () => {
   const stroke = new Stroke(), flick = [10, 30, 28, 26, 24, 20, 16].map((n) => [-n, 0]);
   assert.match(shape(events(stroke, flick)), /^dm+u$/);
   assert.match(shape(events(stroke, flick.map(([x]) => [x * 2, 0]), [160, 240], 112)), /^dm+u$/);
-});
-
-test('shake: two hard pushes, once; neither a bump nor a walk', () => {
-  const felt = (...samples) => {
-    const shake = new Shake();
-    return samples.filter(([t, force]) => shake.felt(force, t)).length;
-  };
-  assert.equal(felt([0, 25], [120, 30], [240, 28], [360, 30]), 1);
-  assert.equal(felt([0, 40], [16, 35], [32, 20]), 0);
-  assert.equal(felt(...Array.from({ length: 100 }, (_, i) => [i * 20, 6])), 0);
 });

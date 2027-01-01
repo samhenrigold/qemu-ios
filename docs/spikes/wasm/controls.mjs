@@ -4,8 +4,37 @@
 const FINGERS = 5;            // the digitizer's
 const PRESS_MS = 100;         // the guest looks that long before it takes a button for pressed
 const PINCH_APART = 0.12, PINCH_LEAST = 0.01, PINCH_MOST = 0.6;  // of the width, from the middle: the Mac app's
+const GRAVITY = 9.81, SHAKE_G = 2.5, SHAKE_MS = 900, SWING_MS = 180;
 const WHEEL_ENDS = 120;       // ms without a wheel event: the browser does not tell that the fingers left
 const clamp = (value, least, most) => Math.min(Math.max(value, least), most);
+
+// The iPod around its picture, in the picture's pixels and from its corner: the Mac app's flat art. Its middle is the
+// picture's. Where there is a mouse and the whole of it fits, its own buttons are the page's.
+const BODY = { width: 397, height: 710, edge: 12 };
+
+// Each of the iPod's pixels gets a whole number of the screen's, and its edges fall between two of them. data-turn is how
+// far its picture is turned (hooks.mjs).
+export function fitScreen() {
+  const canvas = document.getElementById('screen'), ratio = devicePixelRatio, coarse = matchMedia('(pointer: coarse)').matches;
+  const box = canvas.parentElement, alone = box === document.body;  // archive.mjs gives it a box of its own
+  const beside = alone && coarse && innerWidth > innerHeight;  // Home, as in the page's style
+  const turned = Number(canvas.dataset.turn ?? 0), across = turned % 180 !== 0;
+  const fits = (width, height, [w, h]) => Math.floor(ratio * Math.min(width / (across ? h : w), height / (across ? w : h)));
+  const device = box.parentElement, whole = alone || coarse ? 0 : fits(device.clientWidth, device.clientHeight, [BODY.width + BODY.edge, BODY.height + BODY.edge]);
+  const body = whole >= ratio;
+  document.body.classList.toggle('with-body', body);
+  const width = box.clientWidth - (beside ? 208 : 0), height = alone ? innerHeight - (coarse && !beside ? 64 : 0) : box.clientHeight;
+  const scale = body ? whole : Math.max(1, fits(width, height, [320, 480]));
+  box.style.setProperty('--pixel', `${scale / ratio}px`);
+  box.style.setProperty('--turn', `${-turned}deg`);
+  canvas.style.width = `${320 * scale / ratio}px`;
+  canvas.style.height = `${480 * scale / ratio}px`;
+  canvas.style.rotate = `${-turned}deg`;
+  canvas.style.margin = across ? `${-80 * scale / ratio}px ${80 * scale / ratio}px` : '';
+  canvas.style.translate = '';
+  const { x, y } = canvas.getBoundingClientRect(), off = (at) => (Math.round((at) * ratio) - at * ratio) / ratio;
+  canvas.style.translate = `${off(x + scrollX)}px ${off(y + scrollY)}px`;
+}
 
 // Each finger has the lowest number that is free, for as long as it is down.
 export class Fingers {
@@ -70,23 +99,6 @@ export class Stroke {
     const point = this.#point;
     this.#point = null;
     return point ? [['u', ...point]] : [];
-  }
-}
-
-// A shake is two hard pushes a moment apart; putting the phone down is one.
-export class Shake {
-  #first = -Infinity;
-  #shaken = -Infinity;
-
-  felt(force, now) {
-    if (force < 14 || now - this.#shaken < 1500) return false;
-    const since = now - this.#first;
-    if (since < 80) return false;
-    this.#first = now;
-    if (since > 600) return false;
-    this.#first = -Infinity;
-    this.#shaken = now;
-    return true;
   }
 }
 
@@ -176,7 +188,30 @@ export function takeControls(M, log) {
       letGo(op);
     });
   };
-  const shake = () => send('j');
+  // In g, as the phone's own sensor has them: x to the right, y up, z out of the glass.
+  const feel = (x, y, z) => M._spike_live(119, clamp(Math.round(z * 64), -128, 127) & 255, Math.round(x * 64), Math.round(y * 64));
+  // A computer's: back and forth across gravity, then held as before.
+  let shaking;
+  const shake = () => {
+    if (shaking) return;
+    const start = performance.now(), roll = Number(canvas.dataset.turn ?? 0) * Math.PI / 180;
+    shaking = setInterval(() => {
+      const since = performance.now() - start, push = SHAKE_G * Math.sin(since * 2 * Math.PI / SWING_MS);
+      if (since < SHAKE_MS) return feel(push - Math.sin(roll), -Math.cos(roll), push / 2);
+      clearInterval(shaking);
+      shaking = null;
+      tilt();
+    }, 15);
+  };
+
+  const shell = document.createElement('div');
+  shell.id = 'shell';
+  for (const [name, op] of [['Home', 'h'], ['Sleep', 'l'], ['Volume Up', '+'], ['Volume Down', '-']]) {
+    const element = Object.assign(document.createElement('button'), { type: 'button', ariaLabel: name, className: name.toLowerCase().replace(' ', '-') });
+    button(element, op);
+    shell.append(element);
+  }
+  canvas.before(shell);
 
   const home = document.getElementById('home'), more = document.createElement('button'), menu = document.createElement('div');
   button(home, 'h');
@@ -189,8 +224,9 @@ export function takeControls(M, log) {
     else element.onclick = does;
     return element;
   };
-  item('Sleep', 'l');
+  item('Screenshot', () => takePicture(canvas).catch((e) => log(`page: screenshot: ${e}`)));
   const louder = [item('Volume Up', '+'), item('Volume Down', '-')];
+  for (const element of [item('Sleep', 'l'), ...louder]) element.className = 'on-body';
   if (!onPhone.matches) item('Shake', shake);
   home.after(more, menu);
   menu.addEventListener('click', (e) => { if (e.target !== menu && !louder.includes(e.target)) menu.hidePopover(); });
@@ -199,7 +235,7 @@ export function takeControls(M, log) {
     Object.assign(menu.style, { right: `${innerWidth - right}px`, bottom: `${innerHeight - top + 8}px`, maxHeight: `${top - 16}px` });
   });
 
-  followMotion(send, shake, log);
+  followMotion(feel, log);
 
   const KEYS = { h: 'h', l: 'l', '=': '+', '+': '+', '-': '-' }, arrows = new Set();
   const roll = (from) => ((Number(canvas.dataset.turn ?? 0) + from + 540) % 360) - 180;
@@ -218,19 +254,29 @@ export function takeControls(M, log) {
   }
 }
 
-// A phone's own tilt and shake, once a touch has let Safari ask for them. The angles are the inverse of
-// include/hw/arm/ipod-attitude.h.
-function followMotion(send, shake, log) {
-  const degrees = (a) => Math.round(a * 180 / Math.PI), shaken = new Shake();
-  let last = '';
-  const follow = ({ acceleration, accelerationIncludingGravity, timeStamp }) => {
-    const { x, y, z } = accelerationIncludingGravity ?? {}, g = Math.hypot(x, y, z);
-    if (x == null) return;  // a computer's
-    if (shaken.felt(acceleration?.x == null ? Math.abs(g - 9.81) : Math.hypot(acceleration.x, acceleration.y, acceleration.z), timeStamp)) shake();
-    if (!g) return;
-    const angles = [degrees(Math.atan2(-x, -y)), degrees(Math.asin(-z / g))];
-    if (`${angles}` !== last) send('a', ...angles);
-    last = `${angles}`;
+// The picture as it is seen, in the iPod's own pixels: shared from a phone, saved on a computer.
+async function takePicture(canvas) {
+  const turned = Number(canvas.dataset.turn ?? 0), [w, h] = turned % 180 ? [canvas.height, canvas.width] : [canvas.width, canvas.height];
+  const picture = new OffscreenCanvas(w, h), context = picture.getContext('2d');
+  context.translate(w / 2, h / 2);
+  context.rotate(-turned * Math.PI / 180);
+  context.drawImage(canvas, -canvas.width / 2, -canvas.height / 2);
+  const time = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace('T', ' at ').replaceAll(':', '.');
+  const file = new File([await picture.convertToBlob({ type: 'image/png' })], `iPod ${time}.png`, { type: 'image/png' });
+  if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
+    await navigator.share({ files: [file] }).catch((e) => { if (e.name !== 'AbortError') throw e; });
+    return;
+  }
+  const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(file), download: file.name });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+
+// What a phone feels, which the iPod then feels, once a touch has let Safari ask for it.
+function followMotion(feel, log) {
+  const follow = ({ accelerationIncludingGravity }) => {
+    const { x, y, z } = accelerationIncludingGravity ?? {};
+    if (x != null) feel(x / GRAVITY, y / GRAVITY, z / GRAVITY);  // a computer has none
   };
   if (!window.DeviceMotionEvent?.requestPermission) {
     addEventListener('devicemotion', follow);

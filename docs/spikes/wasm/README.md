@@ -207,6 +207,18 @@ three reloads, and as much a minute later. iOS ends a page at 2 GB. So that load
 Cross-Origin-Opener-Policy: each way is then another browsing context group, for which WebKit takes a new process, and the
 old one ends. A site has to serve such a page too, without that header. It keeps the address's fragment.
 
+## Controls
+
+controls.mjs is the iPod in the visitor's hands.
+- Up to five fingers touch. On a computer the trackpad's pinch is two fingers around the pointer (also the mouse's wheel
+  with Ctrl), and its scroll is one finger that drags: the browser doesn't tell when the fingers leave, so ever smaller
+  steps at speed count as that, and the guest's own inertia takes over.
+- H is Home, L sleep, + and - the volume, S a shake, the arrow keys tilt, R turns. A phone is
+  tilted and shaken itself: the iPod reads what the phone's accelerometer does.
+- With a mouse and enough room the iPod is drawn around its picture, and its own buttons work. Otherwise Home stands below
+  or beside it and the rest is behind the button with three dots, where the screenshot is too.
+- A sleeping iPod keeps its last picture. The machine tells the page that the backlight is off, and the page shows it black.
+
 ## Hooks
 
 hooks.mjs connects what is neither picture, sound, touch nor tilt. It needs IT_TYPEIN (contrib/it-agent's it_typein.dylib,

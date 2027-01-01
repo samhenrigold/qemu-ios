@@ -14,6 +14,7 @@
 <style>
   .live { margin: 0; height: 100vh; display: grid; place-items: center; background: #222; }
   .live canvas { image-rendering: pixelated; touch-action: none; user-select: none; }
+  #screen.dark { filter: brightness(0); }
   #home, #more { display: none; }
   .live:has(#apps:not([hidden])) { grid-template-columns: 1fr 20rem; }
   #apps { align-self: stretch; margin: 0; padding: 1rem; list-style: none; background: #fff; font: 1rem system-ui; overflow: auto; }
@@ -39,7 +40,7 @@
 import { drainOps, Nand, PAGE, RUN } from './paged-file.mjs';
 import { Guest, listApps } from './apps.mjs';
 import { showArchive } from './archive.mjs';
-import { takeControls } from './controls.mjs';
+import { fitScreen, takeControls } from './controls.mjs';
 import { connect } from './hooks.mjs';
 
 if (leaving) await new Promise(() => {});
@@ -287,24 +288,6 @@ setInterval(() => {
   beat = performance.now();
 }, 200);
 
-// SPIKE_LIVE=1: the page is played by hand (controls.mjs).
-// Each of the iPod's pixels gets a whole number of the screen's, and its edges fall between two of them. data-turn is how
-// far its picture is turned (hooks.mjs).
-function fitScreen() {
-  const canvas = document.getElementById('screen'), ratio = devicePixelRatio, coarse = matchMedia('(pointer: coarse)').matches;
-  const box = canvas.parentElement, alone = box === document.body;  // archive.mjs gives it a box of its own
-  const beside = alone && coarse && innerWidth > innerHeight;  // Home, as in the page's style
-  const width = box.clientWidth - (beside ? 208 : 0), height = alone ? innerHeight - (coarse && !beside ? 64 : 0) : box.clientHeight;
-  const turned = Number(canvas.dataset.turn ?? 0), across = turned % 180 !== 0;
-  const scale = Math.max(1, Math.floor(ratio * Math.min(width / (across ? 480 : 320), height / (across ? 320 : 480))));
-  canvas.style.width = `${320 * scale / ratio}px`;
-  canvas.style.height = `${480 * scale / ratio}px`;
-  canvas.style.rotate = `${-turned}deg`;
-  canvas.style.margin = across ? `${-80 * scale / ratio}px ${80 * scale / ratio}px` : '';
-  canvas.style.translate = '';
-  const { x, y } = canvas.getBoundingClientRect(), off = (at) => (Math.round((at) * ratio) - at * ratio) / ratio;
-  canvas.style.translate = `${off(x + scrollX)}px ${off(y + scrollY)}px`;
-}
 let lit = false, FS;
 const guest = new Guest();
 const { default: factory } = await import('/qemu-system-arm.js');
@@ -352,7 +335,7 @@ ready = true;
 log(`page: module ready ${since()}`);
 collectGarbage();
 guest.M = M;
-if (man.env.SPIKE_LIVE) {
+if (man.env.SPIKE_LIVE) {  // the page is played by hand
   document.body.classList.add('live');
   addEventListener('resize', fitScreen);
   new ResizeObserver(() => requestAnimationFrame(fitScreen)).observe(document.body);

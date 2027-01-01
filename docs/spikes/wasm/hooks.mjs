@@ -212,7 +212,8 @@ export function connect(guest, M, { env }, log) {
     face(facingNext(facing, { front: state.front, degrees: [0, 90, 180, -90].includes(degrees) ? (degrees + 360) % 360 : facing.degrees }, guest.sideways, performance.now() - turnedAt < TURNING));
   };
 
-  const told = { report, link: showLink, text: wantText, copy: (text) => copied?.resolve(text) };
+  const dark = (is) => canvas.classList.toggle('dark', Boolean(is));
+  const told = { report, dark, link: showLink, text: wantText, copy: (text) => copied?.resolve(text) };
   M.onGuest = (kind, text) => told[kind](text);
   tell('g', 2);
 
