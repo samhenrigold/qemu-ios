@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Resumes a saved run natively, drives it by touch and tilt, and saves where that leads as another run.
 usage: save-app.py FROM NAME QEMU-BINARY STEP... [-- QEMU ARGS, e.g. -icount shift=0]
-  FROM: a run, or a base firmwarekit prepared (a path), which is booted instead; its first step is `lit`
+  FROM: a run with a state; or one without, or a base firmwarekit prepared (a path), which is booted: its first step is `lit`
   -> ~/Developer/ltm-scratch.noindex/wasm/run/NAME/{state.bin,screen.ppm,nand,nor-rw.bin}
 A state saved with -icount needs it again; waits then go by the guest's clock, which a busy guest runs behind. Steps: tap:X:Y  hold:X:Y:SECONDS  drag:X:Y:X2:Y2[:SECONDS-HELD]  tilt:ROLL:PITCH
 land (from here on X and Y are those of a landscape screen, 480x320, its Home button to the right)
@@ -12,7 +12,7 @@ nosave (only look, keep no state)."""
 import atexit, base64, json, os, shutil, signal, socket, subprocess, sys, time
 
 start, name, binary = sys.argv[1:4]
-base = start if os.path.isdir(start) else None
+base = start if start.startswith("/") else None
 rest = sys.argv[4:]
 split = rest.index("--") if "--" in rest else len(rest)
 steps, extra = rest[:split], rest[split + 1:]
@@ -21,8 +21,9 @@ runs = os.path.expanduser("~/Developer/ltm-scratch.noindex/wasm/run")
 run, sock = f"{runs}/{name}", f"/tmp/wasmspike-{name}.qmp"
 shutil.rmtree(run, ignore_errors=True)  # a previous run's stderr.log would read as resumed
 source = {"BASE": base} if base else {"FROM": start}
+cold = base or not os.path.exists(f"{runs}/{start}/state.bin")
 proc = subprocess.Popen(
-    [f"{here}/run.sh", name, "0", "--", binary, "--", *extra, *([] if base else ["-incoming", f"file:{runs}/{start}/state.bin"]),
+    [f"{here}/run.sh", name, "0", "--", binary, "--", *extra, *([] if cold else ["-incoming", f"file:{runs}/{start}/state.bin"]),
      "-qmp", f"unix:{sock},server=on,wait=off"], env=({"SPIKE_EVERY_MS": "100"} if "-icount" in extra else {}) | os.environ | source, start_new_session=True)
 atexit.register(lambda: proc.poll() is None and os.killpg(proc.pid, signal.SIGTERM))  # a failed step leaves nothing running
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # nor does a time limit
@@ -56,7 +57,7 @@ def qmp(cmd, **args):
 
 
 qmp("qmp_capabilities")
-if not base:
+if not cold:
     qmp("cont")  # not SPIKE_CONT, which would run it again after the stop below
 
 
