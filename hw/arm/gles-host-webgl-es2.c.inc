@@ -506,6 +506,20 @@ static char *glsl_300(const char *source, bool fragment)
     return g_strconcat("#version 300 es\n#define GL_OES_standard_derivatives 1\n#define GL_EXT_shader_texture_lod 1\n",
                        fragment ? "out highp vec4 es2_color;\n" : "", out, NULL);
 }
+/* A state saved on a Mac holds the shaders as its desktop GL had them (gles_es2_glsl): GLSL 1.20 with the precision
+ * qualifiers defined away and the statements left out. */
+static char *glsl_saved(const char *source, bool fragment)
+{
+    static const char head[] = "#version 120\n";
+    g_autoptr(GRegex) empty = g_regex_new("(?m)^#define (lowp|mediump|highp)$", 0, 0, NULL);
+
+    if (!g_str_has_prefix(source, head)) return g_strdup(source);
+    g_autofree char *rest = g_regex_replace_literal(empty, source + strlen(head), -1, 0, "", 0, NULL);
+    /* after the extensions, which have to come first */
+    size_t at = 0;
+    for (const char *p = rest; (p = strstr(p, "#extension")); at = p - rest) p = strchrnul(p, '\n');
+    return g_strdup_printf("%.*s\n%s%s", (int)at, rest, fragment ? "precision highp float;\n" : "", rest + at);
+}
 static void variable_add(GArray *a, const char *name, GLenum type, GLint size, GLint at, bool value)
 {
     Variable v = { .name = g_strdup(name), .type = type, .size = size, .at = at };
@@ -521,13 +535,13 @@ static void run_link(CLink *c)
     GLint ok = 0, n = 0;
     GHashTableIter it;
     gpointer key, at;
-    bool newer = strstr(c->source[1], "GL_OES_standard_derivatives") || strstr(c->source[1], "GL_EXT_shader_texture_lod");
+    bool newer = strstr(c->source[1], "GL_OES_standard_derivatives") || strstr(c->source[1], "_shader_texture_lod");
 
     if (*name && gl.program == *name) glUseProgram(gl.program = 0);
     if (*name) glDeleteProgram(*name);
     *name = glCreateProgram();
     for (int i = 0; i < 2; i++) {
-        g_autofree char *text = newer ? glsl_300(c->source[i], i) : g_strdup(c->source[i]);
+        g_autofree char *source = glsl_saved(c->source[i], i), *text = newer ? glsl_300(source, i) : g_strdup(source);
         const char *p = text;
         shader[i] = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
         glShaderSource(shader[i], 1, &p, NULL);
