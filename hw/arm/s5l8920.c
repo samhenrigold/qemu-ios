@@ -583,12 +583,12 @@ static void s5l8920_i2c_create(S5L8920MachineState *s, int n)
             qdev_prop_set_uint8(DEVICE(slave), "adc-reg", 0x30);
             qdev_prop_set_uint8(DEVICE(slave), "brick-mux", 6);   /* the dock data lines, as the D1815's */
             qdev_prop_set_uint8(DEVICE(slave), "rtc-reg", 0x4c);
-            /* The display's supply, 0x10 bit 3: 5.1.1 on the iPod touch 3G clears it when it locks and sets it when
-             * it wakes, and it is set in every state saved with the screen lit. (0x26 bit 0 follows it too, but only
-             * from the first wake on.)
+            /* The display's supply, 0x10 bit 3, and the light's own switch, 0x26 bit 0. 5.1.1 on the iPod touch 3G
+             * clears the first when it locks; 3.1.3 on the iPhone 3GS leaves that on and clears only the second.
              * shortcut: on or off only; 0x27 looks like the level, decode it when a dimmed screen matters. */
             qdev_prop_set_uint8(DEVICE(slave), "backlight-enable-reg", 0x10);
             qdev_prop_set_uint8(DEVICE(slave), "backlight-enable-bit", 0x08);
+            qdev_prop_set_uint8(DEVICE(slave), "backlight-switch-reg", 0x26);
             qdev_prop_set_uint8(DEVICE(slave), "backlight-level-reg", 0);
             qdev_prop_set_uint8(DEVICE(slave), "backlight-led-reg", 0);
         }

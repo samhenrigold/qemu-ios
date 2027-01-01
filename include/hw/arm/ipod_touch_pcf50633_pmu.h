@@ -92,7 +92,7 @@ typedef struct Pcf50633State {
 	uint8_t rtc_reg;        /* "rtc-reg": the 32-bit LE seconds counter */
     uint8_t gpio;          /* the "gpio" inputs' levels */
     bool exton1;           /* PCF50635 wake input level; both edges latch INT2 */
-	uint8_t backlight_enable_reg, backlight_enable_bit, backlight_level_reg, backlight_led_reg;   /* "backlight-*" */
+	uint8_t backlight_enable_reg, backlight_enable_bit, backlight_level_reg, backlight_switch_reg, backlight_led_reg;   /* "backlight-*" */
     qemu_irq irq;
     qemu_irq ap_power;     /* "ap-power" out: the AP's rails, 0 while it hibernates */
     bool ap_off;           /* hibernating: the AP is unpowered, DRAM in self-refresh */
