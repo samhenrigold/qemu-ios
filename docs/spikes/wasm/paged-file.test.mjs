@@ -1,7 +1,7 @@
 // node --test paged-file.test.mjs
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { drainOps, fetchListed, fetchRun, LISTED, listFile, Nand, pageAt, placeOf, RUN, runFile } from './paged-file.mjs';
+import { drainOps, fetchListed, fetchRead, fetchRun, LISTED, listFile, Nand, pageAt, placeOf, readLate, RUN, runFile } from './paged-file.mjs';
 
 const PAGE = 2048 + 64, CHIPS = 4, size = 512 * PAGE;
 const source = Uint8Array.from({ length: size }, (_, i) => i * 31 + (i >> 8));
@@ -165,6 +165,28 @@ test('what came ahead stays until it is read, and what was read goes first', asy
   assert.deepEqual(n.page(10 * RUN), chipPage(...pageAt(CHIPS, 10 * RUN)));
   assert.deepEqual(fetched, [0, 1, 2, 3, 4, 5]);
   assert.ok(n.held.size + n.unread.size <= 3 * RUN);
+});
+
+test('what a visit read late is there before the next one reads it, and of each piece only that', async () => {
+  const first = nand(4 * RUN), buffer = new Int8Array(PAGE), at = (place) => pageAt(CHIPS, place), read = ({ n }, place) => n.ops(at(place)[0]).read(null, buffer, 0, PAGE, at(place)[1] * PAGE);
+  const places = [9 * RUN, 5, 6, RUN + 3, 5];
+  first.n.holdUnread(9 * RUN, new Uint8Array(PAGE));  // from a list
+  for (const place of places) read(first, place);
+  const stored = readLate('not a list', first.n.late, first.n.pages);
+  assert.deepEqual(stored, [5, 6, RUN + 3]);
+  assert.deepEqual(readLate([1, -1, 1.5, 'x', first.n.pages, 2, 3], [], first.n.pages, 2), [2, 3]);
+  const second = nand(4 * RUN), runs = [];
+  second.n.ops(at(6)[0]).write(null, buffer, 0, PAGE, at(6)[1] * PAGE);
+  const got = await fetchRead(second.n, stored, async (n) => {
+    runs.push(n);
+    const run = new Uint8Array(RUN * PAGE);
+    for (let i = 0; i < RUN; i++) run.set(chipPage(...at(n * RUN + i)), i * PAGE);
+    return run;
+  }, () => false);
+  assert.deepEqual([got, runs, second.n.unread.size], [2, [0, 1], 2]);
+  read(second, RUN + 3);
+  assert.deepEqual(buffer, new Int8Array(chipPage(...at(RUN + 3)).buffer));
+  assert.equal(second.fetched.length, 0);
 });
 
 test('the guest is told of every page that comes and goes, and a piece it can wait for is asked for once', async () => {

@@ -63,12 +63,34 @@ export async function fetchListed(nand, fetchPiece, waits) {
   return got;
 }
 
+// What a kept iPod read LATE, for its next visit: after the places from BEFORE, and the newest MOST. Hints: BEFORE is what the
+// browser stored, and may be anything.
+export function readLate(before, late, pages, most = 1500) {
+  const old = Array.isArray(before) ? before.filter((place) => Number.isInteger(place) && place >= 0 && place < pages) : [];
+  return [...new Set([...old, ...late])].slice(-most);
+}
+
+// Fetches those PLACES, a run at a time and of each only what was read: the rest would push out what the lists brought.
+export async function fetchRead(nand, places, fetchRun, waits) {
+  let got = 0;
+  for (const [n, those] of Map.groupBy(places.filter((place) => nand.lacks(place)), (place) => Math.floor(place / RUN))) {
+    while (waits()) await new Promise((done) => setTimeout(done, 200));
+    const run = await fetchRun(n);
+    for (const place of those.filter((p) => nand.lacks(p))) {
+      nand.holdUnread(place, run.slice((place - n * RUN) * nand.bytes, (place - n * RUN + 1) * nand.bytes));
+      got++;
+    }
+  }
+  return got;
+}
+
 export class Nand {
   written = new Map();
   held = new Map();  // what was read, or came along with that: the least recently used first
   unread = new Map();  // what was fetched ahead and not read yet: it stays longer, as the guest itself keeps what it has read
   unsaved = new Set();  // the places written since the last save (keep.mjs)
   read = new Set();  // every place the guest read that it had not written, in order
+  late = new Set();  // those that nothing had fetched ahead
   coming = new Set();  // the runs that want() asked for
   onHere = () => {};  // (place, whether it is here), at each change; here() says it all
 
@@ -153,7 +175,10 @@ export class Nand {
     return {
       read: (stream, buffer, offset, length, position) =>
         transfer(position, length, (place, at, n, done) => {
-          if (!this.written.has(place)) this.read.add(place);
+          if (!this.written.has(place)) {
+            if (!this.read.has(place) && !this.unread.has(place)) this.late.add(place);
+            this.read.add(place);
+          }
           buffer.set(this.page(place).subarray(at, at + n), offset + done);
         }),
       write: (stream, buffer, offset, length, position) =>
