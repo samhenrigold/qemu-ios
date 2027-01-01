@@ -923,8 +923,8 @@ static void tb_jmp_cache_inval_tb(TranslationBlock *tb)
                 CPUJumpCache *each = &jc->bank->cache[c];
 
                 for (int way = 0; way < 2; way++) {
-                    if (qatomic_read(&each->array[h + way].tb) == tb) {
-                        qatomic_set(&each->array[h + way].tb, NULL);
+                    if (tb_jmp_cache_tb(each, h + way) == tb) {
+                        tb_jmp_cache_drop(each, h + way);
                     }
                 }
             }

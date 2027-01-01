@@ -32,6 +32,7 @@ typedef struct { struct { uint32_t block_words[16]; union { uint32_t u32; } icou
 static CPUState *env_cpu(CPUArchState *env) { return env; }
 #define QEMU_BUILD_BUG_ON(x) _Static_assert(!(x), #x)
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define QEMU_ALIGNED(x) __attribute__((aligned(x)))
 #include "slice.h"
 
 static uint64_t leb(const uint8_t **p)
@@ -47,10 +48,10 @@ static uint64_t leb(const uint8_t **p)
 }
 
 /* Bodies of one call, one i64 local, one link and its exit; only the places to fill in matter. */
-enum { CALL_AT = 0, LOCAL_AT = 2, START = 3, CELL_AT = 4, VALUE_AT = 10, LINK_AT = 21, END = 30, LEAVE_AT = 31, SIZE = 42,
+enum { CALL_AT = 0, LOCAL_AT = 2, START = 3, CELL_AT = 4, VALUE_AT = 10, LINK_AT = 16, END = 25, LEAVE_AT = 26, SIZE = 37,
        IMPORTS = 2 };
 
-static uint64_t cells[2][2];
+static WasmCell cells[2][2];
 
 /* The body at @p of the @n-th block, whose link leads to @to in its function, or is left out; returns its end. */
 static const uint8_t *check_body(const uint8_t *p, int n, struct WasmTBHeader *to, int functions)
@@ -64,7 +65,7 @@ static const uint8_t *check_body(const uint8_t *p, int n, struct WasmTBHeader *t
         q = p + CELL_AT;
         assert(leb(&q) == (uint32_t)(uintptr_t)&cells[n][0]);
         q = p + VALUE_AT;
-        assert(leb(&q) == (0x1234 | 1ull << 32)); /* the same function, its second block */
+        assert(leb(&q) == (0x1234 << WASM_ENTRY_BITS | 1)); /* the same function, its second block */
         q = p + LINK_AT;
         assert(*q++ == 0x0c && leb(&q) == 1); /* br, out of the link's if, to the next block */
     }

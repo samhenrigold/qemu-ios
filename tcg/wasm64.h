@@ -36,6 +36,11 @@ QEMU_BUILD_BUG_ON(WASM_LOW_CTX + sizeof(struct WasmContext) > WASM_LOW_CPU);
 #define WASM_STATES (1 << 10)
 #define WASM_NO_STATE 1
 
+/* Where a goto_tb leads: its target's wasm_code(), or 0. The address has room for WASM_GO and WASM_GO_LINK. */
+typedef struct WasmCell {
+    uint32_t code QEMU_ALIGNED(8);
+} WasmCell;
+
 /* The cs_base, without tcg_probe_fields[], flags and cflags TBs are looked up by. */
 typedef struct WasmState {
     uint64_t cs_base, key;
@@ -97,6 +102,9 @@ struct WasmLink {
 #define WASM_INDEX_LEN 2
 #define WASM_ADDRESS_LEN 5
 #define WASM_VALUE_LEN 10
+
+/* A TB's function and which of those in it the TB is, in one number: that is never 0. */
+#define WASM_ENTRY_BITS 6
 #define WASM_LINK_LEN 8
 
 /* @v, or for an i32.const its value as an int32_t, in @len bytes whatever it is. */
@@ -146,7 +154,7 @@ struct WasmTBHeader {
      * other through them.
      */
     uint32_t func, entry;
-    uint64_t *cells; /* its two goto_tb's in its module, or NULL */
+    WasmCell *cells; /* its two goto_tb's in its module, or NULL */
 };
 
 static inline void *get_tci_ptr(void *tb_ptr)
