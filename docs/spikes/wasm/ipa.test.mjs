@@ -51,16 +51,17 @@ test('an entry longer or shorter than the directory says ends the stream', async
 });
 
 const executable = `
-def macho(crypt=0, subtype=6, library='/usr/lib/libSystem.B.dylib', symbol='_OBJC_CLASS_$_NSObject', desc=0x100):
+def macho(crypt=0, subtype=6, library='/usr/lib/libSystem.B.dylib', symbol='_OBJC_CLASS_$_NSObject', desc=0x100, missing=0):
     path = library.encode() + b'\\0' * (32 - len(library)); name = b'\\0' + symbol.encode() + b'\\0'
     commands = struct.pack('<6I', 12, 56, 24, 0, 0, 0) + path + struct.pack('<5I', 0x21, 20, 0, 0, crypt)
-    at = 28 + len(commands) + 24
-    commands += struct.pack('<6I', 2, 24, at, 1, at + 12, len(name))
-    return struct.pack('<7I', 0xfeedface, 12, subtype, 2, 3, len(commands), 0) + commands + struct.pack('<IBBHI', 1, 1, 0, desc, 0) + name + b'\\0' * 4096`;
+    at = 28 + len(commands) + 56 + 24
+    commands += struct.pack('<2I16s8I', 1, 56, b'__TEXT', 0, 1 << 20, 0, at + 12 + len(name) + 4096 + missing, 5, 5, 0, 0) + struct.pack('<6I', 2, 24, at, 1, at + 12, len(name))
+    return struct.pack('<7I', 0xfeedface, 12, subtype, 2, 4, len(commands), 0) + commands + struct.pack('<IBBHI', 1, 1, 0, desc, 0) + name + b'\\0' * 4096`;
 const system = new Set(['/usr/lib/libSystem.B.dylib', '_OBJC_CLASS_$_NSObject']);
 for (const [options, reason, cpu] of [
   ['', undefined],
   ['crypt=1', 'Encrypted'],
+  ['missing=1', 'Damaged'],
   ['subtype=9', 'Needs a newer device'],
   ['subtype=9', undefined, 9],
   ['subtype=11', 'Needs a newer device', 9],
