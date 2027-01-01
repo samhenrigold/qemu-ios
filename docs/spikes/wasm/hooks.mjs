@@ -9,6 +9,7 @@ const TYPEIN = '/usr/lib/it_typein.dylib', REGION = '/var/tmp/it_region';
 const PASTE_MOST = 65535;   // bytes: it_agent's, for a text and for the pasteboard
 const PART = 128 << 10;     // bytes of a file given to it_agent at once
 const PHOTO_MOST = 1024;    // pixels on a photo's longer side: the iPod shows 480
+const THUMBNAIL = 75;       // pixels on each side of the one that 1.x's Camera Roll shows
 const SONG_MOST = 32 << 20;
 const TURNING = 3000;      // ms
 const HOME_MS = 1500, ASKED_MS = 100;  // after a press of Home, the iPod turns by then, and is asked this often
@@ -268,22 +269,45 @@ export function connect(guest, M, { env, device }, log) {
   // MB, as the agent takes four parts a second; use it-install's stream when songs are common
   const run = (...argv) => guest.agent('spawn', utf8.encode([...argv, ''].join('\0')));
   const tools = new Set();
+  const send = async (tool, path) => {
+    if (!tools.has(tool)) await guest.agent(`put /var/tmp/${tool} 755`, await file(path));
+    tools.add(tool);
+  };
+  const putFile = async (to, bytes) => {
+    for (let from = 0; from < bytes.length; from += PART) {
+      await guest.agent(`putpart ${from} ${Number(from + PART >= bytes.length)} 644 ${to}`, bytes.subarray(from, from + PART));
+    }
+  };
   const bring = async (tool, path, bytes, { plist, id = crypto.randomUUID() } = {}) => {
     const at = `/var/tmp/${tool}`;
-    if (!tools.has(tool)) await guest.agent(`put ${at} 755`, await file(path));
-    tools.add(tool);
-    for (let from = 0; from < bytes.length; from += PART) {
-      await guest.agent(`putpart ${from} ${Number(from + PART >= bytes.length)} 644 ${at}.file`, bytes.subarray(from, from + PART));
-    }
+    await send(tool, path);
+    await putFile(`${at}.file`, bytes);
     await guest.agent(`chown 501 501 ${at}.file`);
     if (plist) await guest.agent(`put ${at}.plist 644`, utf8.encode(plist));
     log(`page: ${tool}: ${(await run(at, ...(plist ? [`${at}.plist`] : []), id, `${at}.file`)).trim().split('\n').at(-1)}`);
   };
+  const jpeg = async (width, height, draw) => {
+    const canvas = new OffscreenCanvas(width, height);
+    draw(canvas.getContext('2d'));
+    return (await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 })).bytes();
+  };
+  // 1.x has no service that takes a photo: contrib/it-media's itphoto1x puts it where the Camera Roll looks, with a thumbnail.
+  const old = device.os.startsWith('1.');
+  const photo1x = async (bitmap, bytes) => {
+    const side = Math.min(bitmap.width, bitmap.height), small = await jpeg(THUMBNAIL, THUMBNAIL, (c) => {
+      c.imageSmoothingQuality = 'high';
+      c.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, THUMBNAIL, THUMBNAIL);
+    });
+    await send('itphoto', env.IT_PHOTO);
+    await guest.agent('put /var/tmp/itphoto.thm 644', small);
+    await putFile('/var/tmp/itphoto.file', bytes);
+    log(`page: itphoto: ${(await run('/var/tmp/itphoto', '/var/tmp/itphoto.file', '/var/tmp/itphoto.thm')).trim()}`);
+  };
   const photo = async (picture, id) => {
     const bitmap = await createImageBitmap(picture), scale = Math.min(1, PHOTO_MOST / Math.max(bitmap.width, bitmap.height));
-    const small = new OffscreenCanvas(Math.max(1, Math.round(bitmap.width * scale)), Math.max(1, Math.round(bitmap.height * scale)));
-    small.getContext('2d').drawImage(bitmap, 0, 0, small.width, small.height);
-    await bring('itphoto', env.IT_PHOTO, await (await small.convertToBlob({ type: 'image/jpeg', quality: 0.85 })).bytes(), { id });
+    const width = Math.max(1, Math.round(bitmap.width * scale)), height = Math.max(1, Math.round(bitmap.height * scale));
+    const bytes = await jpeg(width, height, (c) => c.drawImage(bitmap, 0, 0, width, height));
+    await (old ? photo1x(bitmap, bytes) : bring('itphoto', env.IT_PHOTO, bytes, { id }));
   };
   const song = async (sound) => {
     const element = new Audio(URL.createObjectURL(sound));
@@ -319,7 +343,7 @@ export function connect(guest, M, { env, device }, log) {
     media.disabled = false;
   };
   const picker = document.createElement('input');
-  Object.assign(picker, { type: 'file', multiple: true, accept: 'image/*,audio/*' });
+  Object.assign(picker, { type: 'file', multiple: true, accept: old ? 'image/*' : 'image/*,audio/*' });
   picker.onchange = () => take([...picker.files]).then(() => { picker.value = ''; });
   let takesFiles = false;  // once the guest answers
   const media = add(menu, 'button', { id: 'files', textContent: 'Add Files', hidden: true, onclick: () => picker.click() });
@@ -351,7 +375,7 @@ export function connect(guest, M, { env, device }, log) {
     if (device.typing && env.IT_TYPEIN) await guest.agent(`put ${TYPEIN} 755`, await file(env.IT_TYPEIN));
     const bundle = address().get('open');
     if (bundle && /^[\w.-]{1,255}$/.test(bundle)) await guest.agent(`launch ${bundle}`).catch(failed('open'));
-    if (env.IT_REGION) await guest.agent(`put ${REGION} 755`, await file(env.IT_REGION)).then(() => { hasRegion = true; });
+    if (env.IT_REGION && device.agent) await guest.agent(`put ${REGION} 755`, await file(env.IT_REGION)).then(() => { hasRegion = true; });
     await nobodyTouches();
     hasClock = true;
     await follow();
