@@ -1,6 +1,8 @@
 // The NAND, too big to load: a run of pages is fetched the first time one of them is read, and writes stay in memory.
-export const RUN = 16;  // pages that come at a time,
-const LONGEST = 256;  // and twice as many each time the guest reads on from there
+// A site stores it in files, each packed on its own: runs of RUN pages (runFile), and what a recorded list names, LISTED
+// pages a piece (listFile). Those fit one NAND only: a site has to keep them together.
+export const RUN = 64, LISTED = 256;
+const LISTS = 32;  // pieces of a list
 
 // The guest's pages go round the chips, a page of each, first in one block and then in the next. The NAND is served in
 // that order, so that what the guest reads in a row is one range: a page's place in it, and what is at a place.
@@ -11,24 +13,54 @@ export function pageAt(chips, place) {
   return [n % chips, (row >> 7) * 256 + (row & 127) + (n < chips ? 0 : 128)];
 }
 
-// A range of a file while its reader waits. A window's synchronous XHR can't return an ArrayBuffer, so the bytes come as
-// text; and text that starts with a byte order mark is read as its UTF, whatever the charset, and comes out too short.
-export function fetchBytes(url, start, end) {
+// A zero comes before the pages: text that starts with a byte order mark is read as its UTF, whatever the charset.
+export function runFile(pages) {
+  const file = new Uint8Array(1 + pages.length);
+  file.set(pages, 1);
+  return file;
+}
+
+// A run, of pages with SIZE bytes, while its reader waits. A window's synchronous XHR can't return an ArrayBuffer, so the bytes come as text.
+export function fetchRun(url, size) {
   const xhr = new XMLHttpRequest();
   xhr.open('GET', url, false);
-  xhr.setRequestHeader('Range', `bytes=${start}-${end - 1}`);
   xhr.overrideMimeType('text/plain; charset=x-user-defined');
   xhr.send();
-  const text = xhr.responseText, bytes = new Uint8Array(end - start);
-  if (xhr.status !== 206) throw new Error(`${url} ${start}-${end}: ${xhr.status}`);
-  if (text.length === bytes.length) {
-    for (let i = 0; i < bytes.length; i++) bytes[i] = text.charCodeAt(i);
-  } else {
-    if (bytes.length === 1) throw new Error(`${url} ${start}: ${text.length} bytes`);
-    bytes.set(fetchBytes(url, start, start + 1));
-    bytes.set(fetchBytes(url, start + 1, end), 1);
-  }
+  const text = xhr.responseText, bytes = new Uint8Array(RUN * size);
+  if (xhr.status !== 200 || text.length !== 1 + bytes.length) throw new Error(`${url}: ${xhr.status}, ${text.length} bytes`);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = text.charCodeAt(i + 1);
   return bytes;
+}
+
+// Piece N of a list: how many pieces there are, the places of its pages, and the pages.
+export function listFile(list, n, pageAtPlace) {
+  const places = list.slice(n * LISTED, (n + 1) * LISTED), head = new Uint32Array([Math.ceil(list.length / LISTED), ...places]), pages = places.map(pageAtPlace);
+  const file = new Uint8Array(head.byteLength + pages.length * pages[0].length);
+  file.set(new Uint8Array(head.buffer));
+  pages.forEach((page, i) => file.set(page, head.byteLength + i * page.length));
+  return file;
+}
+
+// Fetches a recorded list before the guest reads its pages: fetchPiece(n) promises a piece. While waits() says so, nothing
+// more is asked for. Returns how many pages came.
+export async function fetchListed(nand, fetchPiece, waits) {
+  let next = 1, got = 0;
+  const fetchOne = async (n) => {
+    while (waits()) await new Promise((done) => setTimeout(done, 200));
+    const file = await fetchPiece(n), count = (file.length - 4) / (4 + nand.bytes);
+    if (!Number.isInteger(count) || count < 1 || count > LISTED) throw new Error(`a piece of ${file.length} bytes`);
+    const [pieces, ...places] = new Uint32Array(file.buffer, file.byteOffset, 1 + count);
+    if (pieces > LISTS || places.some((p) => p >= nand.pages)) throw new Error('not a list for this NAND');
+    places.forEach((place, i) => {
+      const at = 4 + 4 * count + i * nand.bytes;
+      if (nand.lacks(place)) nand.hold(place, file.slice(at, at + nand.bytes));
+    });
+    got += count;
+    return pieces;
+  };
+  const pieces = await fetchOne(0), another = async () => { while (next < pieces) await fetchOne(next++); };
+  await Promise.all([another(), another()]);
+  return got;
 }
 
 export class Nand {
@@ -36,13 +68,11 @@ export class Nand {
   held = new Map();  // the least recently used first
   unsaved = new Set();  // the places written since the last save (keep.mjs)
   read = new Set();  // every place the guest read that it had not written, in order
-  next = Infinity;  // where the last run ended, and how long it was
-  run = RUN;
 
-  // fetchRun(place, count) returns the pages from there; LIMIT is how many pages that were not written are kept; BYTES is a
-  // page's size with the spare after it, which is the device's.
+  // fetchRun(n) returns the pages of run N; LIMIT is how many pages that were not written are kept; BYTES is a page's size
+  // with the spare after it, which is the device's.
   constructor(chips, size, limit, fetchRun, bytes) {
-    Object.assign(this, { chips, size, limit, fetchRun, bytes, erased: new Uint8Array(bytes) });
+    Object.assign(this, { chips, size, limit, fetchRun, bytes, pages: chips * size / bytes, erased: new Uint8Array(bytes) });
   }
 
   lacks(place) {
@@ -59,11 +89,8 @@ export class Nand {
     let page = this.written.get(place);
     if (page) return page;
     if (!this.held.has(place)) {
-      const first = place - place % RUN, goesOn = first >= this.next && first < this.next + this.run;
-      this.run = goesOn ? Math.min(this.run * 2, LONGEST, this.limit, this.chips * this.size / this.bytes - first) : RUN;
-      this.next = first + this.run;
-      const run = this.fetchRun(first, this.run);
-      for (let i = 0; i < this.run; i++) {
+      const first = place - place % RUN, run = this.fetchRun(first / RUN);
+      for (let i = 0; i < RUN; i++) {
         if (this.lacks(first + i)) this.hold(first + i, run.slice(i * this.bytes, (i + 1) * this.bytes));
       }
     }
@@ -99,70 +126,10 @@ export class Nand {
             page.set(bytes, at);
             this.written.set(place, page);
           }
-          this.held.delete(place);
           this.unsaved.add(place);
+          this.held.delete(place);
         }),
     };
-  }
-}
-
-const TOGETHER = 64, GAP = 8, AT_ONCE = 3;  // pages in one request, pages between two worth fetching with them, and requests
-const LIST_PAGES = 8192;
-export const LIST_MAX = 128 << 10;
-
-// The places a list names, a hint from a network, of a NAND with that many pages.
-export function placesIn(text, pages) {
-  const list = JSON.parse(text);
-  return Array.isArray(list) ? [...new Set(list.filter((p) => Number.isInteger(p) && p >= 0 && p < pages))].slice(0, LIST_PAGES) : [];
-}
-
-// Fetches recorded places before the guest reads them. fetchPages(first, count) promises their bytes; while busy() says so,
-// nothing more is asked for.
-export class Ahead {
-  #ranges = [];
-  #asked = 0;
-
-  constructor(nand, fetchPages, busy) {
-    Object.assign(this, { nand, fetchPages, busy });
-  }
-
-  // Before those of earlier lists, and in the order the guest read them.
-  add(places) {
-    const ranges = [], order = new Map(places.map((p, i) => [p, i]));
-    for (const place of places.filter((p) => this.nand.lacks(p)).sort((a, b) => a - b)) {
-      const last = ranges.at(-1);
-      if (last && place - last.at(-1) <= GAP && place - last[0] < TOGETHER) last.push(place);
-      else ranges.push([place]);
-    }
-    const first = (range) => Math.min(...range.map((p) => order.get(p)));
-    this.#ranges.unshift(...ranges.map((range) => [first(range), range]).sort((a, b) => a[0] - b[0]).map(([, range]) => range));
-    const asking = [];
-    for (let i = this.#asked; i < AT_ONCE; i++) asking.push(this.#ask());
-    return Promise.all(asking);
-  }
-
-  async #ask() {
-    this.#asked++;
-    try {
-      while (this.#ranges.length) {
-        if (this.busy()) {
-          await new Promise((done) => setTimeout(done, 200));
-          continue;
-        }
-        const size = this.nand.bytes, range = this.#ranges.shift().filter((p) => this.nand.lacks(p)), count = range.at(-1) + 1 - range[0];
-        if (!range.length) continue;
-        const bytes = await this.fetchPages(range[0], count);
-        if (bytes.length !== count * size) throw new Error(`${bytes.length} bytes of ${count} pages`);
-        for (let i = 0; i < count; i++) {  // the gaps too: what lies between recorded pages is often read in the next run
-          if (this.nand.lacks(range[0] + i)) this.nand.hold(range[0] + i, bytes.slice(i * size, (i + 1) * size));
-        }
-      }
-    } catch (e) {
-      this.#ranges = [];
-      throw e;
-    } finally {
-      this.#asked--;
-    }
   }
 }
 

@@ -30,7 +30,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { brotliCompress } from 'node:zlib';
-import { pageAt, PIECE } from './paged-file.mjs';
+import { LISTED, listFile, pageAt, PIECE, RUN, runFile } from './paged-file.mjs';
 
 const argv = process.argv.slice(2);
 const chromeFlags = argv.splice(0, argv.findIndex((a) => !a.startsWith('--')));
@@ -91,7 +91,7 @@ const routes = new Map([
   ['/audio-worklet.mjs', path.join(here, 'audio-worklet.mjs')],
   ['/qemu-system-arm.js', path.join(build, 'qemu-system-arm.js')],
   ['/qemu-system-arm.wasm', path.join(build, 'qemu-system-arm.wasm')],
-  ...served.flatMap(({ files, env, apps }) => [...files, env.SPIKE_NAND, ...(apps || []).flatMap((a) => [a.file, a.icon])].filter(Boolean)).map((f) => [`/f${f}`, f]),
+  ...served.flatMap(({ files, env, apps }) => [...files, ...(apps || []).flatMap((a) => [a.file, a.icon])].filter(Boolean)).map((f) => [`/f${f}`, f]),
 ]);
 // What a kept device (keep.mjs) has to come from: this build and its saved state, by what is in them, so that a copy does.
 const hashOf = (...files) => files.reduce((hash, file) => hash.update(fs.readFileSync(file)), createHash('sha256')).digest('hex');
@@ -194,8 +194,8 @@ const server = http.createServer(async (req, res) => {
     }
     return;
   }
-  const [, id, asked] = /^\/(?:([\w-]+)\/)?(manifest\.json|home\.png|nand)$/.exec(url) ?? [];
-  const d = id ? served.find(({ device }) => device.id === id) ?? (asked === 'nand' && disks[id]) : served[0];
+  const [, id, asked] = /^\/(?:([\w-]+)\/)?(manifest\.json|home\.png)$/.exec(url) ?? [];
+  const d = id ? served.find(({ device }) => device.id === id) : served[0];
   if (asked && !d) return res.writeHead(404).end();
   if (asked === 'manifest.json') return res.end(d.manifest);
   if (asked === 'home.png') {
@@ -208,18 +208,19 @@ const server = http.createServer(async (req, res) => {
     return res.writeHead(200).flushHeaders();
   }
   const range = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? '');
-  if (asked === 'nand') {
-    const { chips, device: { nandPage: PAGE } } = d;
-    const total = chips.length * chips[0].pages * PAGE, [start, end] = [Number(range[1]), Number(range[2]) + 1];
-    const first = Math.floor(start / PAGE), count = Math.ceil(end / PAGE) - first;
-    res.writeHead(206, { 'Content-Length': end - start, 'Content-Range': `${range[0].replace('=', ' ')}/${total}` });
-    if (end - start < count * PAGE) return res.end(readPages(d, first, count).subarray(start - first * PAGE, end - first * PAGE));
-    sent.NAND += end - start;
-    return sendSlowly(res, readPages(d, first, count));
+  // The storage of a device, or of an old saved state, in files: see paged-file.mjs.
+  const [, of, run, name, part] = /^\/([\w-]+)\/(?:nand\/(\d+)|sets\/([0-9a-f]{40}|common|home)\.nand\.json\.(\d+))$/.exec(url) ?? [];
+  if (of) {
+    const d = served.find(({ device }) => device.id === of) ?? (run && disks[of]), file = d && (name === 'home' ? d.env.SPIKE_NAND : name && d.sets && path.join(d.sets, `${name}.nand.json`));
+    const list = file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file)) : [];
+    if (!d || (run ? run * RUN >= d.chips.length * d.chips[0]?.pages : part * LISTED >= list.length)) return res.writeHead(404).end();
+    let bytes = run ? runFile(readPages(d, run * RUN, RUN)) : listFile(list, Number(part), (place) => readPages(d, place, 1));
+    if (process.env.PACK) bytes = await pack(bytes);
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length, ...(process.env.PACK && { 'Content-Encoding': 'br' }) });
+    sent.NAND += bytes.length;
+    return sendSlowly(res, bytes);
   }
-  const [, of, list] = /^\/([\w-]+)\/sets\/([0-9a-f]{40}\.nand\.json)$/.exec(url) ?? [], lists = served.find(({ device }) => device.id === of)?.sets;
-  const set = list ? lists && path.join(lists, list)
-    : process.env.SETS && /^\/sets\/[0-9a-f]{40}\.(tbs|jsonl)$/.test(url) && path.join(process.env.SETS, path.basename(url));
+  const set = process.env.SETS && /^\/sets\/[0-9a-f]{40}\.(tbs|jsonl)$/.test(url) && path.join(process.env.SETS, path.basename(url));
   const [, whose, piece] = /^\/([\w-]+)\/state\/(\d+)$/.exec(url) ?? [];
   const file = piece ? served.find(({ device }) => device.id === whose)?.state : set || routes.get(url);
   if (!file || !fs.existsSync(file)) return res.writeHead(404).end();

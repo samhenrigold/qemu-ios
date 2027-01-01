@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { placeOf } from './paged-file.mjs';
+import { RUN } from './paged-file.mjs';
 import { blockReader, FIRST_BLOCK, lostText, PHOTOS, readDisk, SYSTEM } from './rescue.mjs';
 
 const [NOTES] = SYSTEM.keys();
@@ -92,7 +93,7 @@ shutil.copy(sys.argv[1], sys.argv[1] + '.copy'); shutil.copy(sys.argv[1] + '-jou
     put(2, table);
     for (let i = 0; i < count; i++) put(3 + i, from.subarray(i * 4096, (i + 1) * 4096));
   };
-  const fetchPages = async (place, n) => Buffer.concat(Array.from({ length: n }, (_, i) => pages.get(place + i) ?? blank));
+  const fetchPages = async (n) => Buffer.concat(Array.from({ length: RUN }, (_, i) => pages.get(n * RUN + i) ?? blank));
   const read = async (written = new Map()) => {
     const got = {}, said = [];
     const from = (bytes) => async (first, n) => new Uint8Array(Buffer.concat(Array.from({ length: n }, (_, i) => (first + i === 2 ? table : bytes.subarray((first + i - 3) * 4096, (first + i - 2) * 4096)))));

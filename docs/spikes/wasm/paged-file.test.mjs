@@ -1,7 +1,7 @@
 // node --test paged-file.test.mjs
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Ahead, drainOps, fetchBytes, Nand, pageAt, placeOf, placesIn, RUN } from './paged-file.mjs';
+import { drainOps, fetchListed, fetchRun, LISTED, listFile, Nand, pageAt, placeOf, RUN, runFile } from './paged-file.mjs';
 
 const PAGE = 2048 + 64, CHIPS = 4, size = 512 * PAGE;
 const source = Uint8Array.from({ length: size }, (_, i) => i * 31 + (i >> 8));
@@ -9,10 +9,10 @@ const chipPage = (chip, page) => source.slice(page * PAGE, (page + 1) * PAGE).ma
 
 function nand(limit) {
   const fetched = [];
-  const n = new Nand(CHIPS, size, limit, (first, count) => {
-    fetched.push(first / RUN);
-    const run = new Uint8Array(count * PAGE);
-    for (let i = 0; i < count; i++) run.set(chipPage(...pageAt(CHIPS, first + i)), i * PAGE);
+  const n = new Nand(CHIPS, size, limit, (number) => {
+    fetched.push(number);
+    const run = new Uint8Array(RUN * PAGE);
+    for (let i = 0; i < RUN; i++) run.set(chipPage(...pageAt(CHIPS, number * RUN + i)), i * PAGE);
     return run;
   }, PAGE);
   return { n, fetched };
@@ -34,7 +34,7 @@ test('every page has one place, and pages the guest reads in a row have places i
 });
 
 test('matches plain buffers with few pages kept', () => {
-  const { n } = nand(20);
+  const { n } = nand(70);
   const want = [0, 1, 2, 3].map((c) => Int8Array.from(source, (b) => b ^ (c * 85)));
   const ops = want.map((_, c) => n.ops(c));
   let seed = 1;
@@ -51,7 +51,7 @@ test('matches plain buffers with few pages kept', () => {
     }
   }
   assert.equal(ops[0].read(null, new Int8Array(8), 0, 8, size), 0);
-  assert.ok(n.held.size <= 20);
+  assert.ok(n.held.size <= 70);
 });
 
 test('fetches only what is not there', () => {
@@ -107,74 +107,52 @@ test('reads a file in order while it downloads, a few pieces ahead and no more',
   assert.throws(() => ops.read(null, heap, 0, 1, 0), /gone/);
 });
 
-test('a run that starts with a byte order mark comes whole', () => {
+test('a run whose pages start with a byte order mark comes whole, and another length is refused', () => {
   let file;
   globalThis.XMLHttpRequest = class {
     open() {}
     overrideMimeType() {}
-    setRequestHeader(_, range) { this.range = range.match(/\d+/g).map(Number); }
     send() {
-      const bytes = file.slice(this.range[0], this.range[1] + 1), [a, b, c] = bytes;
-      const utf = a === 0xfe && b === 0xff ? 'utf-16be' : a === 0xff && b === 0xfe ? 'utf-16le' : a === 0xef && b === 0xbb && c === 0xbf ? 'utf-8' : null;
-      this.status = 206;
-      this.responseText = utf ? new TextDecoder(utf).decode(bytes) : String.fromCharCode(...Array.from(bytes, (v) => (v < 128 ? v : 0xf700 + v)));
+      const [a, b, c] = file, utf = a === 0xfe && b === 0xff ? 'utf-16be' : a === 0xff && b === 0xfe ? 'utf-16le' : a === 0xef && b === 0xbb && c === 0xbf ? 'utf-8' : null;
+      this.status = 200;
+      this.responseText = utf ? new TextDecoder(utf).decode(file) : Array.from(file, (v) => String.fromCharCode(v < 128 ? v : 0xf700 + v)).join('');
     }
   };
-  for (const start of [[], [0xfe, 0xff], [0xff, 0xfe, 0xff, 0xfe], [0xef, 0xbb, 0xbf], [0xfe, 0xff, 0xfe]]) {
-    file = Uint8Array.from([9, ...start, ...Array.from({ length: 40 }, (_, i) => i * 7)]);
-    assert.deepEqual(fetchBytes('/nand', 1, file.length), file.slice(1));
+  for (const start of [[], [0xfe, 0xff], [0xff, 0xfe], [0xef, 0xbb, 0xbf]]) {
+    const pages = source.slice(0, RUN * PAGE);
+    pages.set(start);
+    file = runFile(pages);
+    assert.deepEqual(fetchRun('/nand/0', PAGE), pages);
   }
+  file = file.subarray(1);
+  assert.throws(() => fetchRun('/nand/0', PAGE), /bytes/);
 });
 
-test('the run gets longer while the guest reads on, and is short again elsewhere', () => {
-  const asked = [], n = new Nand(CHIPS, size, 300, (first, count) => {
-    asked.push([first, count]);
-    return new Uint8Array(count * PAGE);
-  }, PAGE);
-  for (let place = 0; place < 120; place++) n.page(place);
-  for (const place of [1000, 500, 2040]) n.page(place);
-  assert.deepEqual(asked, [[0, 16], [16, 32], [48, 64], [112, 128], [992, 16], [496, 16], [2032, 16]]);
-  n.page(1010);
-  assert.deepEqual(asked.at(-1), [1008, 16]);
-});
-
-test('recorded pages come ahead: in few requests, in the order they were read, and never in place of a write', async () => {
-  const asked = [], { n, fetched } = nand(500), heap = new Int8Array(PAGE).fill(7);
-  let busy = true, now = 0, most = 0;
-  const ahead = new Ahead(n, async (first, count) => {
-    asked.push([first, count]);
-    most = Math.max(most, ++now);
-    await new Promise((done) => setTimeout(done, 5));
-    now--;
-    const bytes = new Uint8Array(count * PAGE);
-    for (let i = 0; i < count; i++) bytes.set(chipPage(...pageAt(CHIPS, first + i)), i * PAGE);
-    return bytes;
-  }, () => busy);
+test('the pages of a list come ahead, never in place of a write, and wait while the line is taken', async () => {
+  const { n, fetched } = nand(2000), heap = new Int8Array(PAGE).fill(7), list = [900, 3, 0, ...Array.from({ length: 2 * LISTED }, (_, i) => 1000 + i)], asked = [];
+  let taken = true;
   n.ops(0).write(null, heap, 0, PAGE, 0);  // place 0
-  const done = ahead.add([900, 905, 0, 1, 2, 11, 400, ...Array.from({ length: 100 }, (_, i) => 600 + i)]);
+  const done = fetchListed(n, async (piece) => {
+    asked.push(piece);
+    return listFile(list, piece, (place) => chipPage(...pageAt(CHIPS, place)));
+  }, () => taken);
   await new Promise((later) => setTimeout(later, 20));
   assert.deepEqual(asked, []);
-  busy = false;
-  await done;
-  assert.deepEqual(asked, [[900, 6], [1, 2], [11, 1], [400, 1], [600, 64], [664, 36]]);
-  assert.ok(most <= 3);
+  taken = false;
+  assert.equal(await done, list.length);
+  assert.deepEqual(asked, [0, 1, 2]);
   assert.equal(n.page(0)[0], 7);
-  assert.deepEqual(n.page(900), chipPage(...pageAt(CHIPS, 900)));
-  assert.ok(!n.lacks(901) && n.lacks(899));
+  for (const place of list.filter(Boolean)) assert.deepEqual(n.page(place), chipPage(...pageAt(CHIPS, place)));
   assert.deepEqual(fetched, []);
 });
 
-test('an answer that is too short, or none, leaves nothing behind', async () => {
-  for (const answer of [async () => new Uint8Array(100), async () => { throw new Error('offline'); }]) {
-    const { n } = nand(100), ahead = new Ahead(n, answer, () => false);
-    await assert.rejects(ahead.add([1, 100, 200, 300, 400]));
+test('a piece that is cut short, or names pages that are not there, leaves nothing behind', async () => {
+  const good = listFile([1, 2], 0, () => new Uint8Array(PAGE)), high = good.slice(), many = good.slice();
+  new Uint32Array(high.buffer, 0, 2)[1] = CHIPS * 512;
+  new Uint32Array(many.buffer, 0, 1)[0] = 1000;
+  for (const piece of [good.subarray(0, 2000), new Uint8Array(4), new Uint8Array(0), high, many]) {
+    const { n } = nand(100);
+    await assert.rejects(fetchListed(n, async () => piece, () => false));
     assert.equal(n.held.size, 0);
   }
-  await new Ahead(nand(100).n, null, () => false).add([]);
-});
-
-test('a list names pages there are, each once, and only so many', () => {
-  assert.deepEqual(placesIn('[3, 3, -1, 2.5, "1", null, 10, 9]', 10), [3, 9]);
-  assert.deepEqual(placesIn('{"length": 5}', 10), []);
-  assert.equal(placesIn(JSON.stringify(Array.from({ length: 20000 }, (_, i) => i)), 1e6).length, 8192);
 });

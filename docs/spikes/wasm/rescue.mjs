@@ -5,9 +5,10 @@
 import { openDisk } from './disk.mjs';
 import { plist } from './ipa.mjs';
 import { findOld, forgetOld, stash, stashed } from './keep.mjs';
+import { RUN } from './paged-file.mjs';
 
 const MOST_FILE = 32 << 20, MOST_APP = 64 << 20, MOST_ALL = 256 << 20;  // bytes: larger ones are left out, the largest first
-const BLOCK = 4096, RUN = 16, HELD = 4096;  // pages that come together, and that are held
+const BLOCK = 4096, HELD = 4096;  // pages that are held
 const OWN = ['Documents', 'Library/Preferences'];
 export const PHOTOS = 'com.apple.mobileslideshow';
 // The apps of the system that get theirs, before they first open: it_install.c has the same. [words, [folder, what, its place there], ...]
@@ -29,14 +30,14 @@ const NOT_YET = [
 // fmss_generated_layout() (hw/arm/ipod_touch_fmss.c) puts the disk's block N at this place and N, in paged-file.mjs's order.
 export const FIRST_BLOCK = 1024;
 
-// fetchPages(place, count) promises pages of BYTES, the state's own; WRITTEN has those that count instead.
+// fetchPages(n) promises run N, pages of BYTES, the state's own; WRITTEN has those that count instead.
 export function blockReader(written, fetchPages, bytes) {
   const held = new Map();
   return async (first, count) => {
     const out = new Uint8Array(count * BLOCK), places = Array.from({ length: count }, (_, i) => FIRST_BLOCK + first + i);
     const runs = new Set(places.filter((p) => !written.has(p) && !held.has(p)).map((p) => p - p % RUN));
     await Promise.all([...runs].map(async (at) => {
-      const pages = await fetchPages(at, RUN).catch((e) => { throw Object.assign(e, { line: true }); });
+      const pages = await fetchPages(at / RUN).catch((e) => { throw Object.assign(e, { line: true }); });
       for (let i = 0; i < RUN; i++) held.set(at + i, pages.subarray(i * bytes, (i + 1) * bytes));
     }));
     places.forEach((p, i) => out.set((written.get(p) ?? held.get(p)).subarray(0, BLOCK), i * BLOCK));
