@@ -316,7 +316,7 @@ put in the guest at the start: apps opened after that have it, SpringBoard keeps
 - Download in the menu lists the photos, the notes and each app with something in Documents (downloads.mjs). They are read from
   the iPod's disk, as the page has it, after the guest's `sync`; it works for the iPod touch 2G, whose disk disk.mjs can find,
   and for the first iPhone (first-disk.mjs, with the table IT_PLACES).
-- Photos go into 1.0 by contrib/it-media's itphoto1x, with a thumbnail that the page makes. It takes no songs yet.
+- Photos go into 1.0 by contrib/it-media's itphoto1x, with a thumbnail that the page makes, and songs by its itsong1x.
 - 4.2.1's Home state has a typing library that does not tell of a focused field. IT_TYPEIN gives it the current one, but an app
   that was open in an iPod kept before that has the old one until it ends.
 - On a phone that tells its tilt the picture stays put. Elsewhere it turns with the app in front: first as the app's
