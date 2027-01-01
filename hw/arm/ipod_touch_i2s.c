@@ -670,13 +670,14 @@ static void it_i2s_pace_cb(void *opaque)
      * come for a while there is nothing to pace: it_i2s_push() goes on. */
     s->idle_ticks = s->fifo_bytes || s->ring_level || s->pushed_since_tick ? 0 : s->idle_ticks + 1;
     it_i2s_pace_drain(s);
+    /* Before the DMA answers: it_i2s_push() takes a timer that is not pending for
+     * one that has stopped, and would begin to count anew in every tick. */
+    if (s->idle_ticks < IT_I2S_IDLE_TICKS || s->pace_debt) {
+        timer_mod(s->pace_timer,
+                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + IT_I2S_PACE_PERIOD_NS);
+    }
     it_i2s_update_dma_req(s);
     it_i2s_stall_debug(s);
-    if (s->idle_ticks >= IT_I2S_IDLE_TICKS && !s->pace_debt) {
-        return;
-    }
-    timer_mod(s->pace_timer,
-              qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + IT_I2S_PACE_PERIOD_NS);
 }
 
 static void it_i2s_pace_start(IPodTouchI2SState *s)

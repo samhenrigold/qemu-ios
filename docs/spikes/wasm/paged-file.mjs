@@ -153,9 +153,8 @@ export class Ahead {
         if (!range.length) continue;
         const bytes = await this.fetchPages(range[0], count);
         if (bytes.length !== count * size) throw new Error(`${bytes.length} bytes of ${count} pages`);
-        for (const place of range) {
-          const at = (place - range[0]) * size;
-          if (this.nand.lacks(place)) this.nand.hold(place, bytes.slice(at, at + size));
+        for (let i = 0; i < count; i++) {  // the gaps too: what lies between recorded pages is often read in the next run
+          if (this.nand.lacks(range[0] + i)) this.nand.hold(range[0] + i, bytes.slice(i * size, (i + 1) * size));
         }
       }
     } catch (e) {
@@ -167,7 +166,8 @@ export class Ahead {
   }
 }
 
-const PIECE = 4 << 20, AHEAD = 4;
+export const PIECE = 4 << 20;
+const AHEAD = 4;
 
 // Read ops for a file that is read once from start to end, while it downloads: FETCHPIECE(start, end) gets a piece, and
 // AHEAD of them wait to be read. What a fetch allocates is freed only by a collection, even transferred away, and the whole

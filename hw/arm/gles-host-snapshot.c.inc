@@ -1085,8 +1085,49 @@ static void snap_set_uniform(GLint loc, GLenum type, const GLfloat *v)
     }
 }
 
+typedef struct { char *name; GLenum type; GLint at; bool valued; GLfloat value[16]; } SnapUniform;
+static void snap_uniform_clear(gpointer u) { g_free(((SnapUniform *)u)->name); }
+
+static GArray *snap_get_uniforms(SnapR *r)
+{
+    uint32_t nuni = sr32(r), len;
+    GArray *all = g_array_new(false, true, sizeof(SnapUniform));
+
+    g_array_set_clear_func(all, snap_uniform_clear);
+    for (uint32_t k = 0; k < nuni && !r->bad; k++) {
+        const uint8_t *nm = srbytes(r, &len);
+        if (!nm) break;
+        SnapUniform u = { .name = g_strndup((const char *)nm, len) };
+        u.type = sr32(r);
+        u.at = (GLint)sr32(r);
+        const uint8_t *val = srbytes(r, &len);
+        u.valued = val && len == sizeof(u.value);
+        if (u.valued) memcpy(u.value, val, len);
+        g_array_append_val(all, u);
+    }
+    return all;
+}
+
+/* To the current program. */
+static void snap_set_uniforms(GArray *all, uint32_t guest, GLuint pr, bool linked)
+{
+    for (guint i = 0; i < all->len; i++) {
+        const SnapUniform *u = &g_array_index(all, SnapUniform, i);
+        GLint loc = linked ? glGetUniformLocation(pr, u->name) : -1;
+        if (loc >= 0 && u->valued) snap_set_uniform(loc, u->type, u->value);
+        if (loc != u->at && u->at >= 0) {
+            /* The guest keeps the location it was given. */
+            g_hash_table_insert(gles_uloc_map(guest, true), GINT_TO_POINTER(u->at + 1),
+                                GINT_TO_POINTER(loc + 1));
+        }
+    }
+}
+
 static void snap_get_glsl(SnapR *r)
 {
+    /* All are linked before the first is asked about, which waits for it: a browser links them at the same time. */
+    typedef struct { uint32_t guest; GLuint pr; bool linked; GArray *uniforms; } Later;
+    g_autoptr(GArray) later = g_array_new(false, false, sizeof(Later));
     uint32_t *next;
     GHashTable **t = gles_glsl_table(&next);
     uint32_t n;
@@ -1139,29 +1180,20 @@ static void snap_get_glsl(SnapR *r)
 #else
             gles_link_program(pr);
 #endif
-            gles_fetch_link(pr);
         }
         for (uint32_t k = 0; k < MIN(nsh, 16); k++) glDeleteShader(shs[k]);  /* freed with the program */
         g_hash_table_insert(*t, GUINT_TO_POINTER(guest), GUINT_TO_POINTER(pr));
-        uint32_t nuni = sr32(r);
-        if (linked) glUseProgram(pr);
-        for (uint32_t k = 0; k < nuni && !r->bad; k++) {
-            const uint8_t *nm = srbytes(r, &len);
-            if (!nm) break;
-            g_autofree char *name = g_strndup((const char *)nm, len);
-            GLenum type = sr32(r);
-            GLint old_loc = (GLint)sr32(r);
-            const uint8_t *val = srbytes(r, &len);
-            GLint loc = linked ? glGetUniformLocation(pr, name) : -1;
-            if (loc >= 0 && val && len == 16 * sizeof(GLfloat)) {
-                snap_set_uniform(loc, type, (const GLfloat *)val);
-            }
-            if (loc != old_loc && old_loc >= 0) {
-                /* The guest keeps the location it was given. */
-                g_hash_table_insert(gles_uloc_map(guest, true), GINT_TO_POINTER(old_loc + 1),
-                                    GINT_TO_POINTER(loc + 1));
-            }
+        Later l = { guest, pr, linked, snap_get_uniforms(r) };
+        g_array_append_val(later, l);
+    }
+    for (guint i = 0; i < later->len; i++) {
+        Later *l = &g_array_index(later, Later, i);
+        if (l->linked) {
+            gles_fetch_link(l->pr);
+            glUseProgram(l->pr);
         }
+        snap_set_uniforms(l->uniforms, l->guest, l->pr, l->linked);
+        g_array_unref(l->uniforms);
     }
 }
 
@@ -1683,7 +1715,9 @@ static bool gles_snapshot_read(SnapR r)
         h->iosurface = false;
         if (!handle) qatomic_inc(&gles_live_contexts);
         if (objects) snap_get_objects(&r);
+        s.program = gles_glsl_host(h->program);     /* the saved one is the name it had then */
         snap_apply_gl(&s);
+        gles_es2_fetch_use(s.program);
         snap_restore_queries(h);
     }
     gh_current = &gh_legacy;

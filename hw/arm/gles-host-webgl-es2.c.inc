@@ -3,7 +3,8 @@
  * state and command stream it shares. The bridge already holds the guest's buffers and fetches its arrays, so what is left
  * are shaders, programs, uniforms and the draw.
  *
- * WebGL 2 takes GLSL ES 1.00 as it is. Only a link waits for the WebGL thread: the guest asks at once what came of it.
+ * WebGL 2 takes GLSL ES 1.00 as it is. Asking what came of a link waits for the WebGL thread, and the browser: a program
+ * never seen before takes it 100 ms and more, several at the same time no longer than one.
  *
  * shortcut: no cube maps, no depth or float textures; each is refused by name, add what an app turns out to need.
  */
@@ -13,17 +14,20 @@
 #define GL_HALF_FLOAT_OES 0x8D61
 
 typedef struct { char *name; GLenum type; GLint size, at; GLuint (*value)[16]; } Variable;  /* value: a uniform's, per element */
-typedef struct { GArray *uniforms, *attributes; char *log; bool ok; } Linked;
+typedef struct { GArray *uniforms, *attributes; char *log; bool ok, asked; } Linked;  /* asked: the rest is known */
 typedef struct {
     GLuint id;
     GLenum type;                /* of a shader; 0: a program */
     char *source;
     GLuint shader[2];
+    unsigned holders;           /* programs a shader is attached to: deleted, it lasts as long as they do */
+    bool deleted;
     GHashTable *bound;          /* glBindAttribLocation: name -> location + 1 */
     Linked *linked;
 } Glsl;
 
-typedef struct { Cmd c; GLuint id; char *source[2]; GHashTable *bound; Linked *out; } CLink;
+typedef struct { Cmd c; GLuint id; char *source[2]; GHashTable *bound; } CLink;
+typedef struct { Cmd c; GLuint id; Linked *out; } CLinked;
 typedef struct { Cmd c; GLuint id; GLint at; GLenum type; GLsizei count; GLuint value[]; } CUniform;
 typedef struct { bool on, normalized; GLint at, size; GLenum type; uint32_t stride, offset; GLfloat constant[4]; } Source;
 typedef struct { Cmd c; GLuint program, fbo, tex[ES2_UNITS]; GLenum mode; uint32_t first, count, units, sources; bool indexed;
@@ -92,11 +96,34 @@ GLuint es2_glCreateShader(GLenum type)
 GLuint es2_glCreateProgram(void) { return glsl_new(0); }
 GLboolean es2_glIsShader(GLuint name) { Glsl *g = named(glsl_table(), name); return g && g->type; }
 GLboolean es2_glIsProgram(GLuint name) { Glsl *g = named(glsl_table(), name); return g && !g->type; }
-/* shortcut: a shader is gone at once for a program it is still attached to, which its link then reports; GL keeps it. */
-void es2_glDeleteShader(GLuint name) { if (name && glsl(name, false)) g_hash_table_remove(glsl_table(), GUINT_TO_POINTER(name)); }
+static void shader_gone(GLuint name)
+{
+    Glsl *s = named(glsl_table(), name);
+
+    if (s && s->deleted && !s->holders) g_hash_table_remove(glsl_table(), GUINT_TO_POINTER(name));
+}
+static void detach(GLuint *at)
+{
+    Glsl *s = named(glsl_table(), *at);
+
+    if (s) s->holders--;
+    shader_gone(*at);
+    *at = 0;
+}
+void es2_glDeleteShader(GLuint name)
+{
+    Glsl *s = name ? glsl(name, false) : NULL;
+
+    if (!s) return;
+    s->deleted = true;
+    shader_gone(name);
+}
 void es2_glDeleteProgram(GLuint name)
 {
-    if (!name || !glsl(name, true)) return;
+    Glsl *p = name ? glsl(name, true) : NULL;
+
+    if (!p) return;
+    for (int i = 0; i < 2; i++) if (p->shader[i]) detach(&p->shader[i]);
     if (es->program == name) es->program = 0;
     g_hash_table_remove(glsl_table(), GUINT_TO_POINTER(name));
 }
@@ -118,6 +145,7 @@ void es2_glGetShaderiv(GLuint name, GLenum p, GLint *v)
 
     if (!g) return;
     *v = p == GL_SHADER_TYPE ? (GLint)g->type : p == GL_COMPILE_STATUS ? GL_TRUE :
+         p == GL_DELETE_STATUS ? g->deleted :
          p == GL_SHADER_SOURCE_LENGTH ? (g->source ? (GLint)strlen(g->source) + 1 : 0) : 0;
 }
 static void text_out(const char *s, GLsizei size, GLsizei *length, GLchar *out)
@@ -138,13 +166,13 @@ void es2_glAttachShader(GLuint program, GLuint shader)
 
     if (!p || !s) return;
     if (*attachment(p, s)) fail(GL_INVALID_OPERATION);
-    else *attachment(p, s) = shader;
+    else { *attachment(p, s) = shader; s->holders++; }
 }
 void es2_glDetachShader(GLuint program, GLuint shader)
 {
     Glsl *p = glsl(program, true);
 
-    for (int i = 0; p && i < 2; i++) if (p->shader[i] == shader) p->shader[i] = 0;
+    for (int i = 0; p && i < 2; i++) if (shader && p->shader[i] == shader) detach(&p->shader[i]);
 }
 void es2_glGetAttachedShaders(GLuint program, GLsizei most, GLsizei *count, GLuint *out)
 {
@@ -164,6 +192,8 @@ void es2_glBindAttribLocation(GLuint program, GLuint at, const GLchar *name)
 void es2_glLinkProgram(GLuint program)
 {
     Glsl *p = glsl(program, true), *s[2];
+    GHashTableIter it;
+    gpointer name, at;
     CLink *c;
 
     if (!p) return;
@@ -173,28 +203,42 @@ void es2_glLinkProgram(GLuint program)
     p->linked->attributes = variables_new();
     for (int i = 0; i < 2; i++) {
         s[i] = named(glsl_table(), p->shader[i]);
-        if (!s[i] || !s[i]->source) { p->linked->log = g_strdup("a shader is missing"); return; }
+        if (!s[i] || !s[i]->source) { p->linked->log = g_strdup("a shader is missing"); p->linked->asked = true; return; }
     }
     c = emit(C_LINK, sizeof(*c));
     c->id = p->id;
     for (int i = 0; i < 2; i++) c->source[i] = g_strdup(s[i]->source);
-    c->bound = p->bound;
+    c->bound = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    g_hash_table_iter_init(&it, p->bound);
+    while (g_hash_table_iter_next(&it, &name, &at)) g_hash_table_insert(c->bound, g_strdup(name), at);
+    webgl_submit();
+}
+static Linked *asked(Glsl *p)
+{
+    CLinked *c;
+
+    if (!p || !p->linked || p->linked->asked) return p ? p->linked : NULL;
+    c = emit(C_LINKED, sizeof(*c));
+    c->id = p->id;
     c->out = p->linked;
     webgl_submit();
     webgl_wait(submitted, &stats.read_wait_ms);
+    p->linked->asked = true;
+    return p->linked;
 }
 static Linked *linked(GLuint program)
 {
     Glsl *p = glsl(program, true);
+    Linked *l = asked(p);
 
-    if (p && p->linked && p->linked->ok) return p->linked;
+    if (l && l->ok) return l;
     if (p) fail(GL_INVALID_OPERATION);
     return NULL;
 }
 void es2_glGetProgramiv(GLuint program, GLenum pname, GLint *v)
 {
     Glsl *p = glsl(program, true);
-    Linked *l = p ? p->linked : NULL;
+    Linked *l = asked(p);
     GArray *a = !l ? NULL : pname == GL_ACTIVE_UNIFORMS || pname == GL_ACTIVE_UNIFORM_MAX_LENGTH ? l->uniforms : l->attributes;
 
     if (!p) return;
@@ -214,7 +258,8 @@ void es2_glGetProgramiv(GLuint program, GLenum pname, GLint *v)
 void es2_glGetProgramInfoLog(GLuint program, GLsizei size, GLsizei *length, GLchar *out)
 {
     Glsl *p = glsl(program, true);
-    text_out(p && p->linked ? p->linked->log : "", size, length, out);
+    Linked *l = asked(p);
+    text_out(l ? l->log : "", size, length, out);
 }
 void es2_glValidateProgram(GLuint program) { glsl(program, true); }
 void es2_glUseProgram(GLuint program) { if (!program || linked(program)) es->program = program; }
@@ -539,9 +584,7 @@ static char *glsl_salted(char *text, bool fragment)
 static void run_link(CLink *c)
 {
     double t0 = emscripten_get_now();
-    GLuint *name = name_of(c->id), shader[2];
-    Linked *l = c->out;
-    GLint ok = 0, n = 0;
+    GLuint *name = name_of(c->id);
     GHashTableIter it;
     gpointer key, at;
     bool newer = strstr(c->source[1], "GL_OES_standard_derivatives") || strstr(c->source[1], "_shader_texture_lod");
@@ -552,22 +595,39 @@ static void run_link(CLink *c)
     for (int i = 0; i < 2; i++) {
         g_autofree char *source = glsl_saved(c->source[i], i), *text = glsl_salted(newer ? glsl_300(source, i) : g_strdup(source), i);
         const char *p = text;
-        shader[i] = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
-        glShaderSource(shader[i], 1, &p, NULL);
-        glCompileShader(shader[i]);
-        glAttachShader(*name, shader[i]);
+        GLuint shader = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
+        glShaderSource(shader, 1, &p, NULL);
+        glCompileShader(shader);
+        glAttachShader(*name, shader);
+        glDeleteShader(shader);     /* with the program */
+        g_free(c->source[i]);
     }
     g_hash_table_iter_init(&it, c->bound);
     while (g_hash_table_iter_next(&it, &key, &at)) glBindAttribLocation(*name, GPOINTER_TO_UINT(at) - 1, key);
+    g_hash_table_unref(c->bound);
     glLinkProgram(*name);
+    stats.programs++;
+    stats.compile_ms += emscripten_get_now() - t0;
+}
+static void run_linked(CLinked *c)
+{
+    double t0 = emscripten_get_now();
+    GLuint *name = name_of(c->id), shader[2] = { 0 };
+    Linked *l = c->out;
+    GLint ok = 0, n = 0;
+
     glGetProgramiv(*name, GL_LINK_STATUS, &ok);
     l->ok = ok;
     if (!ok) {
-        char log[3][ES2_LOG] = { "", "", "" };
-        for (int i = 0; i < 2; i++) glGetShaderInfoLog(shader[i], ES2_LOG, NULL, log[i]);
+        char log[3][ES2_LOG] = { "", "", "" }, source[2][8192] = { "", "" };
+        glGetAttachedShaders(*name, 2, &n, shader);
+        for (int i = 0; i < n; i++) {
+            glGetShaderInfoLog(shader[i], ES2_LOG, NULL, log[i]);
+            glGetShaderSource(shader[i], sizeof(source[i]), NULL, source[i]);
+        }
         glGetProgramInfoLog(*name, ES2_LOG, NULL, log[2]);
         l->log = g_strconcat(log[0], log[1], log[2], NULL);
-        fprintf(stderr, "[webgl] A GUEST'S PROGRAM DOES NOT LINK: %s\n%s\n----\n%s\n", l->log, c->source[0], c->source[1]);
+        fprintf(stderr, "[webgl] A GUEST'S PROGRAM DOES NOT LINK: %s\n%s\n----\n%s\n", l->log, source[0], source[1]);
     } else {
         char text[256];
         GLint size;
@@ -583,8 +643,6 @@ static void run_link(CLink *c)
             variable_add(l->attributes, text, type, size, glGetAttribLocation(*name, text), false);
         }
     }
-    for (int i = 0; i < 2; i++) { glDeleteShader(shader[i]); g_free(c->source[i]); }
-    stats.programs++;
     stats.compile_ms += emscripten_get_now() - t0;
 }
 static void use_guest_program(GLuint id)

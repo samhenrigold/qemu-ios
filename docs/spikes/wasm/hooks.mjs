@@ -183,7 +183,7 @@ export function connect(guest, M, { env, device }, log) {
   // Which way up: page.html's fitScreen turns the picture by data-turn. A phone that tells its tilt is the iPod: the
   // picture stays put on it, also when the browser turns the page. Otherwise the picture turns as facingNext() says, and
   // the iPod is held that way too, as in the Mac app.
-  let facing = { turn: 0, degrees: 0, by: 'guest' }, tilts = false, started, turnedAt = -TURNING;
+  let facing = guest.facing ?? { turn: 0, degrees: 0, by: 'guest' }, tilts = false, started, turnedAt = -TURNING;
   const turn = () => {
     const now = tilts ? screen.orientation?.angle ?? 0 : facing.turn;
     if (`${now}` === (canvas.dataset.turn ?? '0')) return;
@@ -193,10 +193,11 @@ export function connect(guest, M, { env, device }, log) {
   const face = (next) => {
     const turned = next.turn !== facing.turn;
     if (turned || next.by !== facing.by) log(`page: ${next.front ?? 'Home'} turned ${next.turn} by ${next.by}`);
-    facing = next;
+    guest.facing = facing = next;
     if (turned && !tilts) M._spike_live(97, 0, next.turn > 180 ? next.turn - 360 : next.turn, 0);
     turn();
   };
+  turn();  // a kept device comes back as it was
   addEventListener('devicemotion', function told({ accelerationIncludingGravity: gravity }) {
     if (gravity?.x == null) return;
     removeEventListener('devicemotion', told);
@@ -297,6 +298,14 @@ export function connect(guest, M, { env, device }, log) {
     if (takesFiles) take([...e.dataTransfer.files]);
   });
 
+  // Every app in the guest takes a new region in, and for up to a second a touch has to wait for that. Later than in ten
+  // seconds the wrong clock is worse.
+  let touched = performance.now();
+  for (const type of ['pointerdown', 'pointermove', 'pointerup']) canvas.addEventListener(type, () => { touched = performance.now(); });
+  const nobodyTouches = async () => {
+    for (const until = performance.now() + 10000; performance.now() < until && performance.now() - touched < 2000;) await new Promise((done) => setTimeout(done, 200));
+  };
+
   // The clock in the status bar is otherwise as it was until the guest's next full minute.
   const follow = async () => {
     await guest.agent(`settime ${Math.round(Date.now() / 1000)}`);
@@ -311,8 +320,9 @@ export function connect(guest, M, { env, device }, log) {
     if (device.typing && env.IT_TYPEIN) await guest.agent(`put ${TYPEIN} 755`, await file(env.IT_TYPEIN));
     const bundle = address().get('open');
     if (bundle && /^[\w.-]{1,255}$/.test(bundle)) await guest.agent(`launch ${bundle}`).catch(failed('open'));
-    hasClock = true;
     if (env.IT_REGION) await guest.agent(`put ${REGION} 755`, await file(env.IT_REGION)).then(() => { hasRegion = true; });
+    await nobodyTouches();
+    hasClock = true;
     await follow();
   };
 }

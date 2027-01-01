@@ -26,6 +26,7 @@ export class Guest {
   streams = { last: 0, open: new Set() };  // the installs' numbers, and those not over, whose icons wait
   downloads = 0;  // how many apps come over the line now
   onProgram = () => {};  // told the SHA-1 of an app's executable while it is installed
+  facing;  // how the picture is turned, and by whom (hooks.mjs): a kept device comes back that way
   sideways = new Map();  // by an installed app's bundle, the degrees it is turned by if it starts on its side
 
   constructor() {

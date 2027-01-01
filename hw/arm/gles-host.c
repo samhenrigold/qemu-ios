@@ -7002,6 +7002,13 @@ static char *gles_es2_fetch_glsl(const char *src)
     return g_string_free(out, false);
 }
 
+/* Whether the program now in use reads its own target, and where its copy goes. */
+static void gles_es2_fetch_use(GLuint program)
+{
+    gh.fetch_sampler = program ? glGetUniformLocation(program, "gles_fetch") : -1;
+    gh.fetch_size = program ? glGetUniformLocation(program, "gles_fetch_size") : -1;
+}
+
 /* The framebuffer as far as the viewport reaches, for the draw about to run, on a unit past the guest's 8. */
 static void gles_es2_fetch_refresh(GLint sampler, GLint size, GLuint *tex, GLint *tex_size)
 {
@@ -8277,8 +8284,7 @@ static bool gles_es2_call(CPUState *cpu, uint32_t slot, uint32_t argc,
     }
     case 600:                                      /* gh.program set above */
         gles_es2_use_program(a[0]);
-        gh.fetch_sampler = a[0] ? glGetUniformLocation(a[0], "gles_fetch") : -1;
-        gh.fetch_size = a[0] ? glGetUniformLocation(a[0], "gles_fetch_size") : -1;
+        gles_es2_fetch_use(a[0]);
         break;
     case 601: glValidateProgram(a[0]); break;
 

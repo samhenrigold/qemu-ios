@@ -39,7 +39,7 @@
 <button id="home">Home</button>
 <ul id="apps" hidden></ul>
 <script type="module">
-import { Ahead, drainOps, fetchBytes, LIST_MAX, Nand, placesIn } from './paged-file.mjs';
+import { Ahead, drainOps, fetchBytes, LIST_MAX, Nand, PIECE, placesIn } from './paged-file.mjs';
 import { claimKept, eraseButton, eraseKept, findKept, keepIn, keepIpod, readOps } from './keep.mjs';
 import { Guest, listApps } from './apps.mjs';
 import { fetchAtMost } from './sets.mjs';
@@ -132,7 +132,7 @@ const data = await Promise.all(man.files.map((p) => fetch(`/f${p}`).then((r) => 
 // How much of the saved state has come, until the guest draws from it.
 const coming = document.getElementById('coming');
 async function fetchState(start, end) {
-  const reply = await fetch(`/f${man.state}`, { headers: { Range: `bytes=${start}-${end - 1}` } });
+  const reply = await fetch(`/${man.device.id}/state/${start / PIECE}`);
   if (!reply.ok) throw new Error(`the state: ${reply.status}`);
   const piece = new Uint8Array(await reply.arrayBuffer());
   coming.value = end / man.stateSize;
@@ -146,7 +146,7 @@ log(`page: ${man.files.length} files fetched ${since()}`);
 // the background once the saved state has; for what was not, the guest waits. A run adds what it reads to the recording it
 // was given: two runs differ.
 const chips = Object.entries(man.paged), PAGE = man.device.nandPage, NAND = `/${man.device.id}/nand`;
-const NAND_KEPT = 48 << 20;
+const NAND_KEPT = 32 << 20;
 let recorded = [], restoring = Boolean(man.state);
 const fetches = { requests: 0, bytes: 0, ms: 0, ahead: 0 };
 function fetchRun(place, count) {
@@ -387,7 +387,7 @@ const M = await factory({
       loadingKept = true;
       for (const name of ['mem', 'dev', 'gl', 'phys']) withOps(`/keep.${name}`, kept[name].reduce((sum, b) => sum + b.length, 0), readOps(kept[name]));
       FS.writeFile(nor, kept.nor[0], { canOwn: true });
-      kept = { name: kept.name, at: kept.at, streams: kept.streams, given: kept.given };
+      kept = { name: kept.name, at: kept.at, streams: kept.streams, facing: kept.facing, given: kept.given };
     }
   }],
   print: () => {},
@@ -423,6 +423,7 @@ if (man.env.SPIKE_LIVE) {  // the page is played by hand
   document.body.classList.add('live');
   addEventListener('resize', fitScreen);
   new ResizeObserver(() => requestAnimationFrame(fitScreen)).observe(document.body);
+  guest.facing = kept?.facing;
   takeControls(M, man, log);
   connect(guest, M, man, log);
   const keep = () => keepIpod(guest, { M, FS, withOps, nand, blank: nand.erased, nor, identity: man.identity, home: man.home, kept, log, quiet: () => audio.silent });
@@ -437,7 +438,7 @@ if (man.env.SPIKE_LIVE) {  // the page is played by hand
     back.then((files) => files && keep());  // else nothing takes the old one's place in this visit
   }
 }
-if (man.env.SPIKE_RECORD) import('./record.mjs').then(({ record }) => record(guest, man, log, nand));
+if (man.env.SPIKE_RECORD) import('./record.mjs').then(({ record }) => record(guest, man, log));
 else if (man.apps) listApps(guest, man, log, collectGarbage);
 if (man.archive && man.device.install) showArchive(guest, man, log, collectGarbage);
 else if (man.archive) layOut(man.device);
