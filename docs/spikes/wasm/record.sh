@@ -8,7 +8,7 @@
 #        record.sh BUILD app IPA [SECONDS] OUT/apps/SHA1-OF-ITS-EXECUTABLE.tbs, from its first launch and SECONDS (20) of
 #                                          tapping about in it: what Home's set does not have
 #        record.sh BUILD state NAME...     OUT/NAME.tbs for a saved state NAME, played by interact.py
-#        record.sh BUILD shared            adds to Home's pages those that two or more of OUT/apps read
+#        record.sh BUILD shared            adds to Home's pages those that three or more of OUT/apps read
 # env: OUT (~/Developer/ltm-scratch.noindex/wasm/sets); INTERACT, an interact.py with the cases of other states.
 # Before 2027 the format was another, and those files do not load: record them again. A set is good for every device
 # state, but what is in Home's set is only left out of an app's if that was recorded first.
@@ -73,7 +73,7 @@ case $WHAT in
 import collections, json, sys
 home, *apps = [json.load(open(p)) for p in sys.argv[1:]]
 read = collections.Counter(page for app in apps for page in app)
-more = [page for page, n in read.items() if n > 1 and page not in set(home)]
+more = [page for page, n in read.items() if n > 2 and page not in set(home)]
 json.dump(home + more, open(sys.argv[1], "w"))
 print(f"{len(home)} pages and {len(more)} that apps share")
 PY
