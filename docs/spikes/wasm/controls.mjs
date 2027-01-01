@@ -5,7 +5,9 @@ export const GLASS = { width: 320, height: 480 };
 const FINGERS = 5;            // the digitizer's
 const PRESS_MS = 100;         // the guest looks that long before it takes a button for pressed
 const PINCH_APART = 0.12, PINCH_LEAST = 0.01, PINCH_MOST = 0.6;  // of the width, from the middle: the Mac app's
-const GRAVITY = 9.81, SHAKE_G = 2.5, SHAKE_MS = 900, SWING_MS = 180;
+const GRAVITY = 9.81, SHAKE_G = 2;
+// iPhone OS looks ten times a second, and takes it for a shake when what it feels differs each time and then no more.
+const SHAKE_MS = 1000, PUSH_MS = 100;
 const WHEEL_ENDS = 120;       // ms without a wheel event: the browser does not tell that the fingers left
 const clamp = (value, least, most) => Math.min(Math.max(value, least), most);
 const onGlass = (x, y) => [clamp(x, 0, GLASS.width - 1), clamp(y, 0, GLASS.height - 1)];
@@ -205,8 +207,8 @@ export function takeControls(M, log) {
     if (shaking) return;
     const start = performance.now(), roll = Number(canvas.dataset.turn ?? 0) * Math.PI / 180;
     shaking = setInterval(() => {
-      const since = performance.now() - start, push = SHAKE_G * Math.sin(since * 2 * Math.PI / SWING_MS);
-      if (since < SHAKE_MS) return feel(push - Math.sin(roll), -Math.cos(roll), push / 2);
+      const since = performance.now() - start, push = SHAKE_G * [1, 0, -1, 0][Math.floor(since / PUSH_MS) % 4];
+      if (since < SHAKE_MS) return feel(push * Math.cos(roll) - Math.sin(roll), -push * Math.sin(roll) - Math.cos(roll), push / 2);
       clearInterval(shaking);
       shaking = null;
       tilt();

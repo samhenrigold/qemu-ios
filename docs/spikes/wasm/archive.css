@@ -61,12 +61,12 @@ body.with-archive {
 /* Easier to hit than they are large. */
 #shell :is(.sleep, .volume-up, .volume-down)::before { content: ''; position: absolute; background: #5d6266; border-radius: calc(2 * var(--pixel)); }
 #shell :is(.sleep, .volume-up, .volume-down):active::before { background: #8b9196; }
-#shell .sleep { left: calc(71 * var(--pixel)); top: calc(-13 * var(--pixel)); width: calc(61 * var(--pixel)); height: calc(20 * var(--pixel)); }
-#shell .sleep::before { inset: calc(2 * var(--pixel)) 0 calc(14 * var(--pixel)); }
+#shell .sleep { left: calc(71 * var(--pixel)); top: calc(-13 * var(--pixel)); width: calc(61 * var(--pixel)); height: calc(30 * var(--pixel)); }
+#shell .sleep::before { inset: calc(2 * var(--pixel)) 0 calc(24 * var(--pixel)); }
 #shell .volume-up { top: calc(129 * var(--pixel)); }
 #shell .volume-down { top: calc(204 * var(--pixel)); }
-#shell :is(.volume-up, .volume-down) { left: calc(-13 * var(--pixel)); width: calc(20 * var(--pixel)); height: calc(50 * var(--pixel)); }
-#shell :is(.volume-up, .volume-down)::before { inset: 0 calc(14 * var(--pixel)) 0 calc(2 * var(--pixel)); }
+#shell :is(.volume-up, .volume-down) { left: calc(-13 * var(--pixel)); width: calc(30 * var(--pixel)); height: calc(50 * var(--pixel)); }
+#shell :is(.volume-up, .volume-down)::before { inset: 0 calc(24 * var(--pixel)) 0 calc(2 * var(--pixel)); }
 /* A link the iPod opens, over the foot of the list: never over the iPod or Home, and nothing moves for it. */
 .with-archive #link { width: 22rem; padding-right: calc(1rem + env(safe-area-inset-right)); padding-bottom: calc(.75rem + env(safe-area-inset-bottom)); border-top: 1px solid color-mix(in srgb, CanvasText 15%, transparent); }
 /* On a phone on its side with the iPod on its side too, the iPod has the whole screen, and the link its left. */

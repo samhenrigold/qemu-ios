@@ -205,7 +205,7 @@ export function connect(guest, M, { env }, log) {
   });
   // Home is upright, which the guest tells only once the app is gone.
   const atHome = () => face({ ...facing, turn: 0, by: 'guest' });
-  document.getElementById('home').addEventListener('click', atHome);
+  for (const home of document.querySelectorAll('#home, #shell .home')) home.addEventListener('click', atHome);
   addEventListener('keyup', (e) => { if (e.key === 'h' && !elsewhere(e.target)) atHome(); });
   const report = (text) => {
     if (!text) return;
