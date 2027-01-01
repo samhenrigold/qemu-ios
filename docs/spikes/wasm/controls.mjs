@@ -28,7 +28,7 @@ export function fitScreen() {
   const turned = Number(canvas.dataset.turn ?? 0), across = turned % 180 !== 0;
   const fits = (width, height, [w, h]) => ratio * Math.min(width / (across ? h : w), height / (across ? w : h));
   const device = box.parentElement, whole = alone || coarse ? 0 : Math.floor(fits(device.clientWidth, device.clientHeight, [BODY.width + BODY.edge, BODY.height + BODY.edge]));
-  const body = whole >= ratio;
+  const body = whole >= ratio && 'body' in document.body.dataset;
   document.body.classList.toggle('with-body', body);
   const width = box.clientWidth - (beside ? 208 : 0), height = alone ? innerHeight - (coarse && !beside ? 64 : 0) : box.clientHeight;
   const most = fits(width, height, [GLASS.width, GLASS.height]);

@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Resumes a saved run natively, drives it by touch and tilt, and saves where that leads as another run.
 usage: save-app.py FROM NAME QEMU-BINARY STEP... [-- QEMU ARGS, e.g. -icount shift=0]
+  FROM: a run with a state; or one without, or a base firmwarekit prepared (a path), which is booted: its first step is `lit`
   -> ~/Developer/ltm-scratch.noindex/wasm/run/NAME/{state.bin,screen.ppm,nand,nor-rw.bin}
-A state saved with -icount needs it again, and STRETCH=2: a busy guest then runs behind the waits. Steps: tap:X:Y  hold:X:Y:SECONDS  drag:X:Y:X2:Y2[:SECONDS-HELD]  tilt:ROLL:PITCH
+A state saved with -icount needs it again; waits then go by the guest's clock, which a busy guest runs behind. Steps: tap:X:Y  hold:X:Y:SECONDS  drag:X:Y:X2:Y2[:SECONDS-HELD]  tilt:ROLL:PITCH
 land (from here on X and Y are those of a landscape screen, 480x320, its Home button to the right)
-pose:flat|upright  wait:SECONDS  home  shot:LABEL (LABEL.ppm beside the state)  put:FILE:MODE:GUEST-PATH  fetch:GUEST-PATH:FILE
+pose:flat|upright  wait:SECONDS  lit (until the screen first lights after the boot logo: LUMA)  home  shot:LABEL (LABEL.ppm beside the state)  put:FILE:MODE:GUEST-PATH  fetch:GUEST-PATH:FILE
 agent:OP (contrib/it-agent, its answer printed)  install:IPA
-run:GUEST-PATH[:ARGUMENT...] (as root, its output printed)  nosave (only look, keep no state)."""
+run:GUEST-PATH[:ARGUMENT...] (as root, its output printed)  mark:LABEL (the probe's last line: the instructions and guest time so far)
+nosave (only look, keep no state)."""
 import atexit, base64, json, os, shutil, signal, socket, subprocess, sys, time
 
 start, name, binary = sys.argv[1:4]
+base = start if start.startswith("/") else None
 rest = sys.argv[4:]
 split = rest.index("--") if "--" in rest else len(rest)
 steps, extra = rest[:split], rest[split + 1:]
@@ -17,9 +20,11 @@ here = os.path.dirname(os.path.abspath(__file__))
 runs = os.path.expanduser("~/Developer/ltm-scratch.noindex/wasm/run")
 run, sock = f"{runs}/{name}", f"/tmp/wasmspike-{name}.qmp"
 shutil.rmtree(run, ignore_errors=True)  # a previous run's stderr.log would read as resumed
+source = {"BASE": base} if base else {"FROM": start}
+cold = base or not os.path.exists(f"{runs}/{start}/state.bin")
 proc = subprocess.Popen(
-    [f"{here}/run.sh", name, "0", "--", binary, "--", *extra, "-incoming", f"file:{runs}/{start}/state.bin",
-     "-qmp", f"unix:{sock},server=on,wait=off"], env=dict(os.environ, FROM=start), start_new_session=True)
+    [f"{here}/run.sh", name, "0", "--", binary, "--", *extra, *([] if cold else ["-incoming", f"file:{runs}/{start}/state.bin"]),
+     "-qmp", f"unix:{sock},server=on,wait=off"], env=({"SPIKE_EVERY_MS": "100"} if "-icount" in extra else {}) | os.environ | source, start_new_session=True)
 atexit.register(lambda: proc.poll() is None and os.killpg(proc.pid, signal.SIGTERM))  # a failed step leaves nothing running
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # nor does a time limit
 
@@ -52,16 +57,26 @@ def qmp(cmd, **args):
 
 
 qmp("qmp_capabilities")
-qmp("cont")  # not SPIKE_CONT, which would run it again after the stop below
+if not cold:
+    qmp("cont")  # not SPIKE_CONT, which would run it again after the stop below
 
 
 landscape = False
+board = json.load(open(open(f"{run}/base").read().strip() + "/device.lock.json"))["board"]
+width, height = (1024, 768) if board == "k48ap" else (320, 480)
+
+
+def lit(level="0.1", limit="240"):
+    end = time.time() + float(limit)
+    while not (seen := read(f"{run}/stderr.log").split("luma=")[1:]) or float(seen[-1].split()[0]) < float(level):
+        assert proc.poll() is None and time.time() < end, f"never lit: see {run}"
+        time.sleep(0.5)
 
 
 def touch(x, y, down=None):
     if landscape:
         x, y = 320 - y, x
-    events = [{"type": "abs", "data": {"axis": a, "value": int(v * 32767 / size)}} for a, v, size in (("x", x, 320), ("y", y, 480))]
+    events = [{"type": "abs", "data": {"axis": a, "value": int(v * 32767 / size)}} for a, v, size in (("x", x, width), ("y", y, height))]
     if down is not None:
         events.append({"type": "btn", "data": {"button": "left", "down": down}})
     qmp("input-send-event", events=events)
@@ -69,7 +84,7 @@ def touch(x, y, down=None):
 
 def hold(x, y, seconds):
     touch(x, y, True)
-    time.sleep(seconds)
+    wait(seconds)
     touch(x, y, False)
 
 
@@ -89,6 +104,10 @@ def tilt(roll, pitch):
 
 def home():
     for down in (True, False):
+        if board in ("n18ap", "n88ap"):     # their machine has no key for it
+            qmp("qom-set", path="/machine", property="button-home", value=down)
+            time.sleep(0.15)
+            continue
         qmp("input-send-event", events=[{"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": k}}}
                                         for k in ("meta_l", "shift", "h")])
         time.sleep(0.15)
@@ -132,7 +151,7 @@ def install(ipa):
     """Through contrib/it-install, whose build IT_INSTALL names, as the page does it."""
     stream = f"{run}/app.stream"
     with open(stream, "wb") as out:
-        subprocess.run(["node", f"{here}/ipa.mjs", ipa], stdout=out, check=True)
+        subprocess.run(["node", f"{here}/ipa.mjs", ipa, str(json.load(open(f"{run}/device.json"))["cpu"])], stdout=out, check=True)
     put(os.environ["IT_INSTALL"], "755", "/var/tmp/it_install")
     agent("dlicon add 1")
     qmp("qom-set", path="/machine", property="agent-stream", value=stream)
@@ -161,13 +180,24 @@ def turn():
     landscape = True
 
 
+def wait(seconds):
+    if "-icount" not in extra:
+        return time.sleep(float(seconds))
+    guest = lambda: float(read(f"{run}/stderr.log").split(" vt=")[-1].split()[0])
+    end = guest() + float(seconds)
+    while guest() < end:
+        assert proc.poll() is None, f"stopped: see {run}/stderr.log"
+        time.sleep(0.05)
+
+
 OPS = {
     "tap": lambda x, y: hold(float(x), float(y), 0.1),
     "hold": lambda *a: hold(*numbers(a)),
     "drag": lambda *a: drag(*numbers(a)),
     "tilt": lambda *a: tilt(*numbers(a)),
     "pose": lambda pose: qmp("qom-set", path="/machine", property="accel-pose", value=pose),
-    "wait": lambda seconds: time.sleep(float(seconds) * float(os.environ.get("STRETCH", 1))),
+    "wait": wait,
+    "lit": lit,
     "home": home,
     "land": turn,
     "shot": shot,
@@ -176,6 +206,7 @@ OPS = {
     "install": install,
     "agent": lambda *op: show(agent(":".join(op))),
     "run": lambda *argv: show(agent("spawn", "".join(f"{a}\0" for a in argv).encode())),
+    "mark": lambda label: print(label, [line for line in read(f"{run}/stderr.log").splitlines() if line.startswith(("spike t", "fpmix"))][-2:]),
     "nosave": lambda: None,
 }
 for step in steps:

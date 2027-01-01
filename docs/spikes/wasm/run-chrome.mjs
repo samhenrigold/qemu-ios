@@ -8,11 +8,13 @@
 // The page's log goes to stderr, its final canvas next to SPIKE_SHOT as a .png, the blocks of IT_TB_RECORD=/FILE as
 // FILE. CHROME_SECS (900) is the time limit.
 // SERVE=PORT only serves the page there, for a browser of your own, until it is stopped (play.sh).
+// DEVICE=FILE describes the device to the page (machine.py, which run.sh calls).
 // APPS=FILE lists apps beside the iPod, to be installed while it runs (IT_INSTALL: contrib/it-install's build), as JSON:
 //   [{ name, bundle, size, sha1, file, icon? }, or { name, copy } for legacystore.app's copy of that number]
 // SETS=DIR has what was recorded for apps, SHA1-OF-THE-EXECUTABLE.tbs and .jsonl (sets.mjs).
 // ARCHIVE=ORIGIN lists all of legacystore.app's apps, from there or from a copy of the site. A copy at http: is asked through
-//   this server, as /archive/: a phone could not reach it. SYMBOLS=FILE: symbols.py's output, to check an app against.
+//   this server, as /archive/: a phone could not reach it. SYMBOLS=FILE: symbols.py's output, to check an app against
+//   (default: the device's install.symbols).
 // MEM_EVERY=SECONDS logs the page process's memory footprint that often (WebKit: then each of page and GPU process).
 import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -21,7 +23,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { PAGE, pageAt, RUN } from './paged-file.mjs';
+import { pageAt, RUN } from './paged-file.mjs';
 
 const argv = process.argv.slice(2);
 const chromeFlags = argv.splice(0, argv.findIndex((a) => !a.startsWith('--')));
@@ -40,10 +42,12 @@ for (const p of new Set([...args, ...Object.values(env)].flatMap((a) => a.split(
   }
 }
 const apps = process.env.APPS && JSON.parse(fs.readFileSync(process.env.APPS));
-const site = process.env.ARCHIVE, through = site?.startsWith('http:'), symbols = process.env.SYMBOLS && '/symbols.txt';
+const device = JSON.parse(fs.readFileSync(process.env.DEVICE)), PAGE = device.nandPage;
+const site = process.env.ARCHIVE, through = site?.startsWith('http:'),
+  symbolsFile = process.env.SYMBOLS ?? device.install?.symbols, symbols = symbolsFile && '/symbols.txt';
 // What a kept iPod (keep.mjs) has to come from: this build and this saved state, by what is in them, so that a copy does.
 const identity = [path.join(path.dirname(path.resolve(modPath)), 'qemu-system-arm.wasm'), ...(state ? [state] : [])].reduce((hash, file) => hash.update(fs.readFileSync(file)), crypto.createHash('sha256')).digest('hex');
-const manifest = JSON.stringify({ identity, archive: through ? '/archive' : site, symbols, apps, args, env, files, paged, state, stateSize: state && fs.statSync(state).size, dirs: [...dirs] });
+const manifest = JSON.stringify({ device, identity, archive: through ? '/archive' : site, symbols, apps, args, env, files, paged, state, stateSize: state && fs.statSync(state).size, dirs: [...dirs] });
 const here = import.meta.dirname, build = path.dirname(path.resolve(modPath));
 const routes = new Map([
   ['/', path.join(here, 'page.html')],
@@ -58,7 +62,7 @@ const routes = new Map([
   ['/warm-programs.mjs', path.join(here, 'warm-programs.mjs')],
   ['/archive.mjs', path.join(here, 'archive.mjs')],
   ['/archive.css', path.join(here, 'archive.css')],
-  ...(symbols ? [[symbols, process.env.SYMBOLS]] : []),
+  ...(symbols ? [[symbols, symbolsFile]] : []),
   ['/watch.mjs', path.join(here, 'watch.mjs')],
   ['/audio-worklet.mjs', path.join(here, 'audio-worklet.mjs')],
   ['/qemu-system-arm.js', path.join(build, 'qemu-system-arm.js')],

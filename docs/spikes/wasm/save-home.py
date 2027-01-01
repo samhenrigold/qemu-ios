@@ -100,7 +100,8 @@ def save(directory):
     print(directory, "luma", luma()[0], qmp("screendump", filename=f"{directory}/{'screen' if directory != run else 'home'}.ppm"))
     qmp("stop")
     if directory != run:
-        shutil.copy(f"{run}/nor-rw.bin", directory)
+        for name in ("nor-rw.bin", "base"):
+            shutil.copy(f"{run}/{name}", directory)
         subprocess.run(["cp", "-cR", f"{run}/nand", directory], check=True)
     t = time.time()
     print(qmp("migrate", uri=f"file:{directory}/state.bin"))

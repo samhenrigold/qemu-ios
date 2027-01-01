@@ -1,9 +1,9 @@
 // node --test paged-file.test.mjs
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { drainOps, fetchBytes, Nand, PAGE, pageAt, placeOf, RUN } from './paged-file.mjs';
+import { drainOps, fetchBytes, Nand, pageAt, placeOf, RUN } from './paged-file.mjs';
 
-const CHIPS = 4, size = 512 * PAGE;
+const PAGE = 2048 + 64, CHIPS = 4, size = 512 * PAGE;
 const source = Uint8Array.from({ length: size }, (_, i) => i * 31 + (i >> 8));
 const chipPage = (chip, page) => source.slice(page * PAGE, (page + 1) * PAGE).map((b) => b ^ (chip * 85));
 
@@ -14,7 +14,7 @@ function nand(limit) {
     const run = new Uint8Array(RUN * PAGE);
     for (let i = 0; i < RUN; i++) run.set(chipPage(...pageAt(CHIPS, first + i)), i * PAGE);
     return run;
-  });
+  }, PAGE);
   return { n, fetched };
 }
 

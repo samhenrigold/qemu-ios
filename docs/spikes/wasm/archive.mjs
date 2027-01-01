@@ -1,10 +1,11 @@
 // legacystore.app's whole archive beside the iPod: a sidebar, or on a narrow screen a sheet to drag up. Its answers hold only
 // what this iPod runs, so nothing else is listed: it could not be installed, and most of the archive is made for later ones.
 import { download, GAVE_WAY } from './apps.mjs';
+import { appsPlace } from './keep.mjs';
 import { GLASS } from './controls.mjs';
 import { refusal } from './ipa.mjs';
 
-const IPOD = 'device=iPod2,1&os=3.1.3&limit=50';
+const BUILT_FOR = { armv6: 6, armv7: 9 };  // by the cpusubtype that runs it, as device.cpu
 const TYPING_MS = 300, FLYING_MS = 100;  // typing has stopped, and the list has slowed down enough to look at
 const PAGES_KEPT = 6;
 const MOST = 512 << 20;  // bytes of an .ipa, which the page holds in memory
@@ -23,7 +24,8 @@ const MARKUP = `
   <div id="list"><ul role="list"></ul><p id="message"></p></div>
   <p id="said" role="status"></p>`;
 
-export function showArchive(guest, { archive, symbols, env }, log, collectGarbage) {
+export function showArchive(guest, { archive, symbols, env, device }, log, collectGarbage) {
+  const forDevice = new URLSearchParams({ device: device.install.device, os: device.install.os, limit: 50 });
   const complain = (e) => log(`page: ${e.stack ?? e}`);
   const body = document.body, side = document.createElement('aside');
   side.id = 'archive';
@@ -54,7 +56,7 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
   function start() {
     search?.abort();
     search = new AbortController();
-    const url = new URL(`${archive}/api/emulator/apps?${IPOD}`, location);
+    const url = new URL(`${archive}/api/emulator/apps?${forDevice}`, location);
     for (const [name, value] of new FormData(form)) if (value.trim()) url.searchParams.set(name, value.trim());
     url.searchParams.set('cursor', '');
     pages = [{ start: 0, size: 0 }];
@@ -161,7 +163,7 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
     return new Uint8Array(await reply.arrayBuffer());
   };
   // The .ipa of each installed app stays in the browser's cache, and the next visit installs it again (as in apps.mjs).
-  const kept = caches.open('installed'), keyOf = (app) => `/installed/archive/${encodeURIComponent(app.bundle_id)}`;
+  const kept = caches.open('installed'), keyOf = (app) => appsPlace() + encodeURIComponent(app.bundle_id);
   let busy = 0, hurry = 0;  // installs under way, and those the visitor waits for
   async function install(asked, before) {
     if (asked.size > MOST) return say(asked, { text: 'Install', about: 'Too large', disabled: true });
@@ -182,7 +184,7 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
         got = seconds();
         say(asked, { text: 'Installing', busy: true });
         system ??= symbols && new Set(new TextDecoder().decode(await read(symbols)).split('\n'));
-        reason = await refusal(ipa, system).catch((e) => {
+        reason = await refusal(ipa, system, guest.cpu).catch((e) => {
           complain(e);
           return 'Damaged';
         });
@@ -229,7 +231,7 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
   async function installKept() {
     const cache = await kept;
     for (const request of await cache.keys()) {
-      if (!new URL(request.url).pathname.startsWith('/installed/archive/')) continue;
+      if (!new URL(request.url).pathname.startsWith(appsPlace())) continue;
       const reply = await cache.match(request), app = JSON.parse(decodeURIComponent(reply.headers.get('X-App')));
       waiting.push({ app, reply });
       say(app, { text: 'Open', about: app.about, waiting: true });
@@ -272,9 +274,9 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
     };
     const { data = [] } = await ask(`/api/v1/apps/${app_url.split('/').at(-1)}/versions`);
     const asksLess = (v) => v.minimum_os_version && v.minimum_os_version.localeCompare(min_os ?? '', 'en', { numeric: true }) < 0;
-    const copies = data.filter(asksLess).flatMap((v) => v.copies).filter((c) => c.install_status === 'installable' && c.architectures?.includes('armv6'));
+    const copies = data.filter(asksLess).flatMap((v) => v.copies).filter((c) => c.install_status === 'installable' && c.architectures?.some((name) => BUILT_FOR[name] <= device.cpu));
     for (const { ipa_id } of copies.slice(0, COPIES_TRIED)) {
-      const { apps } = await ask(`/api/emulator/apps?${IPOD}&ipa_id=${ipa_id}`);
+      const { apps } = await ask(`/api/emulator/apps?${forDevice}&ipa_id=${ipa_id}`);
       if (apps) return trim(apps[0]);
     }
   }

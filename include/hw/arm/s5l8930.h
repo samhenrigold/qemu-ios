@@ -81,6 +81,7 @@ void s5l8930_iop_core_run(DeviceState *dev, uint32_t fw_base, uint32_t fw_size);
 void s5l8930_iop_core_stop(DeviceState *dev);
 void s5l8930_iop_core_set_iop(DeviceState *dev, DeviceState *iop);
 void s5l8930_iop_trace_rings(DeviceState *iop);
+void s5l8930_iop_core_rest(DeviceState *dev);
 
 static inline hwaddr s5l8930_iop_pa(hwaddr a)
 {

@@ -1,5 +1,5 @@
-/* The GL the bridge calls in a browser (gles-host-webgl.c): OpenGL ES 1.1 on WebGL 2, in place of gles-host-angle-gl.h's
- * entry points into ANGLE. The programmable pipeline's names raise GL_INVALID_OPERATION, as in any ES 1.1 context. */
+/* The GL the bridge calls in a browser (gles-host-webgl.c): OpenGL ES 1.1 and 2.0 on WebGL 2, in place of
+ * gles-host-angle-gl.h's entry points into ANGLE. Names there is nothing for raise GL_INVALID_OPERATION. */
 #ifndef HW_ARM_GLES_HOST_WEBGL_H
 #define HW_ARM_GLES_HOST_WEBGL_H
 
@@ -12,7 +12,7 @@ typedef struct Es1Context Es1Context;
 
 /* Whether the page gives WebGL 2. Starts the thread that draws. */
 bool es1_available(void);
-Es1Context *es1_create(Es1Context *share);
+Es1Context *es1_create(Es1Context *share, bool es2);
 void es1_destroy(Es1Context *c);
 void es1_make_current(Es1Context *c);
 int es1_none(void);
@@ -160,6 +160,61 @@ extern __typeof__(glIsFenceNV) es1_glIsFenceNV;
 extern __typeof__(glTestFenceNV) es1_glTestFenceNV;
 extern __typeof__(glFinishFenceNV) es1_glFinishFenceNV;
 
+extern __typeof__(glAttachShader) es2_glAttachShader;
+extern __typeof__(glBindAttribLocation) es2_glBindAttribLocation;
+extern __typeof__(glBlendColor) es2_glBlendColor;
+extern __typeof__(glCompileShader) es2_glCompileShader;
+extern __typeof__(glCreateProgram) es2_glCreateProgram;
+extern __typeof__(glCreateShader) es2_glCreateShader;
+extern __typeof__(glDeleteProgram) es2_glDeleteProgram;
+extern __typeof__(glDeleteShader) es2_glDeleteShader;
+extern __typeof__(glDetachShader) es2_glDetachShader;
+extern __typeof__(glDisableVertexAttribArray) es2_glDisableVertexAttribArray;
+extern __typeof__(glEnableVertexAttribArray) es2_glEnableVertexAttribArray;
+extern __typeof__(glGetActiveAttrib) es2_glGetActiveAttrib;
+extern __typeof__(glGetActiveUniform) es2_glGetActiveUniform;
+extern __typeof__(glGetAttachedShaders) es2_glGetAttachedShaders;
+extern __typeof__(glGetAttribLocation) es2_glGetAttribLocation;
+extern __typeof__(glGetProgramInfoLog) es2_glGetProgramInfoLog;
+extern __typeof__(glGetProgramiv) es2_glGetProgramiv;
+extern __typeof__(glGetShaderInfoLog) es2_glGetShaderInfoLog;
+extern __typeof__(glGetShaderSource) es2_glGetShaderSource;
+extern __typeof__(glGetShaderiv) es2_glGetShaderiv;
+extern __typeof__(glGetUniformLocation) es2_glGetUniformLocation;
+extern __typeof__(glGetUniformfv) es2_glGetUniformfv;
+extern __typeof__(glGetUniformiv) es2_glGetUniformiv;
+extern __typeof__(glGetVertexAttribfv) es2_glGetVertexAttribfv;
+extern __typeof__(glIsProgram) es2_glIsProgram;
+extern __typeof__(glIsShader) es2_glIsShader;
+extern __typeof__(glLinkProgram) es2_glLinkProgram;
+extern __typeof__(glShaderSource) es2_glShaderSource;
+extern __typeof__(glStencilFuncSeparate) es2_glStencilFuncSeparate;
+extern __typeof__(glStencilMaskSeparate) es2_glStencilMaskSeparate;
+extern __typeof__(glStencilOpSeparate) es2_glStencilOpSeparate;
+extern __typeof__(glUniform1f) es2_glUniform1f;
+extern __typeof__(glUniform1fv) es2_glUniform1fv;
+extern __typeof__(glUniform1i) es2_glUniform1i;
+extern __typeof__(glUniform1iv) es2_glUniform1iv;
+extern __typeof__(glUniform2f) es2_glUniform2f;
+extern __typeof__(glUniform2fv) es2_glUniform2fv;
+extern __typeof__(glUniform2i) es2_glUniform2i;
+extern __typeof__(glUniform2iv) es2_glUniform2iv;
+extern __typeof__(glUniform3f) es2_glUniform3f;
+extern __typeof__(glUniform3fv) es2_glUniform3fv;
+extern __typeof__(glUniform3i) es2_glUniform3i;
+extern __typeof__(glUniform3iv) es2_glUniform3iv;
+extern __typeof__(glUniform4f) es2_glUniform4f;
+extern __typeof__(glUniform4fv) es2_glUniform4fv;
+extern __typeof__(glUniform4i) es2_glUniform4i;
+extern __typeof__(glUniform4iv) es2_glUniform4iv;
+extern __typeof__(glUniformMatrix2fv) es2_glUniformMatrix2fv;
+extern __typeof__(glUniformMatrix3fv) es2_glUniformMatrix3fv;
+extern __typeof__(glUniformMatrix4fv) es2_glUniformMatrix4fv;
+extern __typeof__(glUseProgram) es2_glUseProgram;
+extern __typeof__(glValidateProgram) es2_glValidateProgram;
+extern __typeof__(glVertexAttrib4fv) es2_glVertexAttrib4fv;
+extern __typeof__(glVertexAttribPointer) es2_glVertexAttribPointer;
+
 #ifndef ES1_IMPLEMENTATION
 #define glActiveTexture es1_glActiveTexture
 #define glAlphaFunc es1_glAlphaFunc
@@ -281,88 +336,88 @@ extern __typeof__(glFinishFenceNV) es1_glFinishFenceNV;
 #define glTestFenceNV es1_glTestFenceNV
 #define glFinishFenceNV es1_glFinishFenceNV
 
-#define glAttachShader(...) es1_none()
+#define glAttachShader es2_glAttachShader
 #define glBeginQuery(...) es1_none()
-#define glBindAttribLocation(...) es1_none()
-#define glBindFramebuffer(...) es1_none()
-#define glBindRenderbuffer(...) es1_none()
-#define glBlendColor(...) es1_none()
+#define glBindAttribLocation es2_glBindAttribLocation
+#define glBindFramebuffer es1_glBindFramebufferOES
+#define glBindRenderbuffer es1_glBindRenderbufferOES
+#define glBlendColor es2_glBlendColor
 #define glBlitFramebuffer(...) es1_none()
-#define glCheckFramebufferStatus(...) es1_none()
-#define glCompileShader(...) es1_none()
-#define glCreateProgram(...) es1_none()
-#define glCreateShader(...) es1_none()
-#define glDeleteFramebuffers(...) es1_none()
-#define glDeleteProgram(...) es1_none()
+#define glCheckFramebufferStatus es1_glCheckFramebufferStatusOES
+#define glCompileShader es2_glCompileShader
+#define glCreateProgram es2_glCreateProgram
+#define glCreateShader es2_glCreateShader
+#define glDeleteFramebuffers es1_glDeleteFramebuffersOES
+#define glDeleteProgram es2_glDeleteProgram
 #define glDeleteQueries(...) es1_none()
-#define glDeleteRenderbuffers(...) es1_none()
-#define glDeleteShader(...) es1_none()
-#define glDetachShader(...) es1_none()
-#define glDisableVertexAttribArray(...) es1_none()
-#define glEnableVertexAttribArray(...) es1_none()
+#define glDeleteRenderbuffers es1_glDeleteRenderbuffersOES
+#define glDeleteShader es2_glDeleteShader
+#define glDetachShader es2_glDetachShader
+#define glDisableVertexAttribArray es2_glDisableVertexAttribArray
+#define glEnableVertexAttribArray es2_glEnableVertexAttribArray
 #define glEndQuery(...) es1_none()
-#define glFramebufferRenderbuffer(...) es1_none()
-#define glFramebufferTexture2D(...) es1_none()
-#define glGenerateMipmap(...) es1_none()
-#define glGenFramebuffers(...) es1_none()
+#define glFramebufferRenderbuffer es1_glFramebufferRenderbufferOES
+#define glFramebufferTexture2D es1_glFramebufferTexture2DOES
+#define glGenerateMipmap es1_glGenerateMipmapOES
+#define glGenFramebuffers es1_glGenFramebuffersOES
 #define glGenQueries(...) es1_none()
-#define glGenRenderbuffers(...) es1_none()
-#define glGetActiveAttrib(...) es1_none()
-#define glGetActiveUniform(...) es1_none()
-#define glGetAttachedShaders(...) es1_none()
-#define glGetAttribLocation(...) es1_none()
-#define glGetFramebufferAttachmentParameteriv(...) es1_none()
-#define glGetProgramInfoLog(...) es1_none()
-#define glGetProgramiv(...) es1_none()
+#define glGenRenderbuffers es1_glGenRenderbuffersOES
+#define glGetActiveAttrib es2_glGetActiveAttrib
+#define glGetActiveUniform es2_glGetActiveUniform
+#define glGetAttachedShaders es2_glGetAttachedShaders
+#define glGetAttribLocation es2_glGetAttribLocation
+#define glGetFramebufferAttachmentParameteriv es1_glGetFramebufferAttachmentParameterivOES
+#define glGetProgramInfoLog es2_glGetProgramInfoLog
+#define glGetProgramiv es2_glGetProgramiv
 #define glGetQueryObjectuiv(...) es1_none()
 #define glGetQueryiv(...) es1_none()
-#define glGetRenderbufferParameteriv(...) es1_none()
-#define glGetShaderInfoLog(...) es1_none()
-#define glGetShaderSource(...) es1_none()
-#define glGetShaderiv(...) es1_none()
-#define glGetUniformLocation(...) es1_none()
-#define glGetUniformfv(...) es1_none()
-#define glGetUniformiv(...) es1_none()
+#define glGetRenderbufferParameteriv es1_glGetRenderbufferParameterivOES
+#define glGetShaderInfoLog es2_glGetShaderInfoLog
+#define glGetShaderSource es2_glGetShaderSource
+#define glGetShaderiv es2_glGetShaderiv
+#define glGetUniformLocation es2_glGetUniformLocation
+#define glGetUniformfv es2_glGetUniformfv
+#define glGetUniformiv es2_glGetUniformiv
 #define glGetVertexAttribPointerv(...) es1_none()
-#define glGetVertexAttribfv(...) es1_none()
+#define glGetVertexAttribfv es2_glGetVertexAttribfv
 #define glGetVertexAttribiv(...) es1_none()
-#define glIsFramebuffer(...) es1_none()
-#define glIsProgram(...) es1_none()
-#define glIsRenderbuffer(...) es1_none()
-#define glIsShader(...) es1_none()
-#define glLinkProgram(...) es1_none()
-#define glRenderbufferStorage(...) es1_none()
-#define glShaderSource(...) es1_none()
-#define glStencilFuncSeparate(...) es1_none()
-#define glStencilMaskSeparate(...) es1_none()
-#define glStencilOpSeparate(...) es1_none()
-#define glUniform1f(...) es1_none()
-#define glUniform1fv(...) es1_none()
-#define glUniform1i(...) es1_none()
-#define glUniform1iv(...) es1_none()
-#define glUniform2f(...) es1_none()
-#define glUniform2fv(...) es1_none()
-#define glUniform2i(...) es1_none()
-#define glUniform2iv(...) es1_none()
-#define glUniform3f(...) es1_none()
-#define glUniform3fv(...) es1_none()
-#define glUniform3i(...) es1_none()
-#define glUniform3iv(...) es1_none()
-#define glUniform4f(...) es1_none()
-#define glUniform4fv(...) es1_none()
-#define glUniform4i(...) es1_none()
-#define glUniform4iv(...) es1_none()
-#define glUniformMatrix2fv(...) es1_none()
-#define glUniformMatrix3fv(...) es1_none()
-#define glUniformMatrix4fv(...) es1_none()
-#define glUseProgram(...) es1_none()
-#define glValidateProgram(...) es1_none()
+#define glIsFramebuffer es1_glIsFramebufferOES
+#define glIsProgram es2_glIsProgram
+#define glIsRenderbuffer es1_glIsRenderbufferOES
+#define glIsShader es2_glIsShader
+#define glLinkProgram es2_glLinkProgram
+#define glRenderbufferStorage es1_glRenderbufferStorageOES
+#define glShaderSource es2_glShaderSource
+#define glStencilFuncSeparate es2_glStencilFuncSeparate
+#define glStencilMaskSeparate es2_glStencilMaskSeparate
+#define glStencilOpSeparate es2_glStencilOpSeparate
+#define glUniform1f es2_glUniform1f
+#define glUniform1fv es2_glUniform1fv
+#define glUniform1i es2_glUniform1i
+#define glUniform1iv es2_glUniform1iv
+#define glUniform2f es2_glUniform2f
+#define glUniform2fv es2_glUniform2fv
+#define glUniform2i es2_glUniform2i
+#define glUniform2iv es2_glUniform2iv
+#define glUniform3f es2_glUniform3f
+#define glUniform3fv es2_glUniform3fv
+#define glUniform3i es2_glUniform3i
+#define glUniform3iv es2_glUniform3iv
+#define glUniform4f es2_glUniform4f
+#define glUniform4fv es2_glUniform4fv
+#define glUniform4i es2_glUniform4i
+#define glUniform4iv es2_glUniform4iv
+#define glUniformMatrix2fv es2_glUniformMatrix2fv
+#define glUniformMatrix3fv es2_glUniformMatrix3fv
+#define glUniformMatrix4fv es2_glUniformMatrix4fv
+#define glUseProgram es2_glUseProgram
+#define glValidateProgram es2_glValidateProgram
 #define glVertexAttrib1f(...) es1_none()
 #define glVertexAttrib2f(...) es1_none()
 #define glVertexAttrib3f(...) es1_none()
 #define glVertexAttrib4f(...) es1_none()
-#define glVertexAttrib4fv(...) es1_none()
-#define glVertexAttribPointer(...) es1_none()
+#define glVertexAttrib4fv es2_glVertexAttrib4fv
+#define glVertexAttribPointer es2_glVertexAttribPointer
 #endif
 
 #endif

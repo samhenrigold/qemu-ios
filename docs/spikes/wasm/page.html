@@ -37,8 +37,8 @@
 <button id="home">Home</button>
 <ul id="apps" hidden></ul>
 <script type="module">
-import { drainOps, ERASED, fetchBytes, Nand, PAGE, RUN } from './paged-file.mjs';
-import { claimKept, eraseButton, eraseKept, findKept, keepIpod, readOps } from './keep.mjs';
+import { drainOps, fetchBytes, Nand, RUN } from './paged-file.mjs';
+import { claimKept, eraseButton, eraseKept, findKept, keepIn, keepIpod, readOps } from './keep.mjs';
 import { Guest, listApps } from './apps.mjs';
 import { showArchive } from './archive.mjs';
 import { fitScreen, takeControls } from './controls.mjs';
@@ -130,7 +130,7 @@ log(`page: ${man.files.length} files fetched ${since()}`);
 
 // The NAND. What the guest reads was recorded (SPIKE_NAND, a run's nand.json) and comes in one piece in the background;
 // for what was not, the guest waits. A run adds what it reads to the recording it was given: two runs differ.
-const chips = Object.entries(man.paged);
+const chips = Object.entries(man.paged), PAGE = man.device.nandPage;
 const NAND_KEPT = 16 << 20;  // shortcut: a longer recording loses pages before they are read, raise it when one is
 let recorded = [];
 const fetches = { requests: 0, bytes: 0, ms: 0, ahead: 0 };
@@ -141,7 +141,7 @@ function fetchRun(place) {
   fetches.ms += performance.now() - t;
   return bytes;
 }
-const nand = new Nand(chips.length, chips[0]?.[1], NAND_KEPT / PAGE, fetchRun);
+const nand = new Nand(chips.length, chips[0]?.[1], NAND_KEPT / PAGE, fetchRun, PAGE);
 async function fetchAhead() {
   const pages = fetch('/nand-ahead', { priority: 'low' });
   recorded = await (await fetch(`/f${man.env.SPIKE_NAND}`)).json();
@@ -330,12 +330,15 @@ if (warmed) {
 
 let lit = false, FS;
 const guest = new Guest();
+guest.cpu = man.device.cpu;
+if (man.device.body) document.body.dataset.body = man.device.body;
+keepIn(man.device);
 const nor = man.files.find((p) => p.endsWith('/nor-rw.bin'));
 let kept = null;
 keeps = !!man.env.SPIKE_KEEP && !!navigator.storage?.getDirectory && await claimKept();
 if (keeps) {
   const begun = performance.now();
-  kept = await findKept(man.identity, ERASED, log).catch((e) => log(`page: ${e.stack}`));
+  kept = await findKept(man.identity, nand.erased, log).catch((e) => log(`page: ${e.stack}`));
   if (kept) nand.written = kept.nand;
   log(`page: ${kept ? 'a kept iPod' : 'no kept iPod'}, looked and checked in ${(performance.now() - begun).toFixed(0)} ms`);
   navigator.storage.persist().then((yes) => log(`page: storage persists: ${yes}`), () => {});
@@ -404,9 +407,9 @@ if (man.env.SPIKE_LIVE) {  // the page is played by hand
   new ResizeObserver(() => requestAnimationFrame(fitScreen)).observe(document.body);
   takeControls(M, log);
   connect(guest, M, man, log);
-  if (keeps) keepIpod(guest, { M, FS, withOps, nand, blank: ERASED, nor, identity: man.identity, kept, log, quiet: () => audio.silent });
+  if (keeps) keepIpod(guest, { M, FS, withOps, nand, blank: nand.erased, nor, identity: man.identity, kept, log, quiet: () => audio.silent });
 }
 if (man.env.SPIKE_RECORD) import('./record.mjs').then(({ record }) => record(guest, man, log));
 else if (man.apps) listApps(guest, man, log, collectGarbage);
-if (man.archive) showArchive(guest, man, log, collectGarbage);
+if (man.archive && man.device.install) showArchive(guest, man, log, collectGarbage);
 </script>

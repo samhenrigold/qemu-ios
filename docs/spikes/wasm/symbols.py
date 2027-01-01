@@ -1,6 +1,7 @@
 #!/usr/bin/env python3 -I
-"""What an app can link to on iPhone OS 3.1.3: the libraries of the dyld shared cache and the symbols they export, a line each.
-usage: symbols.py dyld_shared_cache_armv6 > symbols.txt  (SYMBOLS for run-chrome.mjs; archive.mjs checks an app against it)"""
+"""What an app can link to on a firmware: the libraries of the dyld shared cache and the symbols they export, a line each.
+usage: symbols.py dyld_shared_cache_armv6 > symbols.txt  (SYMBOLS for run-chrome.mjs, or where machine.py looks for it; archive.mjs
+  checks an app against it). A running device gives its own: save-app.py's fetch, /System/Library/Caches/com.apple.dyld/"""
 import struct, sys
 
 cache = open(sys.argv[1], "rb").read()

@@ -83,14 +83,15 @@ static bool keep_part(const char *path, const char *mode, bool (*each)(FILE *, b
     return true;
 }
 
+/* NULL on the boards whose NAND has another controller, which holds no pages. */
 static IPodTouchFMSSState *keep_nand(void)
 {
-    return IPOD_TOUCH_FMSS(object_resolve_path_type("", TYPE_IPOD_TOUCH_FMSS, NULL));
+    return (IPodTouchFMSSState *)object_resolve_path_type("", TYPE_IPOD_TOUCH_FMSS, NULL);
 }
 
 static bool keep_gl_to(FILE *f, bool all) { gles_snapshot_to(f); return true; }
-static bool keep_nand_to(FILE *f, bool all) { ipod_fmss_keep_to(keep_nand(), f, all); return true; }
-static bool keep_nand_from(FILE *f, bool all) { return ipod_fmss_keep_from(keep_nand(), f); }
+static bool keep_nand_to(FILE *f, bool all) { if (keep_nand()) ipod_fmss_keep_to(keep_nand(), f, all); return true; }
+static bool keep_nand_from(FILE *f, bool all) { return !keep_nand() || ipod_fmss_keep_from(keep_nand(), f); }
 static bool keep_gl_from(FILE *f, bool all)
 {
     struct stat st;
@@ -101,7 +102,9 @@ static bool keep_gl_from(FILE *f, bool all)
 static void keep_apart(bool apart)
 {
     gles_snapshot_apart(apart);
-    ipod_fmss_keep_apart(keep_nand(), apart);
+    if (keep_nand()) {
+        ipod_fmss_keep_apart(keep_nand(), apart);
+    }
 }
 
 SpikeKept *spike_keep_save(const char *devices, bool all, uint32_t *count, Error **errp)

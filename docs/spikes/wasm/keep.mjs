@@ -9,7 +9,17 @@ const SLACK = 16 << 20;  // bytes of a log that were written again since, before
 const BLOCK = 4 << 20;  // bytes of a part handled at once, so that none needs its size in one piece more than once
 const RAM_PAGE = 4096, MAGIC = 0x6b656570;  // spike-keep.c's
 const ERASED_BIT = 0x80000000;
-const files = () => navigator.storage.getDirectory();
+
+// Each device has its own place, here and among the apps that come back. The iPod touch 2G's are where the first visitors'
+// are.
+const FIRST = 'n72ap-7E18';
+let device = { id: FIRST };
+export const keepIn = (it) => { device = it; };
+export const appsPlace = () => `/installed/${device.id === FIRST ? 'archive' : device.id}/`;
+async function files() {
+  const root = await navigator.storage.getDirectory();
+  return device.id === FIRST ? root : root.getDirectoryHandle(device.id, { create: true });
+}
 const digest = async (bytes) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
 
 async function describe(root, name) {
@@ -146,6 +156,7 @@ class Save {
   }
 }
 if (globalThis.WorkerGlobalScope && globalThis.name === 'keep') {
+  keepIn({ id: location.hash.slice(1) });
   let save, last = Promise.resolve();
   const run = async ({ step, ...data }) => {
     if (step === 'erase') return postMessage(await eraseKept().then(() => ({ erased: true }), (e) => ({ error: `${e}` })));
@@ -167,7 +178,7 @@ if (globalThis.WorkerGlobalScope && globalThis.name === 'keep') {
 // One tab keeps the iPod: a second one starts without it, and leaves it alone. One that is loaded again may find the old
 // page not gone yet.
 export const claimKept = () => new Promise((done) => {
-  navigator.locks.request('kept', { signal: AbortSignal.timeout(1000) }, () => {
+  navigator.locks.request(`kept ${device.id}`, { signal: AbortSignal.timeout(1000) }, () => {
     done(true);
     return new Promise(() => {});
   }).catch(() => done(false));
@@ -217,7 +228,7 @@ export function readOps(blocks) {
 // save() asks the emulator, which stands still until onKept is done; the NAND's pages follow while it runs, for they are
 // never changed, only replaced.
 function keeper({ guest, M, FS, withOps, nand, blank, nor, identity, kept, log }) {
-  const worker = new Worker('/keep.mjs', { type: 'module', name: 'keep' }), tell = (message, ...given) => worker.postMessage(message, given);
+  const worker = new Worker(`/keep.mjs#${device.id}`, { type: 'module', name: 'keep' }), tell = (message, ...given) => worker.postMessage(message, given);
   let after = kept?.at, busy = false, again = false, ended = false, sizes, files, pages;
   const give = (step, name) => (bytes) => {
     sizes[name] = (sizes[name] ?? 0) + bytes.length;
@@ -313,11 +324,12 @@ export function keepIpod(guest, options) {
 }
 
 export function eraseButton(erase) {
-  const button = Object.assign(document.createElement('button'), { id: 'erase', textContent: 'Erase iPod' });
+  const [name] = device.name.split(' '), button = Object.assign(document.createElement('button'), { id: 'erase', textContent: `Erase ${name}` });
   button.onclick = async () => {
-    if (!confirm('Erase all apps, notes and other data on this iPod?')) return;
+    if (!confirm(`Erase all apps, notes and other data on this ${name}?`)) return;
     await erase();
-    await caches.delete('installed');
+    const apps = await caches.open('installed');
+    for (const { url } of await apps.keys()) if (new URL(url).pathname.startsWith(appsPlace())) await apps.delete(url);
     location.reload();
   };
   return button;

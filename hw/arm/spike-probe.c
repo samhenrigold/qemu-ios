@@ -31,12 +31,14 @@
 #include "accel/tcg/tb-trace.h"
 #include "exec/icount.h"
 #include "system/runstate.h"
+#include "system/system.h"
 #include "qapi/error.h"
 #include "qemu/error-report.h"
 #include "qapi/qapi-commands-misc.h"
 #include "hw/arm/spike-probe.h"
-#include "hw/arm/ipod-agent.h"
 #include "hw/arm/ipod_touch_buttons.h"
+#include "hw/arm/ipod_touch_lis302dl.h"
+#include "hw/arm/ipod-agent.h"
 #include "hw/arm/ipod_touch_multitouch.h"
 #include "hw/arm/guest-services/gles.h"
 #include "qemu/bitops.h"
@@ -217,9 +219,17 @@ static void probe_quit(void)
     exit(0); /* -no-shutdown would turn a shutdown request into a pause */
 }
 
-static void script_key(QKeyCode q, bool down)
+static LIS302DLState *accelerometer(void)
 {
-    qemu_input_event_send_key_qcode(NULL, q, down);
+    return LIS302DL(object_resolve_path_type("", TYPE_LIS302DL, NULL));
+}
+static void press(IPodTouchButton button, bool down)
+{
+    /* each does nothing on a machine that is not its own */
+    ipod_touch_press_button(button, down);
+    ipod_touch_1g_press_button(button, down);
+    s5l8920_press_button(button, down);
+    ipad1_press_button(button, down);
 }
 
 static void probe_input(const char *op, int x, int y)
@@ -228,17 +238,12 @@ static void probe_input(const char *op, int x, int y)
     int scale = surface_width(s) == 640 ? 2 : 1, width = surface_width(s) / scale, height = surface_height(s) / scale;
 
     if (op[0] == 'h' || op[0] == 'l') {
-        bool down = op[1] == 'd';
-        /* Home is the board's Cmd+Shift+H chord, the sleep button its Cmd+Shift+L. */
-        script_key(Q_KEY_CODE_META_L, down);
-        script_key(Q_KEY_CODE_SHIFT, down);
-        script_key(op[0] == 'h' ? Q_KEY_CODE_H : Q_KEY_CODE_L, down);
+        press(op[0] == 'h' ? IPOD_TOUCH_BUTTON_HOME : IPOD_TOUCH_BUTTON_POWER, op[1] == 'd');
     } else if (op[0] == 'a') {
-        g_autofree char *roll = g_strdup_printf("%d", x), *pitch = g_strdup_printf("%d", y);
-        object_property_parse(qdev_get_machine(), "accel-roll", roll, &error_fatal);
-        object_property_parse(qdev_get_machine(), "accel-pitch", pitch, &error_fatal);
+        LIS302DLState *accel = accelerometer();
+        lis302dl_apply_attitude(accel, y, x, accel->flat_pose);
     } else if (op[0] == '+' || op[0] == '-') {
-        ipod_touch_press_button(op[0] == '+' ? IPOD_TOUCH_BUTTON_VOLUP : IPOD_TOUCH_BUTTON_VOLDOWN, op[1] == 'd');
+        press(op[0] == '+' ? IPOD_TOUCH_BUTTON_VOLUP : IPOD_TOUCH_BUTTON_VOLDOWN, op[1] == 'd');
     } else if (op[1] > '0' && op[1] < '0' + MT_MAX_FINGERS) {
         int finger = op[1] - '0';
 
@@ -408,7 +413,7 @@ static void live_keep(bool all)
 
 static void live_agent(LiveInput *e, IPodAgent *agent)
 {
-    IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(qdev_get_machine());
+    Object *machine = qdev_get_machine(), *ipod2 = object_dynamic_cast(machine, TYPE_IPOD_TOUCH_MACHINE);
 
     if (e->op[0] == 'r') {
         int error = ipod_agent_submit(agent, (char *)e->data);
@@ -429,16 +434,18 @@ static void live_agent(LiveInput *e, IPodAgent *agent)
     } else if (e->op[0] == 'g') {
         live_tells = e->x;
     } else if (e->op[0] == 'k') {
-        ipod_touch_kbd_enqueue(nms, e->x);
+        if (ipod2) {            /* shortcut: no other machine has its ring of typed characters, see QC_POLL_INPUT */
+            ipod_touch_kbd_enqueue(IPOD_TOUCH_MACHINE(ipod2), e->x);
+        }
     } else if (e->op[0] == 'v') {
-        guest_pb_set(&nms->pb, (char *)e->data);
+        object_property_set_str(machine, "pasteboard", (char *)e->data, NULL);
         g_free(e->data);
     } else if (e->op[0] == 'z') {
         live_hold(e->x);
     } else if (e->op[0] == 's') {
         live_keep(e->x == 2);
     } else if (e->op[0] == 'w') {
-        lis302dl_apply_motion(nms->lis302dl_state, (double[3]){ e->x / 64.0, e->y / 64.0, (int8_t)e->op[1] / 64.0 });
+        lis302dl_apply_motion(accelerometer(), (double[3]){ e->x / 64.0, e->y / 64.0, (int8_t)e->op[1] / 64.0 });
     } else {
         ipod_agent_stream_open(agent, e->x);
     }
@@ -597,13 +604,10 @@ static void probe_tick(void *opaque)
     timer_mod(probe_timer, now + probe_every_ms);
 }
 
-void spike_probe_init(void)
+static void probe_start_timer(Notifier *n, void *unused)
 {
     const char *env = getenv("SPIKE_PROBE");
 
-    if (!env) {
-        return;
-    }
     probe_quit_at = atof(env);
     script_next = g_strdup(getenv("SPIKE_SCRIPT"));
     if (getenv("SPIKE_FRAMES")) {
@@ -635,3 +639,13 @@ void spike_probe_init(void)
         timer_mod(cont_timer, probe_start);
     }
 }
+
+static void probe_register(void)
+{
+    static Notifier start = { .notify = probe_start_timer };
+
+    if (getenv("SPIKE_PROBE")) {
+        qemu_add_machine_init_done_notifier(&start);
+    }
+}
+type_init(probe_register)

@@ -204,6 +204,7 @@ int qemu_call_rw(CPUState *cpu, uint64_t va, qemu_call_t *q, bool write);
 /* Guest memory at the caller's privilege (opaque: the CPUState); 0 or -1. */
 int guest_copy(void *opaque, uint32_t address, uint8_t *data, size_t length,
                bool write);
+void ipod_agent_set_stream(Object *machine, const char *path, Error **errp);
 #else
 uint32_t qemu_call_status(qemu_call_t *qcall);
 void qemu_call(qemu_call_t *qcall);
