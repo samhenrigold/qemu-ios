@@ -233,7 +233,13 @@ export function connect(guest, M, { env, device }, log) {
     face(facingNext(facing, { front: state.front, degrees: TURNED[device.tilt]?.[state[device.tilt]] ?? facing.degrees }, guest.sideways, performance.now() - turnedAt < TURNING));
   };
 
-  const dark = (is) => canvas.classList.toggle('dark', Boolean(is));
+  // One that was kept asleep shows its lock screen, once. The first it tells is how it came back; out of sight it tells nothing.
+  const wake = () => (canvas.inert ? setTimeout(wake, 50) : document.getElementById('home').click());
+  const dark = (is) => {
+    canvas.classList.toggle('dark', Boolean(is));
+    if (is && guest.wakes) wake();
+    guest.wakes = false;
+  };
   const told = { report, dark, link: showLink, text: wantText, copy: (text) => copied?.resolve(text) };
   M.onGuest = (kind, text) => told[kind](text);
   tell('g', 2);

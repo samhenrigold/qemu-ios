@@ -461,6 +461,7 @@ guest.M = M;
 document.addEventListener('visibilitychange', () => guest.send('q', null, Number(document.hidden)));
 if (man.env.SPIKE_LIVE) {
   guest.facing = kept?.facing;
+  guest.wakes = Boolean(kept);
   connect(guest, M, man, log);
   let unseen = null;
   const sayLost = async (is) => {

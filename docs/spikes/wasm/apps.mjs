@@ -27,6 +27,7 @@ export class Guest {
   downloads = 0;  // how many apps come over the line now
   onProgram = () => {};  // told the SHA-1 of an app's executable while it is installed
   facing;  // how the picture is turned, and by whom (hooks.mjs): a kept device comes back that way
+  wakes = false;  // whether it is woken if it turns out to be asleep (hooks.mjs)
   arrival = Promise.withResolvers();  // of the emulator; until then the page has only its picture
   sideways = new Map();  // by an installed app's bundle, the degrees it is turned by if it starts on its side
 
