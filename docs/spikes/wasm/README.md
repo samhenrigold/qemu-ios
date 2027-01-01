@@ -170,11 +170,11 @@ only has to move them. `save-app.py ... install:IPA` does the same natively. app
 from.
 - The requests go from the page to contrib/it-agent through `spike_send` (hw/arm/spike-probe.c); nothing waits for them.
 - What the guest writes stays in the tab's memory, a NAND page at a time (paged-file.mjs).
-- Recorded blocks (accel/tcg/tb-trace.c): a Home set (`IT_TB_PRELOAD`), recorded with `IT_TB_RECORD` from the saved state
-  by using Home and installing and opening apps that will not be measured, and a set for each app, recorded with the Home
-  set given. A page is found by its address and content, so a set is good for any device state. The page asks for
-  `/sets/SHA1.tbs`, by the SHA-1 of the app's executable (`SETS=DIR`), and hands it over once the app is installed: what is
-  in memory is then compiled while the iPod is idle, before the app is opened.
+- Recorded blocks (accel/tcg/tb-trace.c) are compiled before they are needed. `record.sh` makes them all: Home's set
+  (`IT_TB_PRELOAD`), a set for each app beside it, and those of saved states. A page of code is found by its address and
+  content, so a set is good for any device state. The page asks for `/sets/SHA1.tbs`, by the SHA-1 of the app's executable
+  (`SETS=DIR`), and hands it over once the app is installed: what is in memory is then compiled while the iPod has nothing
+  to do and the page is seen, before the app is opened. Files from before 2027 do not load, and the log says so.
 
 ## Sound
 

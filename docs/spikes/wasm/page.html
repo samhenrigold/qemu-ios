@@ -379,5 +379,6 @@ if (man.env.SPIKE_LIVE) {
   playLive(M);
   connect(guest, M, man, log);
 }
-if (man.apps) listApps(guest, man, log, collectGarbage);
+if (man.env.SPIKE_RECORD) import('./record.mjs').then(({ record }) => record(guest, man, log));
+else if (man.apps) listApps(guest, man, log, collectGarbage);
 </script>

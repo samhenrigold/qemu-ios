@@ -11,14 +11,14 @@ W=$HOME/Developer/ltm-scratch.noindex/wasm PORT=${PORT:-8201}
 trap 'kill $(jobs -p) 2>/dev/null' EXIT
 for app; do
   # A state saved with the music decoders, at a better place to start, where there is one.
-  STATE=app-rt-$app BLOCKS=$W/apps/blocks/app-$app.tbs
+  STATE=app-rt-$app
   for better in play-rt-$app play-rt-$app-menu; do
-    [ -f "$W/run/$better/state.bin" ] && STATE=$better BLOCKS=$W/apps/blocks/play-rt-$app.tbs
+    [ -f "$W/run/$better/state.bin" ] && STATE=$better
   done
-  LIST=
+  LIST= BLOCKS=$W/sets/${STATE%-menu}.tbs
   if [ "$app" = install ]; then
-    STATE=int-glrt-home BLOCKS=$W/install/blocks/home2.tbs LIST=${APPS:-$W/install/apps.json}
-    export IT_INSTALL=$W/install/it_install SETS=$W/install/sets
+    STATE=int-glrt-home BLOCKS=$W/sets/int-glrt-home.tbs LIST=${APPS:-$W/install/apps.json}
+    export IT_INSTALL=$W/install/it_install SETS=$W/sets/apps
   fi
   [ -f "$BLOCKS" ] && export IT_TB_PRELOAD=$BLOCKS || unset IT_TB_PRELOAD
   APPS=$LIST SERVE=$PORT FROM=$STATE SPIKE_CONT=1 SPIKE_LIVE=1 SPIKE_CANVAS=1 SPIKE_FRAMES=flip AUDIO=webaudio,timer-period=5000 \

@@ -371,7 +371,10 @@ static void live_poll(void *opaque)
     while (live_got != qatomic_load_acquire(&live_put)) {
         LiveInput *e = &live[live_got % ARRAY_SIZE(live)];
 
-        if (strchr("rbngkvztq", e->op[0])) {
+        if (e->op[0] == 'e') {     /* the end, for record.mjs */
+            tb_trace_save();
+            probe_quit();
+        } else if (strchr("rbngkvztq", e->op[0])) {
             live_agent(e, agent);
         } else {
             probe_input(e->op, e->x, e->y);

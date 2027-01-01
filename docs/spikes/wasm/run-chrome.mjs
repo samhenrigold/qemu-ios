@@ -41,6 +41,7 @@ const here = import.meta.dirname, build = path.dirname(path.resolve(modPath));
 const routes = new Map([
   ['/', path.join(here, 'page.html')],
   ['/paged-file.mjs', path.join(here, 'paged-file.mjs')],
+  ['/record.mjs', path.join(here, 'record.mjs')],
   ['/apps.mjs', path.join(here, 'apps.mjs')],
   ['/hooks.mjs', path.join(here, 'hooks.mjs')],
   ['/ipa.mjs', path.join(here, 'ipa.mjs')],
@@ -154,6 +155,7 @@ function stop(code, why) {
   process.stderr.write(`page: transferred ${Object.entries(sent).map(([k, n]) => `${k} ${(n / 1e6).toFixed(1)} MB`).join(', ')}\n`);
   process.exitCode = code;
   chrome.kill();
+  setTimeout(() => chrome.kill('SIGKILL'), 5000).unref();  // now and then it does not go
   server.close();
   server.closeAllConnections();
 }
