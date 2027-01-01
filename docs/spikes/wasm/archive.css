@@ -47,6 +47,9 @@ html { overflow: hidden; overscroll-behavior: none; }
 #link span { min-width: 0; overflow: hidden; text-overflow: ellipsis; opacity: .8; }
 @keyframes settle { from, to { pointer-events: none; } }
 
+/* What is typed for the iPod. At the top, or a phone would scroll the page to it. */
+#typed { position: fixed; top: 0; left: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; pointer-events: none; font-size: 16px; resize: none; }
+
 /* The iPod. Its picture and frame turn around the same place, and both are laid out upright. */
 #view { flex: 1; min-height: 0; box-sizing: border-box; display: flex; padding: .375rem .875rem .75rem; touch-action: pan-x pan-y; }
 #hold { position: relative; flex: none; margin: auto; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .875rem; }

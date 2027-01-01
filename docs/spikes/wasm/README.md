@@ -281,7 +281,7 @@ Another device is a new page, through /again. `#open=BUNDLE` and `#q=SEARCH` go 
 - Until the iPod is there, its place has a dimmed picture that takes no touches: `/ID/home.png`, which a site makes from the
   screen.ppm beside the saved state, or for a kept device the last one it showed, from its save. The bar over it follows
   the bytes of all that is needed to start (the manifest's `bytes`).
-- To add one: a saved state NAME-home as save-home.py makes it, its board in machine.py, and a body in controls.mjs (BODIES)
+- To add one: a saved state NAME-home as save-home.py makes it, its board in machine.py, and a body in stage.mjs (BODIES)
   and archive.css, or none.
 
 ## Controls
@@ -293,8 +293,13 @@ controls.mjs is the iPod in the visitor's hands.
 - H is Home, L sleep, + and - the volume, S a shake, the arrow keys tilt, R turns. The first iPhone has its ring switch. An iPhone with a
   modem has the Mac app's Carrier panel in the menu (carrier.mjs): name, signal, calls and SMS. A phone is
   tilted and shaken itself: the iPod reads what the phone's accelerometer does, and a shake as one that 3.1.3 takes.
-- With a mouse and enough room the iPod is drawn around its picture, and its own buttons work. Otherwise Home stands below
-  or beside it and the rest is behind the button with three dots, where the screenshot is too.
+- stage.mjs is the page around it: the bar with the device, the zoom, the apps and the button with three dots, and the
+  iPod in its frame, whose buttons work. Hide Bezels leaves its picture and a Home button. Fit makes it as large as the
+  room, up to a tenth less where each of its pixels then gets a whole number of the screen's. Only so it is sharp.
+- What the visitor chose (zoom, bezels, Auto-Rotate) is in localStorage.view. Turned by hand on a phone that tells its tilt,
+  the iPod feels what it would, turned so (controls.mjs).
+- sheet.mjs has the apps: a sheet, from 760 px on a sidebar, and a drawer where the iPod lies on a short screen. The page is
+  higher than the window (--bleed), for Safari paints only that behind its bar, and ends what is fixed above it.
 - A sleeping iPod keeps its last picture. The machine tells the page that the backlight is off, and the page shows it black.
 
 ## Hooks
