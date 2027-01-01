@@ -11,6 +11,7 @@ const YAHOO = { 'USCA0273|12797509': [37.323, -122.032, 'Cupertino'], 'USNY0996|
 // Yahoo's pictures by the codes of the World Meteorological Organization: by day, and by night where that differs.
 const SKY = { 0: [32, 31], 1: [34, 33], 2: [30, 29], 3: [26], 45: [20], 48: [20], 51: [9], 53: [9], 55: [9], 56: [8], 57: [8], 61: [12], 63: [12], 65: [12], 66: [10], 67: [10],
   71: [16], 73: [16], 75: [16], 77: [16], 80: [11], 81: [11], 82: [11], 85: [14], 86: [14], 95: [4], 96: [3], 99: [3] };
+const PROBE = 'http://www.apple.com/library/test/success.html';  // the system asks for it after it joins a network, which is a hotel's if the page differs
 const DAYS = 6;  // as many as the app reads, no fewer
 
 const fail = (status, text) => { throw Object.assign(new Error(text), { status }); };
@@ -92,6 +93,7 @@ async function weather(body, signal) {
 // Network's answer(): Weather, Safari's pages by way of the site, where it has one, and a refusal for all else an app sends home.
 export const answers = (pages) => async (request, signal) => {
   const { hostname, pathname, searchParams } = new URL(request.url);
+  if (request.url === PROBE) return new Response('<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>', { headers: { 'Content-Type': 'text/html' } });
   if (OVER.includes(hostname)) fail(410, 'Gone');
   if (request.method === 'POST' && hostname === 'iphone-wu.apple.com' && pathname === '/dgw' && searchParams.get('apptype') === 'weather') {
     return weather(new TextDecoder().decode(request.body), signal);

@@ -221,6 +221,24 @@ put in the guest at the start: apps opened after that have it, SpringBoard keeps
   and some name the wrong side, so neither is enough alone. The iPod is held the same way. R turns it by hand.
 - Out of sight, the page holds the machine. A test can define document.hidden and dispatch visibilitychange.
 
+## Network
+
+Off unless run-chrome.mjs gets `WEB=`: `WEB=20100401` is the web as web.archive.org has it from about that day, `WEB=NAME=ORIGIN` one
+server. Without it the emulator has no network card, the page loads nothing for it, and `/net` is not there.
+- The emulator hands the guest's Ethernet frames to the page (net/web.c) and the page is the network (network.mjs): an address by DHCP,
+  names, and the end of each connection to the proxy of the guest's PAC or to port 80. All else gets a reset. The saved state needs no
+  change: the guest asks for an address by itself.
+- services.mjs answers what the Mac app's WebProxyAdapters answers. Weather asks Open-Meteo from the visitor's browser. Its terms
+  (open-meteo.com/en/terms, read 2026-12-31): noncommercial use only, which a site with advertising or subscriptions is not and one that takes
+  donations is; 600 calls a minute and 10,000 a day for an address; CC BY 4.0, so it has to be named; coordinates and addresses in its logs for 90 days.
+- Only Safari's own requests go out, and only reading ones, as `GET /net?url=`. The page never fetches an address the guest chose, so nothing
+  reaches the visitor's own network: network.test.mjs has private, loopback and link-local addresses, names for them, and a redirect to one.
+- relay.mjs is the site's end, written for any server with `Request` and `Response`. It asks only its list of places, and what it connects
+  to is never the request's choice. It sends no cookies, lets none back, follows no redirect out of the archive, and ends a reply after 8 MB or 20 s.
+  Its replies are marked as data and sandboxed: an old page opened from the site's own address would otherwise run as one of the site's.
+- No https: for the guest. Its TLS is too old, and the page has no end for it, as the Mac app has (GuestTLS.c). Links in pages become http:.
+- A site that turns this on needs its own limit by visitor (`allow`), and a cache shared by all: web.archive.org sees one address for them all.
+
 ## Recommendation
 
 **No-go for building on TCI.** About 22 guest MIPS (4% of the device, 25x slower than native) is a demo, not an

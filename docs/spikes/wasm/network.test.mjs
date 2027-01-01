@@ -236,7 +236,7 @@ test('no request of the guest has the page fetch an address the guest chose', as
     assert.match(await guest.ask(`${first} HTTP/1.1\r\n${host && `${host}\r\n`}${SAFARI}\r\n`), /^HTTP\/1.0 40[03] /, line);
   }
   const moved = await new Guest(answers(byWayOf('/net'))).ask(`GET http://plain.test/ HTTP/1.1\r\n${SAFARI}\r\n`);
-  assert.match(moved, /^HTTP\/1.0 302 OK\r\nlocation: http:\/\/192.168.1.1\/admin\r\n/);  // the guest asks again, and is refused as above
+  assert.match(moved, /^HTTP\/1.0 302 OK\r\nLocation: http:\/\/192.168.1.1\/admin\r\n/);  // the guest asks again, and is refused as above
   assert(asked.length && asked.every((href) => href.startsWith('/net?url=')));
 });
 
@@ -244,5 +244,15 @@ test('an app that is not Safari gets no further, and a service that ended says s
   t.mock.method(globalThis, 'fetch', () => assert.fail());
   for (const [request, status] of [['GET http://plain.test/?udid=1 HTTP/1.1\r\nUser-Agent: Game/1.0 CFNetwork/459\r\n\r\n', 503], ['GET http://gdata.youtube.com/feeds HTTP/1.1\r\n\r\n', 410], ['POST http://plain.test/ HTTP/1.1\r\nContent-Length: 1\r\n\r\nx', 501]]) {
     assert.match(await new Guest(answers(byWayOf('/net'))).ask(request), new RegExp(`^HTTP/1.0 ${status} `));
+  }
+});
+
+test('a page links by http: only, wherever its bytes are cut', async (t) => {
+  const page = 'a https://x.test/ HTTPS://y.test/ https http', at = [3, 5, 8, 9, 30];
+  const body = () => new ReadableStream({ start(c) { [0, ...at].forEach((from, i) => c.enqueue(bytes(page.slice(from, at[i])))); c.close(); } });
+  for (const [type, seen] of [['text/html; charset=utf-8', 'a http://x.test/ http://y.test/ https http'], ['image/png', page]]) {
+    t.mock.method(globalThis, 'fetch', async () => new Response(body(), { headers: { 'X-Net-Status': '200', 'X-Net-Type': type } }));
+    const reply = await new Guest(answers(byWayOf('/net'))).ask(`GET http://plain.test/ HTTP/1.1\r\n${SAFARI}\r\n`);
+    assert.equal(reply.slice(reply.indexOf('\r\n\r\n') + 4), seen);
   }
 });

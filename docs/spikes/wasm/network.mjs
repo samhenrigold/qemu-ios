@@ -306,10 +306,24 @@ export class Network {
   };
 }
 
+// The guest's TLS is too old for anybody, and ends nowhere here: what a page links to by https: it asks for by http:, as the Mac
+// app has it for its archive.
+const TEXT = /^(text\/(html|css|javascript)|application\/(javascript|x-javascript|xhtml\+xml))\b/i;
+function withoutTls() {
+  let kept = '';
+  const plain = (part, out) => {
+    const text = (kept + part).replace(/https:\/\//gi, 'http://');
+    kept = part && (/h(t(t(p(s(:\/?)?)?)?)?)?$/i.exec(text)?.[0] ?? '');
+    out.enqueue(encode(text.slice(0, text.length - kept.length)));
+  };
+  return new TransformStream({ transform: (part, out) => plain(latin1(part), out), flush: (out) => plain('', out) });
+}
+
 // The site's own way out (relay.mjs), which decides what may be read. Its replies are marked as data: no browser opens one as a page
 // of the site. What they were is in the X-Net- headers.
 export const byWayOf = (relay) => async ({ url }, signal) => {
   const reply = await fetch(`${relay}?url=${encodeURIComponent(url)}`, { signal, redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer' });
-  const headers = [['content-type', 'x-net-type'], ['location', 'x-net-location']].map(([name, as]) => [name, reply.headers.get(as)]);
-  return { status: Number(reply.headers.get('x-net-status') ?? reply.status), headers: headers.filter(([, value]) => value), body: reply.body };
+  const type = reply.headers.get('x-net-type'), to = reply.headers.get('x-net-location')?.replace(/^https:/i, 'http:');
+  const headers = [['Content-Type', type], ['Location', to]].filter(([, value]) => value);
+  return { status: Number(reply.headers.get('x-net-status') ?? reply.status), headers, body: TEXT.test(type) ? reply.body?.pipeThrough(withoutTls()) : reply.body };
 };
