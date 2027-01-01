@@ -201,7 +201,12 @@ export function takeControls(M, log) {
     });
   };
   // In g, as the phone's own sensor has them: x to the right, y up, z out of the glass.
-  const feel = (x, y, z) => M._spike_live(119, clamp(Math.round(z * 64), -128, 127) & 255, Math.round(x * 64), Math.round(y * 64));
+  let felt = '';
+  const feel = (...g) => {
+    const [x, y, z] = g.map((along) => clamp(Math.round(along * 64), -128, 127));
+    if (felt === (felt = `${[x, y, z]}`)) return;  // a phone that lies still tells it 60 times a second
+    M._spike_live(119, z & 255, x, y);
+  };
   // A computer's: back and forth across gravity, then held as before.
   let shaking;
   const shake = () => {

@@ -38,6 +38,11 @@ typedef struct CPUJumpCache {
     struct {
         TranslationBlock *tb;
         vaddr pc;
+#ifdef EMSCRIPTEN
+        /* While @tb is set: its function, and what the blocks that look it up give back (tcg/wasm64.h), or 0. */
+        uint64_t wasm_code;
+        uint32_t wasm_state;
+#endif
     } array[TB_JMP_CACHE_SIZE];
 } CPUJumpCache;
 
@@ -96,6 +101,11 @@ static inline void tb_jmp_cache_fill(CPUJumpCache *jc, uint32_t h, vaddr pc,
 {
     h &= ~1;
     jc->array[h + 1].pc = jc->array[h].pc;
+#ifdef EMSCRIPTEN
+    jc->array[h + 1].wasm_code = jc->array[h].wasm_code;
+    jc->array[h + 1].wasm_state = jc->array[h].wasm_state;
+    jc->array[h].wasm_state = 0;
+#endif
     qatomic_set(&jc->array[h + 1].tb, qatomic_read(&jc->array[h].tb));
     jc->array[h].pc = pc;
     qatomic_set(&jc->array[h].tb, tb);

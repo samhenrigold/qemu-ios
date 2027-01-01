@@ -56,7 +56,7 @@ const since = () => `${(performance.now() / 1000).toFixed(2)} s after navigation
 const finish = async (code) => {
   await sending;
   await fetch('/done', { method: 'POST', body: `${code}` });
-  location.replace('about:blank');  // a page left open in Safari keeps its memory
+  location.replace('/leave');  // at about:blank, Safari keeps this page's process and its memory
 };
 
 // A page that can't go on says so where the screen was, and stops the emulator's threads, which would go on without it.
@@ -111,11 +111,12 @@ const warmed = man.env.IT_WEBGL_PROGRAMS && new Promise((done) => {
   setTimeout(done, 10000, 'not ready');
 });
 const data = await Promise.all(man.files.map((p) => fetch(`/f${p}`).then((r) => r.arrayBuffer())));
-const STATE_CHUNK = 4 << 20, state = [];
-for (let at = 0; at < man.stateSize; at += STATE_CHUNK) {
-  const reply = await fetch(`/f${man.state}`, { headers: { Range: `bytes=${at}-${Math.min(at + STATE_CHUNK, man.stateSize) - 1}` } });
-  state.push(new Uint8Array(await reply.arrayBuffer()));
+async function fetchState(start, end) {
+  const reply = await fetch(`/f${man.state}`, { headers: { Range: `bytes=${start}-${end - 1}` } });
+  if (!reply.ok) throw new Error(`the state: ${reply.status}`);
+  return new Uint8Array(await reply.arrayBuffer());
 }
+const state = man.state && drainOps(man.stateSize, fetchState, collectGarbage, () => new FS.ErrnoError(6), (e) => fail(reason(`${e}`), `${e.stack}`));  // 6: EAGAIN
 log(`page: ${man.files.length} files fetched ${since()}`);
 
 // The NAND. What the guest reads was recorded (SPIKE_NAND, a run's nand.json) and comes in one piece in the background;
@@ -234,12 +235,29 @@ function drawnTimes() {
 // From audio/webaudio.c, once: the ring in the emulator's memory that the worklet plays. The browser keeps the context
 // suspended until the user touches the page, and the guest does not wait for that.
 const audio = { blocks: [], samples: [] };
-const AUDIO_LEAD_MS = 25, AUDIO_MOST_MS = 70;
+const AUDIO_LEAD_MS = 25, AUDIO_MOST_MS = 70, SILENT_S = 5;
+let onSound = () => {};
 async function onAudio(memory, at, frames, rate) {
   const lead = Math.round((man.env.SPIKE_AUDIO_LEAD ?? AUDIO_LEAD_MS) * rate / 1000);
   const most = lead + Math.round((AUDIO_MOST_MS - AUDIO_LEAD_MS) * rate / 1000);
   const context = new AudioContext({ sampleRate: rate, latencyHint: 'interactive' });
-  for (const gesture of ['pointerdown', 'pointerup', 'keydown']) addEventListener(gesture, () => context.resume());
+  // Playing silence keeps three threads busy, a sixth of what the page takes at rest. Starting again takes some 10 ms,
+  // less than `lead`.
+  let silent = 0, resting = false, heard;
+  setInterval(() => {
+    const sounds = Atomics.load(new Int32Array(memory, at + 8 + 4 * frames, 1), 0);
+    silent = sounds === heard ? silent + 1 : 0;
+    heard = sounds;
+    if (silent < SILENT_S || context.state !== 'running') return;
+    resting = true;
+    context.suspend();
+  }, 1000);
+  onSound = () => {
+    silent = 0;
+    if (resting) context.resume();
+    resting = false;
+  };
+  for (const gesture of ['pointerdown', 'pointerup', 'keydown']) addEventListener(gesture, () => resting || context.resume());
   context.onstatechange = () => log(`page: audio ${context.state} ${since()}, base latency ${(context.baseLatency * 1000).toFixed(1)} ms`);
   await context.audioWorklet.addModule('/audio-worklet.mjs');
   const report = 'SPIKE_AUDIO' in man.env;
@@ -263,8 +281,7 @@ async function saveAudio() {
   await fetch('/save/audio.json', { method: 'POST', body: JSON.stringify(audio.blocks) });
 }
 
-// As collect_garbage() in tcg/wasm64.c does on the vCPU's thread: here it is what the state's reads and then each picture
-// leave, 1.6 MB a second in a game. Doing it when the state has been read stops the page for up to 0.4 s in Safari.
+// As collect_garbage() in tcg/wasm64.c does on the vCPU's thread: here it is what each picture leaves, 1.6 MB a second in a game.
 function collectGarbage() {
   try {
     for (let i = 0; i < 16; i++) new WebAssembly.Memory({ initial: 16384, maximum: 16384 });
@@ -309,6 +326,7 @@ const M = await factory({
   onFrame,
   onPicture,
   onAudio,
+  onSound: () => onSound(),
   onAgent: guest.onAgent,
   onTaken: guest.onTaken,
   preRun: [(M) => {
@@ -322,7 +340,7 @@ const M = await factory({
       node.stream_ops = { ...node.stream_ops, ...ops };
     };
     chips.forEach(([p, size], chip) => withOps(p, size, nand.ops(chip)));
-    if (man.state) withOps(man.state, man.stateSize, drainOps(state));
+    if (man.state) withOps(man.state, man.stateSize, state);
     Object.assign(M.ENV, man.env);
   }],
   print: () => {},

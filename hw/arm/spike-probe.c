@@ -98,9 +98,14 @@ typedef struct ProbeEvent {
 
 static GArray *events;
 static uint64_t refreshes, sample_ns;
+static bool preload_due;         /* at the first picture */
 
 static void probe_event(ProbeEvent e)
 {
+    if (preload_due && !e.op[0]) {
+        preload_due = false;
+        tb_trace_preload_soon(first_cpu);
+    }
     e.t = qemu_clock_get_us(QEMU_CLOCK_REALTIME) - probe_start * 1000;
     e.vt = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     e.icount = icount_enabled() ? icount_get_raw() : -1;
@@ -197,6 +202,7 @@ static QEMUTimer *script_timer;
 static char *script_next;
 static int64_t script_base;
 static int probe_every_ms = 1000;
+static QEMUTimer *cont_timer;
 
 static void probe_quit(void)
 {
@@ -257,6 +263,7 @@ typedef struct LiveInput { char op[4]; int x, y; uint8_t *data; } LiveInput;
 static LiveInput live[256];
 static uint32_t live_put, live_got;
 static QEMUTimer *live_timer;
+static QEMUBH *live_bh;
 
 static bool live_push(LiveInput e)
 {
@@ -267,6 +274,9 @@ static bool live_push(LiveInput e)
     }
     live[put % ARRAY_SIZE(live)] = e;
     qatomic_store_release(&live_put, put + 1);
+    if (qatomic_read(&live_bh)) {        /* else this is before the machine is there, which looks itself */
+        qemu_bh_schedule(live_bh);
+    }
     return true;
 }
 
@@ -405,12 +415,20 @@ static void live_agent(LiveInput *e, IPodAgent *agent)
     }
 }
 
+#define LIVE_BUSY_MS 500
+
 static void live_poll(void *opaque)
 {
     static uint64_t told;
+    static int64_t busy_until;      /* an app's file and its answers come in quick succession */
+    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
     IPodAgent *agent;
 
-    timer_mod(live_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + (live_held ? 50 : lcd_backlight_is_off() ? 20 : 4));
+    /* not for 'w', which a phone in a hand sends all the time and nothing answers */
+    if (live_got != qatomic_load_acquire(&live_put) && live[live_got % ARRAY_SIZE(live)].op[0] != 'w') {
+        busy_until = now + LIVE_BUSY_MS;
+    }
+    timer_mod(live_timer, now + (now < busy_until ? 4 : 50));
     if (!runstate_is_running() && !live_held) {     /* restoring a state drops what the agent was asked before */
         return;
     }
@@ -434,6 +452,7 @@ static void live_poll(void *opaque)
     uint64_t taken = ipod_agent_stream_taken(agent);
     if (taken != told) {
         told = taken;
+        busy_until = now + LIVE_BUSY_MS;
         MAIN_THREAD_ASYNC_EM_ASM({ Module.onTaken($0); }, (double)taken);
     }
     char *result = ipod_agent_take_result(agent);
@@ -489,6 +508,21 @@ static void script_step(void *opaque)
     }
 }
 
+/* A state saved paused (as the helper's Stop saves) loads paused: SPIKE_CONT runs it as soon as it is there. */
+static void probe_cont(void *opaque)
+{
+    if (!runstate_check(RUN_STATE_PAUSED)) {
+        timer_mod(cont_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 10);
+        return;
+    }
+    if (getenv("SPIKE_LIVE") && events) {
+        preload_due = true;             /* it takes a second or more: the visitor sees the picture first */
+    } else if (!strstr(script_next ?: "", ":p")) {
+        tb_trace_preload(first_cpu); /* before the guest runs, not at a time in the script */
+    }
+    qmp_cont(&error_fatal); /* not vm_start(): an incoming machine's block devices need activating */
+}
+
 static void probe_tick(void *opaque)
 {
     int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
@@ -502,13 +536,6 @@ static void probe_tick(void *opaque)
     fprintf(stderr, "spike t=%.2f icount=%" PRId64 " vt=%.3f luma=%.3f\n", t,
             icount_enabled() ? icount_get_raw() : (int64_t)-1,
             qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9, luma);
-    /* A state saved paused (as the helper's Stop saves) loads paused: SPIKE_CONT runs it. */
-    if (getenv("SPIKE_CONT") && runstate_check(RUN_STATE_PAUSED) && !live_held) {
-        if (!strstr(script_next ?: "", ":p")) {
-            tb_trace_preload(first_cpu); /* before the guest runs, not at a time in the script */
-        }
-        qmp_cont(&error_fatal); /* not vm_start(): an incoming machine's block devices need activating */
-    }
     if (quit) {
         probe_quit();
     }
@@ -550,6 +577,7 @@ void spike_probe_init(void)
     doing_set(DOING_RUNNING, runstate_is_running());
     if (getenv("SPIKE_LIVE")) {
         live_timer = timer_new_ms(QEMU_CLOCK_REALTIME, live_poll, NULL);
+        qatomic_store_release(&live_bh, qemu_bh_new(live_poll, NULL));
         live_poll(NULL);
     }
 #endif
@@ -559,4 +587,8 @@ void spike_probe_init(void)
     probe_start = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
     probe_timer = timer_new_ms(QEMU_CLOCK_REALTIME, probe_tick, NULL);
     timer_mod(probe_timer, probe_start + probe_every_ms);
+    if (getenv("SPIKE_CONT")) {
+        cont_timer = timer_new_ms(QEMU_CLOCK_REALTIME, probe_cont, NULL);
+        timer_mod(cont_timer, probe_start);
+    }
 }

@@ -42,6 +42,7 @@ typedef struct ISL29003DLState {
     uint8_t out_count;    /* consecutive conversions outside the threshold window */
     uint32_t lux;         /* ambient light, settable at runtime (qom-set) */
     uint32_t rext;        /* external scaling resistor, ohms */
+    uint32_t steady;      /* how much longer conversions take once the guest has had 16 outside the window */
 } ISL29003DLState;
 
 #endif
