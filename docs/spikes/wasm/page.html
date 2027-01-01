@@ -485,7 +485,7 @@ if (man.env.SPIKE_LIVE) {
     back.then(async ({ lost, old, aside }) => {
       if (lost === undefined) return;  // nothing takes the old one's place in this visit
       if (lost) {
-        const said = sayLost({ text: lostText(kindOf(man.device), [...new Set([...lost, ...await guest.systemBack])]), old, aside }).catch((e) => log(`page: ${e.stack}`));
+        const said = sayLost({ text: lostText(kindOf(man.device), [...new Set([...lost, ...await guest.systemBack])]) + (aside ? ' Nothing new is saved until you tap OK.' : ''), old, aside }).catch((e) => log(`page: ${e.stack}`));
         if (aside) await said;  // a save would stand for what is only in memory
       }
       keep();
