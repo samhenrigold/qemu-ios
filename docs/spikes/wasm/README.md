@@ -356,6 +356,7 @@ the iPod touch 1G and the 3G. An iPhone of a Home state from before its card has
   taken (ipod_touch_sdio.c, update_irq()), and of a burst of 45 segments the guest keeps the first few, so no more than 10 are on their way.
 - Google tells browsers this old to update, and answers no search (2027-01-01). So a search from Safari's field or Google's front page is led to
   DuckDuckGo's plain page, elsewhere() in services.mjs: a few lines to take out. The Mac app has nothing for it. The rest of google.com is untouched.
+  On the published page it is Wiby, a small index of plain sites: DuckDuckGo asks for a picture puzzle when the relay is at Cloudflare.
 - YouTube, the App Store and iTunes can't connect, and Stocks has no chart. For YouTube and Stocks the Mac app has nothing either.
   4.2.1's Weather says "Network unavailable" over the cities it found, as it also asks for the place it is in by https:.
 - Maps' own requests go on to Google, as in the Mac app, 1.0's to the address that later ones use; Google still answers all three (2027-01-01).
