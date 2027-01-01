@@ -109,11 +109,12 @@ const warmed = man.env.IT_WEBGL_PROGRAMS && new Promise((done) => {
   setTimeout(done, 10000, 'not ready');
 });
 const data = await Promise.all(man.files.map((p) => fetch(`/f${p}`).then((r) => r.arrayBuffer())));
-const STATE_CHUNK = 4 << 20, state = [];
-for (let at = 0; at < man.stateSize; at += STATE_CHUNK) {
-  const reply = await fetch(`/f${man.state}`, { headers: { Range: `bytes=${at}-${Math.min(at + STATE_CHUNK, man.stateSize) - 1}` } });
-  state.push(new Uint8Array(await reply.arrayBuffer()));
+async function fetchState(start, end) {
+  const reply = await fetch(`/f${man.state}`, { headers: { Range: `bytes=${start}-${end - 1}` } });
+  if (!reply.ok) throw new Error(`the state: ${reply.status}`);
+  return new Uint8Array(await reply.arrayBuffer());
 }
+const state = man.state && drainOps(man.stateSize, fetchState, collectGarbage, () => new FS.ErrnoError(6), (e) => fail(reason(`${e}`), `${e.stack}`));  // 6: EAGAIN
 log(`page: ${man.files.length} files fetched ${since()}`);
 
 // The NAND. What the guest reads was recorded (SPIKE_NAND, a run's nand.json) and comes in one piece in the background;
@@ -261,8 +262,7 @@ async function saveAudio() {
   await fetch('/save/audio.json', { method: 'POST', body: JSON.stringify(audio.blocks) });
 }
 
-// As collect_garbage() in tcg/wasm64.c does on the vCPU's thread: here it is what the state's reads and then each picture
-// leave, 1.6 MB a second in a game. Doing it when the state has been read stops the page for up to 0.4 s in Safari.
+// As collect_garbage() in tcg/wasm64.c does on the vCPU's thread: here it is what each picture leaves, 1.6 MB a second in a game.
 function collectGarbage() {
   try {
     for (let i = 0; i < 16; i++) new WebAssembly.Memory({ initial: 16384, maximum: 16384 });
@@ -397,7 +397,7 @@ const M = await factory({
       node.stream_ops = { ...node.stream_ops, ...ops };
     };
     chips.forEach(([p, size], chip) => withOps(p, size, nand.ops(chip)));
-    if (man.state) withOps(man.state, man.stateSize, drainOps(state));
+    if (man.state) withOps(man.state, man.stateSize, state);
     Object.assign(M.ENV, man.env);
   }],
   print: () => {},
