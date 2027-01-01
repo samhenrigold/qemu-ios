@@ -85,11 +85,12 @@ test('reads a file in order while it downloads, a few pieces ahead and no more',
   const fetched = [], again = new Error('again'), turn = () => new Promise((done) => setTimeout(done));
   const ops = drainOps(size, async (start, end) => {
     fetched.push(start);
+    for (let i = fetched.length % 3; i; i--) await turn();  // they come in another order
     return whole.slice(start, end);
   }, () => collected++, () => again);
   assert.throws(() => ops.read(null, heap, 0, 3, 0), again);
-  await turn();
   const ahead = fetched.length;
+  assert.equal(ahead, 4);  // at once
   let at = 0;
   for (let waits = 0; at < size;) {
     try {
@@ -99,7 +100,7 @@ test('reads a file in order while it downloads, a few pieces ahead and no more',
       assert.ok(waits++ < 100);
       await turn();
     }
-    assert.ok(fetched.at(-1) <= at + ahead * 4 * 2 ** 20);
+    assert.ok(fetched.at(-1) < at + ahead * 4 * 2 ** 20);
   }
   assert.ok(Buffer.from(heap).equals(Buffer.from(whole)));
   assert.equal(collected, 3);

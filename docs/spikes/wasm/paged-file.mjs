@@ -152,31 +152,38 @@ export const PIECE = 4 << 20;
 const AHEAD = 4;
 
 // Read ops for a file that is read once from start to end, while it downloads: FETCHPIECE(start, end) gets a piece, and
-// AHEAD of them wait to be read. What a fetch allocates is freed only by a collection, even transferred away, and the whole
+// AHEAD of them are on their way or wait to be read: one by one, a server far away was waited for 21 times. What a fetch allocates is freed only by a collection, even transferred away, and the whole
 // file came on top of the memory it was read into: so COLLECT() after every few pieces.
 // A read of what has not come yet throws AGAIN(), and io/channel-file.c asks again. What goes wrong is for FAILED.
 export function drainOps(size, fetchPiece, collect, again, failed) {
   const pieces = [];
-  let start = 0, room;
-  const download = async () => {
-    for (let at = 0; at < size; at += PIECE) {
-      pieces.push(await fetchPiece(at, Math.min(at + PIECE, size)));
-      if (at / PIECE % AHEAD === AHEAD - 1) collect();
-      if (pieces.length >= AHEAD) await new Promise((done) => { room = done; });
+  let start = 0, next = 0, came = 0, broken = false;
+  const fetchMore = () => {
+    for (; !broken && next < size && pieces.length < AHEAD; next += PIECE) {
+      const piece = {};
+      pieces.push(piece);
+      fetchPiece(next, Math.min(next + PIECE, size)).then((bytes) => {
+        piece.bytes = bytes;
+        if (++came % AHEAD === 0) collect();
+      }).catch((e) => {
+        if (!broken) failed(e);
+        broken = true;
+      });
     }
   };
-  download().catch(failed);
+  fetchMore();
   return {
     read: (stream, buffer, offset, length, position) => {
       if (position < start) throw new Error(`read at ${position}, but what is before ${start} is gone`);
       let done = 0;
-      while (pieces.length && done < length) {
-        const at = position + done - start, part = pieces[0].subarray(at, at + length - done);
+      while (pieces[0]?.bytes && done < length) {
+        const { bytes } = pieces[0], at = position + done - start, part = bytes.subarray(at, at + length - done);
         buffer.set(part, offset + done);
         done += part.length;
-        if (at + part.length >= pieces[0].length) {
-          start += pieces.shift().length;
-          room?.();
+        if (at + part.length >= bytes.length) {
+          start += bytes.length;
+          pieces.shift();
+          fetchMore();
         }
       }
       if (!done && length && position < size) throw again();
