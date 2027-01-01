@@ -95,7 +95,9 @@ const routes = new Map([
 ]);
 // What a kept device (keep.mjs) has to come from: this build and its saved state, by what is in them, so that a copy does.
 const hashOf = (...files) => files.reduce((hash, file) => hash.update(fs.readFileSync(file)), createHash('sha256')).digest('hex');
-const identity = ({ state }) => hashOf(path.join(build, 'qemu-system-arm.wasm'), ...(state ? [state] : []));
+// saves-as.wasm beside the build is an older one whose kept devices it takes, and which takes its: see the README for when.
+const savesAs = ['saves-as.wasm', 'qemu-system-arm.wasm'].map((name) => path.join(build, name)).find((file) => fs.existsSync(file));
+const identity = ({ state }) => hashOf(savesAs, ...(state ? [state] : []));
 // DISKS=DIR has the saved states that were served before, page-home-NAME, and the builds from before saves named their state,
 // build-NAME: the page reads what apps saved from a kept device of an older build (rescue.mjs), which has only what was
 // written over its state's disk. A save names the state by its contents; those first ones named build and state together.
