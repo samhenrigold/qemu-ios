@@ -323,8 +323,7 @@ card, the page makes no network, and `/net` is not there.
   names, and the end of each connection to the proxy of the guest's PAC or to a port where a web server can be. The guest asks for
   an address by itself. The Home states of 3.1.3 and 4.2.1 need no change, nor do iPods that were kept while the network was off. 1.0 needs a
   state that was booted with wifi=on (machine.py), for its kernel looks for the card only then; one saved without it still loads, without Wi-Fi.
-- relay.mjs is the server's end, `POST /net`, written for any server with `Request` and `Response`. It asks for what the page wants asked, with the
-  guest's own headers, and has no list and no blocks: the guest reaches whatever the computer with the relay does. On a public server that
+- relay.mjs is the server's end, `POST /net`, for Node. It asks for what the page wants asked, with the guest's own headers and no others, and has no list and no blocks: the guest reaches whatever the computer with the relay does. On a public server that
   is the server's own network too, so whoever publishes it decides about that then.
 - The relay keeps nothing and logs nothing, and what it is asked is in the request's body, for a server in front may log addresses. What is typed on a page,
   passwords too, goes through it in the clear. The page's log has no addresses either, unless `SPIKE_NET=1`.

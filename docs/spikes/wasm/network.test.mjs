@@ -232,15 +232,17 @@ test('a frame of rubbish does nothing worse than nothing', async () => {
 });
 
 // The page's end and the site's together: what a server gets, and what the guest does.
-const real = globalThis.fetch;
 const ours = { 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': 'empty' };
-function joined(t, fetch, hosts) {
-  const site = relay({ fetch, hosts });
+function joined(t, reach, hosts) {
+  const site = relay({ hosts, ...(reach && { reach: async (...asked) => {
+    const reply = await reach(...asked);
+    return { status: reply.status, headers: [...reply.headers], body: reply.body ?? new Response('').body };
+  } }) });
   t.mock.method(globalThis, 'fetch', (href, { body, signal }) => site(new Request(`https://site.example${href}`, { method: 'POST', body, signal, duplex: 'half', headers: ours })));
   const pages = answers(byWayOf('/net'));
   return (request) => new Guest(pages).ask(request);
 }
-const refused = (code) => Object.assign(new TypeError('fetch failed'), { cause: { code } });
+const refused = (code) => Object.assign(new Error(code), { code });
 const body = (reply) => reply.slice(reply.indexOf('\r\n\r\n') + 4);
 
 test('a server is reached by https: where it can be, and by http: where not, and that is remembered', async (t) => {
@@ -263,11 +265,11 @@ test('a redirect to the same page by the other way is followed, and any other is
 
 test('a form is sent once, with the guest\'s cookies, and what the server sets is kept by the guest', async (t) => {
   const asked = [], ask = joined(t, async (href, { method, headers, body }) => {
-    asked.push([method, href, body && text(body), ...['cookie', 'referer', 'origin', 'user-agent', 'content-type', 'accept-encoding', 'proxy-connection'].map((name) => headers.get(name))]);
+    asked.push([method, href, body && text(body), headers.map(([name, value]) => `${name}: ${value}`)]);
     return new Response(null, { status: 303, headers: new Headers([['Set-Cookie', 'a=1; Path=/; Secure; HttpOnly'], ['Set-Cookie', 'b=2; Expires=Fri, 01 Jan 2038 00:00:00 GMT; secure'], ['Strict-Transport-Security', 'max-age=1']]) });
   });
   const reply = await ask('POST http://a.test/in HTTP/1.1\r\nHost: a.test\r\nCookie: a=0\r\nReferer: http://a.test/form\r\nOrigin: http://a.test\r\nUser-Agent: Safari/1\r\nAccept-Encoding: gzip\r\nProxy-Connection: keep-alive\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 12\r\n\r\nq=1&p=%C3%A9');
-  assert.deepEqual(asked, [['POST', 'https://a.test/in', 'q=1&p=%C3%A9', 'a=0', 'https://a.test/form', 'https://a.test', 'Safari/1', 'application/x-www-form-urlencoded', null, null]]);
+  assert.deepEqual(asked, [['POST', 'https://a.test/in', 'q=1&p=%C3%A9', ['Cookie: a=0', 'Referer: https://a.test/form', 'Origin: https://a.test', 'User-Agent: Safari/1', 'Content-Type: application/x-www-form-urlencoded']]]);
   assert.match(reply, /\r\nset-cookie: a=1; Path=\/; HttpOnly\r\nset-cookie: b=2; Expires=Fri, 01 Jan 2038 00:00:00 GMT\r\n/);
   assert.doesNotMatch(reply, /strict-transport/i);
 });
@@ -283,9 +285,11 @@ test('the guest reads http: wherever a page says https:', async (t) => {
 });
 
 test('what was packed comes unpacked, from a real server', async (t) => {
-  const server = http.createServer((_, res) => res.writeHead(200, { 'Content-Type': 'text/css', 'Content-Encoding': 'gzip' }).end(gzipSync('a {}'.repeat(1000)))).listen(0, '127.0.0.1');
+  let asked;
+  const server = http.createServer((req, res) => (asked = req.rawHeaders) && res.writeHead(200, { 'Content-Type': 'text/css', 'Content-Encoding': 'gzip' }).end(gzipSync('a {}'.repeat(1000)))).listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const reply = await joined(t, real, { 'plain.test': `http://127.0.0.1:${server.address().port}` })('GET http://plain.test/ HTTP/1.1\r\n\r\n');
+  const reply = await joined(t, null, { 'plain.test': `http://127.0.0.1:${server.address().port}` })('GET http://plain.test/ HTTP/1.1\r\nUser-Agent: Safari/1\r\n\r\n');
+  assert.deepEqual(asked.filter((_, i) => i % 2 === 0), ['User-Agent', 'Accept-Encoding', 'Host', 'Connection']);
   server.close();
   server.closeAllConnections();
   assert.equal(body(reply), 'a {}'.repeat(1000));
@@ -293,25 +297,25 @@ test('what was packed comes unpacked, from a real server', async (t) => {
 });
 
 test('a server that cannot be reached is said so, in words', async (t) => {
-  for (const [code, words] of [['ENOTFOUND', 'found'], ['UND_ERR_CONNECT_TIMEOUT', 'answering'], ['CERT_HAS_EXPIRED', 'certificate']]) {
+  for (const [code, words] of [['ENOTFOUND', 'found'], ['ETIMEDOUT', 'answering'], ['CERT_HAS_EXPIRED', 'certificate']]) {
     assert.match(await joined(t, async () => { throw refused(code); })('GET http://gone.test/ HTTP/1.1\r\n\r\n'), new RegExp(`^HTTP/1.0 502 .*The server.*${words}`, 's'));
   }
 });
 
 test('the relay answers this site\'s own page, ends with it, and holds no more than its most', async () => {
   const question = (headers, asked = { method: 'GET', url: 'http://a.test/', headers: [] }, signal) => new Request('https://site.example/net', { method: 'POST', headers, body: `${JSON.stringify(asked)}\n`, signal });
-  const never = relay({ fetch: () => assert.fail() });
+  const never = relay({ reach: () => assert.fail() });
   for (const headers of [{}, { ...ours, 'sec-fetch-site': 'cross-site' }, { ...ours, 'sec-fetch-dest': 'document' }]) assert.equal((await never(question(headers))).status, 403);
   for (const asked of [null, {}, { method: 'GET', url: 'x', headers: [] }, { method: 'GET', url: 'http://a.test/', headers: [['a', 'b\r\nc: d']] }]) assert.equal((await never(question(ours, asked))).status, 400);
   const page = new AbortController();
   let ended;
-  const waiting = relay({ fetch: (_, { signal }) => new Promise((_, fail) => signal.addEventListener('abort', () => { ended = true; fail(signal.reason); })) })(question(ours, undefined, page.signal));
+  const waiting = relay({ reach: (_, { signal }) => new Promise((_, fail) => signal.addEventListener('abort', () => { ended = true; fail(signal.reason); })) })(question(ours, undefined, page.signal));
   await later(20);
   page.abort();
   await waiting;
   assert(ended);
   const endless = new ReadableStream({ pull(c) { c.enqueue(new Uint8Array(1 << 20)); } });
-  const reply = await relay({ fetch: async () => new Response(endless) })(question(ours));
+  const reply = await relay({ reach: async () => ({ status: 200, headers: [], body: endless }) })(question(ours));
   assert.match(reply.headers.get('content-security-policy'), /sandbox/);
   await assert.rejects(reply.arrayBuffer());
 });
