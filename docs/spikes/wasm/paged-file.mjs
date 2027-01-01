@@ -163,7 +163,8 @@ export class Ahead {
   }
 }
 
-const PIECE = 4 << 20, AHEAD = 4;
+export const PIECE = 4 << 20;
+const AHEAD = 4;
 
 // Read ops for a file that is read once from start to end, while it downloads: FETCHPIECE(start, end) gets a piece, and
 // AHEAD of them wait to be read. What a fetch allocates is freed only by a collection, even transferred away, and the whole
