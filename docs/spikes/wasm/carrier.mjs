@@ -49,7 +49,7 @@ export function connectCarrier(guest) {
   function make() {
     panel = Object.assign(document.createElement('div'), { id: 'carrier', popover: 'manual', innerHTML: PANEL });
     const item = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Carrier', onclick: () => panel.togglePopover(true) });
-    document.getElementById('menu').append(item);
+    document.getElementById('menu').insertBefore(item, document.getElementById('erase'));
     document.getElementById('menu').after(panel);
     const field = Object.fromEntries([...panel.querySelectorAll('[name]')].map((e) => [e.name, e])), list = panel.querySelector('ul'), said = panel.querySelector('[role=alert]');
     const applied = () => field.carrier.value === is.carrier;
