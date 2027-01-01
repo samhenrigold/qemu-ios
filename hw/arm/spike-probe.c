@@ -95,9 +95,14 @@ typedef struct ProbeEvent {
 
 static GArray *events;
 static uint64_t refreshes, sample_ns;
+static bool preload_due;         /* at the first picture */
 
 static void probe_event(ProbeEvent e)
 {
+    if (preload_due && !e.op[0]) {
+        preload_due = false;
+        tb_trace_preload_soon(first_cpu);
+    }
     e.t = qemu_clock_get_us(QEMU_CLOCK_REALTIME) - probe_start * 1000;
     e.vt = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     e.icount = icount_enabled() ? icount_get_raw() : -1;
@@ -485,7 +490,9 @@ static void probe_cont(void *opaque)
         timer_mod(cont_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 10);
         return;
     }
-    if (!strstr(script_next ?: "", ":p")) {
+    if (getenv("SPIKE_LIVE") && events) {
+        preload_due = true;             /* it takes a second or more: the visitor sees the picture first */
+    } else if (!strstr(script_next ?: "", ":p")) {
         tb_trace_preload(first_cpu); /* before the guest runs, not at a time in the script */
     }
     qmp_cont(&error_fatal); /* not vm_start(): an incoming machine's block devices need activating */
