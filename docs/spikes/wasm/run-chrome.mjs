@@ -196,7 +196,7 @@ function stop(code, why) {
   process.stderr.write(`page: transferred ${Object.entries(sent).map(([k, n]) => `${k} ${(n / 1e6).toFixed(1)} MB`).join(', ')}\n`);
   process.exitCode = code;
   chrome.kill();
-  setTimeout(() => chrome.kill('SIGKILL'), 5000).unref();  // now and then it does not go
+  setTimeout(() => chrome.kill('SIGKILL'), 5000).unref();  // Chrome ignores the first at times
   server.close();
   server.closeAllConnections();
 }
