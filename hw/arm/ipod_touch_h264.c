@@ -711,76 +711,106 @@ typedef struct H264WebPicture {
 
 enum { H264_WEB_PICTURES = 4 }; /* a guest that never waits for one gets errors beyond this */
 
-/* One decoder for the page. Every picture starts with a key frame, so a damaged one leaves nothing behind, and one whose
- * decoder the browser took away meanwhile is asked of another. WebKit hands out full range and stretches what is not, Chrome
- * keeps what the stream says: whichever the frame has is what the next stream claims, and the values stay as they are.
- * What is late may still come, when the picture's memory is no longer ours: such a try (`turn`) touches nothing of it. */
+/* One decoder, in a worker of its own: a picture leaves half a megabyte of garbage, and WebKit, which counts the whole
+ * emulator into the heap of each thread that has its memory, let that grow by hundreds of megabytes before it
+ * collected. Every picture starts with a key frame, so a damaged one leaves nothing behind, and one whose decoder the
+ * browser took away meanwhile is asked of another. WebKit hands out full range and stretches what is not, Chrome keeps
+ * what the stream says: whichever the frame has is what the next stream claims, and the values stay as they are. */
 EM_JS(void, h264_web_page, (double picture, double stream, double ends, int count, double pixels, int width, int height, int range), {
-  const web = Module.h264 ||= { queue: Promise.resolve(), fullRange: false };
-  const config = { codec: 'avc1.42C033', optimizeForLatency: true };
-  const late = (ms) => new Promise((_, no) => setTimeout(() => no(new Error('late')), ms));
-  const close = () => {
-    if (web.decoder && web.decoder.state !== 'closed') web.decoder.close();
-    web.frame?.close();
-    web.decoder = web.frame = null;
-  };
-  const decode = async (turn) => {
-    web.supported ||= globalThis.VideoDecoder ? await VideoDecoder.isConfigSupported(config) : { supported: false };
-    if (web.turn !== turn) throw new Error('late');
-    if (!web.supported.supported) return null;
-    if (web.decoder?.state !== 'configured') {
-      close();
-      web.decoder = new VideoDecoder({ output: (frame) => { web.frame?.close(); web.frame = frame; }, error: () => {} });
-      web.decoder.configure(config);
-    }
-    for (let i = 0, from = stream; i < count; i++) {
-      const to = stream + HEAPU32[ends / 4 + i], data = HEAPU8.slice(from, to);
-      if (!i && !web.fullRange) data[range >> 3] &= ~(0x80 >> (range & 7));
-      web.decoder.decode(new EncodedVideoChunk({ type: i ? 'delta' : 'key', timestamp: i, data }));
-      from = to;
-    }
-    await web.decoder.flush();
-    if (web.turn !== turn) throw new Error('late');
-    const { frame } = web, luma = width * height;
-    web.frame = null;
-    try {
-      if (frame?.timestamp !== count - 1 || frame.visibleRect.width !== width || frame.visibleRect.height !== height) throw new Error('no picture');
-      if (frame.colorSpace.fullRange !== web.fullRange) {
-        web.fullRange = !web.fullRange;
-        throw new Error('range');
-      }
-      const out = new Uint8Array(luma * 3 / 2);
-      if (frame.format === 'NV12') {
-        await frame.copyTo(out, { layout: [{ offset: 0, stride: width }, { offset: luma, stride: width }] });
-      } else if (frame.format === 'I420') {
-        const planes = new Uint8Array(frame.allocationSize());
-        const [y, u, v] = await frame.copyTo(planes);
-        for (let row = 0; row < height; row++) out.set(planes.subarray(y.offset + row * y.stride, y.offset + row * y.stride + width), row * width);
-        for (let row = 0, to = luma; row < height / 2; row++) {
-          for (let x = 0; x < width / 2; x++) {
-            out[to++] = planes[u.offset + row * u.stride + x];
-            out[to++] = planes[v.offset + row * v.stride + x];
-          }
-        }
-      } else throw new Error(`format ${frame.format}`);
-      return out;
-    } finally {
+  const worker = () => {
+    const config = { codec: 'avc1.42C033', optimizeForLatency: true };
+    let queue = Promise.resolve(), fullRange = false, supported, decoder, frame, turn, spare;
+    const late = (ms) => new Promise((_, no) => setTimeout(() => no(new Error('late')), ms));
+    const close = () => {
+      if (decoder && decoder.state !== 'closed') decoder.close();
       frame?.close();
-    }
-  };
-  web.queue = web.queue.then(async () => {
-    for (let tries = 0; tries < 3; tries++) {
-      try {
-        const out = await Promise.race([decode(web.turn = {}), late(2000)]);
-        if (out) HEAPU8.set(out, pixels);
-        return out ? 1 : 0;
-      } catch {
-        web.turn = null;
+      decoder = frame = turn = null;
+    };
+    const decode = async ({ chunks, width, height, range }, mine) => {
+      supported ||= globalThis.VideoDecoder ? await VideoDecoder.isConfigSupported(config) : { supported: false };
+      if (!supported.supported) return null;
+      if (turn !== mine) throw new Error('late');
+      if (decoder?.state !== 'configured') {
         close();
+        turn = mine;
+        decoder = new VideoDecoder({ output: (next) => { frame?.close(); frame = next; }, error: () => {} });
+        decoder.configure(config);
       }
-    }
-    return -1;
-  }).then((result) => _h264_web_done(picture, result));
+      const flag = 0x80 >> (range & 7), luma = width * height;
+      if (fullRange) chunks[0][range >> 3] |= flag;
+      else chunks[0][range >> 3] &= ~flag;
+      chunks.forEach((data, i) => decoder.decode(new EncodedVideoChunk({ type: i ? 'delta' : 'key', timestamp: i, data })));
+      await decoder.flush();
+      if (turn !== mine) throw new Error('late');
+      const got = frame;
+      frame = null;
+      try {
+        if (got?.timestamp !== chunks.length - 1 || got.visibleRect.width !== width || got.visibleRect.height !== height) throw new Error('no picture');
+        if (got.colorSpace.fullRange !== fullRange) {
+          fullRange = !fullRange;
+          throw new Error('range');
+        }
+        const out = spare?.length === luma * 3 / 2 ? spare : new Uint8Array(luma * 3 / 2);
+        spare = null;
+        if (got.format === 'NV12') {
+          await got.copyTo(out, { layout: [{ offset: 0, stride: width }, { offset: luma, stride: width }] });
+        } else if (got.format === 'I420') {
+          const planes = new Uint8Array(got.allocationSize());
+          const [y, u, v] = await got.copyTo(planes);
+          for (let row = 0; row < height; row++) out.set(planes.subarray(y.offset + row * y.stride, y.offset + row * y.stride + width), row * width);
+          for (let row = 0, to = luma; row < height / 2; row++) {
+            for (let x = 0; x < width / 2; x++) {
+              out[to++] = planes[u.offset + row * u.stride + x];
+              out[to++] = planes[v.offset + row * v.stride + x];
+            }
+          }
+        } else throw new Error(`format ${got.format}`);
+        return out;
+      } finally {
+        got?.close();
+      }
+    };
+    const answer = async (asked) => {
+      for (let tries = 0; tries < 3; tries++) {
+        try {
+          const out = await Promise.race([decode(asked, turn = {}), late(2000)]);
+          return postMessage({ picture: asked.picture, result: out ? 1 : 0, out }, out ? [out.buffer] : []);
+        } catch {
+          close();
+        }
+      }
+      postMessage({ picture: asked.picture, result: -1 });
+    };
+    onmessage = ({ data }) => {
+      if (data.spare) spare = data.spare;
+      else queue = queue.then(() => answer(data));
+    };
+  };
+
+  const web = Module.h264 ||= { asked: new Map() };
+  const done = (picture, result) => {
+    web.asked.delete(picture);
+    _h264_web_done(picture, result);
+  };
+  if (!web.worker) {
+    web.worker = new Worker(URL.createObjectURL(new Blob([`(${worker})()`], { type: 'text/javascript' })));
+    web.worker.onmessage = ({ data: { picture, result, out } }) => {
+      if (!web.asked.has(picture)) return;
+      if (out) {
+        HEAPU8.set(out, web.asked.get(picture));
+        web.worker.postMessage({ spare: out }, [out.buffer]);
+      }
+      done(picture, result);
+    };
+    web.worker.onerror = () => {
+      web.failed = true;
+      for (const picture of [...web.asked.keys()]) done(picture, 0);
+    };
+  }
+  web.asked.set(picture, pixels);
+  if (web.failed) return done(picture, 0);
+  const chunks = Array.from({ length: count }, (_, i) => HEAPU8.slice(i ? stream + HEAPU32[ends / 4 + i - 1] : stream, stream + HEAPU32[ends / 4 + i]));
+  web.worker.postMessage({ picture, chunks, width, height, range }, chunks.map(({ buffer }) => buffer));
 });
 
 static void h264_web_send(void *opaque)
