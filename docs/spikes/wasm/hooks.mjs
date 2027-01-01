@@ -183,7 +183,7 @@ export function connect(guest, M, { env, device }, log) {
   // Which way up: page.html's fitScreen turns the picture by data-turn. A phone that tells its tilt is the iPod: the
   // picture stays put on it, also when the browser turns the page. Otherwise the picture turns as facingNext() says, and
   // the iPod is held that way too, as in the Mac app.
-  let facing = { turn: 0, degrees: 0, by: 'guest' }, tilts = false, started, turnedAt = -TURNING;
+  let facing = guest.facing ?? { turn: 0, degrees: 0, by: 'guest' }, tilts = false, started, turnedAt = -TURNING;
   const turn = () => {
     const now = tilts ? screen.orientation?.angle ?? 0 : facing.turn;
     if (`${now}` === (canvas.dataset.turn ?? '0')) return;
@@ -193,10 +193,11 @@ export function connect(guest, M, { env, device }, log) {
   const face = (next) => {
     const turned = next.turn !== facing.turn;
     if (turned || next.by !== facing.by) log(`page: ${next.front ?? 'Home'} turned ${next.turn} by ${next.by}`);
-    facing = next;
+    guest.facing = facing = next;
     if (turned && !tilts) M._spike_live(97, 0, next.turn > 180 ? next.turn - 360 : next.turn, 0);
     turn();
   };
+  turn();  // a kept device comes back as it was
   addEventListener('devicemotion', function told({ accelerationIncludingGravity: gravity }) {
     if (gravity?.x == null) return;
     removeEventListener('devicemotion', told);

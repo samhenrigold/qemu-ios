@@ -383,7 +383,7 @@ const M = await factory({
       loadingKept = true;
       for (const name of ['mem', 'dev', 'gl', 'phys']) withOps(`/keep.${name}`, kept[name].reduce((sum, b) => sum + b.length, 0), readOps(kept[name]));
       FS.writeFile(nor, kept.nor[0], { canOwn: true });
-      kept = { name: kept.name, at: kept.at, streams: kept.streams };
+      kept = { name: kept.name, at: kept.at, streams: kept.streams, facing: kept.facing };
     }
   }],
   print: () => {},
@@ -419,6 +419,7 @@ if (man.env.SPIKE_LIVE) {  // the page is played by hand
   document.body.classList.add('live');
   addEventListener('resize', fitScreen);
   new ResizeObserver(() => requestAnimationFrame(fitScreen)).observe(document.body);
+  guest.facing = kept?.facing;
   takeControls(M, man, log);
   connect(guest, M, man, log);
   if (keeps) keepIpod(guest, { M, FS, withOps, nand, blank: nand.erased, nor, identity: man.identity, kept, log, quiet: () => audio.silent });
