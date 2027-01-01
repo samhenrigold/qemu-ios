@@ -46,6 +46,36 @@ body.with-archive.alone { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 #downloads span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #downloads button { font: inherit; font-size: .9375rem; min-width: 5.75rem; min-height: 2.25rem; }
 #downloads progress { width: 100%; }
+#carrier {
+  inset: .75rem .75rem auto auto; width: 20rem; max-width: 100%; max-height: calc(100dvh - 1.5rem); margin: 0; padding: 0 1rem 1rem; box-sizing: border-box; overflow: auto;
+  border: 1px solid color-mix(in srgb, CanvasText 20%, transparent); border-radius: .75rem; background: Canvas; color: CanvasText; font: 1rem system-ui;
+}
+#carrier header { position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; margin: 0 -1rem; padding: .25rem .25rem .25rem 1rem; background: inherit; }
+#carrier :is(h2, h3, p, ul, form) { margin: 0; padding: 0; }
+#carrier h2 { font-size: 1.0625rem; }
+#carrier :is(h3, p, small, li) { font-size: .8125rem; font-weight: normal; color: color-mix(in srgb, CanvasText 65%, transparent); }
+#carrier form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; align-items: center; padding-bottom: 1rem; }
+#carrier :is(h3, p, ul, div, form > label:only-of-type:has(+ textarea)) { grid-column: 1 / -1; }
+#carrier label { display: grid; grid-template-columns: 4rem minmax(0, 1fr); gap: .5rem; align-items: center; }
+#carrier :is(input, textarea, button) { font: inherit; min-width: 0; min-height: 2.25rem; box-sizing: border-box; }
+#carrier textarea { resize: none; }
+#carrier form > button { align-self: end; min-width: 4.5rem; }
+#carrier output { min-width: 4.5rem; text-align: end; font-variant-numeric: tabular-nums; }
+#carrier div { display: flex; gap: .5rem; }
+#carrier [name=close] { width: 2.75rem; min-height: 2.75rem; padding: 0; border: 0; background: none; color: inherit; }
+#carrier [name=close]::before { content: '✕'; }
+#carrier ul { list-style: none; display: grid; gap: .5rem; }
+#carrier li { overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+#carrier li:has(small) { font-size: 1rem; color: inherit; }
+#carrier small { display: block; }
+#carrier [role=alert]:empty { display: none; }
+@media (min-width: 40.01rem) {
+  body.alone:has(#carrier:popover-open) { grid-template-columns: minmax(0, 1fr) 20.75rem; }
+}
+@media (max-width: 40rem) {
+  #carrier { inset: auto 0 0; width: auto; max-height: 75dvh; border-width: 1px 0 0; border-radius: .75rem .75rem 0 0; padding-bottom: calc(1rem + env(safe-area-inset-bottom)); }
+  #carrier :is(input, textarea, button) { min-height: 2.75rem; }
+}
 @container (max-height: 34rem) {
   #device > div { grid-template: 1fr auto 1fr / min(5.5rem, max(0px, 100cqw - 19rem)) minmax(0, 1fr) 5.5rem; gap: .5rem 0; }
   #glass { grid-area: 1 / 2 / 4 / 3; }

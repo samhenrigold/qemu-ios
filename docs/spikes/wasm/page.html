@@ -54,6 +54,7 @@ import { fetchManifest, kindOf, nameOf } from './devices.mjs';
 import { COLLECT_EVERY_MS, collectGarbage } from './collect.mjs';
 import { offerDownloads } from './downloads.mjs';
 import { connect } from './hooks.mjs';
+import { connectCarrier } from './carrier.mjs';
 import { bringBack, byBundle, lostText, tell } from './rescue.mjs';
 
 if (leaving) await new Promise(() => {});
@@ -446,6 +447,7 @@ const M = await factory({
   onSound: () => onSound(),
   onAgent: guest.onAgent,
   onTaken: guest.onTaken,
+  onModem: (is) => guest.onModem?.(JSON.parse(is)),
   preRun: [(M) => {
     FS = M.FS;
     for (const d of man.dirs) FS.mkdirTree(d);
@@ -496,6 +498,7 @@ if (man.env.SPIKE_LIVE) {
   guest.wakes = Boolean(kept);
   connect(guest, M, man, log);
   if (man.device.id.startsWith('n72ap')) offerDownloads(guest, nand, runsOf(man.at), PAGE, log);  // the others' disks are laid out in other ways
+  connectCarrier(guest);
   let unseen = null;
   const sayLost = async ({ aside, ...is }) => {
     unseen = is;
