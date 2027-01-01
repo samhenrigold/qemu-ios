@@ -6,9 +6,9 @@
 import { COLLECT_EVERY_MS, collectGarbage } from './collect.mjs';
 import { kindOf, leaving } from './devices.mjs';
 
-const SLOTS = ['kept-0', 'kept-1'];
+const SLOTS = ['kept-0', 'kept-1', 'kept-2'];  // the third while one of another build stays, until the visitor knows what it had
 const STASH = 'kept-files';  // what apps had saved in a kept device of another build (rescue.mjs), until they have it back
-const LOGS = { nand: ['kept-nand-0', 'kept-nand-1'], phys: ['kept-phys-0', 'kept-phys-1'] };
+const LOGS = { nand: ['kept-nand-0', 'kept-nand-1', 'kept-nand-2'], phys: ['kept-phys-0', 'kept-phys-1', 'kept-phys-2'] };
 const HEAD = 256 << 10, MOST_CHUNKS = 400;  // bytes of a description, and the chunks of a log it always has room for
 const STASH_HEAD = 2 << 20;  // the same for the apps' files, of which there can be thousands
 const SLACK = 16 << 20;  // bytes of a log that were written again since, before it is made anew
@@ -52,11 +52,11 @@ export async function findOld(identity, blank, log) {
   const root = await files();
   for (const about of await described(root)) {
     if (about.identity === identity) continue;
-    found ??= { identity: about.identity };
+    found ??= { name: about.name, identity: about.identity };
     try {
       const file = await (await root.getFileHandle(about.logs.nand.name)).getFile(), written = new Map();
       for (const chunk of about.logs.nand.chunks) unpackPages(await readPart(file, chunk), blank, written);
-      return { identity: about.identity, home: about.home, given: about.given, written };
+      return { name: about.name, identity: about.identity, home: about.home, given: about.given, written };
     } catch (e) {
       log(`page: an old one is damaged: ${about.name}: ${e.message}`);
     }
@@ -75,7 +75,7 @@ export async function findKept(identity, blank, log) {
   for (const about of await described(root)) {
     if (about.identity !== identity) continue;
     try {
-      const found = { name: about.name, at: about.at, streams: about.streams, facing: about.facing, given: about.given, nand: new Map() };
+      const found = { name: about.name, at: about.at, streams: about.streams, facing: about.facing, given: about.given, unseen: about.unseen, nand: new Map() };
       for (const { name, ...block } of about.parts) (found[name] ??= []).push(await readPart(about.file, block));
       const log = async (name) => (await root.getFileHandle(about.logs[name].name)).getFile(), nand = await log('nand'), phys = await log('phys');
       for (const chunk of about.logs.nand.chunks) unpackPages(await readPart(nand, chunk), blank, found.nand);
@@ -123,18 +123,20 @@ class Save {
   logs = {};
   wrote = 0;
 
-  async begin({ identity, home, after, streams, facing, given }) {
+  // UNSEEN is { text, old }: what the visitor has not been told yet, and the slot of the one that stays until then.
+  async begin({ identity, home, after, streams, facing, given, unseen }) {
     this.begun = performance.now();
     this.root = await files();
-    const [newest] = await described(this.root), goesOn = after && newest?.at === after && newest.identity === identity;
+    const all = await described(this.root), [newest] = all, goesOn = after && newest?.at === after && newest.identity === identity;
     if (after && !goesOn) throw new Error('not the save before');  // erased, or another build's
-    this.about = { identity, home, given, streams, facing, at: (newest?.at ?? 0) + 1, parts: [], logs: {}, whole: goesOn ? newest.whole : undefined };
-    this.slot = await this.open(SLOTS.find((name) => name !== newest?.name));
+    const stay = [newest, all.find(({ name }) => name === unseen?.old)].filter(Boolean), free = (names) => names.find((name) => !stay.some((s) => [s.name, s.logs?.nand.name, s.logs?.phys.name].includes(name)));
+    this.about = { identity, home, given, unseen, streams, facing, at: (newest?.at ?? 0) + 1, parts: [], logs: {}, whole: goesOn ? newest.whole : undefined };
+    this.slot = await this.open(free(SLOTS));
     this.slot.write(new Uint8Array(HEAD), { at: 0 });
     this.slot.flush();
     this.at = HEAD;
     for (const [name, files] of Object.entries(LOGS)) {
-      const log = goesOn ? newest.logs[name] : { name: files.find((file) => file !== newest?.logs?.[name].name), chunks: [] }, last = log.chunks.at(-1);
+      const log = goesOn ? newest.logs[name] : { name: free(files), chunks: [] }, last = log.chunks.at(-1);
       this.about.logs[name] = log;
       const handle = await this.open(log.name), size = last ? last.at + last.size : 0;
       handle.truncate(size);
@@ -319,17 +321,17 @@ export async function stash(fill) {
     worker.terminate();
   }
 }
-// Those of other builds than IDENTITY.
+// Those of other builds than IDENTITY. A save may be going on beside it.
 export async function forgetOld(identity) {
-  const all = await described(await files()), ours = all.filter((about) => about.identity === identity);
-  const stay = ours.flatMap(({ name, logs }) => [name, logs.nand.name, logs.phys.name]);
-  const names = [...SLOTS, ...LOGS.nand, ...LOGS.phys].filter((name) => !stay.includes(name));
+  const all = await described(await files()), of = (abouts) => abouts.flatMap(({ name, logs }) => [name, logs?.nand.name, logs?.phys.name]);
+  const ours = of(all.filter((about) => about.identity === identity)), names = of(all.filter((about) => about.identity !== identity)).filter((name) => name && !ours.includes(name));
   if (names.length) await eraseKept(...names);
 }
+export const isThere = async (slot, identity) => (await described(await files())).some(({ name, identity: whose }) => name === slot && whose !== identity);
 
 // save() asks the emulator, which stands still until onKept is done; the NAND's pages follow while it runs, for they are
 // never changed, only replaced.
-function keeper({ guest, onKept, M, FS, withOps, nand, blank, nor, identity, home, kept, log }) {
+function keeper({ guest, onKept, M, FS, withOps, nand, blank, nor, identity, home, unseen, kept, log }) {
   const worker = new Worker(`/keep.mjs#${device.id}`, { type: 'module', name: 'keep' }), tell = (message, ...given) => worker.postMessage(message, given);
   const waiting = [];
   let after = kept?.at, busy = false, again = false, ended = false, given = [], sizes, files, pages;
@@ -349,7 +351,7 @@ function keeper({ guest, onKept, M, FS, withOps, nand, blank, nor, identity, hom
       return ops;
     });
     given = [...guest.given];
-    tell({ step: 'begin', identity, home, given, after, streams: { last: guest.streams.last, open: [...guest.streams.open] }, facing: guest.facing });
+    tell({ step: 'begin', identity, home, given, unseen: unseen(), after, streams: { last: guest.streams.last, open: [...guest.streams.open] }, facing: guest.facing });
   };
   const more = () => {
     if (!pages.length) return tell({ step: 'end', live: nand.written.size * blank.length });

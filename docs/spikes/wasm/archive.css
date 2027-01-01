@@ -132,6 +132,9 @@ body.with-archive.alone { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 }
 #archive header { padding: .75rem 1rem; display: grid; gap: .5rem; border-bottom: 1px solid color-mix(in srgb, CanvasText 15%, transparent); }
 #archive form { display: grid; gap: .5rem; }
+.said { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .75rem; align-items: center; }
+.said button { font: inherit; min-width: 2.75rem; min-height: 2.25rem; }
+body > .said { position: absolute; inset: auto 0 0; padding: .75rem 1rem calc(.75rem + env(safe-area-inset-bottom)); background: Canvas; color: CanvasText; }
 #archive input, #archive select { font: inherit; min-width: 0; width: 100%; min-height: 2.25rem; box-sizing: border-box; }
 #grabber { display: none; }
 #list { position: relative; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }

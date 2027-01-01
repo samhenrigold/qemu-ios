@@ -18,6 +18,8 @@ const NOT_YET = [
   ['bookmarks', 'Library/WebClips', /./],
   ['voice memos', 'Media/Recordings', /\.(m4a|caf)$/i],
   ['songs', 'Media/iTunes_Control/Music', /./],
+  ['the wallpaper', 'Library/SpringBoard', /^LockBackground/],
+  ['mail accounts', 'Library/Preferences', /^com\.apple\.accountsettings\.plist$/],
 ];
 
 // fmss_generated_layout() (hw/arm/ipod_touch_fmss.c) puts the disk's block N at this place and N, in paged-file.mjs's order.
@@ -160,13 +162,13 @@ export async function readDisk(readBlocks, readBase, each, log) {
   return [...lost];
 }
 
-// Once at the start of a page that has no kept iPod of its own, as { files, lost }: what there is to give back, by bundle, from
+// Once at the start of a page that has no kept iPod of its own, as { files, lost, old }: what there is to give back, by bundle, from
 // an older one or from an earlier visit that did not get to give it all back. LOST is what does not come over, null if there
-// was none, and then the old one stays until forgetOld(). False if the line to the server failed: then it has to stay too.
+// was none, and OLD its slot, which stays until forgetOld(). False if the line to the server failed: then it has to stay too.
 export async function bringBack({ identity, home, disks, olds, device }, blank, fetchPagesOf, log) {
   const old = await findOld(identity, blank, log);
   if (!old) return { files: await byBundle(), lost: null };
-  const from = old.home ?? olds?.[old.identity], everything = { files: await byBundle(), lost: ['everything'] };
+  const from = old.home ?? olds?.[old.identity], everything = { files: await byBundle(), lost: ['everything'], old: old.name };
   try {
     if (!old.written) throw new Error('damaged');
     if (!device.id.startsWith('n72ap')) throw new Error('not from this device');
@@ -187,7 +189,7 @@ export async function bringBack({ identity, home, disks, olds, device }, blank, 
       await forgetOld(identity);
       await stash(fill);
     });
-    return { files: await byBundle(), lost };
+    return { files: await byBundle(), lost, old: old.name };
   } catch (e) {
     log(`page: nothing read from the old one: ${e.message}`);
     return !e.line && everything;
@@ -196,19 +198,20 @@ export async function bringBack({ identity, home, disks, olds, device }, blank, 
 // Without those that GIVEN says have theirs.
 export const byBundle = async (given = []) => Map.groupBy((await stashed().catch(() => [])).filter(({ bundle }) => !given.includes(bundle)), ({ bundle }) => bundle);
 
-export const lostText = (name, lost) => (lost.includes('everything')
-  ? `Your ${name} was updated. What was on it could not be brought over.`
-  : `Your ${name} was updated. ${new Intl.ListFormat('en').format(['Settings', ...lost])} could not be brought over.`);
-// Until the visitor has closed it.
+// Nothing for nothing lost.
+export function lostText(name, lost) {
+  if (!lost.length) return '';
+  const what = lost.includes('everything') ? 'What was on it' : new Intl.ListFormat('en').format(lost);
+  return `Your ${name} was updated. ${what[0].toUpperCase()}${what.slice(1)} could not be brought over.`;
+}
+// Above the list, where there is one, until the visitor has closed it.
 export function tell(text) {
-  const dialog = document.createElement('dialog'), form = Object.assign(document.createElement('form'), { method: 'dialog' });
-  form.append(Object.assign(document.createElement('p'), { textContent: text }), Object.assign(document.createElement('button'), { textContent: 'OK' }));
-  dialog.append(form);
-  document.body.append(dialog);
-  dialog.showModal();
+  const said = Object.assign(document.createElement('p'), { className: 'said', role: 'status', textContent: text }), ok = Object.assign(document.createElement('button'), { type: 'button', textContent: 'OK' });
+  said.append(ok);
+  (document.querySelector('#archive header') ?? document.body).append(said);
   return new Promise((done) => {
-    dialog.onclose = () => {
-      dialog.remove();
+    ok.onclick = () => {
+      said.remove();
       done();
     };
   });

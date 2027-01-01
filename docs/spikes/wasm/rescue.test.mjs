@@ -98,7 +98,8 @@ shutil.copy(sys.argv[1], sys.argv[1] + '.copy'); shutil.copy(sys.argv[1] + '-jou
   assert.deepEqual(Object.keys(got).sort(), ['com.a.game', NOTES, PHOTOS, 'com.b.broken']);
   assert.deepEqual(got[NOTES], { 'Notes/notes.db': Buffer.from('the notes') });
   assert.deepEqual(got[PHOTOS], { '100APPLE/IMG_0002.JPG': Buffer.from('a new one') });
-  assert.equal(lostText('iPod', lost), 'Your iPod was updated. Settings, files of The Game, and contacts could not be brought over.');
+  assert.equal(lostText('iPod', lost), 'Your iPod was updated. Files of The Game and contacts could not be brought over.');
+  assert.equal(lostText('iPod', []), '');
   assert.deepEqual(got['com.a.game'], Object.fromEntries(Object.entries(want['com.a.game']).sort(([, a], [, b]) => a.length - b.length)));
   assert.equal(said.filter((s) => /left out/.test(s)).length, 2);
 

@@ -40,7 +40,7 @@
 <ul id="apps" hidden></ul>
 <script type="module">
 import { Ahead, drainOps, fetchBytes, LIST_MAX, Nand, PIECE, placesIn } from './paged-file.mjs';
-import { claimKept, eraseButton, eraseKept, findKept, forgetOld, keepIn, keepIpod, readOps } from './keep.mjs';
+import { claimKept, eraseButton, eraseKept, findKept, forgetOld, isThere, keepIn, keepIpod, readOps } from './keep.mjs';
 import { Guest, listApps } from './apps.mjs';
 import { fetchAtMost } from './sets.mjs';
 import { layOut, showArchive } from './archive.mjs';
@@ -387,7 +387,7 @@ const M = await factory({
       loadingKept = true;
       for (const name of ['mem', 'dev', 'gl', 'phys']) withOps(`/keep.${name}`, kept[name].reduce((sum, b) => sum + b.length, 0), readOps(kept[name]));
       FS.writeFile(nor, kept.nor[0], { canOwn: true });
-      kept = { name: kept.name, at: kept.at, streams: kept.streams, facing: kept.facing, given: kept.given };
+      kept = { name: kept.name, at: kept.at, streams: kept.streams, facing: kept.facing, given: kept.given, unseen: kept.unseen };
     }
   }],
   print: () => {},
@@ -426,26 +426,34 @@ if (man.env.SPIKE_LIVE) {  // the page is played by hand
   guest.facing = kept?.facing;
   takeControls(M, man, log);
   connect(guest, M, man, log);
-  const keep = () => keepIpod(guest, { M, FS, withOps, nand, blank: nand.erased, nor, identity: man.identity, home: man.home, kept, log, quiet: () => audio.silent });
+  let unseen = null;
+  const sayLost = async (is) => {
+    unseen = is;
+    log(`page: says "${unseen.text}"`);
+    await tell(unseen.text);
+    await forgetOld(man.identity);
+    unseen = null;
+  };
+  const keep = () => keepIpod(guest, { M, FS, withOps, nand, blank: nand.erased, nor, identity: man.identity, home: man.home, unseen: () => unseen, kept, log, quiet: () => audio.silent });
   if (kept) {
     guest.given = new Set(kept.given);
     guest.stash = byBundle(kept.given);
+    if (kept.unseen) isThere(kept.unseen.old, man.identity).then((is) => is && sayLost(kept.unseen)).catch((e) => log(`page: ${e.stack}`));
     keep();
   }
   else if (keeps) {
     const back = bringBack(man, nand.erased, (id) => (place, count) => pagesFrom(`/${id}/nand`, place, count), log);
     guest.stash = back.then((b) => b.files ?? new Map());
-    back.then(async ({ lost }) => {
+    back.then(async ({ lost, old }) => {
       if (lost === undefined) return;  // nothing takes the old one's place in this visit
       if (lost) {
         if (!await guest.notesBack && !lost.includes('notes')) lost.push('notes');
         const text = lostText(kindOf(man.device), lost);
-        log(`page: says "${text}"`);
-        await tell(text);
-        await forgetOld(man.identity);
+        if (text) sayLost({ text, old });
+        else await forgetOld(man.identity);
       }
       keep();
-    });
+    }).catch((e) => log(`page: ${e.stack}`));
   }
 }
 if (man.env.SPIKE_RECORD) import('./record.mjs').then(({ record }) => record(guest, man, log));
