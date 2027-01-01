@@ -1,5 +1,6 @@
 /* The I2S pacing timer stops when a guest leaves the block on without a sound,
- * and what comes next starts it again, in time with the sound.
+ * and what comes next starts it again, in time with the sound. While there is
+ * sound, no time is lost.
  *
  * SLICE hw/arm/ipod_touch_i2s.c define IT_I2S_IDLE_TICKS
  * SLICE hw/arm/ipod_touch_i2s.c fn it_i2s_pace_cb it_i2s_pace_again it_i2s_push
@@ -37,7 +38,18 @@ static bool trace_event_get_state_backends(int e) { (void)e; return false; }
 static bool it_i2s_pace_enabled(void) { return true; }
 static void pl080_set_dma_request(void *d, int id, bool level) { (void)d; (void)id; (void)level; }
 static void it_i2s_update_voice(IPodTouchI2SState *s) { (void)s; }
-static void it_i2s_update_dma_req(IPodTouchI2SState *s) { s->dma_req = s->enable && s->fifo_bytes < 32; }
+static void it_i2s_push(IPodTouchI2SState *s, const uint8_t *buf, unsigned len);
+static bool dma_answers;
+static void it_i2s_update_dma_req(IPodTouchI2SState *s)
+{
+    static const uint8_t pcm[4];
+
+    s->dma_req = s->enable && s->fifo_bytes < 32;
+    if (dma_answers && !s->pushed_since_tick) {
+        now += 1000; /* it takes its time */
+        it_i2s_push(s, pcm, sizeof(pcm));
+    }
+}
 static void it_i2s_stall_debug(IPodTouchI2SState *s) { (void)s; }
 static void it_i2s_activate(IPodTouchI2SState *s) { (void)s; }
 static void it_i2s_trace(IPodTouchI2SState *s, unsigned len) { (void)s; (void)len; }
@@ -86,6 +98,18 @@ int main(void)
             it_i2s_pace_cb(&s);
         }
         it_i2s_push(&s, pcm, sizeof(pcm));
+    }
+
+    /* The DMA answers within the tick, and the time that took still counts. */
+    dma_answers = true;
+    for (int i = 0; i < 100; i++) {
+        int64_t tick = timer.when;
+
+        assert(timer.pending);
+        timer.pending = false;
+        now = tick;
+        it_i2s_pace_cb(&s);
+        assert(s.pace_last_ns == tick);
     }
     puts("PASS: I2S pacing stops without a sound and goes on with the next");
     return 0;
