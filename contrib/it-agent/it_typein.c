@@ -28,6 +28,7 @@ static double (*currentTime)(void);
 static int pid, springboard;
 static pthread_mutex_t focus_lock = PTHREAD_MUTEX_INITIALIZER;
 static int cached_foreground;
+static volatile int wants_text;
 
 static int current_foreground(void)
 {
@@ -114,12 +115,24 @@ static int foreground_state(void)
     return front==pid;
 }
 
+/* The host takes the web addresses an app opens (QC_UI_LINK), or refuses and they go to Safari as before. */
+static ID (*open_url)(ID,ID,ID);
+static ID open_link(ID app,ID selector,ID url)
+{
+    const char *text=url ? (const char *)msg(msg(url,sel("absoluteString")),sel("UTF8String")) : 0;
+    unsigned length=text ? strlen(text) : 0;
+    if(length && length<=1024 && call(0x16d,(void *)text,0,length)==1)return (ID)1;
+    return open_url(app,selector,url);
+}
+
 static void tick(ID timer,void *unused)
 {
     ID pool=msg(msg(getClass("NSAutoreleasePool"),sel("alloc")),sel("init"));
     ID app=msg(getClass("UIApplication"),sel("sharedApplication"));
     if(!app)goto out;
-    int64_t pending=call(0x166,0,springboard ? 0 : pid,0);
+    ID focused=msg(getClass("UIKeyboardImpl"),sel("activeInstance"));
+    wants_text=focused && msg(focused,sel("delegate"));
+    int64_t pending=call(0x166,0,springboard ? 0 : pid,wants_text);
     if(pending>0 && current_foreground()) {
         cookie=pending;
         /* Debug writes cannot allocate guest VM pages. */
@@ -227,6 +240,16 @@ static void *setup(void *unused)
             if(!springboard)delay=0.25;
         }
     }
+    if(!springboard) {
+        ID (*getMethod)(ID,ID)=dlsym(objc,"class_getInstanceMethod");
+        ID (*replace)(ID,ID (*)(ID,ID,ID))=dlsym(objc,"method_setImplementation");
+        ID method=getMethod && replace ? getMethod(getClass("UIApplication"),sel("openURL:")) : 0;
+        ID (*implementation)(ID)=dlsym(objc,"method_getImplementation");
+        if(method && implementation) {
+            open_url=(ID (*)(ID,ID,ID))implementation(method);
+            replace(method,open_link);
+        }
+    }
     ID timer=timerCreate(0,currentTime()+delay,0.05,0,0,tick,0);
     if(timer){addTimer(mainLoop(),timer,*modes);releaseCF(timer);}
     /* SBS performs synchronous Mach IPC. Never call it on SpringBoard's
@@ -234,7 +257,7 @@ static void *setup(void *unused)
      * focus only while input or a routed UI request needs it. */
     for (;;) {
         int foreground = 0;
-        if (call(0x131,0,0,0)>0 || call(0x166,0,springboard ? 0 : pid,0)>0)
+        if (call(0x131,0,0,0)>0 || call(0x166,0,springboard ? 0 : pid,wants_text)>0)
             foreground = foreground_state();
         pthread_mutex_lock(&focus_lock);
         cached_foreground = foreground;

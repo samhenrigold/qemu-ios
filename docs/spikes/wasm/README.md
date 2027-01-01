@@ -93,7 +93,10 @@ Sizes:
 7. Browser: `bench.py launch NAME -- node run-chrome.mjs build-wasm/qemu-system-arm.mjs` runs `page.html` in
    headless Chrome with the Node runner's command line. A server on 127.0.0.1 sends COOP and COEP and serves only
    the files the command line names. The page loads the state and boot files into MEMFS first. It fetches the NAND
-   image store in 66,560-byte ranges as the guest reads them, with synchronous requests, and keeps writes in the tab.
+   as the guest reads it, 16 pages at a time with synchronous requests, and keeps writes in the tab.
+8. The NAND over a slow line: every run leaves the pages its guest read in `nand.json`. `SPIKE_NAND=FILE` fetches those
+   in the background from the start, and the run adds its own; give it two or three runs of a scene, for no two read
+   the same. `NET=50:20` serves the NAND with a 50 ms round trip at 20 Mbit/s.
 
 ## The wasm TCG backend (qemu-wasm)
 
@@ -167,6 +170,20 @@ device in its work directory; its NAND and NOR, as a run directory, are what `FR
 `IT_TB_PRELOAD`: without them the first touch waits seconds for code the page has not compiled. An app whose music goes
 through the AMC must be saved by a build with FFmpeg, or it stays silent after the restore.
 
+## Installing apps while it runs
+
+`play.sh BUILD install` is an iPod beside a list of apps: `APPS` and `IT_INSTALL`, see run-chrome.mjs. apps.mjs downloads an
+.ipa and checks it, ipa.mjs unpacks it in the page, and contrib/it-install in the guest writes the files where installd
+only has to move them. `save-app.py ... install:IPA` does the same natively. apps.mjs's `DOWNLOAD` is where the files come
+from.
+- The requests go from the page to contrib/it-agent through `spike_send` (hw/arm/spike-probe.c); nothing waits for them.
+- What the guest writes stays in the tab's memory, a NAND page at a time (paged-file.mjs).
+- Recorded blocks (accel/tcg/tb-trace.c) are compiled before they are needed. `record.sh` makes them all: Home's set
+  (`IT_TB_PRELOAD`), a set for each app beside it, and those of saved states. A page of code is found by its address and
+  content, so a set is good for any device state. The page asks for `/sets/SHA1.tbs`, by the SHA-1 of the app's executable
+  (`SETS=DIR`), and for `SHA1.jsonl`, its WebGL programs, and hands the blocks over once the app is installed: what is in memory is then compiled while the iPod has nothing
+  to do and the page is seen, before the app is opened. Files from before 2027 do not load, and the log says so.
+
 ## Sound
 
 `-audio webaudio,timer-period=5000` (run.sh: `AUDIO=`) plays through the page. audio/webaudio.c overwrites a ring in shared
@@ -180,6 +197,40 @@ guest played before that is not caught up on. The audio context runs at the gues
   `AVCODEC=1 build-native.sh` has the same decoders and fields as this one.
 - `audio.py` measures it, silently: samples against the native wav backend, delay, dropouts, touch to sound. it_play.c
   plays a file in the guest. `node --test audio-worklet.test.mjs` checks the ring's reader.
+
+## The archive
+
+`symbols.py dyld_shared_cache_armv6 > ~/Developer/ltm-scratch.noindex/wasm/archive/symbols.txt`, once, then `play.sh BUILD
+archive`: all of legacystore.app beside the iPod (archive.mjs, archive.css), and its apps install into it.
+- `ARCHIVE` is where the site is. It has to page the catalogue (`cursor=` on /api/emulator/apps), send
+  Cross-Origin-Resource-Policy with its icons, and pass downloads through (/api/emulator/ipa/ID, `IPA_PASSTHROUGH=1`).
+  A copy of it at http: is asked through run-chrome.mjs, so that a phone on the network needs only the page's address.
+- An app has to have the size and sha1 the archive lists. Then ipa.mjs refuses one that is encrypted, has no armv6 code,
+  or needs a library, class or block runtime that 3.1.3 lacks.
+- Some builds say that they run on 3.1 and need iOS 4 (Doodle Jump 3.6.1). In place of one, the newest build that asks for
+  an older iOS is installed, and its row says which version that is.
+- Installed apps come back on the next visit, without what they saved.
+
+## Loading the page again
+
+WebKit keeps the emulator's memory when its page is loaded again in the same tab: on a Mac 655, 960, 1343 and 1744 MB over
+three reloads, and as much a minute later. iOS ends a page at 2 GB. So that load goes through /again, which has no
+Cross-Origin-Opener-Policy: each way is then another browsing context group, for which WebKit takes a new process, and the
+old one ends. A site has to serve such a page too, without that header. It keeps the address's fragment.
+
+## Hooks
+
+hooks.mjs connects what is neither picture, sound, touch nor tilt. It needs IT_TYPEIN (contrib/it-agent's it_typein.dylib,
+put in the guest at the start: apps opened after that have it, SpringBoard keeps the state's), IT_REGION
+(contrib/it-region), IT_PHOTO and IT_MEDIA (contrib/it-media).
+- Typing goes to the guest while one of its fields has the focus. A computer needs nothing for it; a phone shows its
+  keyboard only for a tap, so it gets a button.
+- A copy in the guest reaches the page after the clipboard worker is up, 40 s after the guest booted.
+- `#open=com.apple.mobilesafari` in the address opens an app.
+- On a phone that tells its tilt the picture stays put. Elsewhere it turns with the app in front: first as the app's
+  Info.plist says (ipa.mjs, facing()), then as the guest reports (SBGetUIOrientation). Many games never tell the guest,
+  and some name the wrong side, so neither is enough alone. The iPod is held the same way. R turns it by hand.
+- Out of sight, the page holds the machine. A test can define document.hidden and dispatch visibilitychange.
 
 ## Recommendation
 

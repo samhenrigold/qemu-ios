@@ -6,8 +6,8 @@ usage: save-app.py FROM NAME QEMU-BINARY STEP... [-- QEMU ARGS, e.g. -icount shi
 A state saved with -icount needs it again; waits then go by the guest's clock, which a busy guest runs behind. Steps: tap:X:Y  hold:X:Y:SECONDS  drag:X:Y:X2:Y2[:SECONDS-HELD]  tilt:ROLL:PITCH
 land (from here on X and Y are those of a landscape screen, 480x320, its Home button to the right)
 pose:flat|upright  wait:SECONDS  lit (until the screen first lights after the boot logo: LUMA)  home  shot:LABEL (LABEL.ppm beside the state)  put:FILE:MODE:GUEST-PATH  fetch:GUEST-PATH:FILE
-agent:OP (contrib/it-agent, its answer printed)
-run:GUEST-PATH (as root, its output printed)  mark:LABEL (the probe's last line: the instructions and guest time so far)
+agent:OP (contrib/it-agent, its answer printed)  install:IPA
+run:GUEST-PATH[:ARGUMENT...] (as root, its output printed)  mark:LABEL (the probe's last line: the instructions and guest time so far)
 nosave (only look, keep no state)."""
 import atexit, base64, json, os, shutil, signal, socket, subprocess, sys, time
 
@@ -113,24 +113,50 @@ def shot(label):
     qmp("screendump", filename=f"{run}/{label}.ppm")
 
 
-asked = 0
+asked, replies = 0, {}
+
+
+def answer(id, seconds):
+    deadline = time.time() + seconds
+    while id not in replies:
+        assert time.time() < deadline, f"no answer to {id}: the agent is {qmp('qom-get', path='/machine', property='agent-status')}"
+        if reply := qmp("qom-get", path="/machine", property="agent-result"):
+            head, _, body = reply.partition("\n")
+            replies[head.split()[0]] = (head, base64.b64decode(body))
+        else:
+            time.sleep(0.02)
+    return replies.pop(id)
 
 
 def agent(op, body=b""):
     global asked
     asked += 1
     qmp("qom-set", path="/machine", property="agent-request", value=f"{asked} {op}\n{base64.b64encode(body).decode()}")
-    while not (reply := qmp("qom-get", path="/machine", property="agent-result")).startswith(f"{asked} "):
-        time.sleep(0.02)
-    head, _, body = reply.partition("\n")
-    assert head.split()[1] == "0", (op, head, base64.b64decode(body))
-    return base64.b64decode(body)
+    head, body = answer(f"{asked}", 70)
+    assert head.split()[1] == "0", (op, head, body)
+    return body
 
 
 def put(path, mode, remote):
     data, part = open(path, "rb").read(), 32768
     for at in range(0, len(data) or 1, part):
         agent(f"putpart {at} {int(at + part >= len(data))} {mode} {remote}", data[at:at + part])
+
+
+def install(ipa):
+    """Through contrib/it-install, whose build IT_INSTALL names, as the page does it."""
+    stream = f"{run}/app.stream"
+    with open(stream, "wb") as out:
+        subprocess.run(["node", f"{here}/ipa.mjs", ipa], stdout=out, check=True)
+    put(os.environ["IT_INSTALL"], "755", "/var/tmp/it_install")
+    agent("dlicon add 1")
+    qmp("qom-set", path="/machine", property="agent-stream", value=stream)
+    agent("spawn", b"/var/tmp/it_install\0001\0")
+    begun = time.time()
+    head, body = answer("stream", float(os.environ.get("INSTALL_SECS", 90)))
+    print(f"{os.path.basename(ipa)}: {head}, {time.time() - begun:.2f} s, {body.decode()}")
+    agent("dlicon cancel 1")
+    os.remove(stream)
 
 
 def show(answer):
@@ -173,8 +199,9 @@ OPS = {
     "shot": shot,
     "put": put,
     "fetch": fetch,
+    "install": install,
     "agent": lambda *op: show(agent(":".join(op))),
-    "run": lambda path: show(agent("spawn", path.encode() + b"\0")),
+    "run": lambda *argv: show(agent("spawn", "".join(f"{a}\0" for a in argv).encode())),
     "mark": lambda label: print(label, [line for line in read(f"{run}/stderr.log").splitlines() if line.startswith(("spike t", "fpmix"))][-2:]),
     "nosave": lambda: None,
 }

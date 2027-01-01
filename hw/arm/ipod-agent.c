@@ -25,12 +25,16 @@ typedef struct AgentUiSpace {
     uint32_t pid;
     uint64_t space;
     int64_t last, contested_until;
+    bool wants_text;        /* its keyboard is up: a focused field */
 } AgentUiSpace;
 
 struct IPodAgent {
     int references;
     QemuMutex lock;
     GQueue pending, done;
+    GQueue stream;          /* of GBytes: what it_install has not read yet */
+    uint64_t stream_taken;
+    uint32_t stream_id;     /* 0: nothing is being installed */
     uint64_t token;
     uint64_t ui_sequence;
     int64_t last_poll;
@@ -43,6 +47,8 @@ struct IPodAgent {
     uint8_t report[IT_AGENT_REPORT_MAX];
     uint32_t report_len;
     uint64_t report_serial;
+    bool takes_links;       /* the host has asked for the guest's web links */
+    char *link;
 };
 
 /* A report is its session's: whatever ends the session drops it, so no reader takes it for the guest's state now. */
@@ -69,6 +75,22 @@ static void item_free(void *p)
 
 static void agent_vmstate(IPodAgent *a, bool on);
 
+/* g_queue_clear_full calls release with an argument too many, which traps in wasm. */
+static void queue_clear(GQueue *queue, GDestroyNotify release)
+{
+    void *item;
+
+    while ((item = g_queue_pop_head(queue))) {
+        release(item);
+    }
+}
+
+static void stream_end(IPodAgent *a)
+{
+    queue_clear(&a->stream, (GDestroyNotify)g_bytes_unref);
+    a->stream_id = 0;
+}
+
 IPodAgent *ipod_agent_new(void)
 {
     IPodAgent *a = g_new0(IPodAgent, 1);
@@ -94,14 +116,16 @@ void ipod_agent_set_clock_offset(IPodAgent *a, int64_t offset)
 void ipod_agent_reset(IPodAgent *a)
 {
     qemu_mutex_lock(&a->lock);
-    g_queue_clear_full(&a->pending, item_free);
-    g_queue_clear_full(&a->done, item_free);
+    queue_clear(&a->pending, item_free);
+    queue_clear(&a->done, item_free);
+    stream_end(a);
     a->token = 0;
     a->claimed = false;
     a->keep = false;
     a->front_pid = 0;
     memset(a->ui, 0, sizeof(a->ui));
     agent_set_report(a, NULL, 0);
+    g_clear_pointer(&a->link, g_free);
     qemu_mutex_unlock(&a->lock);
 }
 
@@ -259,6 +283,82 @@ char *ipod_agent_take_result(IPodAgent *a)
     return result;
 }
 
+void ipod_agent_stream_open(IPodAgent *a, uint32_t id)
+{
+    qemu_mutex_lock(&a->lock);
+    stream_end(a);
+    a->stream_taken = 0;
+    a->stream_id = id;
+    qemu_mutex_unlock(&a->lock);
+}
+
+void ipod_agent_stream(IPodAgent *a, GBytes *bytes)
+{
+    qemu_mutex_lock(&a->lock);
+    if (a->stream_id) {
+        g_queue_push_tail(&a->stream, g_bytes_ref(bytes));
+    }
+    qemu_mutex_unlock(&a->lock);
+}
+
+uint64_t ipod_agent_stream_taken(IPodAgent *a)
+{
+    qemu_mutex_lock(&a->lock);
+    uint64_t taken = a->stream_taken;
+    qemu_mutex_unlock(&a->lock);
+    return taken;
+}
+
+/* it_install's calls: the next bytes of the stream it was started for (0: none yet, -1: it is over), and its outcome. */
+static int64_t stream_call(IPodAgent *a, unsigned op, uint32_t address, uint32_t offset, uint32_t length,
+                           IPodAgentCopy copy, void *opaque)
+{
+    if (op == 0x16b) {
+        if (offset != a->stream_id) {
+            return -1;
+        }
+        GBytes *bytes = g_queue_pop_head(&a->stream);
+        gsize have;
+        const uint8_t *data = bytes ? g_bytes_get_data(bytes, &have) : NULL;
+
+        if (!data) {
+            g_clear_pointer(&bytes, g_bytes_unref);
+            return 0;
+        }
+        length = MIN(length, have);
+        if (copy(opaque, address, (uint8_t *)data, length, true)) {
+            g_queue_push_head(&a->stream, bytes);
+            return -1;
+        }
+        if (length < have) {
+            g_queue_push_head(&a->stream, g_bytes_new_from_bytes(bytes, length, have - length));
+        }
+        g_bytes_unref(bytes);
+        a->stream_taken += length;
+        return length;
+    }
+    uint8_t said[IT_AGENT_CHUNK_MAX];
+    if (length > sizeof(said) || copy(opaque, address, said, length, false)) {
+        return -1;
+    }
+    AgentItem *item = g_new0(AgentItem, 1);
+    item->id = g_strdup("stream");
+    item->request = g_byte_array_new();
+    item->response = g_byte_array_append(g_byte_array_new(), said, length);
+    item->status = (int32_t)offset;
+    g_queue_push_tail(&a->done, item);
+    stream_end(a);
+    return 0;
+}
+
+bool ipod_agent_at_home(IPodAgent *a)
+{
+    qemu_mutex_lock(&a->lock);
+    bool home = !a->front_pid;
+    qemu_mutex_unlock(&a->lock);
+    return home;
+}
+
 const char *ipod_agent_status(IPodAgent *a, int64_t now_ms)
 {
     const char *status;
@@ -285,7 +385,7 @@ char *ipod_agent_report(IPodAgent *a, int64_t now_ms, uint64_t *serial)
 }
 
 /* An it_typein's poll for pid from space. A table full of live pollers leaves a new one unroutable. */
-static void agent_ui_seen(IPodAgent *a, uint32_t pid, uint64_t space, int64_t now_ms)
+static void agent_ui_seen(IPodAgent *a, uint32_t pid, uint64_t space, bool wants_text, int64_t now_ms)
 {
     AgentUiSpace *r = NULL, *spare = NULL;
     for (unsigned i = 0; i < IT_AGENT_UI_SPACES; i++) {
@@ -310,6 +410,7 @@ static void agent_ui_seen(IPodAgent *a, uint32_t pid, uint64_t space, int64_t no
         r->space = space;
     }
     r->last = now_ms;
+    r->wants_text = wants_text;
 }
 
 /* Whether any it_typein polls for pid now (agent_ui_owner false: two do). */
@@ -335,6 +436,39 @@ static bool agent_ui_owner(IPodAgent *a, uint32_t pid, int64_t now_ms, uint64_t 
         }
     }
     return false;
+}
+
+bool ipod_agent_wants_text(IPodAgent *a, int64_t now_ms)
+{
+    bool wants = false;
+    qemu_mutex_lock(&a->lock);
+    for (unsigned i = 0; i < IT_AGENT_UI_SPACES; i++) {
+        AgentUiSpace *e = &a->ui[i];
+        if (e->used && e->pid == a->front_pid && now_ms - e->last <= IT_AGENT_UI_ALIVE_MS && now_ms >= e->contested_until) {
+            wants |= e->wants_text;
+        }
+    }
+    qemu_mutex_unlock(&a->lock);
+    return wants;
+}
+
+char *ipod_agent_take_link(IPodAgent *a)
+{
+    qemu_mutex_lock(&a->lock);
+    a->takes_links = true;
+    char *link = g_steal_pointer(&a->link);
+    qemu_mutex_unlock(&a->lock);
+    return link;
+}
+
+static bool agent_is_web_link(const char *link, uint32_t length)
+{
+    for (uint32_t i = 0; i < length; i++) {
+        if (link[i] <= ' ' || link[i] > '~') {
+            return false;
+        }
+    }
+    return !g_ascii_strncasecmp(link, "http://", 7) || !g_ascii_strncasecmp(link, "https://", 8);
 }
 
 bool ipod_agent_allows(IPodAgent *a, unsigned op, uint64_t token, uint64_t space, int64_t now_ms)
@@ -384,12 +518,29 @@ int64_t ipod_agent_call(IPodAgent *a, unsigned op, uint64_t token,
         }
         goto out;
     }
+    if (op == 0x16b || op == 0x16c) {
+        if (a->claimed && token == a->token && a->stream_id) {
+            result = stream_call(a, op, address, offset, length, copy, opaque);
+        }
+        goto out;
+    }
+    if (op == 0x16d) {
+        uint64_t front;
+        char link[IT_AGENT_CHUNK_MAX + 1] = "";
+        if (a->takes_links && length <= IT_AGENT_CHUNK_MAX && agent_ui_owner(a, a->front_pid, now_ms, &front) &&
+            front == space && !copy(opaque, address, (uint8_t *)link, length, false) && agent_is_web_link(link, length)) {
+            g_free(a->link);
+            a->link = g_strdup(link);
+            result = 1;
+        }
+        goto out;
+    }
     /* UI clients run in the target process, independently of the root daemon. A route is bound to the address
      * space whose it_typein polls for the process it names, so another process never sees or answers it; cookies
      * reject late replies. */
     if (op >= 0x166 && op <= 0x169) {
         if (op == 0x166) {
-            agent_ui_seen(a, offset, space, now_ms);
+            agent_ui_seen(a, offset, space, length, now_ms);
             a->last_ui_poll = now_ms;
             /* A route to an app whose it_typein was not up yet goes to the first address space to poll for it. */
             if (item && item->ui_cookie && !item->ui_bound && offset == item->ui_pid && now_ms < item->ui_deadline) {

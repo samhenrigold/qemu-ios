@@ -21,6 +21,7 @@
  */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
+#include "qemu/doing.h"
 #include "ui/console.h"
 #include "ui/input.h"
 #include "hw/core/cpu.h"
@@ -33,15 +34,19 @@
 #include "qapi/error.h"
 #include "qapi/qapi-commands-misc.h"
 #include "hw/arm/spike-probe.h"
+#include "hw/arm/ipod-agent.h"
 #include "hw/arm/guest-services/gles.h"
 #include "qemu/bitops.h"
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#include "hw/core/sysbus.h"
+#include "hw/arm/ipod_touch_2g.h"
 #endif
 
 static QEMUTimer *probe_timer;
 static int64_t probe_start;
 static double probe_quit_at;
+static bool live_held;            /* the page is out of sight: only it lets the machine go on */
 
 static double probe_screen(const char *ppm)
 {
@@ -102,7 +107,7 @@ static void probe_event(ProbeEvent e)
 
 void spike_probe_frame(QemuConsole *con, int64_t t0)
 {
-    static ProbeEvent last;
+    static ProbeEvent last = { .swaps = UINT32_MAX };   /* the first refresh is a new picture: what a restored state shows */
     ProbeEvent e = { .swaps = spike_probe_swaps, .picture = -1 };
 
     refreshes++;
@@ -208,6 +213,219 @@ static void script_key(QKeyCode q, bool down)
     qemu_input_event_send_key_qcode(NULL, q, down);
 }
 
+static void probe_input(const char *op, int x, int y)
+{
+    if (op[0] == 'h' || op[0] == 'l') {
+        bool down = op[1] == 'd';
+        /* Home is the board's Cmd+Shift+H chord, the sleep button its Cmd+Shift+L. */
+        script_key(Q_KEY_CODE_META_L, down);
+        script_key(Q_KEY_CODE_SHIFT, down);
+        script_key(op[0] == 'h' ? Q_KEY_CODE_H : Q_KEY_CODE_L, down);
+    } else if (op[0] == 'a') {
+        g_autofree char *roll = g_strdup_printf("%d", x), *pitch = g_strdup_printf("%d", y);
+        object_property_parse(qdev_get_machine(), "accel-roll", roll, &error_fatal);
+        object_property_parse(qdev_get_machine(), "accel-pitch", pitch, &error_fatal);
+    } else {
+        DisplaySurface *s = qemu_console_surface(qemu_console_lookup_by_index(0));
+        int scale = surface_width(s) == 640 ? 2 : 1;
+        qemu_input_queue_abs(NULL, INPUT_AXIS_X, x, 0, surface_width(s) / scale);
+        qemu_input_queue_abs(NULL, INPUT_AXIS_Y, y, 0, surface_height(s) / scale);
+        if (op[0] != 'm') {
+            qemu_input_queue_btn(NULL, INPUT_BUTTON_LEFT, op[0] == 'd');
+        }
+        qemu_input_event_sync();
+    }
+}
+
+#ifdef __EMSCRIPTEN__
+/* SPIKE_LIVE: input from the page's own thread, which must not wait for this one. */
+typedef struct LiveInput { char op[4]; int x, y; uint8_t *data; } LiveInput;
+static LiveInput live[256];
+static uint32_t live_put, live_got;
+static QEMUTimer *live_timer;
+
+static bool live_push(LiveInput e)
+{
+    uint32_t put = live_put;
+
+    if (put - qatomic_load_acquire(&live_got) == ARRAY_SIZE(live)) {
+        return false;
+    }
+    live[put % ARRAY_SIZE(live)] = e;
+    qatomic_store_release(&live_put, put + 1);
+    return true;
+}
+
+EMSCRIPTEN_KEEPALIVE void spike_live(int op, int op2, int x, int y);
+EMSCRIPTEN_KEEPALIVE void spike_live(int op, int op2, int x, int y)
+{
+    live_push((LiveInput){ .op = { op, op2 }, .x = MIN(MAX(x, -320), 319), .y = MIN(MAX(y, -480), 479) });
+}
+
+/* For watch.mjs: where doing_words is. */
+EMSCRIPTEN_KEEPALIVE double spike_doing(void);
+EMSCRIPTEN_KEEPALIVE double spike_doing(void)
+{
+    return (uintptr_t)doing_words;
+}
+
+static void spike_running(void *opaque, bool running, RunState state)
+{
+    doing_set(DOING_RUNNING, running);
+}
+
+/* The page's way to the guest agent and to contrib/it-install (ipod-agent.h). A buffer from spike_buffer is given up to
+ * spike_send: 'r', an agent request (a string); 'b', the next LENGTH bytes of the app being installed; 'n', without
+ * a buffer, that LENGTH is the next one's stream (0: none); 't', the blocks
+ * recorded for it; 'q', whether the page is hidden. For hooks.mjs: 'g', tell the page what the guest does
+ * (Module.onGuest), with 2 also taking the web links it opens; 'k', type the character LENGTH; 'v', a string for the
+ * guest's pasteboard; 'z', hold the machine (1) or let it go on (0). False when there is no room now. Pointers are
+ * doubles, which JavaScript's numbers are. */
+EMSCRIPTEN_KEEPALIVE double spike_buffer(int size);
+EMSCRIPTEN_KEEPALIVE double spike_buffer(int size)
+{
+    return (uintptr_t)g_malloc(size);
+}
+
+EMSCRIPTEN_KEEPALIVE void spike_free(double buffer);
+EMSCRIPTEN_KEEPALIVE void spike_free(double buffer)
+{
+    g_free((void *)(uintptr_t)buffer);
+}
+
+EMSCRIPTEN_KEEPALIVE bool spike_send(int op, double buffer, int length);
+EMSCRIPTEN_KEEPALIVE bool spike_send(int op, double buffer, int length)
+{
+    return live_push((LiveInput){ .op = { op }, .x = length, .data = (uint8_t *)(uintptr_t)buffer });
+}
+
+static int live_tells;
+static int64_t live_tells_from;
+
+static void live_hold(bool hold)
+{
+    if (hold && runstate_is_running()) {
+        vm_stop(RUN_STATE_PAUSED);
+        live_held = true;
+    } else if (!hold && live_held) {
+        vm_start();
+        live_held = false;
+        /* the guest's first answers after a rest: until then its last ones look stale */
+        live_tells_from = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 500;
+    }
+}
+
+/* Gives text (malloc'd) up to the page. */
+static void live_tell(const char *kind, char *text)
+{
+    MAIN_THREAD_ASYNC_EM_ASM({ Module.onGuest(UTF8ToString($0), UTF8ToString($1)); Module._spike_free($1); },
+                             (double)(uintptr_t)kind, (double)(uintptr_t)text);
+}
+
+static void live_tell_guest(IPodAgent *agent)
+{
+    static uint64_t reported, copied;
+    static int wanted = -1;
+    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+    char *text;
+
+    if (!live_tells || live_held || now < live_tells_from) {
+        return;
+    }
+    if ((text = ipod_agent_report(agent, now, &reported))) {
+        live_tell("report", text);
+    }
+    if ((text = guest_pb_guest_text(&copied))) {
+        live_tell("copy", text);
+    }
+    if (live_tells > 1 && (text = ipod_agent_take_link(agent))) {
+        live_tell("link", text);
+    }
+    bool wants = ipod_agent_wants_text(agent, now);
+    if (wants != wanted) {
+        wanted = wants;
+        live_tell("text", g_strdup(wants ? "1" : ""));
+    }
+}
+
+static bool live_hidden;
+
+static void live_agent(LiveInput *e, IPodAgent *agent)
+{
+    IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(qdev_get_machine());
+
+    if (e->op[0] == 'r') {
+        int error = ipod_agent_submit(agent, (char *)e->data);
+
+        if (error) {
+            fprintf(stderr, "spike: agent request refused: %s\n", ipod_agent_submit_error(error));
+        }
+        g_free(e->data);
+    } else if (e->op[0] == 't') {
+        tb_trace_add(first_cpu, e->data, e->x);
+        g_free(e->data);
+    } else if (e->op[0] == 'q') {
+        live_hidden = e->x;
+    } else if (e->op[0] == 'b') {
+        g_autoptr(GBytes) bytes = g_bytes_new_take(e->data, e->x);
+
+        ipod_agent_stream(agent, bytes);
+    } else if (e->op[0] == 'g') {
+        live_tells = e->x;
+    } else if (e->op[0] == 'k') {
+        ipod_touch_kbd_enqueue(nms, e->x);
+    } else if (e->op[0] == 'v') {
+        guest_pb_set(&nms->pb, (char *)e->data);
+        g_free(e->data);
+    } else if (e->op[0] == 'z') {
+        live_hold(e->x);
+    } else {
+        ipod_agent_stream_open(agent, e->x);
+    }
+}
+
+static void live_poll(void *opaque)
+{
+    static uint64_t told;
+    IPodAgent *agent;
+
+    timer_mod(live_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + (live_held ? 50 : 4));
+    if (!runstate_is_running() && !live_held) {     /* restoring a state drops what the agent was asked before */
+        return;
+    }
+    agent = ipod_agent_acquire();
+    while (live_got != qatomic_load_acquire(&live_put)) {
+        LiveInput *e = &live[live_got % ARRAY_SIZE(live)];
+
+        if (e->op[0] == 'f') {            /* for record.mjs: the recording starts, and ends */
+            tb_trace_forget(first_cpu);
+        } else if (e->op[0] == 'e') {
+            tb_trace_save();
+            probe_quit();
+        } else if (strchr("rbngkvztq", e->op[0])) {
+            live_agent(e, agent);
+        } else {
+            probe_input(e->op, e->x, e->y);
+        }
+        qatomic_store_release(&live_got, live_got + 1);
+    }
+    tb_trace_rest(live_hidden || !ipod_agent_at_home(agent));
+    uint64_t taken = ipod_agent_stream_taken(agent);
+    if (taken != told) {
+        told = taken;
+        MAIN_THREAD_ASYNC_EM_ASM({ Module.onTaken($0); }, (double)taken);
+    }
+    char *result = ipod_agent_take_result(agent);
+    if (*result) {
+        MAIN_THREAD_ASYNC_EM_ASM({ Module.onAgent(UTF8ToString($0)); Module._spike_free($0); }, (double)(uintptr_t)result);
+    } else {
+        g_free(result);
+    }
+    live_tell_guest(agent);
+    ipod_agent_free(agent);
+}
+#endif
+
 static void script_step(void *opaque)
 {
     while (script_next && *script_next) {
@@ -242,25 +460,8 @@ static void script_step(void *opaque)
             probe_screen(shot);
         } else if (op[0] == 'p') {
             tb_trace_preload(first_cpu);
-        } else if (op[0] == 'h' || op[0] == 'l') {
-            bool down = op[1] == 'd';
-            /* Home is the board's Cmd+Shift+H chord, the sleep button its Cmd+Shift+L. */
-            script_key(Q_KEY_CODE_META_L, down);
-            script_key(Q_KEY_CODE_SHIFT, down);
-            script_key(op[0] == 'h' ? Q_KEY_CODE_H : Q_KEY_CODE_L, down);
-        } else if (op[0] == 'a') {
-            g_autofree char *roll = g_strdup_printf("%d", x), *pitch = g_strdup_printf("%d", y);
-            object_property_parse(qdev_get_machine(), "accel-roll", roll, &error_fatal);
-            object_property_parse(qdev_get_machine(), "accel-pitch", pitch, &error_fatal);
         } else {
-            DisplaySurface *s = qemu_console_surface(qemu_console_lookup_by_index(0));
-            int scale = surface_width(s) == 640 ? 2 : 1;
-            qemu_input_queue_abs(NULL, INPUT_AXIS_X, x, 0, surface_width(s) / scale);
-            qemu_input_queue_abs(NULL, INPUT_AXIS_Y, y, 0, surface_height(s) / scale);
-            if (op[0] != 'm') {
-                qemu_input_queue_btn(NULL, INPUT_BUTTON_LEFT, op[0] == 'd');
-            }
-            qemu_input_event_sync();
+            probe_input(op, x, y);
         }
         script_next += n;
         script_next += *script_next == ';';
@@ -274,13 +475,14 @@ static void probe_tick(void *opaque)
     bool quit = probe_quit_at > 0 && t >= probe_quit_at;
     /* A look reads the frame back from the GPU: not while a script's frames are timed. bench.py needs the luma. */
     bool look = !script_timer || quit || getenv("SPIKE_SHOT_EVERY") || !getenv("SPIKE_FRAMES");
+    look &= !getenv("SPIKE_LIVE");
     double luma = look ? probe_screen(quit || getenv("SPIKE_SHOT_EVERY") ? getenv("SPIKE_SHOT") : NULL) : -1;
 
     fprintf(stderr, "spike t=%.2f icount=%" PRId64 " vt=%.3f luma=%.3f\n", t,
             icount_enabled() ? icount_get_raw() : (int64_t)-1,
             qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9, luma);
     /* A state saved paused (as the helper's Stop saves) loads paused: SPIKE_CONT runs it. */
-    if (getenv("SPIKE_CONT") && runstate_check(RUN_STATE_PAUSED)) {
+    if (getenv("SPIKE_CONT") && runstate_check(RUN_STATE_PAUSED) && !live_held) {
         if (!strstr(script_next ?: "", ":p")) {
             tb_trace_preload(first_cpu); /* before the guest runs, not at a time in the script */
         }
@@ -319,6 +521,14 @@ static void probe_start_timer(Notifier *n, void *unused)
         }
 #endif
     }
+#ifdef __EMSCRIPTEN__
+    qemu_add_vm_change_state_handler(spike_running, NULL);
+    doing_set(DOING_RUNNING, runstate_is_running());
+    if (getenv("SPIKE_LIVE")) {
+        live_timer = timer_new_ms(QEMU_CLOCK_REALTIME, live_poll, NULL);
+        live_poll(NULL);
+    }
+#endif
     if (getenv("SPIKE_EVERY_MS")) {
         probe_every_ms = MAX(atoi(getenv("SPIKE_EVERY_MS")), 10);
     }

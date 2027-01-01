@@ -39,6 +39,13 @@ const char *ipod_agent_submit_error(int error);
 bool ipod_agent_cancel(IPodAgent *a, const char *id);
 /* Owned result string; empty when none. */
 char *ipod_agent_take_result(IPodAgent *a);
+/* What contrib/it-install, started with ID, reads in the guest. Opening another, or 0, drops an unfinished one. taken
+ * counts what the guest has read. The outcome is the result "stream STATUS", which ends it. */
+void ipod_agent_stream_open(IPodAgent *a, uint32_t id);
+void ipod_agent_stream(IPodAgent *a, GBytes *bytes);
+uint64_t ipod_agent_stream_taken(IPodAgent *a);
+/* Whether no app is in front, as the agent's last poll had it: Home or the lock screen. An agent before v7 never says. */
+bool ipod_agent_at_home(IPodAgent *a);
 const char *ipod_agent_status(IPodAgent *a, int64_t now_ms);
 /* The agent's state report (contrib/it-agent/README.md, "State report") when it changed since *serial (0 at first),
  * which this updates: a malloc'd string, empty once the session that sent it ended (a reset, a new or cancelled
@@ -53,4 +60,9 @@ int64_t ipod_agent_call(IPodAgent *a, unsigned op, uint64_t token,
  * token) and the host's keys (QC_POLL_INPUT, QC_PEEK_INPUT: the address space of the app the agent says is in front).
  * Everything, until a v7 agent claims. */
 bool ipod_agent_allows(IPodAgent *a, unsigned op, uint64_t token, uint64_t space, int64_t now_ms);
+/* The app in front has a focused text field, as its it_typein says (a poll's length; an older one's is 0). */
+bool ipod_agent_wants_text(IPodAgent *a, int64_t now_ms);
+/* The http or https address the app in front last opened (at most IT_AGENT_CHUNK_MAX printable ASCII characters), or
+ * NULL. Once a host has called this, the guest leaves those addresses to it and no longer opens them in Safari. */
+char *ipod_agent_take_link(IPodAgent *a);
 #endif

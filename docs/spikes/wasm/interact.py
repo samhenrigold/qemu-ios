@@ -114,6 +114,14 @@ def tilts(seconds, degrees, period=1.6, pitch=0, level=0):
     ev("a", level, pitch)
 
 
+def steered():
+    """The steering recorded beside the saved state, from the moment it was saved."""
+    for line in open(f"{runs}/{prefix}-{app}/tilts.txt"):
+        ms, roll = line.split()
+        script.append(f"{max(1, int(ms))}:a:{roll}:0")
+    wait(float(ms) - now)
+
+
 def cube_game():
     """One game: a second tap would pause it if it is still going."""
     ev("d", 160, 414)
@@ -194,7 +202,8 @@ CASES |= {
     "pvz": lambda: segment("lawn", lambda: planting(20)),
     "gta": lambda: segment("driving", lambda: drive(20)),
     "asphalt": lambda: segment("race", lambda: tilts(20, 10, period=3, level=90)),
-    "realracing": lambda: segment("race", lambda: tilts(20, 4, period=3, level=90)),
+    "realracing": lambda: segment("race", lambda: tilts(20, float(os.environ.get("TILT", "4")), period=3, level=90)),
+    "rrhard": lambda: segment("race", steered),
     "taptap": lambda: segment("song", lambda: presses([(x, 440) for x in (60, 160, 260)] * 14, hold=100, gap=300)),
 }
 CASES_COLD = {"calculator": lambda: presses(DIGITS + DIGITS[:4]),
@@ -202,10 +211,11 @@ CASES_COLD = {"calculator": lambda: presses(DIGITS + DIGITS[:4]),
 # contrib/it-gltest's scene, saved while the job sleeps before it draws; gl200 has 200 more draws a frame.
 CASES["gl0"] = CASES["gl200"] = lambda: (segment("job start", lambda: (ev("m", 1, 1), wait(18000))),
                                          segment("animation", lambda: (ev("m", 1, 1), wait(10000))))
-ARCHIVED = {"cube", "doodle", "ibeer", "taptap"}
+ARCHIVED = {"cube", "doodle", "ibeer", "taptap", "asphalt", "realracing", "gta", "pvz"}
 if long and app in ARCHIVED:
     for _ in range(int(os.environ.get("ROUNDS", "6"))):
         CASES[app]()
+        script.append(f"{round(now)}:s")
 elif long:
     x, y, dx, dy = (60, 200, 5, 0) if app == "home" else (160, 400, 0, -6)
     for i in range(int(os.environ.get("ROUNDS", "9"))):

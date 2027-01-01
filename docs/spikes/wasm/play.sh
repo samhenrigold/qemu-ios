@@ -1,0 +1,32 @@
+#!/bin/bash
+# Serves saved apps for playing by hand in a browser on this Mac: play.sh BUILD [APP...], then open the addresses it
+# prints. The mouse touches, H is Home, the arrow keys tilt; sound starts at the first click. Ctrl-C stops it.
+# The app "install" is an iPod at Home beside a list of apps to install in it: APPS, and IT_INSTALL (run-chrome.mjs).
+# "archive" is the same with all of legacystore.app beside it, from ARCHIVE (run-chrome.mjs); it needs symbols.py's output.
+# What the guest writes stays in the tab: a reload starts again from the saved state.
+set -euo pipefail
+cd "$(dirname "$0")"
+BUILD=$1; shift
+W=$HOME/Developer/ltm-scratch.noindex/wasm PORT=${PORT:-8201}
+[ $# -gt 0 ] || set -- doodle cube ibeer taptap twitterfon
+trap 'kill $(jobs -p) 2>/dev/null' EXIT
+for app; do
+  # A state saved with the music decoders, at a better place to start, where there is one.
+  STATE=app-rt-$app
+  for better in play-rt-$app play-rt-$app-menu; do
+    [ -f "$W/run/$better/state.bin" ] && STATE=$better
+  done
+  LIST= SITE= BLOCKS=$W/sets/${STATE%-menu}.tbs
+  if [ "$app" = install ] || [ "$app" = archive ]; then
+    STATE=page-home BLOCKS=$W/sets/page-home.tbs
+    [ "$app" = install ] && LIST=${APPS:-$W/install/apps.json} || SITE=${ARCHIVE:-https://legacystore.app}
+    export IT_INSTALL=$W/install/it_install IT_TYPEIN=${IT_TYPEIN:-$W/hooks/it_typein.dylib} SETS=$W/sets/apps
+  fi
+  [ -f "$BLOCKS" ] && export IT_TB_PRELOAD=$BLOCKS || unset IT_TB_PRELOAD
+  [ -f "${BLOCKS%.tbs}.jsonl" ] && export IT_WEBGL_PROGRAMS=${BLOCKS%.tbs}.jsonl || unset IT_WEBGL_PROGRAMS
+  APPS=$LIST ARCHIVE=$SITE SYMBOLS=$W/archive/symbols.txt SERVE=$PORT FROM=$STATE SPIKE_CONT=1 SPIKE_LIVE=1 SPIKE_CANVAS=1 SPIKE_FRAMES=flip AUDIO=webaudio,timer-period=5000 \
+    ./run.sh "play-$app" 0 -- node run-chrome.mjs "$BUILD/qemu-system-arm.mjs" -- -incoming "file:$W/run/$STATE/state.bin" > /dev/null &
+  echo "$app  http://127.0.0.1:$PORT/"
+  PORT=$((PORT + 1))
+done
+wait

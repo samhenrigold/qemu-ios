@@ -131,6 +131,33 @@ int main(void) {
     assert(ipod_agent_allows(a,0x130,0,SB,2) && !ipod_agent_allows(a,0x130,0,APP,2));
     assert(!ipod_agent_allows(a,0x130,0,SB,3000));           /* its poller silent */
 
+    /* A focused field: told for the app in front alone, while its it_typein polls and no other process names it. */
+    ipod_agent_free(a);
+    a=routed(&token,&cookie);
+    assert(!ipod_agent_wants_text(a,2));
+    assert(call(a,SPY,0x166,0,43,1,2)==0 && !ipod_agent_wants_text(a,2));   /* another app's keyboard */
+    call(a,APP,0x166,0,42,1,2);
+    assert(ipod_agent_wants_text(a,2) && !ipod_agent_wants_text(a,3000));
+    assert(call(a,SPY,0x166,0,42,1,3)==0 && !ipod_agent_wants_text(a,3));
+
+    /* Web links: from the app in front, to a host that asks for them, and nothing but http and https. */
+    ipod_agent_free(a);
+    a=routed(&token,&cookie);
+    strcpy((char *)memory,"https://example.com/");
+    assert(call(a,APP,0x16d,0,0,20,2)==-1);                   /* the host leaves them to Safari */
+    assert(!ipod_agent_take_link(a));
+    assert(call(a,SPY,0x16d,0,0,20,2)==-1 && call(a,APP,0x16d,0,0,20,3000)==-1);
+    assert(call(a,APP,0x16d,0,0,IT_AGENT_CHUNK_MAX+1,2)==-1 && call(a,APP,0x16d,0,0,0,2)==-1);
+    assert(call(a,APP,0x16d,0,0,20,2)==1);
+    char *link=ipod_agent_take_link(a);assert(!strcmp(link,"https://example.com/"));g_free(link);
+    assert(!ipod_agent_take_link(a));
+    static const char *const refused[]={"javascript:alert(1)","file:///etc/passwd","http:/x","https://a b","https://a\nb","https://\xc3\xa9"};
+    for (unsigned i=0;i<G_N_ELEMENTS(refused);i++) {
+        strcpy((char *)memory,refused[i]);
+        assert(call(a,APP,0x16d,0,0,strlen(refused[i]),2)==-1);
+    }
+    assert(!ipod_agent_take_link(a));
+
     /* The pasteboard: the boot's token (the clipboard worker reads the agent's file), nothing else. */
     assert(ipod_agent_allows(a,0x150,token,SPY,2) && ipod_agent_allows(a,0x154,token,SPY,2));
     for (unsigned op=0x150;op<=0x154;op++) assert(!ipod_agent_allows(a,op,0,SPY,2) && !ipod_agent_allows(a,op,token^1,SPY,2));

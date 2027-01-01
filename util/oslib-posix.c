@@ -27,6 +27,9 @@
  */
 
 #include "qemu/osdep.h"
+#ifdef EMSCRIPTEN
+#include <emscripten.h>
+#endif
 #include <termios.h>
 
 #include <glib/gprintf.h>
@@ -1037,3 +1040,13 @@ int qemu_shm_alloc(size_t size, Error **errp)
 
     return fd;
 }
+
+#ifdef EMSCRIPTEN
+/* exit() from a thread, and QEMU's main() runs on one, leaves the page unaware of it: Module.onExit is not called. */
+G_NORETURN void __wrap_exit(int status);
+void __wrap_exit(int status)
+{
+    emscripten_force_exit(status);
+    __builtin_unreachable();
+}
+#endif

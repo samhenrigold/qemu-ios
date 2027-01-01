@@ -1,38 +1,82 @@
-// node --test paged-file.test.mjs: random reads and writes match a plain buffer, and whole-chunk writes don't fetch.
+// node --test paged-file.test.mjs
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CHUNK, drainOps, pagedOps } from './paged-file.mjs';
+import { drainOps, Nand, PAGE, pageAt, placeOf, RUN } from './paged-file.mjs';
 
-const size = CHUNK * 3 + 4160;
-const source = Uint8Array.from({ length: size }, (_, i) => (i >= CHUNK && i < 2 * CHUNK ? 0 : i * 31 + (i >> 8)));
+const CHIPS = 4, size = 512 * PAGE;
+const source = Uint8Array.from({ length: size }, (_, i) => i * 31 + (i >> 8));
+const chipPage = (chip, page) => source.slice(page * PAGE, (page + 1) * PAGE).map((b) => b ^ (chip * 85));
 
-test('matches a plain buffer', () => {
-  const want = Int8Array.from(source);
-  const ops = pagedOps(size, (a, b) => source.slice(a, b));
-  let seed = 1;
-  const random = (n) => (seed = (seed * 48271) % 2147483647) % n;
-  for (let i = 0; i < 2000; i++) {
-    const at = random(size), length = random(i % 10 ? 9000 : 2 * CHUNK), n = Math.min(length, size - at);
-    const heap = new Int8Array(new SharedArrayBuffer(length + 7)).fill(i);
-    if (i % 2) {
-      want.set(heap.subarray(7, 7 + n), at);
-      assert.equal(ops.write(null, heap, 7, length, at), n);
-    } else {
-      assert.equal(ops.read(null, heap, 7, length, at), n);
-      assert.deepEqual(heap.slice(7, 7 + n), want.slice(at, at + n));
+function nand(limit) {
+  const fetched = [];
+  const n = new Nand(CHIPS, size, limit, (first) => {
+    fetched.push(first / RUN);
+    const run = new Uint8Array(RUN * PAGE);
+    for (let i = 0; i < RUN; i++) run.set(chipPage(...pageAt(CHIPS, first + i)), i * PAGE);
+    return run;
+  });
+  return { n, fetched };
+}
+
+test('every page has one place, and pages the guest reads in a row have places in a row', () => {
+  const places = new Set();
+  for (let chip = 0; chip < CHIPS; chip++) {
+    for (let page = 0; page < 512; page++) {
+      const place = placeOf(CHIPS, chip, page);
+      assert.deepEqual(pageAt(CHIPS, place), [chip, page]);
+      places.add(place);
     }
   }
-  assert.equal(ops.read(null, new Int8Array(8), 0, 8, size), 0);
+  assert.equal(places.size, CHIPS * 512);
+  assert.ok(Math.max(...places) < CHIPS * 512);
+  const row = [[0, 5], [1, 5], [2, 5], [3, 5], [0, 133], [1, 133], [2, 133], [3, 133], [0, 6]];
+  assert.deepEqual(row.map(([c, p]) => placeOf(CHIPS, c, p) - placeOf(CHIPS, 0, 5)), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
 });
 
-test('fetches each chunk once, and none that is overwritten whole', () => {
-  const fetched = [];
-  const ops = pagedOps(size, (a, b) => (fetched.push(a / CHUNK), source.slice(a, b)));
-  const heap = new Int8Array(2 * CHUNK);
-  ops.write(null, heap, 0, CHUNK, CHUNK);
-  ops.read(null, heap, 0, 2 * CHUNK, CHUNK);
-  ops.read(null, heap, 0, 10, 2 * CHUNK);
-  assert.deepEqual(fetched, [2]);
+test('matches plain buffers with few pages kept', () => {
+  const { n } = nand(20);
+  const want = [0, 1, 2, 3].map((c) => Int8Array.from(source, (b) => b ^ (c * 85)));
+  const ops = want.map((_, c) => n.ops(c));
+  let seed = 1;
+  const random = (m) => (seed = (seed * 48271) % 2147483647) % m;
+  for (let i = 0; i < 2000; i++) {
+    const chip = random(CHIPS), at = random(size), length = random(i % 10 ? 9000 : 40000), m = Math.min(length, size - at);
+    const heap = new Int8Array(new SharedArrayBuffer(length + 7)).fill(i);
+    if (i % 2) {
+      want[chip].set(heap.subarray(7, 7 + m), at);
+      assert.equal(ops[chip].write(null, heap, 7, length, at), m);
+    } else {
+      assert.equal(ops[chip].read(null, heap, 7, length, at), m);
+      assert.deepEqual(heap.slice(7, 7 + m), want[chip].slice(at, at + m));
+    }
+  }
+  assert.equal(ops[0].read(null, new Int8Array(8), 0, 8, size), 0);
+  assert.ok(n.held.size <= 20);
+});
+
+test('fetches only what is not there', () => {
+  const { n, fetched } = nand(100), heap = new Int8Array(PAGE);
+  const read = (chip, page) => n.ops(chip).read(null, heap, 0, PAGE, page * PAGE);
+  n.ops(0).write(null, heap, 0, PAGE, 0);
+  read(0, 0);
+  n.hold(placeOf(CHIPS, 1, 300), chipPage(1, 300));
+  read(1, 300);
+  assert.deepEqual(fetched, []);
+  read(1, 0);
+  read(3, 129);
+  assert.deepEqual(fetched, [0]);
+  assert.deepEqual([...n.read], [[0, 0], [1, 300], [1, 0], [3, 129]].map((p) => placeOf(CHIPS, ...p)));
+});
+
+test('erased pages share their zeroes, and writing into one leaves the others', () => {
+  const { n, fetched } = nand(100), ops = n.ops(0), heap = new Int8Array(PAGE);
+  ops.write(null, new Int8Array(2 * PAGE), 0, 2 * PAGE, 4 * PAGE);
+  ops.write(null, new Int8Array([7]), 0, 1, 4 * PAGE + 3);
+  ops.read(null, heap, 0, PAGE, 4 * PAGE);
+  assert.deepEqual([...heap.subarray(0, 5)], [0, 0, 0, 7, 0]);
+  ops.read(null, heap, 0, PAGE, 5 * PAGE);
+  assert.ok(heap.every((b) => b === 0));
+  assert.deepEqual(fetched, []);
 });
 
 test('drains a file read in order, and refuses to go back', () => {

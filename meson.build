@@ -877,6 +877,7 @@ elif host_os == 'emscripten'
   if get_option('optimization') != 'plain'
     emulator_link_args += ['-O' + get_option('optimization')]
   endif
+  emulator_link_args += ['-Wl,--wrap=exit'] # util/oslib-posix.c
   emulator_link_args += ['--js-library=' + meson.current_source_dir() / 'util/mailbox-wasm.js']
 endif
 
