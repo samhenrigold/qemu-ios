@@ -150,9 +150,8 @@ export class Ahead {
         if (!range.length) continue;
         const bytes = await this.fetchPages(range[0], count);
         if (bytes.length !== count * PAGE) throw new Error(`${bytes.length} bytes of ${count} pages`);
-        for (const place of range) {
-          const at = (place - range[0]) * PAGE;
-          if (this.nand.lacks(place)) this.nand.hold(place, bytes.slice(at, at + PAGE));
+        for (let i = 0; i < count; i++) {  // the gaps too: what lies between recorded pages is often read in the next run
+          if (this.nand.lacks(range[0] + i)) this.nand.hold(range[0] + i, bytes.slice(i * PAGE, (i + 1) * PAGE));
         }
       }
     } catch (e) {

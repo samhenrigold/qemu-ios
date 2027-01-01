@@ -1,7 +1,8 @@
 #!/bin/bash
 # Records what the page compiles ahead, in Chrome, unseen and silent: the code a guest runs (NAME.tbs,
 # accel/tcg/tb-trace.c), the WebGL programs it draws with (NAME.jsonl beside it, if it draws with any), and the pages of
-# the NAND it reads (NAME.nand.json, paged-file.mjs), which are good for that NAND alone.
+# the NAND it reads (NAME.nand.json, paged-file.mjs), which are good for that NAND alone. Those are added to the ones of an
+# earlier recording, for no two runs read the same: record twice, and delete the lists when the saved state is another.
 # usage: record.sh BUILD home              OUT/$HOME_STATE.tbs (page-home): Home, and installing and opening apps (HOME_APPS)
 #                                          of which only what runs often is kept: the rest takes 140 MB at rest
 #        record.sh BUILD app IPA [SECONDS] OUT/apps/SHA1-OF-ITS-EXECUTABLE.tbs, from its first launch and SECONDS (20) of
@@ -41,7 +42,12 @@ keep() {
   mv "$W/run/$1/$(basename "$2")" "$2"
   rm -f "${2%.tbs}.jsonl"
   mv "$W/run/$1/$(basename "$2" .tbs).jsonl" "${2%.tbs}.jsonl" 2>/dev/null || true
-  mv "$W/run/$1/nand.json" "${2%.tbs}.nand.json" 2>/dev/null || true
+  python3 -I - "$W/run/$1/nand.json" "${2%.tbs}.nand.json" <<'PY'
+import json, os, sys
+new, kept = sys.argv[1:]
+pages = [page for file in (kept, new) if os.path.exists(file) for page in json.load(open(file))]
+json.dump(list(dict.fromkeys(pages)), open(kept, "w"))
+PY
   rm -rf "$W/run/$1" "$W/run/$1.json"
   echo "$2: $(stat -f %z "$2") bytes, $(gzip -9 -c "$2" | wc -c | tr -d ' ') compressed; $(wc -l < "${2%.tbs}.jsonl" 2>/dev/null | tr -d " " || echo 0) WebGL programs"
 }
@@ -72,5 +78,5 @@ json.dump(home + more, open(sys.argv[1], "w"))
 print(f"{len(home)} pages and {len(more)} that apps share")
 PY
     ;;
-  *) sed -n '2,15p' "$(basename "$0")"; exit 2 ;;
+  *) sed -n '2,16p' "$(basename "$0")"; exit 2 ;;
 esac

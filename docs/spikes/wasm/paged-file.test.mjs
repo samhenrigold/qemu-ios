@@ -160,7 +160,7 @@ test('recorded pages come ahead: in few requests, in the order they were read, a
   assert.ok(most <= 3);
   assert.equal(n.page(0)[0], 7);
   assert.deepEqual(n.page(900), chipPage(...pageAt(CHIPS, 900)));
-  assert.ok(n.lacks(901));
+  assert.ok(!n.lacks(901) && n.lacks(899));
   assert.deepEqual(fetched, []);
 });
 
