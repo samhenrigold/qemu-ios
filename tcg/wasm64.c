@@ -828,12 +828,15 @@ static uintptr_t module_table_base(const struct WasmModule *m)
     return table_base + (m - modules) * BATCH_MAX;
 }
 
+static int modules_dropped; /* since the last visit to the event loop */
+
 static void drop_module(struct WasmModule *m)
 {
     if (m->num) {
         clear_table(module_table_base(m), m->num);
         wasm_stats.evicted += m->num;
         m->num = 0;
+        modules_dropped++;
     }
 }
 
@@ -1566,7 +1569,10 @@ static int build_module(GByteArray *b, GArray *helpers, uintptr_t base,
 
 /*
  * The engine frees a collected module only from this thread's event loop: visit
- * it once every this many modules.
+ * it once this many are dropped. Not for nothing, as WebKit's loop waits a whole
+ * second there if one of the engine's own timers, a collection's say, is more
+ * than that overdue (WorkerDedicatedRunLoop::runInMode). Collecting first puts
+ * those off, and leaves something to free.
  */
 #define MODULES_PER_VISIT 64
 
@@ -1652,7 +1658,9 @@ static void instantiate_waiting(void)
     m->num = waiting_num;
     waiting_num = 0;
     warm_module(m);
-    if (++wasm_stats.modules % MODULES_PER_VISIT == 0) {
+    wasm_stats.modules++;
+    if (modules_dropped >= MODULES_PER_VISIT) {
+        modules_dropped = 0;
         visit_due = true;
         cpu_exit(current_cpu);
     }
@@ -1676,6 +1684,7 @@ bool tcg_wasm_leave_thread(void (*loop)(void *), CPUState *cpu)
     visit_due = false;
     vcpu_loop = loop;
     bql_unlock();
+    collect_garbage();
     emscripten_set_timeout(enter_vcpu_loop, 0, cpu);
     return true;
 }
