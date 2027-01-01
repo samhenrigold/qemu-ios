@@ -1,8 +1,11 @@
 // node --test --test-force-exit network.test.mjs: a guest's side of the wire against Network, and what the site's relay lets through.
 import assert from 'node:assert';
+import { once } from 'node:events';
+import http from 'node:http';
 import test from 'node:test';
+import { gzipSync } from 'node:zlib';
 import { byWayOf, Network, readRequest } from './network.mjs';
-import { archive, bucket, hosts, relay } from './relay.mjs';
+import { relay } from './relay.mjs';
 import { answers } from './services.mjs';
 
 const SYN = 2, RST = 4, ACK = 16, FIN = 1;
@@ -84,7 +87,7 @@ test('a request in pieces gets its reply, and the connection is let go', async (
   let asked;
   const guest = new Guest(async (request) => { asked = request; return new Response('hello', { headers: { 'Content-Type': 'text/html' } }); });
   const reply = await guest.ask('GET http://plain.test/a?b HTTP/1.1\r\nHost: plain.test\r\nUser-Agent: Safari/1\r\nCookie: secret\r\n\r\n');
-  assert.deepEqual(asked, { method: 'GET', url: 'http://plain.test/a?b', agent: 'Safari/1', body: new Uint8Array() });
+  assert.deepEqual(asked, { method: 'GET', url: 'http://plain.test/a?b', headers: [['Host', 'plain.test'], ['User-Agent', 'Safari/1'], ['Cookie', 'secret']], body: new Uint8Array() });
   assert.equal(reply, 'HTTP/1.0 200 OK\r\ncontent-type: text/html\r\nConnection: close\r\n\r\nhello');
   guest.tcp(FIN | ACK);
   await later(5);
@@ -159,13 +162,11 @@ test('a guest that stops reading is told at the place it has come to', async (t)
   assert(guest.flags & RST);
 });
 
-test('a reply that breaks off or is too long ends in a reset, not as if it were whole', async () => {
+test('a reply that breaks off ends in a reset, not as if it were whole', async () => {
   const broken = new ReadableStream({ start(c) { c.enqueue(bytes('half')); }, pull() { throw new Error(); } });
-  for (const body of [broken, new ReadableStream({ pull(c) { c.enqueue(new Uint8Array(1 << 20)); } })]) {
-    const guest = new Guest(page(body));
-    await guest.ask('GET http://plain.test/ HTTP/1.0\r\n\r\n');
-    assert(guest.flags & RST && !(guest.flags & FIN));
-  }
+  const guest = new Guest(page(broken));
+  await guest.ask('GET http://plain.test/ HTTP/1.0\r\n\r\n');
+  assert(guest.flags & RST && !(guest.flags & FIN));
 });
 
 test('the guest closing the connection ends the fetch', async () => {
@@ -178,8 +179,8 @@ test('the guest closing the connection ends the fetch', async () => {
   guest.flags = FIN;
 });
 
-test('only reading is served, and only on the ports of the web', async () => {
-  for (const [request, status] of [['PUT http://a.test/ HTTP/1.1\r\nContent-Length: 1\r\n\r\nx', 501], ['POST http://a.test/ HTTP/1.1\r\nContent-Length: 70000\r\n\r\n' + 'x'.repeat(66000), 431], ['CONNECT a.test:443 HTTP/1.0\r\n\r\n', 501], ['nonsense\r\n\r\n', 400], [`GET http://a.test/ HTTP/1.1\r\nA: ${'a'.repeat(70000)}`, 431]]) {
+test('what is no request is told so, and what speaks something else is refused at once', async () => {
+  for (const [request, status] of [['POST http://a.test/ HTTP/1.1\r\nContent-Length: 300000\r\n\r\n' + 'x'.repeat(270000), 431], ['CONNECT a.test:443 HTTP/1.0\r\n\r\n', 501], ['nonsense\r\n\r\n', 400], [`GET http://a.test/ HTTP/1.1\r\nA: ${'a'.repeat(270000)}`, 431]]) {
     const guest = new Guest(() => assert.fail());
     assert.match(await guest.ask(request), new RegExp(`^HTTP/1.0 ${status} `));
   }
@@ -189,7 +190,7 @@ test('only reading is served, and only on the ports of the web', async () => {
     assert(guest.flags & RST);
   }
   assert.equal(readRequest('GET /x HTTP/1.1\r\nhost: a.test').url, 'http://a.test/x');
-  for (const target of ['https://a.test/', 'http://me:pw@a.test/', 'file:///etc/passwd']) assert.throws(() => readRequest(`GET ${target} HTTP/1.1`));
+  for (const target of ['https://a.test/', 'file:///etc/passwd']) assert.throws(() => readRequest(`GET ${target} HTTP/1.1`));
 });
 
 test('an address by DHCP, names, and ARP for the three addresses here', async () => {
@@ -205,11 +206,12 @@ test('an address by DHCP, names, and ARP for the three addresses here', async ()
   const query = (name, type) => Buffer.from([1, 2, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, ...name.split('.').flatMap((l) => [l.length, ...bytes(l)]), 0, 0, type, 0, 1]);
   udp([10, 0, 2, 3], 53, query('www.apple.com', 1));
   udp([10, 0, 2, 3], 53, query('www.apple.com', 28));
-  udp([10, 0, 2, 3], 53, query('sams-mac', 1));
+  udp([10, 0, 2, 3], 53, query('router', 1));
   await later();
   const [a, aaaa, plain] = guest.said.map((p) => p.subarray(42));
   assert.deepEqual([...a.subarray(-4)], [10, 0, 2, 100]);
-  assert.deepEqual([a[7], aaaa[7], aaaa[3] & 15, plain[3] & 15], [1, 0, 0, 3]);
+  assert.deepEqual([a[7], aaaa[7], aaaa[3] & 15, plain[3] & 15], [1, 0, 0, 0]);
+  assert.deepEqual([...plain.subarray(-4)], [10, 0, 2, 100]);
   guest.said = [];
   const arp = (ip) => guest.network.onPacket(Uint8Array.from([...Array(6).fill(255), 2, 0, 0, 0, 0, 1, 8, 6, 0, 1, 8, 0, 6, 4, 0, 1, 2, 0, 0, 0, 0, 1, 10, 0, 2, 15, 0, 0, 0, 0, 0, 0, ...ip]));
   for (const last of [2, 3, 100, 15, 77]) arp([10, 0, 2, last]);
@@ -229,101 +231,89 @@ test('a frame of rubbish does nothing worse than nothing', async () => {
   }
 });
 
-const from = (url, headers = { 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': 'empty' }, method = 'GET') => new Request(`https://site.example/net?url=${encodeURIComponent(url)}`, { method, headers });
+// The page's end and the site's together: what a server gets, and what the guest does.
+const real = globalThis.fetch;
+const ours = { 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': 'empty' };
+function joined(t, fetch, hosts) {
+  const site = relay({ fetch, hosts });
+  t.mock.method(globalThis, 'fetch', (href, { body, signal }) => site(new Request(`https://site.example${href}`, { method: 'POST', body, signal, duplex: 'half', headers: ours })));
+  const pages = answers(byWayOf('/net'));
+  return (request) => new Guest(pages).ask(request);
+}
+const refused = (code) => Object.assign(new TypeError('fetch failed'), { cause: { code } });
+const body = (reply) => reply.slice(reply.indexOf('\r\n\r\n') + 4);
 
-test('the relay asks only its places, and only for the site itself', async () => {
-  const asked = [], fetch = async (href) => { asked.push(href); return new Response('x', { headers: { 'Set-Cookie': 'a=b', 'Content-Type': 'text/html' } }); };
-  const answer = relay({ places: [hosts({ 'plain.test': 'http://127.0.0.1:9' })], fetch });
-  for (const url of ['http://other.test/', 'http://127.0.0.1/', 'http://2130706433/', 'http://0x7f.1/', 'http://[::1]/', 'http://localhost/', 'http://10.0.0.1/', 'http://plain.test:22/', 'http://a:b@plain.test/',
-    'https://plain.test/', 'file:///etc/passwd', 'http://plain.test.evil.test/', 'http://constructor/', 'http://__proto__/', '', `http://plain.test/${'a'.repeat(3000)}`]) {
-    assert([400, 403].includes((await answer(from(url))).status), url);
-  }
-  for (const headers of [{}, { 'sec-fetch-site': 'cross-site', 'sec-fetch-dest': 'empty' }, { 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': 'document' }]) assert.equal((await answer(from('http://plain.test/', headers))).status, 403);
-  assert.equal((await answer(from('http://plain.test/', undefined, 'POST'))).status, 405);
-  assert.deepEqual(asked, []);
-  const reply = await answer(from('http://plain.test/a/../b?c#d'));
-  assert.deepEqual(asked, ['http://127.0.0.1:9/b?c']);
-  assert.equal(reply.headers.get('set-cookie'), null);
-  assert.equal(reply.headers.get('content-type'), 'application/octet-stream');
-  assert.match(reply.headers.get('content-security-policy'), /sandbox/);
-  assert.equal(reply.headers.get('x-net-type'), 'text/html');
-});
-
-test('the archive sends on to another day, and a page that moved is told to the guest; nothing leads out of it', async () => {
-  const at = (day, url) => `https://web.archive.org/web/${day}id_/${url}`, moves = {
-    [at('20100401', 'http://www.apple.com/')]: at('20100331143834', 'http://www.apple.com:80/'),
-    [at('20100401', 'http://old.com/')]: at('20100402000000', 'https://www.new.com/x'),
-    [at('20100401', 'http://out.com/')]: 'http://169.254.169.254/latest', [at('20100401', 'http://out.org/')]: 'https://web.archive.org.evil.com/web/1id_/http://out.org/',
-    [at('20100401', 'http://up.com/')]: 'https://web.archive.org/web/1id_/../../save/http://up.com/',
-  };
-  const asked = [], answer = relay({ places: [archive('20100401')], fetch: async (href) => { asked.push(href); return moves[href] ? new Response(null, { status: 302, headers: { Location: moves[href] } }) : new Response('page'); } });
-  assert.equal(await (await answer(from('http://www.apple.com/'))).text(), 'page');
-  const moved = await answer(from('http://old.com/'));
-  assert.deepEqual([moved.headers.get('x-net-status'), moved.headers.get('x-net-location')], ['302', 'http://www.new.com/x']);
-  for (const url of ['http://out.com/', 'http://out.org/', 'http://up.com/']) assert.equal((await answer(from(url))).status, 502);
-  assert.equal((await answer(from('http://printer.local/'))).status, 403);
-  assert(asked.every((href) => href.startsWith('https://web.archive.org/web/20100')));
-});
-
-test('a reply is cut off at its most, and requests at their rate', async () => {
-  const endless = () => new Response(new ReadableStream({ pull(c) { c.enqueue(new Uint8Array(1 << 20)); } }));
-  const reply = await relay({ places: [hosts({ 'a.test': '' })], fetch: async () => endless() })(from('http://a.test/'));
-  await assert.rejects(reply.arrayBuffer());
-  assert.equal((await relay({ places: [hosts({ 'a.test': '' })], allow: () => false, fetch: () => assert.fail() })(from('http://a.test/'))).status, 429);
-  let now = 0;
-  const allow = bucket(2, 3, () => now);
-  assert.deepEqual([1, 2, 3, 4].map(() => allow('a')), [true, true, true, false]);
-  now = 0.5;
-  assert.deepEqual([allow('a'), allow('a'), allow('b')], [true, false, true]);
-});
-
-// The page's fetch, which reaches whatever the visitor's computer does: their router too.
-const SAFARI = 'User-Agent: Mozilla/5.0 (iPod) Version/4.0 Mobile/7E18 Safari/528.16\r\n';
-test('no request of the guest has the page fetch an address the guest chose', async (t) => {
-  const asked = [], site = relay({ places: [hosts({ 'plain.test': 'http://127.0.0.1:9' })], fetch: async () => new Response(null, { status: 302, headers: { Location: 'http://192.168.1.1/admin' } }) });
-  t.mock.method(globalThis, 'fetch', async (href, options) => {
+test('a server is reached by https: where it can be, and by http: where not, and that is remembered', async (t) => {
+  const asked = [], ask = joined(t, async (href) => {
     asked.push(href);
-    assert.equal(options.redirect, 'error');
-    return site(from(new URL(href, 'https://site.example').searchParams.get('url')));
+    if (href.startsWith('https://old')) throw refused('ECONNREFUSED');
+    return new Response('page');
   });
-  const inside = ['http://127.0.0.1/', 'http://localhost:8080/', 'http://192.168.1.1/', 'http://10.0.2.2/', 'http://169.254.169.254/', 'http://[fe80::1]/', 'http://router.local/', 'http://router/', 'http://0/', 'http://2130706433/', 'http://0177.0.0.1/'];
-  for (const url of inside) for (const line of [`GET ${url}`, `GET /\r\nHost: ${new URL(url).host}`]) {
-    const [first, host = ''] = line.split('\r\n'), guest = new Guest(answers(byWayOf('/net')));
-    assert.match(await guest.ask(`${first} HTTP/1.1\r\n${host && `${host}\r\n`}${SAFARI}\r\n`), /^HTTP\/1.0 400 |^HTTP\/1.0 403 .*This page isn/s, line);
-  }
-  const moved = await new Guest(answers(byWayOf('/net'))).ask(`GET http://plain.test/ HTTP/1.1\r\n${SAFARI}\r\n`);
-  assert.match(moved, /^HTTP\/1.0 302 OK\r\nLocation: http:\/\/192.168.1.1\/admin\r\n/);  // the guest asks again, and is refused as above
-  assert(asked.length && asked.every((href) => href.startsWith('/net?url=')));
+  for (const url of ['http://new.test/a?b=c', 'http://new.test/2', 'http://old.test/', 'http://old.test/2', 'http://192.168.1.1/', 'http://router/']) assert.equal(body(await ask(`GET ${url} HTTP/1.1\r\n\r\n`)), 'page');
+  assert.deepEqual(asked, ['https://new.test/a?b=c', 'https://new.test/2', 'https://old.test/', 'http://old.test/', 'http://old.test/2', 'https://192.168.1.1/', 'https://router/']);
 });
 
-test('an app that is not Safari gets no further, and a service that ended says so', async (t) => {
-  t.mock.method(globalThis, 'fetch', () => assert.fail());
-  for (const [request, status] of [['GET http://plain.test/?udid=1 HTTP/1.1\r\nUser-Agent: Game/1.0 CFNetwork/459\r\n\r\n', 503], ['GET http://gdata.youtube.com/feeds HTTP/1.1\r\n\r\n', 410], ['POST http://plain.test/ HTTP/1.1\r\nContent-Length: 1\r\n\r\nx', 501]]) {
-    assert.match(await new Guest(answers(byWayOf('/net'))).ask(request), new RegExp(`^HTTP/1.0 ${status} `));
+test('a redirect to the same page by the other way is followed, and any other is the guest\'s', async (t) => {
+  const moves = { 'https://plain.test/': 'http://plain.test/', 'https://a.test/': 'https://www.a.test/?q=https://b.test/', 'https://loop.test/': 'http://loop.test/', 'http://loop.test/': 'https://loop.test/' };
+  const ask = joined(t, async (href) => (moves[href] ? new Response(null, { status: 302, headers: { Location: moves[href] } }) : new Response(href)));
+  assert.equal(body(await ask('GET http://plain.test/ HTTP/1.1\r\n\r\n')), 'http://plain.test/');
+  assert.match(await ask('GET http://a.test/ HTTP/1.1\r\n\r\n'), /^HTTP\/1.0 302 OK\r\nlocation: http:\/\/www.a.test\/\?q=http:\/\/b.test\/\r\n/);
+  assert.match(await ask('GET http://loop.test/ HTTP/1.1\r\n\r\n'), /^HTTP\/1.0 302 /);
+});
+
+test('a form is sent once, with the guest\'s cookies, and what the server sets is kept by the guest', async (t) => {
+  const asked = [], ask = joined(t, async (href, { method, headers, body }) => {
+    asked.push([method, href, body && text(body), ...['cookie', 'referer', 'origin', 'user-agent', 'content-type', 'accept-encoding', 'proxy-connection'].map((name) => headers.get(name))]);
+    return new Response(null, { status: 303, headers: new Headers([['Set-Cookie', 'a=1; Path=/; Secure; HttpOnly'], ['Set-Cookie', 'b=2; Expires=Fri, 01 Jan 2038 00:00:00 GMT; secure'], ['Strict-Transport-Security', 'max-age=1']]) });
+  });
+  const reply = await ask('POST http://a.test/in HTTP/1.1\r\nHost: a.test\r\nCookie: a=0\r\nReferer: http://a.test/form\r\nOrigin: http://a.test\r\nUser-Agent: Safari/1\r\nAccept-Encoding: gzip\r\nProxy-Connection: keep-alive\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 12\r\n\r\nq=1&p=%C3%A9');
+  assert.deepEqual(asked, [['POST', 'https://a.test/in', 'q=1&p=%C3%A9', 'a=0', 'https://a.test/form', 'https://a.test', 'Safari/1', 'application/x-www-form-urlencoded', null, null]]);
+  assert.match(reply, /\r\nset-cookie: a=1; Path=\/; HttpOnly\r\nset-cookie: b=2; Expires=Fri, 01 Jan 2038 00:00:00 GMT\r\n/);
+  assert.doesNotMatch(reply, /strict-transport/i);
+});
+
+test('the guest reads http: wherever a page says https:', async (t) => {
+  const page = 'é https://x.test/ HTTPS://y.test/ "https:\\/\\/z.test" https http', at = [3, 5, 8, 9, 30, 44, 46, 48];
+  const cut = () => new ReadableStream({ start(c) { const all = Buffer.from(page); [0, ...at].forEach((from, i) => c.enqueue(all.subarray(from, at[i]))); c.close(); } });
+  for (const [type, seen] of [['text/html; charset=utf-8', page.replaceAll(/https(?=:)/gi, 'http')], ['image/png', page]]) {
+    const reply = await joined(t, async () => new Response(cut(), { headers: { 'Content-Type': type, 'Content-Length': `${Buffer.byteLength(page)}` } }))('GET http://plain.test/ HTTP/1.1\r\n\r\n');
+    assert.equal(Buffer.from(body(reply), 'latin1').toString(), seen);
+    assert.equal(/content-length/i.test(reply), type[0] === 'i');
   }
 });
 
-test('a page links by http: only, wherever its bytes are cut', async (t) => {
-  const page = 'a https://x.test/ HTTPS://y.test/ https http', at = [3, 5, 8, 9, 30];
-  const body = () => new ReadableStream({ start(c) { [0, ...at].forEach((from, i) => c.enqueue(bytes(page.slice(from, at[i])))); c.close(); } });
-  for (const [type, seen] of [['text/html; charset=utf-8', 'a http://x.test/ http://y.test/ https http'], ['image/png', page]]) {
-    t.mock.method(globalThis, 'fetch', async () => new Response(body(), { headers: { 'X-Net-Status': '200', 'X-Net-Type': type } }));
-    const reply = await new Guest(answers(byWayOf('/net'))).ask(`GET http://plain.test/ HTTP/1.1\r\n${SAFARI}\r\n`);
-    assert.equal(reply.slice(reply.indexOf('\r\n\r\n') + 4), seen);
+test('what was packed comes unpacked, from a real server', async (t) => {
+  const server = http.createServer((_, res) => res.writeHead(200, { 'Content-Type': 'text/css', 'Content-Encoding': 'gzip' }).end(gzipSync('a {}'.repeat(1000)))).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const reply = await joined(t, real, { 'plain.test': `http://127.0.0.1:${server.address().port}` })('GET http://plain.test/ HTTP/1.1\r\n\r\n');
+  server.close();
+  server.closeAllConnections();
+  assert.equal(body(reply), 'a {}'.repeat(1000));
+  assert.doesNotMatch(reply, /content-(encoding|length)/i);
+});
+
+test('a server that cannot be reached is said so, in words', async (t) => {
+  for (const [code, words] of [['ENOTFOUND', 'found'], ['UND_ERR_CONNECT_TIMEOUT', 'answering'], ['CERT_HAS_EXPIRED', 'certificate']]) {
+    assert.match(await joined(t, async () => { throw refused(code); })('GET http://gone.test/ HTTP/1.1\r\n\r\n'), new RegExp(`^HTTP/1.0 502 .*The server.*${words}`, 's'));
   }
 });
 
-test('a place that is asked too much is left alone for as long as it says', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'] });
-  let asked = 0;
-  const answer = relay({ places: [hosts({ 'a.test': '' })], fetch: async () => { asked++; return new Response('busy', { status: 429, headers: { 'Retry-After': '30' } }); } });
-  const states = [];
-  for (const wait of [0, 29000, 2000]) {
-    t.mock.timers.tick(wait);
-    const reply = await answer(from('http://a.test/'));
-    states.push(reply.headers.get('x-net-status') ?? reply.status);
-  }
-  assert.deepEqual([states, asked], [['429', 429, '429'], 2]);
+test('the relay answers this site\'s own page, ends with it, and holds no more than its most', async () => {
+  const question = (headers, asked = { method: 'GET', url: 'http://a.test/', headers: [] }, signal) => new Request('https://site.example/net', { method: 'POST', headers, body: `${JSON.stringify(asked)}\n`, signal });
+  const never = relay({ fetch: () => assert.fail() });
+  for (const headers of [{}, { ...ours, 'sec-fetch-site': 'cross-site' }, { ...ours, 'sec-fetch-dest': 'document' }]) assert.equal((await never(question(headers))).status, 403);
+  for (const asked of [null, {}, { method: 'GET', url: 'x', headers: [] }, { method: 'GET', url: 'http://a.test/', headers: [['a', 'b\r\nc: d']] }]) assert.equal((await never(question(ours, asked))).status, 400);
+  const page = new AbortController();
+  let ended;
+  const waiting = relay({ fetch: (_, { signal }) => new Promise((_, fail) => signal.addEventListener('abort', () => { ended = true; fail(signal.reason); })) })(question(ours, undefined, page.signal));
+  await later(20);
+  page.abort();
+  await waiting;
+  assert(ended);
+  const endless = new ReadableStream({ pull(c) { c.enqueue(new Uint8Array(1 << 20)); } });
+  const reply = await relay({ fetch: async () => new Response(endless) })(question(ours));
+  assert.match(reply.headers.get('content-security-policy'), /sandbox/);
+  await assert.rejects(reply.arrayBuffer());
 });
 
 // Thousands of connections from one guest, by hand: seconds pass by tick().

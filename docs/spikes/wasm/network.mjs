@@ -1,18 +1,18 @@
 // The network that the guest's Wi-Fi is on, in the page (net/web.c hands over its Ethernet frames). It leases the guest an
 // address as slirp does, and gives every name the proxy's address. A connection to the proxy of the guest's PAC
-// (10.0.2.100:3128), or to port 80 anywhere, ends here: its request goes to answer(), whose reply it gets. All else is refused.
+// (10.0.2.100:3128), or to any other port where a web server can be, ends here: its request goes to answer(), whose reply it gets.
 // What the guest sends is untrusted: it is read within bounds, and it holds at most MOST_CONNECTIONS, each with little memory.
 const GUEST = [10, 0, 2, 15], ROUTER = [10, 0, 2, 2], NAMES = [10, 0, 2, 3], PROXY = [10, 0, 2, 100], EVERYONE = [255, 255, 255, 255];
 const MAC = [0x52, 0x55, 10, 0, 2, 2];
-const PORTS = [80, 3128];
+const OTHERS = [21, 22, 23, 25, 110, 143, 443, 465, 587, 993, 995, 5223];  // speak something else: apps are told at once
 const MOST_CONNECTIONS = 48, MOST_NEW = 100;   // at once, and in a second
 const MOST_REPLIES = 6;                        // at once: a browser may hold all of a reply that the guest doesn't read
-const MOST_ASKED = 64 << 10, MOST_BODY = 16 << 20, MOST_UNSENT = 128 << 10;   // bytes, of one connection
+const MOST_ASKED = 256 << 10, MOST_UNSENT = 128 << 10;   // bytes, of one connection
 const MOST_FRAMES = 4096;                      // that wait for the emulator; the rest is lost, and sent again
 const SEGMENT = 1460, WINDOW = 0xffff;
 const MOST_AWAY = 10;                          // segments: of a longer burst the guest drops what comes after the first few
 const TICK_MS = 200, SECOND = 5;               // and its ticks
-const ASKING = 15, STUCK = 20, MOST_SECONDS = 120;   // seconds for a request, without an answer from the guest, and for all
+const ASKING = 15, STUCK = 20, MOST_SECONDS = 600;   // seconds for a request, without an answer from the guest, and for all
 const FIN = 1, SYN = 2, RST = 4, PSH = 8, ACK = 16;
 const latin1 = (bytes) => bytes.reduce((text, byte) => text + String.fromCharCode(byte), ''), encode = (text) => Uint8Array.from(text, (c) => c.charCodeAt(0));
 const same = (a, b) => b.every((byte, i) => a[i] === byte);
@@ -155,20 +155,20 @@ class Connection {
   }
 }
 
-// A request as the guest's proxy or a web server gets it: of its fields, only who asks.
+// A request as the guest's proxy or a web server gets it.
 export function readRequest(head, body = '') {
   const refuse = (status, text) => { throw Object.assign(new Error(text), { status }); };
   const [first, ...lines] = (head ?? refuse(431, 'Request Header Fields Too Large')).split('\r\n');
   const [, method, target] = /^([A-Z]+) (\S+) HTTP\/1\.[01]$/.exec(first) ?? refuse(400, 'Bad Request');
-  if (!['GET', 'HEAD', 'POST'].includes(method)) refuse(501, 'Not Implemented');
-  const field = (name) => lines.find((line) => line.toLowerCase().startsWith(`${name}:`))?.slice(name.length + 1).trim();
-  const url = URL.parse(target.startsWith('/') ? `http://${field('host')}${target}` : target);
-  if (url?.protocol !== 'http:' || url.username || url.password) refuse(400, 'Bad Request');
-  url.hash = '';
-  return { method, url: url.href, agent: field('user-agent') ?? '', body: encode(body) };
+  if (method === 'CONNECT') refuse(501, 'Not Implemented');
+  const headers = lines.map((line) => /^([\w-]+): *(.*?) *$/.exec(line)?.slice(1)).filter(Boolean);
+  const url = URL.parse(target.startsWith('/') ? `http://${headers.find(([name]) => /^host$/i.test(name))?.[1]}${target}` : target);
+  if (url?.protocol !== 'http:') refuse(400, 'Bad Request');
+  url.hash = url.username = url.password = '';
+  return { method, url: url.href, headers, body: encode(body) };
 }
 
-// answer({ method, url, agent, body }, signal) -> { status, headers, body }, a fetch's Response or the like.
+// answer({ method, url, headers, body }, signal) -> { status, headers, body }, a fetch's Response or the like.
 export class Network {
   #connections = new Map();
   #guestMac = EVERYONE;
@@ -179,6 +179,7 @@ export class Network {
   #turns = [];
 
   // send(frame) is false while the emulator has no room.
+  // log(what, address): the address only for a log that stays with the visitor.
   constructor(send, answer, log) {
     Object.assign(this, { send, answer, log });
   }
@@ -263,7 +264,7 @@ export class Network {
     for (; said[at]; at += 1 + said[at]) labels++;
     const question = said.subarray(12, at + 5), type = said[at + 1] << 8 | said[at + 2];
     if (said.length < at + 5 || said[2] & 0xf8 || said[5] !== 1) return null;
-    const known = labels > 1, address = known && type === 1;
+    const known = labels > 0, address = known && type === 1;
     return Uint8Array.from([...said.subarray(0, 2), 0x81, known ? 0x80 : 0x83, 0, 1, 0, Number(address), 0, 0, 0, 0, ...question,
       ...(address ? [0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, ...PROXY] : [])]);
   }
@@ -283,7 +284,7 @@ export class Network {
     let connection = this.#connections.get(key);
     if (!connection) {
       if (flags & RST) return;
-      if (!(flags & SYN) || flags & ACK || !PORTS.includes(port) || this.#connections.size >= MOST_CONNECTIONS || this.#new >= MOST_NEW) {
+      if (!(flags & SYN) || flags & ACK || OTHERS.includes(port) || this.#connections.size >= MOST_CONNECTIONS || this.#new >= MOST_NEW) {
         send(flags & ACK ? acked : 0, at + data.length + (flags & (SYN | FIN) ? 1 : 0), flags & ACK ? RST : RST | ACK);
         return;
       }
@@ -321,7 +322,6 @@ export class Network {
       reader = request.method !== 'HEAD' ? reply.body?.getReader() : null;
       for (let part; reader && !(part = await reader.read()).done;) {
         size += part.value.length;
-        if (size > MOST_BODY) throw new Error('too long');
         await connection.write(part.value);
       }
       connection.end();
@@ -334,33 +334,67 @@ export class Network {
       reader?.cancel().catch(() => {});
       if (hasTurn && !this.#turns.length) this.#replies--;
       if (hasTurn) this.#turns.shift()?.();
-      this.log(`page: network: ${request ? `${request.method} ${request.url}` : `not served: ${head?.split('\r\n', 1)[0].slice(0, 100)}`}: ${status}, ${size} bytes in ${(performance.now() - began).toFixed(0)} ms`);
+      this.log(`${status}, ${size} bytes in ${(performance.now() - began).toFixed(0)} ms`, request ? `${request.method} ${request.url}` : head?.split('\r\n', 1)[0].slice(0, 200));
     }
   };
 }
 
-// The guest's TLS is too old for anybody, and ends nowhere here: what a page links to by https: it asks for by http:, as the Mac
-// app has it for its archive.
-const TEXT = /^(text\/(html|css|javascript)|application\/(javascript|x-javascript|xhtml\+xml))\b/i;
+// The guest's TLS is too old for anybody, and ends nowhere here. So all is http: to the guest: what a page says of https: it reads as
+// http:, also as scripts write it, and the relay finds out by which of the two a server is reached.
+const TEXT = /^(text\/(html|css|javascript|xml)|application\/(javascript|x-javascript|json|ld\+json|xml|(xhtml|rss|atom)\+xml))\b/i;
+const SECURE = /https(:(\\?\/){2})/gi, BEGUN = /h(t(t(p(s(:(\\?(\/\\?)?)?)?)?)?)?)?$/i;
+const plain = (text) => text.replace(SECURE, 'http$1');
 function withoutTls() {
   let kept = '';
-  const plain = (part, out) => {
-    const text = (kept + part).replace(/https:\/\//gi, 'http://');
-    kept = part && (/h(t(t(p(s(:\/?)?)?)?)?)?$/i.exec(text)?.[0] ?? '');
+  const pass = (part, out) => {
+    const text = plain(kept + part);
+    kept = part && (BEGUN.exec(text)?.[0] ?? '');
     out.enqueue(encode(text.slice(0, text.length - kept.length)));
   };
-  return new TransformStream({ transform: (part, out) => plain(latin1(part), out), flush: (out) => plain('', out) });
+  return new TransformStream({ transform: (part, out) => pass(latin1(part), out), flush: (out) => pass('', out) });
+}
+// The guest keeps its cookies itself, and would not send a secure one by http:.
+const asHere = ([name, value]) => [name, name === 'set-cookie' ? value.replace(/; *secure(?=;|$)/gi, '') : plain(value)];
+
+const WHY = { name: 'The server can’t be found.', certificate: 'The server’s certificate isn’t valid.' };
+const saying = (why) => new TextEncoder().encode(`<!DOCTYPE html><meta charset="utf-8"><title>Safari</title><meta name="viewport" content="width=device-width"><body style="font: 17px Helvetica; text-align: center; margin: 80px 20px">${WHY[why] ?? 'The server isn’t answering.'}`);
+
+// The first line of a stream, and the stream of the rest.
+async function firstLine(stream) {
+  const reader = stream.getReader();
+  let got = new Uint8Array(), end;
+  while ((end = got.indexOf(10)) < 0) {
+    const { done, value } = await reader.read();
+    if (done) throw new Error('cut short');
+    const more = new Uint8Array(got.length + value.length);
+    more.set(got);
+    more.set(value, got.length);
+    got = more;
+  }
+  const rest = new ReadableStream({
+    start: (out) => { if (got.length > end + 1) out.enqueue(got.subarray(end + 1)); },
+    async pull(out) {
+      const { done, value } = await reader.read();
+      if (done) out.close();
+      else out.enqueue(value);
+    },
+    cancel: (why) => reader.cancel(why),
+  }, { highWaterMark: 0 });
+  return [new TextDecoder().decode(got.subarray(0, end)), rest];
 }
 
-// What Safari shows where the relay has nothing for it.
-const NOTHING = encode('<!DOCTYPE html><title>Not Available</title><meta name="viewport" content="width=device-width"><body style="font: 17px Helvetica; text-align: center; margin: 80px 20px">This page isn&#8217;t available.');
-
-// The site's own way out (relay.mjs), which decides what may be read. Its replies are marked as data: no browser opens one as a page
-// of the site. What they were is in the X-Net- headers.
-export const byWayOf = (relay) => async ({ url }, signal) => {
-  const reply = await fetch(`${relay}?url=${encodeURIComponent(url)}`, { signal, redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer' });
-  if (!reply.headers.has('x-net-status')) return { status: reply.status, headers: [['Content-Type', 'text/html']], body: new Response(NOTHING).body };
-  const type = reply.headers.get('x-net-type'), to = reply.headers.get('x-net-location')?.replace(/^https:/i, 'http:');
-  const headers = [['Content-Type', type], ['Location', to]].filter(([, value]) => value);
-  return { status: Number(reply.headers.get('x-net-status')), headers, body: TEXT.test(type) ? reply.body?.pipeThrough(withoutTls()) : reply.body };
-};
+// The site's relay (relay.mjs), which reaches the servers that this page's own fetch may not.
+export function byWayOf(relay) {
+  const ways = new Map(), MOST_WAYS = 1000;
+  return async ({ method, url, headers, body }, signal) => {
+    const { host } = new URL(url), asked = JSON.stringify({ method, url, headers, by: ways.get(host) });
+    const reply = await fetch(relay, { method: 'POST', body: new Blob([asked, '\n', body]), headers: { 'Content-Type': 'application/octet-stream' }, signal, redirect: 'error', referrerPolicy: 'no-referrer' });
+    if (!reply.ok) ways.delete(host);
+    if (!reply.ok) return { status: reply.status, headers: [['Content-Type', 'text/html']], body: new Response(saying(await reply.text())).body };
+    const [line, rest] = await firstLine(reply.body), said = JSON.parse(line), type = said.headers.find(([name]) => name === 'content-type')?.[1];
+    if (ways.size >= MOST_WAYS) ways.clear();
+    ways.set(host, said.by);
+    const text = TEXT.test(type), shown = said.headers.filter(([name]) => !text || name !== 'content-length').map(asHere);
+    return { status: said.status, headers: shown, body: text ? rest.pipeThrough(withoutTls()) : rest };
+  };
+}

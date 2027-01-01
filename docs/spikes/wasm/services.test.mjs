@@ -4,7 +4,7 @@ import test from 'node:test';
 import { answers } from './services.mjs';
 
 const ask = (query) => answers(() => assert.fail())({
-  method: 'POST', url: 'http://iphone-wu.apple.com/dgw?imei=0&apptype=weather', agent: 'Apple iPhone v7E18 Weather v1.0.0.7E18',
+  method: 'POST', url: 'http://iphone-wu.apple.com/dgw?imei=0&apptype=weather', headers: [],
   body: new TextEncoder().encode(`<?xml version="1.0" encoding="utf-8"?><request devtype="Apple" api="weather">${query}</request>`),
 }, new AbortController().signal).then((reply) => reply.text());
 const cities = (ids, unit = 'f') => `<query id="30" timestamp="0" type="getforecastbylocationid"><list>${ids.map((id) => `<id>${id}</id>`).join('')}</list><language>en_US</language><unit>${unit}</unit></query>`;
@@ -45,7 +45,7 @@ test('nothing is made up: a city nobody knows, a hole in the forecast, a questio
   await assert.rejects(ask(cities([`ltm:${btoa('[91,0,"Nowhere"]')}`])), { status: 422 });
   await assert.rejects(ask(cities(Array(21).fill('USCA0273|12797509'))), { status: 400 });
   await assert.rejects(ask('<query type="getnews"/>'), { status: 400 });
-  const stocks = await answers(() => assert.fail())({ method: 'POST', url: 'http://iphone-wu.apple.com/dgw?apptype=finance', agent: '', body: new Uint8Array() });
+  const stocks = await answers(() => assert.fail())({ method: 'POST', url: 'http://iphone-wu.apple.com/dgw?apptype=finance', headers: [], body: new Uint8Array() });
   assert.match(await stocks.text(), /<list><\/list>/);
   assert.equal(asked.calls.length, 0);
   await assert.rejects(ask(cities(['USCA0273|12797509'])), { status: 502 });

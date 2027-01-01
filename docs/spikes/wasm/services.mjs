@@ -1,5 +1,4 @@
-// What answers the guest's own apps, as the Mac app's web proxy does (LightTouchDevice/WebProxyAdapters.swift). Nothing here
-// fetches an address from the guest: Weather asks its provider's two, and the rest is told at once that there is nothing.
+// What answers some of the guest's own apps, as the Mac app's web proxy does (LightTouchDevice/WebProxyAdapters.swift).
 
 // Weather's provider. Open-Meteo (open-meteo.com/en/terms): free for noncommercial use, under 10,000 calls a day, data under CC BY 4.0,
 // so it has to be named: the app links to it, but shows the mark of Yahoo, so the site has to name it too. Each visitor's browser asks for itself.
@@ -92,7 +91,7 @@ async function weather(body, signal) {
   return listed(list);
 }
 
-// Network's answer(): Weather, Safari's pages by way of the site, where it has one, and a refusal for all else an app sends home.
+// Network's answer(): these, and for all else what the site's relay brings.
 export const answers = (pages) => async (request, signal) => {
   const { hostname, pathname, searchParams } = new URL(request.url);
   if (request.url === PROBE) return new Response('<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>', { headers: { 'Content-Type': 'text/html' } });
@@ -102,7 +101,6 @@ export const answers = (pages) => async (request, signal) => {
     if (app === 'weather') return weather(new TextDecoder().decode(request.body), signal);
     if (app === 'finance') return listed('');  // no quotes: refused, 1.0's Stocks would go on asking
   }
-  if (request.method === 'POST') fail(501, 'Not Implemented');
-  if (!/ Safari\//.test(request.agent)) fail(503, 'Service Unavailable');
+  if (pathname === '/glm/mmap') fail(501, 'Not Implemented');  // Maps: not decided yet
   return pages(request, signal);
 };

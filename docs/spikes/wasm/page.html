@@ -442,7 +442,7 @@ const network = man.relay && new Network((frame) => {
   if (M._spike_send('y'.charCodeAt(0), buffer, frame.length)) return true;
   M._spike_free(buffer);
   return false;
-}, answers(byWayOf(man.relay)), log);
+}, answers(byWayOf(man.relay)), (what, address) => log(`page: network: ${man.env.SPIKE_NET ? `${address}: ` : ''}${what}`));
 const { default: factory } = await import('/qemu-system-arm.js');
 const M = await factory({
   arguments: man.args,
