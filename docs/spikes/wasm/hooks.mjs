@@ -208,13 +208,13 @@ export function connect(guest, M, { env }, log) {
   // down. The guest is asked, for its own report comes a quarter of a second later.
   let presses = 0;
   const atHome = async () => {
-    const press = ++presses, end = performance.now() + HOME_MS, pause = (ms) => new Promise((done) => setTimeout(done, ms, ''));
-    while (facing.turn && press === presses && performance.now() < end) {
+    const press = ++presses, { front } = facing, end = performance.now() + HOME_MS, pause = (ms) => new Promise((done) => setTimeout(done, ms, ''));
+    while (facing.turn && facing.front === front && press === presses && performance.now() < end) {
       const answer = await Promise.race([guest.agent('frontmost').catch(() => ''), pause(end - performance.now())]);
       if (answer.endsWith('\nHome Screen\n')) break;
       await pause(ASKED_MS);
     }
-    if (facing.turn && press === presses) face({ ...facing, turn: 0, by: 'guest' });
+    if (facing.turn && press === presses && [front, undefined].includes(facing.front)) face({ ...facing, turn: 0, by: 'guest' });
   };
   for (const home of document.querySelectorAll('#home, #shell .home')) home.addEventListener('click', atHome);
   addEventListener('keyup', (e) => { if (e.key === 'h' && !elsewhere(e.target)) atHome(); });
