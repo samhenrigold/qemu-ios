@@ -119,15 +119,14 @@ export function makeSheet({ panel, content, dim, behind, across, onChange }) {
     pulled = false;
     drag = begin(e.clientY);
   });
-  panel.addEventListener('pointermove', (e) => {
+  addEventListener('pointermove', (e) => {
     if (e.pointerId !== pointer || (!pulled && Math.abs(e.clientY - drag.y) < 5)) return;
-    if (!pulled) panel.setPointerCapture(pointer);
     pulled = true;
     pull(e.clientY);
   });
   panel.addEventListener('click', (e) => { if (pulled) e.stopPropagation(); pulled = false; }, true);  // it was a pull
   for (const up of ['pointerup', 'pointercancel']) {
-    panel.addEventListener(up, (e) => {
+    addEventListener(up, (e) => {
       if (e.pointerId !== pointer) return;
       pointer = null;
       letGo();

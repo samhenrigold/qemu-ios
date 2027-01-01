@@ -43,6 +43,7 @@ export function arrange([width, height], body, turned, zoom, ratio) {
 export function fitScreen() {
   const canvas = document.getElementById('screen'), glass = canvas.parentElement, around = document.getElementById('view');
   if (!around?.clientWidth) return;
+  around.style.overflow = view.zoom === 'fit' ? 'hidden' : 'auto';  // the buttons stand out from the frame
   const ratio = devicePixelRatio, turned = Number(canvas.dataset.turn ?? 0), body = view.bezels && BODIES[document.body.dataset.body];
   const { paddingLeft, paddingRight, paddingTop, paddingBottom } = getComputedStyle(around), px = (...lengths) => lengths.reduce((sum, length) => sum - parseFloat(length), 0);
   const room = [around.clientWidth + px(paddingLeft, paddingRight) - AROUND[0], around.clientHeight + px(paddingTop, paddingBottom) - AROUND[1]];
@@ -89,6 +90,8 @@ function zoomPicker() {
   picker.onchange = () => {
     choose({ zoom: picker.value });
     show();
+    const around = document.getElementById('view');
+    around.scrollTo((around.scrollWidth - around.clientWidth) / 2, (around.scrollHeight - around.clientHeight) / 2);
   };
   show();
   return create('div', { id: 'zoom', className: 'pill' }, shown, picker);

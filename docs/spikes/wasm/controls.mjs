@@ -279,8 +279,8 @@ export function takeControls(guest, { device }, log) {
   home.after(more, menu);
   menu.addEventListener('click', (e) => { if (e.target.matches('button') && !louder.includes(e.target)) menu.hidePopover(); });
   menu.addEventListener('beforetoggle', () => {
-    const { bottom, right } = more.getBoundingClientRect();
-    Object.assign(menu.style, { inset: `${bottom + 8}px ${innerWidth - right}px auto auto`, maxHeight: `${innerHeight - bottom - 16}px` });
+    const { bottom, left, right } = more.getBoundingClientRect(), sides = right > innerWidth / 2 ? `${innerWidth - right}px auto auto` : `auto auto ${left}px`;
+    Object.assign(menu.style, { inset: `${bottom + 8}px ${sides}`, maxHeight: `${innerHeight - bottom - 16}px` });
   });
 
   // The phone feels how it is held itself, and the iPod may be turned by hand on it.

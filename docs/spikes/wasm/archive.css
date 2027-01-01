@@ -48,7 +48,7 @@ html { overflow: hidden; overscroll-behavior: none; }
 @keyframes settle { from, to { pointer-events: none; } }
 
 /* The iPod. Its picture and frame turn around the same place, and both are laid out upright. */
-#view { flex: 1; min-height: 0; box-sizing: border-box; display: flex; padding: .375rem .875rem .75rem; overflow: auto; touch-action: pan-x pan-y; }
+#view { flex: 1; min-height: 0; box-sizing: border-box; display: flex; padding: .375rem .875rem .75rem; touch-action: pan-x pan-y; }
 #hold { position: relative; flex: none; margin: auto; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .875rem; }
 [data-across=left] #hold { flex-direction: row; }
 [data-across=right] #hold { flex-direction: row-reverse; }
@@ -288,6 +288,7 @@ body:not([data-body=ipod-touch]) #shell .home:active { background: linear-gradie
   .live:not(.with-body):is([data-across=left], [data-across=right]) #bar {
     #devices { display: none; }
     > div:last-child { flex-direction: column; align-items: flex-end; }
+    #more { order: -1; }
   }
   .live:not(.with-body)[data-across=right] #bar > div:last-child { margin: 0 auto 0 0; align-items: flex-start; }
   #view { padding: 4px 12px; }
