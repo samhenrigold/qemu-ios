@@ -114,8 +114,9 @@ const routes = new Map([
 // saves-as.wasm beside the build is an older one whose kept devices it takes, and which takes its: see the README for when.
 const savesAs = ['saves-as.wasm', 'qemu-system-arm.wasm'].map((name) => path.join(build, name)).find((file) => fs.existsSync(file));
 const identity = ({ state }) => hashOf(savesAs, ...(state ? [state] : []));
-// takes-NAME.wasm are older ones whose kept devices go on in this build, each over the Home state it came from.
-const takes = fs.readdirSync(build).filter((f) => /^takes-.*\.wasm$/.test(f)).map((f) => path.join(build, f));
+// takes-NAME.wasm are older ones whose kept devices go on in this build, each over the Home state it came from. So do
+// those of saves-as.wasm, where the Home state is a newer one now.
+const takes = fs.readdirSync(build).filter((f) => /^(takes-.*|saves-as)\.wasm$/.test(f)).map((f) => path.join(build, f));
 const goesOn = ({ device: { id } }) => Object.fromEntries(homes.filter((d) => d.device.id === id && d.state).flatMap((d) => takes.map((wasm) => [hashOf(wasm, d.state), `/${d.at}/manifest.json`])));
 // DISKS=DIR has the saved states that were served before, page-home-NAME, and the builds from before saves named their state,
 // build-NAME: the page reads what apps saved from a kept device of an older build (rescue.mjs), which has only what was
