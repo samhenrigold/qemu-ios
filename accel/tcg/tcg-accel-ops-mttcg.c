@@ -328,7 +328,6 @@ static void mttcg_cpu_loop(void *arg)
         }
         qemu_process_cpu_events(cpu);
         if (idle) {
-            tb_trace_woke();
             qatomic_set(&cpu->exec_seen, true);
             qatomic_set(&cpu->idle, false);
         }

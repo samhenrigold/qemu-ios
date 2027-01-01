@@ -44,6 +44,8 @@ char *ipod_agent_take_result(IPodAgent *a);
 void ipod_agent_stream_open(IPodAgent *a, uint32_t id);
 void ipod_agent_stream(IPodAgent *a, GBytes *bytes);
 uint64_t ipod_agent_stream_taken(IPodAgent *a);
+/* Whether no app is in front, as the agent's last poll had it: Home or the lock screen. An agent before v7 never says. */
+bool ipod_agent_at_home(IPodAgent *a);
 const char *ipod_agent_status(IPodAgent *a, int64_t now_ms);
 /* The agent's state report (contrib/it-agent/README.md, "State report") when it changed since *serial (0 at first),
  * which this updates: a malloc'd string, empty once the session that sent it ended (a reset, a new or cancelled

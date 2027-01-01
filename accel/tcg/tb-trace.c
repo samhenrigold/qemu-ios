@@ -15,8 +15,8 @@
  * memory it is. Memory is searched for a new set's pages, and a page that comes
  * later is looked up when it first runs. The blocks that ran often are compiled
  * at once: those of IT_TB_PRELOAD before the guest runs. The rest, and what a
- * later search finds, wait until the guest has little to do, as on its Home
- * screen: not between the frames of a game, and not while tb_trace_rest().
+ * later search finds, wait for moments in which the guest has nothing to do,
+ * but not while tb_trace_rest(): between the frames of a game, say.
  *
  * With IT_TB_PRELOAD given a recording leaves out what that set has, and with
  * IT_TB_HOT what did not run often: 1 KB of memory each, for 10 us when it runs.
@@ -26,7 +26,6 @@
  * blocks; a block u16 offset / 2 | hot << 15, u8 state.
  */
 #include "qemu/osdep.h"
-#include <math.h>
 #include "qemu/bitops.h"
 #include "qemu/bswap.h"
 #include "qemu/error-report.h"
@@ -393,29 +392,6 @@ static void search(uint32_t n)
     }
 }
 
-/* Of the last half second or so, how much the guest ran: below that it is not at play. */
-#define BUSY_PERCENT 10
-#define BUSY_WINDOW_NS (500 * SCALE_MS)
-
-static int64_t woke;
-
-static bool guest_is_busy(int64_t now)
-{
-    static double busy;
-    static int64_t last;
-
-    /* A moving sum: what came before counts less the longer ago it is. */
-    busy = busy * exp(-(double)(now - last) / BUSY_WINDOW_NS) + (woke ? now - woke : 0);
-    last = now;
-    woke = 0;
-    return busy > BUSY_WINDOW_NS / 100 * BUSY_PERCENT;
-}
-
-void tb_trace_woke(void)
-{
-    woke = get_clock();
-}
-
 void tb_trace_rest(bool rest)
 {
     qatomic_set(&resting, rest);
@@ -426,7 +402,7 @@ bool tb_trace_idle(CPUState *cpu)
     int64_t t0 = get_clock();
     bool more;
 
-    if (!pages || !g_hash_table_size(pages) || guest_is_busy(t0) || qatomic_read(&resting) || !runstate_is_running()) {
+    if (!pages || !g_hash_table_size(pages) || qatomic_read(&resting) || !runstate_is_running()) {
         return false;
     }
     find_all_ram(cpu);

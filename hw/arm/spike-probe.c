@@ -324,6 +324,8 @@ static void live_tell_guest(IPodAgent *agent)
     }
 }
 
+static bool live_hidden;
+
 static void live_agent(LiveInput *e, IPodAgent *agent)
 {
     IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(qdev_get_machine());
@@ -339,7 +341,7 @@ static void live_agent(LiveInput *e, IPodAgent *agent)
         tb_trace_add(first_cpu, e->data, e->x);
         g_free(e->data);
     } else if (e->op[0] == 'q') {
-        tb_trace_rest(e->x);
+        live_hidden = e->x;
     } else if (e->op[0] == 'b') {
         g_autoptr(GBytes) bytes = g_bytes_new_take(e->data, e->x);
 
@@ -383,6 +385,7 @@ static void live_poll(void *opaque)
         }
         qatomic_store_release(&live_got, live_got + 1);
     }
+    tb_trace_rest(live_hidden || !ipod_agent_at_home(agent));
     uint64_t taken = ipod_agent_stream_taken(agent);
     if (taken != told) {
         told = taken;

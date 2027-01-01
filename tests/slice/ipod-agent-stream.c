@@ -48,6 +48,11 @@ int main(void)
     IPodAgent *a = ipod_agent_new();
     int64_t token = call(a, 0x160, 0, IT_AGENT_HELLO_KEEP, 0);
 
+    assert(ipod_agent_at_home(a));
+    call(a, 0x161, token, 42, 0);                       /* the poll: the app in front */
+    assert(!ipod_agent_at_home(a));
+    call(a, 0x161, token, 0, 0);
+    assert(ipod_agent_at_home(a));
     assert(call(a, 0x16b, token, 7, 64) == -1);         /* nothing is being installed */
     give(a, "early");
     assert(call(a, 0x16b, token, 7, 64) == -1);
