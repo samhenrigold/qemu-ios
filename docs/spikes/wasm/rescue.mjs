@@ -20,9 +20,11 @@ export const SYSTEM = new Map([
   ['com.apple.weather', ['cities', ['Library/Preferences', /^com\.apple\.weather\.plist$/, '']]],
 ]);
 const USER = ['private/var/mobile', 'mobile'];
+// [words, folder, what, tables]: a database that the system writes by itself counts if one of its TABLES has a row, for the
+// saved states' have none.
 const NOT_YET = [
-  ['contacts', 'Library/AddressBook', /^AddressBook(Images)?\.sqlitedb$/],
-  ['calendar events', 'Library/Calendar', /^Calendar\.sqlitedb$/],
+  ['contacts', 'Library/AddressBook', /^AddressBook\.sqlitedb$/, ['ABPerson']],
+  ['calendar events', 'Library/Calendar', /^Calendar\.sqlitedb$/, ['Event', 'CalendarItem']],  // the second from iOS 5
   ['bookmarks', 'Library/Safari', /^Bookmarks\.db$/],  // from iOS 4
   ['voice memos', 'Media/Recordings', /\.(m4a|caf)$/i],
   ['songs', 'Media/iTunes_Control/Music', /./],
@@ -74,6 +76,52 @@ async function whole(file, most) {
 }
 // Whether the guest's installer takes it (contrib/it-install/install-stream.h).
 const fits = (path) => !/[\x00-\x1f\x7f]/.test(path) && path.split('/').every((p) => p && p !== '.' && p !== '..') && new TextEncoder().encode(path).length < 900;
+
+// Whether one of an SQLite database's TABLES has a row. True too for a file that is not as it should be.
+export function hasRows(db, tables) {
+  const view = new DataView(db.buffer, db.byteOffset, db.length), size = view.getUint16(16) === 1 ? 65536 : view.getUint16(16), names = new TextDecoder();
+  let left = 1000;  // pages
+  const varint = (at) => {
+    let value = 0;
+    for (let i = 0; i < 9; i++) {
+      const byte = view.getUint8(at++);
+      value = value * 128 + (byte & 127);
+      if (byte < 128) break;
+    }
+    return [value, at];
+  };
+  // each(where its record is) gets the cells of the table whose root is at that page.
+  function walk(page, each) {
+    if (!left--) throw new Error('database: too many pages');
+    const from = (page - 1) * size, head = from + (page === 1 ? 100 : 0), kind = view.getUint8(head), cells = view.getUint16(head + 3);
+    if (kind !== 5 && kind !== 13) throw new Error('database: not a table');
+    for (let i = 0; i < cells; i++) {
+      const cell = from + view.getUint16(head + (kind === 5 ? 12 : 8) + 2 * i);
+      if (kind === 5) walk(view.getUint32(cell), each);
+      else each(varint(varint(cell)[1])[1]);
+    }
+    if (kind === 5) walk(view.getUint32(head + 8), each);
+  }
+  try {
+    const roots = [];
+    walk(1, (record) => {
+      let [length, at] = varint(record), value = record + length;
+      const columns = [];
+      while (at < record + length && columns.length < 4) {
+        let type;
+        [type, at] = varint(at);
+        const bytes = type > 11 ? Math.floor((type - 12) / 2) : [0, 1, 2, 3, 4, 6, 8, 8, 0, 0, 0, 0][type];
+        columns.push(db.subarray(value, value += bytes));
+      }
+      if (names.decode(columns[0]) === 'table' && tables.includes(names.decode(columns[1]))) roots.push(columns[3].reduce((n, b) => n * 256 + b, 0));
+    });
+    let rows = 0;
+    for (const root of roots) walk(root, () => { rows++; });
+    return !roots.length || rows > 0;
+  } catch {
+    return true;
+  }
+}
 
 async function same(a, b) {
   if (!b || a.size !== b.size) return false;
@@ -168,9 +216,9 @@ export async function readDisk(readBlocks, readBase, each, log) {
     if (!found.every(is)) lost.add('videos');
     if (found.some(is)) await take(PHOTOS, found.filter(is), 'photos');
   });
-  for (const [what, path, is] of NOT_YET) {
+  for (const [what, path, is, tables] of NOT_YET) {
     await part(what, async () => {
-      if ((await added(path, is)).length) lost.add(what);
+      for (const [, file] of await added(path, is)) if (!tables || hasRows(await whole(file, MOST_FILE), tables)) lost.add(what);
     });
   }
   await part('the rest', async () => {
