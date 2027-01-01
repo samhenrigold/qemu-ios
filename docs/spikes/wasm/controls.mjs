@@ -144,11 +144,19 @@ export class Swings {
   }
 }
 
+// Where on the glass a place in the window is, for a picture of that width before it is turned, in a box that holds it
+// turned.
+export function placeOnGlass({ clientX, clientY }, { x, y, width, height }, across, turned) {
+  const angle = turned * Math.PI / 180, points = GLASS.width / across;
+  const right = (clientX - x - width / 2) * points, down = (clientY - y - height / 2) * points;
+  return [GLASS.width / 2 + right * Math.cos(angle) - down * Math.sin(angle), GLASS.height / 2 + right * Math.sin(angle) + down * Math.cos(angle)];
+}
+
 // Until the screen shows what the iPod draws, it is inert, and nothing of this reaches the guest.
 export function takeControls(guest, { device, devices }, log) {
   const canvas = document.getElementById('screen'), fingers = new Fingers();
   const send = (op, x = 0, y = 0) => canvas.inert || guest.M._spike_live(op.charCodeAt(0), op.charCodeAt(1) || 0, Math.round(x), Math.round(y));
-  const at = (e) => [e.offsetX * GLASS.width / canvas.clientWidth, e.offsetY * GLASS.height / canvas.clientHeight];
+  const at = (e) => placeOnGlass(e, canvas.getBoundingClientRect(), canvas.clientWidth, Number(canvas.dataset.turn ?? 0));
   const finger = (phase, id, x, y) => {
     const n = phase === 'd' ? fingers.press(id) : phase === 'u' ? fingers.release(id) : fingers.of(id);
     if (n >= 0) send(`${phase}${n}`, ...onGlass(x, y));

@@ -65,13 +65,19 @@ if (process.env.DESCRIBE) {
 const site = process.env.ARCHIVE, through = site?.startsWith('http:');
 const served = process.env.DEVICES ? process.env.DEVICES.split(',').map((f) => JSON.parse(fs.readFileSync(f))) : [describe()];
 const devices = served.map(({ device: { id, name, os, install } }) => ({ id, name, os, install: install && { device: install.device, os: install.os } }));
+const hashOf = (...files) => files.reduce((hash, file) => hash.update(fs.readFileSync(file)), createHash('sha256')).digest('hex');
+// OLDER=FILE,FILE... has the same for Home states that are served only to those who kept a device that came from them. Each
+// has its place by its contents.
+const older = (process.env.OLDER ?? '').split(',').filter(Boolean).map((f) => JSON.parse(fs.readFileSync(f))), homes = [...served, ...older];
+for (const d of served) d.at = d.device.id;
+for (const d of older) d.at = hashOf(d.state);
 // What each showed when its state was saved (save-home.py), which the page has until the iPod is there.
 const pictures = new Map(), made = fs.mkdtempSync(path.join(os.tmpdir(), 'wasmspike-home.'));
-for (const { device: { id }, state } of served) {
-  const ppm = state && path.join(path.dirname(state), 'screen.ppm'), png = path.join(made, `${id}.png`);
+for (const { at, state } of homes) {
+  const ppm = state && path.join(path.dirname(state), 'screen.ppm'), png = path.join(made, `${at}.png`);
   if (!ppm || !fs.existsSync(ppm)) continue;
   execFileSync('sips', ['-s', 'format', 'png', ppm, '--out', png], { stdio: 'ignore' });
-  pictures.set(id, fs.readFileSync(png));
+  pictures.set(at, fs.readFileSync(png));
 }
 fs.rmSync(made, { recursive: true });
 const shot = served[0].env.SPIKE_SHOT, here = import.meta.dirname, build = path.dirname(path.resolve(modPath));
@@ -98,13 +104,15 @@ const routes = new Map([
   ['/audio-worklet.mjs', path.join(here, 'audio-worklet.mjs')],
   ['/qemu-system-arm.js', path.join(build, 'qemu-system-arm.js')],
   ['/qemu-system-arm.wasm', path.join(build, 'qemu-system-arm.wasm')],
-  ...served.flatMap(({ files, env, apps }) => [...files, ...(apps || []).flatMap((a) => [a.file, a.icon])].filter(Boolean)).map((f) => [`/f${f}`, f]),
+  ...homes.flatMap(({ files, env, apps }) => [...files, ...(apps || []).flatMap((a) => [a.file, a.icon])].filter(Boolean)).map((f) => [`/f${f}`, f]),
 ]);
 // What a kept device (keep.mjs) has to come from: this build and its saved state, by what is in them, so that a copy does.
-const hashOf = (...files) => files.reduce((hash, file) => hash.update(fs.readFileSync(file)), createHash('sha256')).digest('hex');
 // saves-as.wasm beside the build is an older one whose kept devices it takes, and which takes its: see the README for when.
 const savesAs = ['saves-as.wasm', 'qemu-system-arm.wasm'].map((name) => path.join(build, name)).find((file) => fs.existsSync(file));
 const identity = ({ state }) => hashOf(savesAs, ...(state ? [state] : []));
+// takes-NAME.wasm are older ones whose kept devices go on in this build, each over the Home state it came from.
+const takes = fs.readdirSync(build).filter((f) => /^takes-.*\.wasm$/.test(f)).map((f) => path.join(build, f));
+const goesOn = ({ device: { id } }) => Object.fromEntries(homes.filter((d) => d.device.id === id && d.state).flatMap((d) => takes.map((wasm) => [hashOf(wasm, d.state), `/${d.at}/manifest.json`])));
 // DISKS=DIR has the saved states that were served before, page-home-NAME, and the builds from before saves named their state,
 // build-NAME: the page reads what apps saved from a kept device of an older build (rescue.mjs), which has only what was
 // written over its state's disk. A save names the state by its contents; those first ones named build and state together.
@@ -118,13 +126,13 @@ for (const name of had.filter((f) => f.startsWith('page-home-'))) {
   for (const made of had.filter((f) => f.startsWith('build-'))) olds[hashOf(path.join(process.env.DISKS, made, 'qemu-system-arm.wasm'), state)] = home;
 }
 // The NAND in the order of paged-file.mjs, as a site would serve it from one file.
-for (const d of served) {
+for (const d of homes) {
   if (places) d.args = [...d.args.map((a, i) => (d.args[i - 1] === '-M' ? `${a.replace(/,wifi=\w+/, '')},wifi=on` : a)), '-netdev', 'user,id=wifi0'];
-  const symbols = d.symbols && `/${d.device.id}/symbols.txt`;
+  const symbols = d.symbols && `/${d.at}/symbols.txt`;
   if (symbols) routes.set(symbols, d.symbols);
   if (process.env.SPIKE_KEEP) d.env.SPIKE_KEEP = process.env.SPIKE_KEEP;
   const bytes = [...d.files, path.join(build, 'qemu-system-arm.wasm')].reduce((sum, f) => sum + fs.statSync(f).size, d.stateSize ?? 0);
-  d.manifest = JSON.stringify({ ...d, relay: places ? '/net' : undefined, bytes, identity: identity(d), home: d.state && hashOf(d.state), disks: Object.keys(disks), olds, symbols, devices, archive: through ? '/archive' : site });
+  d.manifest = JSON.stringify({ ...d, relay: places ? '/net' : undefined, bytes, identity: identity(d), goesOn: goesOn(d), home: d.state && hashOf(d.state), disks: Object.keys(disks), olds, symbols, devices, archive: through ? '/archive' : site });
   d.chips = Object.entries(d.paged).map(([f, size]) => ({ fd: fs.openSync(f), pages: size / d.device.nandPage }));
 }
 const [roundTrip, mbit, all] = (process.env.NET ?? '0:Infinity').split(':').map((s) => (s === 'all' ? true : Number(s)));
@@ -210,11 +218,11 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   const [, id, asked] = /^\/(?:([\w-]+)\/)?(manifest\.json|home\.png)$/.exec(url) ?? [];
-  const d = id ? served.find(({ device }) => device.id === id) : served[0];
+  const d = id ? homes.find(({ at }) => at === id) : served[0];
   if (asked && !d) return res.writeHead(404).end();
   if (asked === 'manifest.json') return res.end(d.manifest);
   if (asked === 'home.png') {
-    const picture = pictures.get(d.device.id);
+    const picture = pictures.get(d.at);
     res.writeHead(picture ? 200 : 404, { 'Content-Type': 'image/png' });
     return all ? sendSlowly(res, picture ?? Buffer.alloc(0)) : res.end(picture);
   }
@@ -226,7 +234,7 @@ const server = http.createServer(async (req, res) => {
   // The storage of a device, or of an old saved state, in files: see paged-file.mjs.
   const [, of, run, name, part] = /^\/([\w-]+)\/(?:nand\/(\d+)|sets\/([0-9a-f]{40}|common|home)\.nand\.json\.(\d+))$/.exec(url) ?? [];
   if (of) {
-    const d = served.find(({ device }) => device.id === of) ?? (run && disks[of]), file = d && (name === 'home' ? d.env.SPIKE_NAND : name && d.sets && path.join(d.sets, `${name}.nand.json`));
+    const d = homes.find(({ at }) => at === of) ?? (run && disks[of]), file = d && (name === 'home' ? d.env.SPIKE_NAND : name && d.sets && path.join(d.sets, `${name}.nand.json`));
     const list = file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file)) : [];
     if (!d || (run ? run * RUN >= d.chips.length * d.chips[0]?.pages : part * LISTED >= list.length)) return res.writeHead(404).end();
     let bytes = run ? runFile(readPages(d, run * RUN, RUN)) : listFile(list, Number(part), (place) => readPages(d, place, 1));
@@ -237,7 +245,7 @@ const server = http.createServer(async (req, res) => {
   }
   const set = process.env.SETS && /^\/sets\/[0-9a-f]{40}\.(tbs|jsonl)$/.test(url) && path.join(process.env.SETS, path.basename(url));
   const [, whose, piece] = /^\/([\w-]+)\/state\/(\d+)$/.exec(url) ?? [];
-  const file = piece ? served.find(({ device }) => device.id === whose)?.state : set || routes.get(url);
+  const file = piece ? homes.find(({ at }) => at === whose)?.state : set || routes.get(url);
   if (!file || !fs.existsSync(file)) return res.writeHead(404).end();
   const size = fs.statSync(file).size, first = piece ? piece * PIECE : 0;
   const [start, end] = range ? [Number(range[1]), Number(range[2])] : [first, Math.min(size, piece ? first + PIECE : size) - 1];

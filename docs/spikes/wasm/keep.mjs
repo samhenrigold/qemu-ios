@@ -15,6 +15,7 @@ const SLACK = 16 << 20;  // bytes of a log that were written again since, before
 const BLOCK = 4 << 20;  // bytes of a part handled at once, so that none needs its size in one piece more than once
 const RAM_PAGE = 4096, MAGIC = 0x6b656570;  // spike-keep.c's
 const ERASED_BIT = 0x80000000;
+const DAMAGED = 'not what was written', isDamage = (e) => e.message === DAMAGED || e.name === 'NotFoundError';  // others may pass
 
 // Each device has its own place, here and among the apps that come back. The iPod touch 2G's are where the first visitors'
 // are.
@@ -43,7 +44,7 @@ const stashIn = async (root) => (await Promise.all(STASH.map((name) => describe(
 
 async function readPart(file, { at, size, sha256 }) {
   const bytes = new Uint8Array(await file.slice(at, at + size).arrayBuffer());
-  if (bytes.length !== size || await digest(bytes) !== sha256) throw new Error('not what was written');
+  if (bytes.length !== size || await digest(bytes) !== sha256) throw new Error(DAMAGED);
   return bytes;
 }
 
@@ -60,6 +61,7 @@ export async function findOld(identity, blank, log) {
       for (const chunk of about.logs.nand.chunks) unpackPages(await readPart(file, chunk), blank, written);
       return { name: about.name, identity: about.identity, home: about.home, given: about.given, written };
     } catch (e) {
+      if (!isDamage(e)) throw Object.assign(e, { line: true });
       log(`page: an old one is damaged: ${about.name}: ${e.message}`);
     }
   }
@@ -70,6 +72,9 @@ export async function stashed() {
   const about = await stashIn(await files());
   return about ? about.parts.map(({ bundle, path, ...part }) => ({ bundle, path, size: part.size, sha256: part.sha256, read: () => readPart(about.file, part) })) : [];
 }
+
+// The build and the saved state that the newest one came from.
+export const keptIdentity = async () => (await described(await files()))[0]?.identity;
 
 // What the newest one showed, and how it was turned.
 export async function keptPicture(identity) {
@@ -91,6 +96,7 @@ export async function findKept(identity, blank, log) {
       for (const chunk of about.logs.phys.chunks) found.phys.push(await readPart(phys, chunk));
       return found;
     } catch (e) {
+      if (!isDamage(e)) throw e;
       log(`page: a kept iPod is damaged: ${about.name}: ${e}`);
       await eraseKept(about.name);  // so that the next save goes on from the one before
     }

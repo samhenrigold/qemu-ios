@@ -13,12 +13,19 @@ W=$HOME/Developer/ltm-scratch.noindex/wasm PORT=${PORT:-8201}
 [ $# -gt 0 ] || set -- doodle cube ibeer taptap twitterfon
 trap 'kill $(jobs -p) 2>/dev/null' EXIT
 DEVICES=${DEVICES:-n72ap-7E18 m68ap-1A543a n45ap-4A102 n72ap-8C148 n18ap-9B206} T=${TOOLS:-$W/tools}
+# Home states that were served before, for who kept a device that came from them (OLDER, run-chrome.mjs).
+BEFORE=${BEFORE-n72ap-7E18=../keep-forever/page-home-279d7e48fb n72ap-8C148=n72ap-8C148-home n18ap-9B206=n18ap-9B206-home}
 if [ "$1" = devices ]; then
-  LIST=
-  for id in $DEVICES; do
+  LIST= OLDER=
+  for home in $DEVICES $BEFORE; do
+    id=${home%%=*} NAME=devices-${home%%=*}
+    [[ " $DEVICES " == *" $id "* ]] || continue
     STATE=$id-home; [ -d "$W/run/$STATE"2 ] && STATE+=2  # the newer one
     BLOCKS=$W/boards/sets/$STATE.tbs SYMBOLS= FILES= SETS=$W/boards/sets/$id
     [ "$id" = n72ap-7E18 ] && STATE=page-home2 BLOCKS=$W/sets/page-home2.tbs SYMBOLS=$W/archive/symbols.txt FILES=1 SETS=$W/sets/apps
+    if [ "$home" != "$id" ]; then  # its blocks are the same, but not where its apps lie
+      STATE=${home#*=} BLOCKS=${BLOCKS/home2/home} SETS= NAME+=-before
+    fi
     (
       [ -f "$BLOCKS" ] && export IT_TB_PRELOAD=$BLOCKS
       [ "$id" = n18ap-9B206 ] && export IT_TB_PRELOAD_NOW=1  # README.md, Installing apps: it has few idle moments at first
@@ -26,13 +33,13 @@ if [ "$1" = devices ]; then
       [ -f "${BLOCKS%.tbs}.nand.json" ] && export SPIKE_NAND=${BLOCKS%.tbs}.nand.json
       [ -n "$SYMBOLS" ] && export SYMBOLS || unset SYMBOLS
       [ -n "$FILES" ] && export IT_PHOTO=$T/itphoto IT_MEDIA=$T/itmedia
-      SETS=$SETS IT_INSTALL=$T/it_install IT_REGION=$T/it_region DESCRIBE=$W/run/devices-$id.json FROM=$STATE SPIKE_CONT=1 SPIKE_LIVE=1 SPIKE_CANVAS=1 SPIKE_FRAMES=flip \
-        AUDIO=webaudio,timer-period=5000 ./run.sh "devices-$id" 0 -- node run-chrome.mjs "$BUILD/qemu-system-arm.mjs" -- -incoming "file:$W/run/$STATE/state.bin" > /dev/null
+      SETS=$SETS IT_INSTALL=$T/it_install IT_REGION=$T/it_region DESCRIBE=$W/run/$NAME.json FROM=$STATE SPIKE_CONT=1 SPIKE_LIVE=1 SPIKE_CANVAS=1 SPIKE_FRAMES=flip \
+        AUDIO=webaudio,timer-period=5000 ./run.sh "$NAME" 0 -- node run-chrome.mjs "$BUILD/qemu-system-arm.mjs" -- -incoming "file:$W/run/$STATE/state.bin" > /dev/null
     )
-    LIST+=${LIST:+,}$W/run/devices-$id.json
+    [ "$home" = "$id" ] && LIST+=${LIST:+,}$W/run/$NAME.json || OLDER+=${OLDER:+,}$W/run/$NAME.json
   done
   echo "http://127.0.0.1:$PORT/"
-  SPIKE_KEEP=1 DISKS=${DISKS-$W/keep-forever} DEVICES=$LIST ARCHIVE=${ARCHIVE:-https://legacystore.app} SETS=$W/sets/apps SERVE=$PORT exec node run-chrome.mjs "$BUILD/qemu-system-arm.mjs"
+  SPIKE_KEEP=1 DISKS=${DISKS-$W/keep-forever} DEVICES=$LIST OLDER=$OLDER ARCHIVE=${ARCHIVE:-https://legacystore.app} SETS=$W/sets/apps SERVE=$PORT exec node run-chrome.mjs "$BUILD/qemu-system-arm.mjs"
 fi
 for app; do
   # A state saved with the music decoders, at a better place to start, where there is one.

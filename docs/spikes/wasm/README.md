@@ -94,7 +94,7 @@ Sizes:
    run:/var/tmp/it_empty:48:2` last (it_empty.c, built as contrib/it-install is). Keep the old state: what visitors saved
    is on its NAND.
    The Home states of 4.2.1 and 5.1.1 have a SpringBoard of their own (long-start.py). iOS ends an app that is not up 20 s
-   after its tap, and Minecraft PE takes 32 s and more in the page without recorded code; there it has 120 s. Home gets out
+   after its tap. In the page Minecraft PE takes 11 s on an idle M4 Max and 32 to 42 s on a busy one; there it has 120 s. Home gets out
    of a hung app meanwhile, and iOS's limits for leaving and closing are as they were: a hung app that is left still ends.
    Apple's own switch, `SBNoWatchdogs`, takes those away too, and such an app then stays hung until the iPod restarts.
    To make one: save-app.py with `fetch:/System/Library/CoreServices/SpringBoard.app/SpringBoard:FILE`, long-start.py, `put` with
@@ -248,7 +248,8 @@ archive`: all of legacystore.app beside the iPod (archive.mjs, archive.css), and
 ## Keeping the iPod between visits
 
 keep.mjs (SPIKE_KEEP=1, as play.sh's archive and devices have it) keeps a device in the browser's private files when the page
-is hidden and when the visitor rests. It loads again in the build and the saved state it was made with, and in no other.
+is hidden and when the visitor rests. It loads again in the build and the saved state it was made with, and in no other,
+unless the next section allows it.
 - **A new build:** the apps come back by themselves, and rescue.mjs gives them what they had saved. It reads that from the
   old device's disk: what the visitor's browser has of it, over the disk of the saved state the device came from.
 - **So a site has to keep every saved state's disk that it ever served, for good, and serve it at /ID/nand,** where ID is the
@@ -350,6 +351,15 @@ takes its. That is allowed only if since then
 
 The Home state needs no care: another one still makes another iPod. A third build gets the first one's wasm again, not the
 second's. Try it both ways before it goes out.
+
+When the Home state is a new one as well, `takes-NAME.wasm` beside the build, a copy of each older wasm whose saves it reads by
+the same rule, lets those iPods go on over the state they came from: nothing is lost, and nothing has to be brought over. They
+are saved under their old identity from then on, and the next visit finds the same state again.
+- **A public server needs both Home states:** the new one for everyone, and each old one whole, state.bin, nand and NOR, for
+  who still has an iPod of it. `OLDER=` has their descriptions (run-chrome.mjs), BEFORE in play.sh.
+- The page asks for the old one only when the newest save names it. If it doesn't come, the page says so and leaves the save
+  alone. A save that is damaged goes, and the next iPod starts from the new state, as after Erase.
+- Lists of an old state's NAND pages are only Home's: what was recorded for apps in the new one lies elsewhere.
 
 ## Recommendation
 

@@ -12,7 +12,9 @@
   const shownId = new URLSearchParams(location.hash.slice(1)).get('device'), homePicture = `${shownId ? `/${encodeURIComponent(shownId)}` : ''}/home.png`;
   if (!leaving) new Image().src = homePicture;  // ahead of all else
 </script>
-<meta name="viewport" content="width=device-width, viewport-fit=cover">
+<!-- initial-scale: without it an iPhone that is turned zooms the page by 2.2, and archive.mjs, which leaves a zoomed page
+     alone, keeps the height it had upright: the iPod was cut off at the bottom. -->
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <style>
   html { background: #222; }
   .live { margin: 0; height: 100vh; display: grid; place-items: center; }
@@ -44,7 +46,7 @@
 <ul id="apps" hidden></ul>
 <script type="module">
 import { drainOps, fetchListed, fetchRun, Nand, PIECE, RUN } from './paged-file.mjs';
-import { claimKept, eraseButton, eraseKept, findKept, forgetOld, isThere, keepIn, keepIpod, keptPicture, readOps } from './keep.mjs';
+import { claimKept, eraseButton, eraseKept, findKept, forgetOld, isThere, keepIn, keepIpod, keptIdentity, keptPicture, readOps } from './keep.mjs';
 import { Guest, listApps } from './apps.mjs';
 import { layOut, showArchive } from './archive.mjs';
 import { fitScreen, GLASS, takeControls } from './controls.mjs';
@@ -60,7 +62,7 @@ if (leaving) await new Promise(() => {});
 const queue = [];
 let sending;
 async function send() {
-  while (queue.length) await fetch('/log', { method: 'POST', body: queue.splice(0).map((s) => `${s}\n`).join('') });
+  while (queue.length) await fetch('/log', { method: 'POST', body: queue.splice(0).map((s) => `${s}\n`).join('') }).catch(() => {});
   sending = null;
 }
 const log = (s) => { queue.push(s); sending ??= send(); };
@@ -80,21 +82,25 @@ globalThis.Worker = class extends Worker {
   }
 };
 let failure, kept = null, keeps = false, loadingKept = false;
-async function fail(text, why) {
+async function fail(text, why, from) {
   if (failure) return;
   failure = text;
   threads.forEach((t) => t.terminate());
-  if (loadingKept && !/CONTEXT LOST/.test(why) && !NO_MEMORY.test(why)) {  // damaged in a way its checksums don't show: start with the one before
+  // Only what the emulator itself says can mean that a kept iPod is damaged in a way its checksums don't show. It gets a
+  // second try, and then the one before.
+  if (loadingKept && from === 'emulator' && !NO_MEMORY.test(why)) {
     log(`page: the kept iPod did not load: ${why}`);
     await sending;
-    await eraseKept(kept.name);
+    const which = `${kept.name} ${kept.at}`;
+    if (sessionStorage.didNotLoad === which) await eraseKept(kept.name);
+    sessionStorage.didNotLoad = which;
     location.reload();
     return;
   }
   document.getElementById('screen').hidden = document.getElementById('coming').hidden = true;
   const shown = document.getElementById('failed');
   shown.firstChild.textContent = text;
-  if (kept) shown.append(' ', eraseButton(eraseKept));  // in case it's the kept iPod that can't go on
+  if (kept && from !== 'line') shown.append(' ', eraseButton(eraseKept));  // in case it's the kept iPod that can't go on
   shown.hidden = false;
   log(`page: failed ${since()}: ${why}`);
   log(`page: shows "${text}"`);
@@ -104,14 +110,18 @@ async function fail(text, why) {
 let man;
 const kind = () => (man ? kindOf(man.device) : 'iPod'), stopped = () => `The ${kind()} stopped.`;
 const NO_MEMORY = /OOM|out of memory|allocat/i, reason = (why) => (NO_MEMORY.test(why) ? 'There isn’t enough memory.' : stopped());
+// What did not come over the line is no fault of a kept iPod's. The words are Chrome's, Safari's and Firefox's.
+const offline = (e) => e instanceof TypeError && /fetch|load failed|network/i.test(e.message);
+const failLoading = (e) => fail(NO_MEMORY.test(`${e}`) ? reason(`${e}`) : `The ${kind()} could not be loaded.`, `${e} ${e.stack}`, 'line');
 const foreign = (source) => /webkit-masked-url:|-extension:/.test(source);  // a visitor's browser extension fails in the page too
 window.onerror = (m, file, line, column, error) => {
-  if (!foreign(`${file} ${error?.stack}`)) fail(reason(`${m}`), `${m} ${error?.stack ?? ''}`);
+  if (!foreign(`${file} ${error?.stack}`)) fail(reason(`${m}`), `${m} ${error?.stack ?? ''}`, /RuntimeError/.test(m) && 'emulator');
 };
 let ready = false;
 window.onunhandledrejection = (e) => {
   const why = `${e.reason?.stack ?? e.reason}`;
   if (ready || foreign(why)) log(`page: rejection: ${why}`);
+  else if (offline(e.reason)) failLoading(e.reason);
   else fail(reason(`${e.reason}`), why);
 };
 fetch('/alive').catch(() => {});
@@ -124,6 +134,20 @@ if (!crossOriginIsolated || !new OffscreenCanvas(1, 1).getContext('webgl2')) {
 
 const reply = fetch('/qemu-system-arm.wasm'), counted = reply.then((r) => r.clone()), emulator = WebAssembly.compileStreaming(reply);
 man = await fetchManifest();
+keepIn(man.device);
+const canKeep = async () => navigator.storage?.getDirectory?.().then(() => true, () => false);  // not in WebKit's private browsing
+keeps = !!man.env.SPIKE_KEEP && !!await canKeep() && await claimKept();
+// One kept by an older build whose saves this one reads goes on as it was, over the Home state it came from.
+const whose = keeps && await keptIdentity(), goesOn = man.goesOn?.[whose];
+if (goesOn) {
+  const reply = await fetch(goesOn).catch(() => null);
+  if (!reply?.ok) {
+    await failLoading(new Error(`${goesOn}: ${reply?.status}`));
+    await new Promise(() => {});
+  }
+  man = { ...await reply.json(), identity: whose };
+  log(`page: goes on over ${man.at}`);
+}
 document.title = nameOf(man.device);
 Object.assign(GLASS, { width: man.device.screen.width, height: man.device.screen.height });
 // IT_WEBGL_PROGRAMS=FILE: what the app draws with, compiled while the rest downloads.
@@ -139,9 +163,6 @@ let lit = false, FS;
 const guest = new Guest();
 guest.cpu = man.device.cpu;
 if (man.device.body) document.body.dataset.body = man.device.body;
-keepIn(man.device);
-const canKeep = async () => navigator.storage?.getDirectory?.().then(() => true, () => false);  // not in WebKit's private browsing
-keeps = !!man.env.SPIKE_KEEP && !!await canKeep() && await claimKept();
 // The device as it will be, dimmed until its first picture is drawn over the one it was saved with.
 const coming = document.getElementById('coming'), canvas = document.getElementById('screen');
 const startsLive = (is) => {
@@ -151,7 +172,7 @@ const startsLive = (is) => {
 };
 if (man.env.SPIKE_LIVE) {  // the page is played by hand
   const last = keeps && await keptPicture(man.identity).catch((e) => log(`page: ${e.stack}`));
-  canvas.style.backgroundImage = `url(${last ? URL.createObjectURL(last.picture) : homePicture})`;
+  canvas.style.backgroundImage = `url(${last ? URL.createObjectURL(last.picture) : shownId && shownId !== man.device.id ? '/home.png' : homePicture})`;
   if (last?.facing) canvas.dataset.turn = last.facing.turn;
   document.body.classList.add('live');
   addEventListener('resize', fitScreen);
@@ -176,14 +197,15 @@ const data = await Promise.all(man.files.map(async (p) => {
   return bytes;
 }));
 async function fetchState(start, end) {
-  const reply = await fetch(`/${man.device.id}/state/${start / PIECE}`);
+  const reply = await fetch(`/${man.at}/state/${start / PIECE}`);
   if (!reply.ok) throw new Error(`the state: ${reply.status}`);
   const piece = new Uint8Array(await reply.arrayBuffer());
+  if (piece.length !== end - start) throw new Error(`the state: ${piece.length} bytes`);
   arrived(piece.length);
   if (end === man.stateSize) restoring = false;
   return piece;
 }
-const state = man.state && drainOps(man.stateSize, fetchState, collectGarbage, () => new FS.ErrnoError(6), (e) => fail(reason(`${e}`), `${e.stack}`));  // 6: EAGAIN
+const state = man.state && drainOps(man.stateSize, fetchState, collectGarbage, () => new FS.ErrnoError(6), failLoading);  // 6: EAGAIN
 log(`page: ${man.files.length} files fetched ${since()}`);
 
 // The NAND. What the guest reads was recorded, for Home (SPIKE_NAND, a run's nand.json) and for apps (sets.mjs), and comes in
@@ -193,7 +215,7 @@ const NAND_KEPT = 32 << 20;
 let restoring = Boolean(man.state), appLists = 0;
 const fetches = { requests: 0, ms: 0, ahead: 0 };
 const nand = new Nand(chips.length, chips[0]?.[1], NAND_KEPT / PAGE, (n) => {
-  const t = performance.now(), run = fetchRun(`/${man.device.id}/nand/${n}`, PAGE);
+  const t = performance.now(), run = fetchRun(`/${man.at}/nand/${n}`, PAGE);
   fetches.requests++;
   fetches.ms += performance.now() - t;
   return run;
@@ -208,7 +230,7 @@ const runsOf = (id) => async (n) => {
 const lineTaken = () => restoring || guest.downloads > 0;
 // Whether there is such a list.
 async function fetchAhead(name, waits) {
-  const list = `/${man.device.id}/sets/${name}.nand.json`;
+  const list = `/${man.at}/sets/${name}.nand.json`;
   try {
     fetches.ahead += await fetchListed(nand, async (n) => {
       const reply = await fetch(`${list}.${n}`, { priority: 'low' });
@@ -395,7 +417,14 @@ if (warmed) {
 const nor = man.files.find((p) => p.endsWith('/nor-rw.bin'));
 if (keeps) {
   const begun = performance.now();
-  kept = await findKept(man.identity, nand.erased, log).catch((e) => log(`page: ${e.stack}`));
+  kept = await findKept(man.identity, nand.erased, log).catch(async (e) => {
+    await failLoading(e);
+    await new Promise(() => {});
+  });
+  if (goesOn && !kept) {  // it was damaged, and is gone: a new one starts from the newest Home state
+    location.reload();
+    await new Promise(() => {});
+  }
   if (kept) nand.written = kept.nand;
   log(`page: ${kept ? 'a kept iPod' : 'no kept iPod'}, looked and checked in ${(performance.now() - begun).toFixed(0)} ms`);
   navigator.storage.persist().then((yes) => log(`page: storage persists: ${yes}`), () => {});
@@ -418,7 +447,7 @@ const { default: factory } = await import('/qemu-system-arm.js');
 const M = await factory({
   arguments: man.args,
   instantiateWasm: (imports, done) => {
-    emulator.then(async (module) => done(await WebAssembly.instantiate(module, imports), module)).catch((e) => fail(reason(`${e}`), `${e.stack}`));
+    emulator.then(async (module) => done(await WebAssembly.instantiate(module, imports), module)).catch((e) => (offline(e) ? failLoading(e) : fail(reason(`${e}`), `${e.stack}`)));
   },
   onFrame,
   onPicture,
@@ -447,22 +476,24 @@ const M = await factory({
     log(s);
     if (s.startsWith('spike: the kept iPod loaded')) {
       loadingKept = false;
+      delete sessionStorage.didNotLoad;
       collectGarbage();
     }
-    if (/CONTEXT LOST|load of migration failed/.test(s)) fail(stopped(), s);
+    if (/CONTEXT LOST/.test(s)) fail(stopped(), s);
+    if (/load of migration failed/.test(s)) fail(stopped(), s, 'emulator');
     if (!lit && +/^spike .*luma=(\S+)/.exec(s)?.[1] > 0.1) {
       lit = true;
       log(`page: screen lit ${since()}`);
     }
   },
   onExit: async (code) => {
-    if (code) return fail(stopped(), `exit ${code}`);
+    if (code) return fail(stopped(), `exit ${code}`, 'emulator');
     if (drawn.copied.length) log(`page: ${drawn.copied.length} pictures from refresh to canvas: ${drawnTimes()}`);
     if (audio.blocks.length) await saveAudio();
     if (man.env.SPIKE_SHOT) await saveScreen(FS).catch((e) => log(`page: no screenshot: ${e}`));
     finish(code);
   },
-  onAbort: (what) => fail(reason(`${what}`), `abort: ${what}`),
+  onAbort: (what) => fail(reason(`${what}`), `abort: ${what}`, 'emulator'),
 });
 ready = true;
 log(`page: module ready ${since()}`);
