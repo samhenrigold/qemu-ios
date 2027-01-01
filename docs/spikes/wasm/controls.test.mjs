@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Fingers, Stroke, Swings } from './controls.mjs';
+import { Fingers, GLASS, placeOnGlass, Stroke, Swings } from './controls.mjs';
 
 const events = (stroke, steps, at = [160, 400], start = 0) => steps.flatMap(([dx, dy], i) => stroke.move(dx, dy, at, start + 16 * i));
 const shape = (steps) => steps.map(([phase]) => phase).join('');
@@ -70,4 +70,17 @@ test('a hand that shakes the phone is told from one that steers hard, walks or s
   };
   const counted = Object.entries(motions).map(([name, make]) => [name, Array.from({ length: 300 }, make).filter((at) => shaken(4000, at)).length]);
   assert.deepEqual(Object.fromEntries(counted), { shake: 300, steer: 0, walk: 0, down: 0 });
+});
+
+test('a touch lands where it is seen, however the picture is turned', () => {
+  const across = 480, box = (turned) => (turned % 180 ? { x: 30, y: 50, width: 720, height: across } : { x: 30, y: 50, width: across, height: 720 });
+  // The glass's upper left corner, in the window, for each turn: the picture is turned against the clock.
+  const corner = { 0: [30, 50], 90: [30, 530], 180: [510, 770], 270: [750, 50] };
+  // A point 32 to the right of it and 48 down, on the glass.
+  const inside = { 0: [78, 122], 90: [102, 482], 180: [462, 698], 270: [678, 98] };
+  for (const turned of [0, 90, 180, 270]) {
+    for (const [[clientX, clientY], want] of [[corner[turned], [0, 0]], [inside[turned], [32, 48]]]) {
+      assert.deepEqual(placeOnGlass({ clientX, clientY }, box(turned), across, turned).map(Math.round).map((v) => v + 0), want, `${turned}`);
+    }
+  }
 });
