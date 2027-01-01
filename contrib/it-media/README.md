@@ -121,7 +121,10 @@ was playing would stop, as for a sync.
 
 Not offered by Light Touch (its MediaSupport), and why:
 
-- 2.x and 3.0 have neither (and 3.0 needs a legacy-linked build).
+- 2.x has neither: there the Mac writes the library itself.
+
+Both are linked as 2.x's and 3.0's dyld take it, without LC_DYLD_INFO_ONLY (guest-package/build.sh): as they were, 3.0
+and 3.0.1 refused to start them.
 
 Both helpers are signed with `ldid -S`: 3.2+ AMFI runs nothing unsigned. Upstream
 [libgpod's SQLite notes](https://github.com/fadingred/libgpod/blob/master/README.sqlite)
