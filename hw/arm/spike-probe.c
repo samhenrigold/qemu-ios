@@ -39,6 +39,7 @@
 #include <emscripten.h>
 #include "hw/core/sysbus.h"
 #include "hw/arm/ipod_touch_2g.h"
+#include "net/web.h"
 #endif
 
 static QEMUTimer *probe_timer;
@@ -254,8 +255,8 @@ EMSCRIPTEN_KEEPALIVE void spike_live(int op, int op2, int x, int y)
  * spike_send: 'r', an agent request (a string); 'b', the next LENGTH bytes of the app being installed; 'n', without
  * a buffer, that LENGTH is the next one's stream (0: none). For hooks.mjs: 'g', tell the page what the guest does
  * (Module.onGuest), with 2 also taking the web links it opens; 'k', type the character LENGTH; 'v', a string for the
- * guest's pasteboard; 'z', hold the machine (1) or let it go on (0). False when there is no room now. Pointers are
- * doubles, which JavaScript's numbers are. */
+ * guest's pasteboard; 'z', hold the machine (1) or let it go on (0). For network.mjs: 'e', an Ethernet frame of LENGTH
+ * bytes. False when there is no room now. Pointers are doubles, which JavaScript's numbers are. */
 EMSCRIPTEN_KEEPALIVE double spike_buffer(int size);
 EMSCRIPTEN_KEEPALIVE double spike_buffer(int size)
 {
@@ -347,6 +348,9 @@ static void live_agent(LiveInput *e, IPodAgent *agent)
         g_free(e->data);
     } else if (e->op[0] == 'z') {
         live_hold(e->x);
+    } else if (e->op[0] == 'e') {
+        net_web_send(e->data, e->x);
+        g_free(e->data);
     } else {
         ipod_agent_stream_open(agent, e->x);
     }
@@ -365,7 +369,7 @@ static void live_poll(void *opaque)
     while (live_got != qatomic_load_acquire(&live_put)) {
         LiveInput *e = &live[live_got % ARRAY_SIZE(live)];
 
-        if (strchr("rbngkvz", e->op[0])) {
+        if (strchr("rbngkvze", e->op[0])) {
             live_agent(e, agent);
         } else {
             probe_input(e->op, e->x, e->y);
