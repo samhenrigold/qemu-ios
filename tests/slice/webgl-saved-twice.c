@@ -7,6 +7,7 @@
  * SLICE hw/arm/gles-host.c fn gles_glsl_table gles_glsl_host gles_uloc_table gles_uloc_map gles_uloc_guest
  * SLICE:es2 hw/arm/gles-host-webgl-es2.c.inc range typedef struct { char *name; GLenum type; GLint size, at; | void es2_glVertexAttrib4fv(
  * SLICE:es2 hw/arm/gles-host-webgl-es2.c.inc fn variable_add
+ * SLICE:snap hw/arm/gles-host.c fn gles_es2_fetch_use
  * SLICE:snap hw/arm/gles-host-snapshot.c.inc fn snap_put_glsl snap_set_uniform
  * SLICE:snap hw/arm/gles-host-snapshot.c.inc range typedef struct { char *name; GLenum type; GLint at; bool valued; | /* All objects of the namespace current
  * SLICE:current hw/arm/gles-host-snapshot.c.inc range         if (objects) snap_get_objects(&r); |         snap_restore_queries(h);
@@ -23,7 +24,7 @@
 #include <OpenGL/gl3.h>
 
 typedef struct { GHashTable *glsl, *uloc; uint32_t glsl_next; } GLESGroup;
-static struct { GLESGroup *group; GHashTable *glsl, *uloc; uint32_t glsl_next; } gh;
+static struct { GLESGroup *group; GHashTable *glsl, *uloc; uint32_t glsl_next; GLint fetch_sampler, fetch_size; } gh;
 #include "slice.h"
 
 enum { ES2_UNITS = 8, ES2_ATTRIBS = 8, C_PROGRAM_DELETE, C_LINK, C_LINKED, C_UNIFORM };
@@ -159,6 +160,7 @@ int main(void)
         GLint linked = 0;
         GLfloat got[16];
         glGetProgramiv(program, GL_LINK_STATUS, &linked);
+        assert(gh.fetch_sampler == -1);     /* 0 is a place: each draw then set a ninth texture for it */
         assert(es->program == program && linked && glGetAttribLocation(program, "place") == 2);
         glGetUniformfv(program, 4, got);
         assert(!memcmp(got, light, sizeof(light)));
