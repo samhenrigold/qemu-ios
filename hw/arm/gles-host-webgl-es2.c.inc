@@ -5,8 +5,7 @@
  *
  * WebGL 2 takes GLSL ES 1.00 as it is. Only a link waits for the WebGL thread: the guest asks at once what came of it.
  *
- * shortcut: no cube maps, no depth or float textures, and one stencil state for both faces; each is refused by name, add
- * what an app turns out to need.
+ * shortcut: no cube maps, no depth or float textures; each is refused by name, add what an app turns out to need.
  */
 
 #define ES2_UNITS 8     /* the SGX 535's; fewer than GL_APPLE_framebuffer_fetch's emulation asks for (gles_fetch_capabilities) */
@@ -380,14 +379,9 @@ void es2_glBlendColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a)
 {
     memcpy(es->raster.blend_color, (GLfloat[4]){ clamp01(r), clamp01(g), clamp01(b), clamp01(a) }, 16);
 }
-static bool front_face(GLenum face)
-{
-    if (face == GL_BACK) refuse("stencil-back");
-    return face != GL_BACK;
-}
-void es2_glStencilFuncSeparate(GLenum face, GLenum f, GLint ref, GLuint mask) { if (front_face(face)) es1_glStencilFunc(f, ref, mask); }
-void es2_glStencilMaskSeparate(GLenum face, GLuint mask) { if (front_face(face)) es1_glStencilMask(mask); }
-void es2_glStencilOpSeparate(GLenum face, GLenum f, GLenum zf, GLenum zp) { if (front_face(face)) es1_glStencilOp(f, zf, zp); }
+void es2_glStencilFuncSeparate(GLenum face, GLenum f, GLint ref, GLuint mask) { stencil_func(face, f, ref, mask); }
+void es2_glStencilMaskSeparate(GLenum face, GLuint mask) { stencil_mask(face, mask); }
+void es2_glStencilOpSeparate(GLenum face, GLenum f, GLenum zf, GLenum zp) { stencil_op(face, f, zf, zp); }
 
 static unsigned get2(GLenum p, double v[16])
 {
@@ -402,13 +396,13 @@ static unsigned get2(GLenum p, double v[16])
     case GL_SHADER_COMPILER: v[0] = 1; return 1;
     case GL_NUM_SHADER_BINARY_FORMATS: v[0] = 0; return 1;
     case GL_BLEND_COLOR: for (int i = 0; i < 4; i++) v[i] = es->raster.blend_color[i]; return 4;
-    case GL_STENCIL_BACK_FUNC: v[0] = es->raster.stencil_func; return 1;
-    case GL_STENCIL_BACK_REF: v[0] = es->raster.stencil_ref; return 1;
-    case GL_STENCIL_BACK_VALUE_MASK: v[0] = (GLint)es->raster.stencil_mask; return 1;
-    case GL_STENCIL_BACK_WRITEMASK: v[0] = (GLint)es->raster.stencil_write; return 1;
-    case GL_STENCIL_BACK_FAIL: v[0] = es->raster.stencil_op[0]; return 1;
-    case GL_STENCIL_BACK_PASS_DEPTH_FAIL: v[0] = es->raster.stencil_op[1]; return 1;
-    case GL_STENCIL_BACK_PASS_DEPTH_PASS: v[0] = es->raster.stencil_op[2]; return 1;
+    case GL_STENCIL_BACK_FUNC: v[0] = es->raster.stencil[1].func; return 1;
+    case GL_STENCIL_BACK_REF: v[0] = es->raster.stencil[1].ref; return 1;
+    case GL_STENCIL_BACK_VALUE_MASK: v[0] = (GLint)es->raster.stencil[1].mask; return 1;
+    case GL_STENCIL_BACK_WRITEMASK: v[0] = (GLint)es->raster.stencil[1].write; return 1;
+    case GL_STENCIL_BACK_FAIL: v[0] = es->raster.stencil[1].op[0]; return 1;
+    case GL_STENCIL_BACK_PASS_DEPTH_FAIL: v[0] = es->raster.stencil[1].op[1]; return 1;
+    case GL_STENCIL_BACK_PASS_DEPTH_PASS: v[0] = es->raster.stencil[1].op[2]; return 1;
     case GL_TEXTURE_BINDING_CUBE_MAP: v[0] = 0; return 1;
     case GL_MAX_CUBE_MAP_TEXTURE_SIZE: v[0] = 2048; return 1;
     default: return 0;
@@ -427,6 +421,9 @@ static void draw2(GLenum mode, uint32_t n, uint32_t count, const void *index, GL
     if (!es->program) fail(GL_INVALID_OPERATION);
     if (!l || !fbo) return;
     if (mode > GL_TRIANGLE_FAN) { fail(GL_INVALID_ENUM); return; }
+    const Stencil *face = es->raster.stencil;
+    if ((es->raster.on & RASTER_STENCIL) && (face[0].ref != face[1].ref ||
+        (((face[0].mask ^ face[1].mask) | (face[0].write ^ face[1].write)) & 0xff))) refuse("stencil-back");
     for (guint i = 0; i < l->uniforms->len; i++) {
         Variable *v = &g_array_index(l->uniforms, Variable, i);
         if (v->type == GL_SAMPLER_CUBE) refuse("cube-map");

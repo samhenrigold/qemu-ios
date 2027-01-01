@@ -37,14 +37,15 @@
 
 /* ------------------------------------------------------------------ commands to the WebGL thread */
 
+typedef struct { GLenum func, op[3]; GLint ref; GLuint mask, write; } Stencil;
+#define PLAIN_STENCIL { GL_ALWAYS, { GL_KEEP, GL_KEEP, GL_KEEP }, 0, ~0u, ~0u }
+
 /* Fixed-function raster state WebGL shares with ES 1.1. All words, so two are equal when their bytes are. */
 typedef struct {
     GLint viewport[4], scissor[4];
     GLfloat depth_range[2], offset[2];
     GLenum blend[4], equation[2], depth_func, cull, front;
-    GLenum stencil_func, stencil_op[3];
-    GLint stencil_ref;
-    GLuint stencil_mask, stencil_write;
+    Stencil stencil[2];     /* front, back: one in ES 1.1 */
     GLfloat blend_color[4]; /* ES 2.0's */
     uint32_t on;            /* RASTER_* */
 } Raster;
@@ -309,8 +310,7 @@ Es1Context *es1_create(Es1Context *share, bool es2)
     }
     c->raster = (Raster){ .depth_range = { 0, 1 }, .blend = { GL_ONE, GL_ZERO, GL_ONE, GL_ZERO },
         .equation = { GL_FUNC_ADD, GL_FUNC_ADD }, .depth_func = GL_LESS, .cull = GL_BACK, .front = GL_CCW,
-        .stencil_func = GL_ALWAYS, .stencil_op = { GL_KEEP, GL_KEEP, GL_KEEP }, .stencil_mask = ~0u,
-        .stencil_write = ~0u, .on = RASTER_COLOR | RASTER_DEPTH_WRITE };
+        .stencil = { PLAIN_STENCIL, PLAIN_STENCIL }, .on = RASTER_COLOR | RASTER_DEPTH_WRITE };
     c->clear_depth = c->line_width = c->point_size = c->sample_value = 1;
     c->alpha_func = GL_ALWAYS;
     c->shade = GL_SMOOTH;
@@ -573,24 +573,40 @@ void es1_glAlphaFunc(GLenum func, GLfloat ref)
 {
     if (compare_ok(func)) { es->alpha_func = func; es->alpha_ref = clamp01(ref); }
 }
-void es1_glStencilFunc(GLenum func, GLint ref, GLuint mask)
+static bool has_face(GLenum face, int i) { return face == GL_FRONT_AND_BACK || face == (i ? GL_BACK : GL_FRONT); }
+static bool face_ok(GLenum face)
 {
-    if (!compare_ok(func)) return;
-    es->raster.stencil_func = func;
-    es->raster.stencil_ref = ref;
-    es->raster.stencil_mask = mask;
+    if (has_face(face, 0) || has_face(face, 1)) return true;
+    fail(GL_INVALID_ENUM);
+    return false;
 }
-void es1_glStencilMask(GLuint mask) { es->raster.stencil_write = mask; }
-void es1_glStencilOp(GLenum f, GLenum zf, GLenum zp)
+static void stencil_func(GLenum face, GLenum func, GLint ref, GLuint mask)
+{
+    if (!face_ok(face) || !compare_ok(func)) return;
+    for (int i = 0; i < 2; i++) {
+        Stencil *s = &es->raster.stencil[i];
+        if (has_face(face, i)) *s = (Stencil){ func, { s->op[0], s->op[1], s->op[2] }, ref, mask, s->write };
+    }
+}
+static void stencil_mask(GLenum face, GLuint mask)
+{
+    if (!face_ok(face)) return;
+    for (int i = 0; i < 2; i++) if (has_face(face, i)) es->raster.stencil[i].write = mask;
+}
+static void stencil_op(GLenum face, GLenum f, GLenum zf, GLenum zp)
 {
     GLenum op[3] = { f, zf, zp };
 
+    if (!face_ok(face)) return;
     for (int i = 0; i < 3; i++) {
         if (op[i] != GL_KEEP && op[i] != GL_ZERO && op[i] != GL_REPLACE && op[i] != GL_INCR && op[i] != GL_DECR &&
             op[i] != GL_INVERT && op[i] != GL_INCR_WRAP && op[i] != GL_DECR_WRAP) { fail(GL_INVALID_ENUM); return; }
     }
-    memcpy(es->raster.stencil_op, op, sizeof(op));
+    for (int i = 0; i < 2; i++) if (has_face(face, i)) memcpy(es->raster.stencil[i].op, op, sizeof(op));
 }
+void es1_glStencilFunc(GLenum func, GLint ref, GLuint mask) { stencil_func(GL_FRONT_AND_BACK, func, ref, mask); }
+void es1_glStencilMask(GLuint mask) { stencil_mask(GL_FRONT_AND_BACK, mask); }
+void es1_glStencilOp(GLenum f, GLenum zf, GLenum zp) { stencil_op(GL_FRONT_AND_BACK, f, zf, zp); }
 void es1_glBlendFuncSeparate(GLenum s, GLenum d, GLenum sa, GLenum da)
 {
     GLenum f[4] = { s, d, sa, da };
@@ -1523,7 +1539,7 @@ static unsigned get(GLenum p, double v[16], bool *color)
     case GL_STENCIL_CLEAR_VALUE: ONE(es->clear_stencil);
     case GL_COLOR_WRITEMASK: for (int i = 0; i < 4; i++) v[i] = !!(r->on & RASTER_RED << i); return 4;
     case GL_DEPTH_WRITEMASK: ONE(!!(r->on & RASTER_DEPTH_WRITE));
-    case GL_STENCIL_WRITEMASK: ONE((GLint)r->stencil_write);
+    case GL_STENCIL_WRITEMASK: ONE((GLint)r->stencil[0].write);
     case GL_BLEND_SRC: case GL_BLEND_SRC_RGB_OES: ONE(r->blend[0]);
     case GL_BLEND_DST: case GL_BLEND_DST_RGB_OES: ONE(r->blend[1]);
     case GL_BLEND_SRC_ALPHA_OES: ONE(r->blend[2]);
@@ -1533,12 +1549,12 @@ static unsigned get(GLenum p, double v[16], bool *color)
     case GL_DEPTH_FUNC: ONE(r->depth_func);
     case GL_CULL_FACE_MODE: ONE(r->cull);
     case GL_FRONT_FACE: ONE(r->front);
-    case GL_STENCIL_FUNC: ONE(r->stencil_func);
-    case GL_STENCIL_REF: ONE(r->stencil_ref);
-    case GL_STENCIL_VALUE_MASK: ONE((GLint)r->stencil_mask);
-    case GL_STENCIL_FAIL: ONE(r->stencil_op[0]);
-    case GL_STENCIL_PASS_DEPTH_FAIL: ONE(r->stencil_op[1]);
-    case GL_STENCIL_PASS_DEPTH_PASS: ONE(r->stencil_op[2]);
+    case GL_STENCIL_FUNC: ONE(r->stencil[0].func);
+    case GL_STENCIL_REF: ONE(r->stencil[0].ref);
+    case GL_STENCIL_VALUE_MASK: ONE((GLint)r->stencil[0].mask);
+    case GL_STENCIL_FAIL: ONE(r->stencil[0].op[0]);
+    case GL_STENCIL_PASS_DEPTH_FAIL: ONE(r->stencil[0].op[1]);
+    case GL_STENCIL_PASS_DEPTH_PASS: ONE(r->stencil[0].op[2]);
     case GL_POLYGON_OFFSET_FACTOR: ONE(r->offset[0]);
     case GL_POLYGON_OFFSET_UNITS: ONE(r->offset[1]);
     case GL_LINE_WIDTH: ONE(es->line_width);
@@ -2035,11 +2051,13 @@ static void set_raster(const Raster *r)
     if (DIFFERS(depth_func)) glDepthFunc(r->depth_func);
     if (DIFFERS(cull)) glCullFace(r->cull);
     if (DIFFERS(front)) glFrontFace(r->front);
-    if (DIFFERS(stencil_func) || DIFFERS(stencil_ref) || DIFFERS(stencil_mask)) {
-        glStencilFunc(r->stencil_func, r->stencil_ref, r->stencil_mask);
+    for (int i = 0; i < 2 && DIFFERS(stencil); i++) {
+        const Stencil *t = &r->stencil[i], *one = &r->stencil[0];   /* WebGL draws only if both faces have its ref and masks */
+        GLenum face = i ? GL_BACK : GL_FRONT;
+        glStencilFuncSeparate(face, t->func, one->ref, one->mask);
+        glStencilOpSeparate(face, t->op[0], t->op[1], t->op[2]);
+        glStencilMaskSeparate(face, one->write);
     }
-    if (DIFFERS(stencil_op)) glStencilOp(r->stencil_op[0], r->stencil_op[1], r->stencil_op[2]);
-    if (DIFFERS(stencil_write)) glStencilMask(r->stencil_write);
     *n = *r;
 }
 
@@ -2379,8 +2397,7 @@ static void run_present(CPresent *c)
 {
     static const Raster plain = { .viewport = { 0, 0, PANEL_W, PANEL_H }, .depth_range = { 0, 1 },
         .blend = { GL_ONE, GL_ZERO, GL_ONE, GL_ZERO }, .equation = { GL_FUNC_ADD, GL_FUNC_ADD }, .depth_func = GL_LESS,
-        .cull = GL_BACK, .front = GL_CCW, .stencil_func = GL_ALWAYS, .stencil_op = { GL_KEEP, GL_KEEP, GL_KEEP },
-        .stencil_mask = ~0u, .stencil_write = ~0u, .on = RASTER_COLOR };
+        .cull = GL_BACK, .front = GL_CCW, .stencil = { PLAIN_STENCIL, PLAIN_STENCIL }, .on = RASTER_COLOR };
 
     use_fbo(0);
     set_raster(&plain);
@@ -2600,8 +2617,7 @@ static void webgl_setup(void)
     /* the state of a context just made, as set_raster compares with */
     gl.now = (Raster){ .depth_range = { 0, 1 }, .blend = { GL_ONE, GL_ZERO, GL_ONE, GL_ZERO },
         .equation = { GL_FUNC_ADD, GL_FUNC_ADD }, .depth_func = GL_LESS, .cull = GL_BACK, .front = GL_CCW,
-        .stencil_func = GL_ALWAYS, .stencil_op = { GL_KEEP, GL_KEEP, GL_KEEP }, .stencil_mask = ~0u,
-        .stencil_write = ~0u, .on = RASTER_COLOR | RASTER_DEPTH_WRITE };
+        .stencil = { PLAIN_STENCIL, PLAIN_STENCIL }, .on = RASTER_COLOR | RASTER_DEPTH_WRITE };
 }
 
 static int webgl_state;         /* 0 not tried, 1 up, -1 none */
