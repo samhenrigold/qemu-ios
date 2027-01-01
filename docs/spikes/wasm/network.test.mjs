@@ -94,6 +94,40 @@ test('a long reply goes through a small window, and a lost segment is sent again
   assert.equal(reply.slice(reply.indexOf('\r\n\r\n') + 4), body.toString());
 });
 
+// As a real one: what it has not read yet takes from its window, and what does not fit it cuts off.
+class SlowReader extends Guest {
+  room = 10000;
+  constructor(answer) {
+    super(answer);
+    Object.defineProperty(this, 'window', { get: () => this.room });
+  }
+  take(frame) {
+    const p = Buffer.from(frame), at = p.readUInt32BE(38), data = p.subarray(54);
+    if (p[23] !== 6 || !data.length || at !== this.next) return super.take(frame);
+    const part = data.subarray(0, this.room);
+    this.room -= part.length;
+    this.next = (at + part.length) >>> 0;
+    this.got.push(part);
+    this.tcp(ACK);
+  }
+  read() {
+    this.room = 10000;
+    this.tcp(ACK);
+  }
+}
+test('a guest that reads slowly is never waited for longer than it takes', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });  // nothing is sent again by the clock
+  const body = Buffer.alloc(200000, 'abcdefghij\n'), guest = new SlowReader(page(body));
+  guest.tcp(SYN);
+  await later();
+  guest.tcp(ACK, bytes('GET http://plain.test/ HTTP/1.0\r\n\r\n'));
+  for (let i = 0; i < 100 && !(guest.flags & FIN); i++) {
+    await later(1);
+    guest.read();
+  }
+  assert.equal(guest.reply.slice(guest.reply.indexOf('\r\n\r\n') + 4), body.toString());
+});
+
 test('a closed window holds the reply until the guest opens it', async () => {
   const guest = new Guest(page('x'.repeat(5000)));
   const asked = guest.ask('GET http://plain.test/ HTTP/1.0\r\n\r\n');

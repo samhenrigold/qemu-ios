@@ -56,8 +56,7 @@ class Connection {
   #pump() {
     while (this.#away < this.#queue.length) {
       const segment = this.#queue[this.#away], ahead = (segment.end - this.#queue[0].at) >>> 0;
-      if (this.#away && ahead > this.#window) return;
-      if (!this.#away && !this.#window && !this.#tries) return;  // #tick tries a closed window
+      if (ahead > this.#window && (this.#away || !this.#tries)) return;  // tick() tries a window that stays closed
       this.#emit(segment);
       this.#away++;
     }
@@ -104,6 +103,11 @@ class Connection {
         this.#queue.shift();
         this.#away--;
         this.#tries = 0;
+      }
+      const first = this.#queue[0], part = first ? (acked - first.at) >>> 0 : 0;
+      if (this.#away && part && part < first.data.length) {  // it had no room for the rest
+        this.#queue[0] = { ...first, at: acked, data: first.data.subarray(part) };
+        this.#away = this.#tries = 0;
       }
       if (this.unsent <= MOST_UNSENT) this.#wake();
     }
