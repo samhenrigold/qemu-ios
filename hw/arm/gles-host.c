@@ -34,6 +34,10 @@
 #include "exec/target_page.h"
 #include "accel/tcg/probe.h"
 #include "accel/tcg/cpu-mmu-index.h"
+#include "system/cpus.h"
+#ifdef __EMSCRIPTEN__
+#include "hw/arm/spike-probe.h"
+#endif
 #include "exec/tlb-flags.h"
 #include "system/address-spaces.h"
 #include "system/ram_addr.h"
@@ -3092,11 +3096,40 @@ static void gles_frame_end(void)
     gh.depth_cleared_this_frame = false;
 }
 
+#ifdef GLES_HOST_WEBGL
+static uint32_t gles_cur_ctx;
+/* 1 + the context that has drawn with depth and not yet shown it: of a state saved now the depth would be missing. */
+static uint32_t gles_half_drawn;
+static bool gles_stop_wanted;
+
+bool gles_stop_when_drawn(bool want)
+{
+    bool half;
+
+    qatomic_set(&gles_stop_wanted, want);
+    smp_mb();       /* the frame may end just now: then it sees the wish, or this its end */
+    half = qatomic_read(&gles_half_drawn);
+    if (!half) qatomic_set(&gles_stop_wanted, false);
+    return half;
+}
+static void gles_frame_shown(void)
+{
+    if (gles_half_drawn != gles_cur_ctx + 1) return;
+    qatomic_set(&gles_half_drawn, 0);
+    if (qatomic_xchg(&gles_stop_wanted, false)) cpu_stop_current();
+}
+#else
+static void gles_frame_shown(void) {}
+#endif
+
 static void gles_check_draw(const char *what, uint32_t mode, uint32_t count)
 {
     GLenum e;
     uint64_t t0;
 
+#ifdef GLES_HOST_WEBGL
+    if (glIsEnabled(GL_DEPTH_TEST)) qatomic_set(&gles_half_drawn, gles_cur_ctx + 1);
+#endif
     if (gles_is_drawable(gh.bound_framebuffer)) {
         gh.draws_drawable++;
     } else {
@@ -8503,6 +8536,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         uint64_t t0 = gles_t();
 
         gles_present_to_panel();
+        gles_frame_shown();
         gh.t_present += gles_t() - t0;
         gles_ctx_stats[gles_ctx_slot(ctx)].present_panel++;
         /*
@@ -8588,6 +8622,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
             }
         }
         int64_t r = gles_present_to_surface(cpu, a[0], a[1], a[2], a[3], a[4]);
+        gles_frame_shown();
         gh.t_present += gles_t() - t0;
         gles_ctx_stats[gles_ctx_slot(ctx)].present_surface++;
         return r;
