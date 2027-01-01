@@ -650,6 +650,27 @@ static void test_boot(void)
     expect_frame(2, "\r\n+XCIEV: 27,100\r\n");
     expect_none();
 
+    /* Told without a registration, as after a saved state, and only to a host that asked. In India, where 1.x has no
+     * zone file for the half hour, as the whole hour and that much later. */
+    bb.nitz = true;
+    g_assert_true(ios_bb_network_time(&bb, 1791396000000LL));
+    pump();
+    expect_frame(2, "\r\n+CTZV: -16,\"26/10/07,18:00:00\"\r\n");
+    setenv("TZ", "Asia/Kolkata", 1);
+    tzset();
+    g_assert_true(ios_bb_network_time(&bb, 1791396000000LL));
+    pump();
+    expect_frame(2, "\r\n+CTZV: 20,\"26/10/07,18:30:00\"\r\n");
+    setenv("TZ", "America/New_York", 1);
+    tzset();
+    bb.ctzr_on = false;
+    g_assert_false(ios_bb_network_time(&bb, 1791396000000LL));
+    pump();
+    expect_none();
+    bb.ctzr_on = true;
+    bb.nitz = false;
+    bb.wall_offset_ms = wall;
+
     /* Queries. */
     c_mux_str(2, "at+cops?\r");
     pump();

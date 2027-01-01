@@ -42,6 +42,7 @@
 #include "hw/core/qdev-properties.h"
 #include "system/reset.h"
 #include "migration/vmstate.h"
+#include "system/runstate.h"
 #include "hw/misc/ios_baseband.h"
 #include "trace.h"
 #include "hw/misc/ios_baseband_core.h"
@@ -822,6 +823,9 @@ static int iosbb_post_load(void *opaque, int version_id)
         s->bb.camp_noted = reg;
     }
     s->bb.now_ms = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);
+    /* Not in the saved state: CommCenter asks for the time (+CTZR) right after the registration, on its channel. */
+    s->bb.ctzr_on = bb->creg_n > 0;
+    s->bb.ctzr_ch = bb->creg_ch;
     iosbb_vibrator_update(s);
     return 0;
 }
@@ -1026,6 +1030,24 @@ static void iosbb_machine_reset(void *opaque)
     }
 }
 
+/*
+ * A machine that stood still, in a saved state or paused, has the time of when it stopped, and 1.x sets its clock by
+ * the network's. Not for a pinned date, which the machine's own clock follows.
+ */
+static void iosbb_vm_state(void *opaque, bool running, RunState state)
+{
+    IosBasebandState *s = opaque;
+    int64_t wall_ms = g_get_real_time() / 1000, now_ms = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);
+
+    if (!running || llabs(wall_ms - now_ms - s->bb.wall_offset_ms) < 2000) {
+        return;
+    }
+    s->bb.now_ms = now_ms;
+    if (ios_bb_network_time(&s->bb, wall_ms)) {
+        iosbb_arm(s, now_ms + IOS_BB_LATENCY_MS);
+    }
+}
+
 static void iosbb_realize(DeviceState *dev, Error **errp)
 {
     IosBasebandState *s = IOS_BASEBAND(dev);
@@ -1055,6 +1077,9 @@ static void iosbb_realize(DeviceState *dev, Error **errp)
     s->bb.wall_offset_ms = (s->rtc_epoch ? (int64_t)s->rtc_epoch * 1000 : g_get_real_time() / 1000)
                            - qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);
     qemu_register_reset(iosbb_machine_reset, s);
+    if (s->nitz && !s->rtc_epoch) {
+        s->vm_state = qemu_add_vm_change_state_handler(iosbb_vm_state, s);
+    }
 
     {
         NetClientState *peer = qemu_find_netdev("cell0");
@@ -1076,6 +1101,7 @@ static void iosbb_unrealize(DeviceState *dev)
     IosBasebandState *s = IOS_BASEBAND(dev);
 
     qemu_unregister_reset(iosbb_machine_reset, s);
+    g_clear_pointer(&s->vm_state, qemu_del_vm_change_state_handler);
     if (s->timer) {
         timer_del(s->timer);
         timer_free(s->timer);

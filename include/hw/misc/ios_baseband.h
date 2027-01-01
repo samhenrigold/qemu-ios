@@ -20,6 +20,7 @@ struct IosBasebandState {
     IosBbCore bb;
     Chardev *chr;                 /* created at realize; hand to the UART */
     QEMUTimer *timer;
+    struct VMChangeStateEntry *vm_state;
     uint8_t out[8192];            /* bytes waiting for the UART */
     unsigned out_len;
 
