@@ -21,7 +21,8 @@ z.writestr('Payload/A.app/', ''); z.writestr('iTunesArtwork', 'art')
 z.writestr('Payload/A.app/A', b'\\xca\\xfe\\xba\\xbe' + struct.pack('>I', 2) + slices + b'armvARMV6')
 z.writestr('Payload/A.app/thin', b'\\xce\\xfa\\xed\\xfe')
 z.writestr(zipfile.ZipInfo('Payload/A.app/dir/stored'), 'x' * 5); z.writestr('Payload/A.app/none', '')
-link = zipfile.ZipInfo('Payload/A.app/CodeResources'); link.create_system = 3; link.external_attr = 0o120777 << 16; z.writestr(link, '/etc/passwd')`);
+link = zipfile.ZipInfo('Payload/A.app/CodeResources'); link.create_system = 3; link.external_attr = 0o120777 << 16; z.writestr(link, '/etc/passwd')
+z.writestr('Payload/A.app/Resources', b'\\0' * 7)`);
   assert.match(await stream(ipa, 9), /^66 A\.app\n4 x A\.app\/A\narmv4 x/);
   assert.equal(await stream(ipa), '66 A.app\n5 x A.app/A\nARMV64 x A.app/thin\n\xce\xfa\xed\xfe5 - A.app/dir/stored\nxxxxx0 - A.app/none\n.\n');
 });

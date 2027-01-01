@@ -59,13 +59,17 @@ function thin(bytes, cpu) {
   return best.code;
 }
 
+// With one of these at its top iOS 4 takes an app for a bundle of another kind, and finds no Info.plist (MissingBundleIdentifier).
+// As a file it is what was a link to the app's own folder, before a tool copied it.
+const OTHER_BUNDLES = ['Resources', 'Contents', 'Support Files'];
+
 async function appFiles(ipa) {
   const files = [];
   let app;
   for (const e of await entries(ipa)) {
     const [, bundle, path] = /^Payload\/([^/]+\.app)\/(.+)$/s.exec(e.name) ?? [];
     // Only signatures come as links, and nothing checks those on the prepared device.
-    if (!path || path.endsWith('/') || e.link) continue;
+    if (!path || path.endsWith('/') || e.link || OTHER_BUNDLES.includes(path)) continue;
     if (bundle !== (app ??= bundle)) throw new Error('more than one app');
     if (e.encrypted) throw new Error('an encrypted zip file');
     if (/[\0-\x1f\x7f]/.test(e.name) || path.split('/').some((part) => ['', '.', '..'].includes(part))) throw new Error(`bad path: ${e.name}`);

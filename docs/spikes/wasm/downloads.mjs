@@ -3,6 +3,7 @@
 import { give } from './controls.mjs';
 import { filesIn, fits, infoOf, PHOTO, whole } from './rescue.mjs';
 import { rowsOf } from './sqlite.mjs';
+import { NO_ARTIST } from './tags.mjs';
 
 const MOST = 512 << 20, MOST_FILES = 20000;  // in one download
 const EPOCH = 2082844800;  // seconds from 1904, where the disk's times begin, to 1970
@@ -59,7 +60,7 @@ async function songsOf(now) {
   const songs = items && places ? songsIn(items, places) : binary ? songsInBinary(binary) : [], nameOf = namer(), files = [];
   for (const { title, artist, place } of songs) {
     const file = fits(place) && await now.at(`Media/${place}`), extension = /\.(\w{1,4})$/.exec(place)?.[1];
-    if (file?.read && extension) files.push([nameOf(artist ? `${artist} - ${title}` : title, extension.toLowerCase()), file]);
+    if (file?.read && extension) files.push([nameOf(artist && artist !== NO_ARTIST ? `${artist} - ${title}` : title, extension.toLowerCase()), file]);
   }
   return files;
 }

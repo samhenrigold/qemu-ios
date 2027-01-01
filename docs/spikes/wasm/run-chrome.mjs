@@ -95,6 +95,7 @@ const routes = new Map([
   ['/downloads.mjs', path.join(here, 'downloads.mjs')],
   ['/first-disk.mjs', path.join(here, 'first-disk.mjs')],
   ['/sqlite.mjs', path.join(here, 'sqlite.mjs')],
+  ['/tags.mjs', path.join(here, 'tags.mjs')],
   ['/disk.mjs', path.join(here, 'disk.mjs')],
   ['/controls.mjs', path.join(here, 'controls.mjs')],
   ['/carrier.mjs', path.join(here, 'carrier.mjs')],

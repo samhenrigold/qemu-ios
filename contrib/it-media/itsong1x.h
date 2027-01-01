@@ -8,7 +8,8 @@
 #define MOST_LIBRARY (16u << 20)
 #define MOST_TITLE 255
 
-struct song { const char *title, *location, *kind, *type; uint32_t bytes, ms, stamp; uint64_t id; };
+struct song { const char *title, *location, *kind, *type, *artist, *album;   /* the last two may be NULL */
+              uint32_t bytes, ms, stamp; uint64_t id; };
 struct out { uint8_t *p; size_t n, room; int failed; };
 
 static void put(struct out *o, const void *from, size_t n)
@@ -66,13 +67,16 @@ static void track(struct out *o, const struct song *s, uint32_t number)
 {
     uint8_t h[0x184] = "mhit";
     size_t at = o->n;
-    set32(h + 4, sizeof(h)), set32(h + 0x0c, 3), set32(h + 0x10, number), set32(h + 0x14, 1);
+    set32(h + 4, sizeof(h)), set32(h + 0x0c, 3 + !!s->artist + !!s->album), set32(h + 0x10, number), set32(h + 0x14, 1);
     for (int i = 0; i < 4; i++) h[0x1b - i] = s->type[i];
     h[0x1d] = !strcmp(s->type, "MP3 ");
     set32(h + 0x20, s->stamp), set32(h + 0x24, s->bytes), set32(h + 0x28, s->ms), set32(h + 0x3c, 44100u << 16);
     set32(h + 0x68, s->stamp), set64(h + 0x70, s->id), set64(h + 0xa8, s->id), set32(h + 0xd0, 1);
     put(o, h, sizeof(h));
-    string(o, 1, s->title), string(o, 2, s->location), string(o, 6, s->kind);
+    string(o, 1, s->title), string(o, 2, s->location);
+    if (s->album) string(o, 3, s->album);
+    if (s->artist) string(o, 4, s->artist);
+    string(o, 6, s->kind);
     end(o, at);
 }
 
