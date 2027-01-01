@@ -161,6 +161,8 @@ The wasm build draws the guest's GL with WebGL 2: gles-host.c as its ANGLE build
 
 ## In WebKit
 
+What is known about compiled code that is thrown out and made again, and what to try: code-limit.md.
+
 `WEBKIT=webkit-host node run-chrome.mjs ...` runs the same page in the Mac's own WebKit, unseen; `WEBKIT=webkit-sim.sh`
 in an iPhone simulator, which tests the engine and not a phone's speed or memory limit; `WEBKIT=webkit-phone.sh` in
 Safari on an iPhone. Safari's page process may use 2 GB on an iPhone 15 Pro and is killed above it.
