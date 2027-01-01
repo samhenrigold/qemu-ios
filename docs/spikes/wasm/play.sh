@@ -3,7 +3,7 @@
 # prints. README.md, Controls, has its keys; sound starts at the first click. Ctrl-C stops it.
 # The app "install" is an iPod at Home beside a list of apps to install in it: APPS, and IT_INSTALL (run-chrome.mjs).
 # "archive" is the same with all of legacystore.app beside it, from ARCHIVE (run-chrome.mjs); it needs symbols.py's output.
-# "devices" is that for every device there is (DEVICES), one server for all: the page has the choice.
+# "devices" is that for every device there is (DEVICES), one server for all: the page has the choice. These have a network; WEB= takes it away.
 # What the guest writes stays in the tab: a reload starts again from the saved state. Only archive and devices keep it, in
 # the browser (keep.mjs).
 set -euo pipefail
@@ -41,7 +41,7 @@ if [ "$1" = devices ]; then
     [ "$home" = "$id" ] && LIST+=${LIST:+,}$W/run/$NAME.json || OLDER+=${OLDER:+,}$W/run/$NAME.json
   done
   echo "http://127.0.0.1:$PORT/"
-  SPIKE_KEEP=1 DISKS=${DISKS-$W/keep-forever} DEVICES=$LIST OLDER=$OLDER ARCHIVE=${ARCHIVE:-https://legacystore.app} SETS=$W/sets/apps SERVE=$PORT exec node run-chrome.mjs "$BUILD/qemu-system-arm.mjs"
+  WEB=${WEB-any} SPIKE_KEEP=1 DISKS=${DISKS-$W/keep-forever} DEVICES=$LIST OLDER=$OLDER ARCHIVE=${ARCHIVE:-https://legacystore.app} SETS=$W/sets/apps SERVE=$PORT exec node run-chrome.mjs "$BUILD/qemu-system-arm.mjs"
 fi
 for app; do
   # A state saved with the music decoders, at a better place to start, where there is one.

@@ -317,12 +317,13 @@ put in the guest at the start: apps opened after that have it, SpringBoard keeps
 
 ## Network
 
-`WEB=any` gives the guest a network: Safari opens any address, and apps reach what they ask for. Without it the emulator has no network
-card, the page makes no network, and `/net` is not there.
+`WEB=any` for the server gives the guest a network, as `play.sh devices` does: Safari opens any address, and apps reach what they ask for.
+Without it the emulator has no network card, the page makes no network, and `/net` is not there. A device whose machine has wifi=off has none either way:
+the iPod touch 1G, the 3G, and an iPhone of a Home state from before its card.
 - The emulator hands the guest's Ethernet frames to the page (net/web.c) and the page is the network (network.mjs): an address by DHCP,
   names, and the end of each connection to the proxy of the guest's PAC or to a port where a web server can be. The guest asks for
   an address by itself. The Home states of 3.1.3 and 4.2.1 need no change, nor do iPods that were kept while the network was off. 1.0 needs a
-  state that was booted with wifi=on (machine.py), for its kernel looks for the card only then; one saved without it still loads, without Wi-Fi.
+  state that was booted with its card (machine.py), for its kernel looks for it only then.
 - relay.mjs is the server's end, `POST /net`, for Node. It asks for what the page wants asked, with the guest's own headers and no others, and has no list and no blocks: the guest reaches whatever the computer with the relay does. On a public server that
   is the server's own network too, so whoever publishes it decides about that then.
 - The relay keeps nothing and logs nothing, and what it is asked is in the request's body, for a server in front may log addresses. What is typed on a page,
