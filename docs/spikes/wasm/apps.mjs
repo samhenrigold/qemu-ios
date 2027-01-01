@@ -206,14 +206,14 @@ export class Guest {
   // What an app had saved in an iPod of another build (rescue.mjs), by its bundle: a promise. And who has it back.
   stash = Promise.resolve(new Map());
   given = new Set();
-  notesBack = Promise.resolve(true);  // false: they could not be given
+  systemBack = Promise.resolve([]);  // what of the system's apps could not be given, in words
 
   // Right after its installation: not while it runs, for the files take the place of those it has open.
-  async giveBack(bundle, tool) {
+  async giveBack(bundle, tool, patience = 60) {
     const files = (await this.stash).get(bundle);
     if (!files) return;
     for (let i = 0; (await this.agent('frontmost')).startsWith(`${bundle}\n`); i++) {
-      if (i === 60) throw new Error('it is open');
+      if (i >= patience) throw new Error('it is open');
       await new Promise((done) => setTimeout(done, 1000));
     }
     const stream = this.newStream(), line = (text) => new TextEncoder().encode(`${text}\n`), size = files.reduce((sum, f) => sum + f.size, 0);

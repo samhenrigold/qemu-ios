@@ -1,6 +1,6 @@
 // What was on a kept iPod that another build made, which this one cannot load: read from its disk, and given to the new one.
 // The disk is the one of the saved state it came from, which the server keeps, with what the iPod wrote over it. What apps
-// had saved they get when they are back, the notes come before Notes first opens, and photos are added like the visitor's own.
+// had saved they get when they are back, apps of the system before they first open, and photos are added like the visitor's own.
 // The rest the page names, once. It is the iPod touch 2G's alone: the others' storage is not laid out like a disk.
 import { openDisk } from './disk.mjs';
 import { plist } from './ipa.mjs';
@@ -9,17 +9,20 @@ import { findOld, forgetOld, stash, stashed } from './keep.mjs';
 const MOST_FILE = 32 << 20, MOST_APP = 64 << 20, MOST_ALL = 256 << 20;  // bytes: larger ones are left out, the largest first
 const BLOCK = 4096, RUN = 16, HELD = 4096;  // pages that come together, and that are held
 const OWN = ['Documents', 'Library/Preferences'];
-export const NOTES = 'com.apple.mobilenotes', PHOTOS = 'com.apple.mobileslideshow';
+export const PHOTOS = 'com.apple.mobileslideshow';
+// The apps of the system that get theirs, before they first open: it_install.c has the same. [words, folder, what, its place there]
+export const SYSTEM = new Map([
+  ['com.apple.mobilenotes', ['notes', 'Library/Notes', /./, 'Notes/']],
+  ['com.apple.mobilesafari', ['bookmarks', 'Library/Safari', /^Bookmarks\.db(-journal)?$/, '']],
+  ['com.apple.mobiletimer', ['alarms and clocks', 'Library/Preferences', /^com\.apple\.mobiletimer\.plist$/, '']],
+  ['com.apple.weather', ['cities', 'Library/Preferences', /^com\.apple\.weather\.plist$/, '']],
+]);
 const USER = ['private/var/mobile', 'mobile'];
 const NOT_YET = [
   ['contacts', 'Library/AddressBook', /^AddressBook(Images)?\.sqlitedb$/],
   ['calendar events', 'Library/Calendar', /^Calendar\.sqlitedb$/],
-  ['bookmarks', 'Library/Safari', /^Bookmarks\.\w+$/],
-  ['bookmarks', 'Library/WebClips', /./],
   ['voice memos', 'Media/Recordings', /\.(m4a|caf)$/i],
   ['songs', 'Media/iTunes_Control/Music', /./],
-  ['the wallpaper', 'Library/SpringBoard', /^LockBackground/],
-  ['mail accounts', 'Library/Preferences', /^com\.apple\.accountsettings\.plist$/],
 ];
 
 // fmss_generated_layout() (hw/arm/ipod_touch_fmss.c) puts the disk's block N at this place and N, in paged-file.mjs's order.
@@ -125,9 +128,14 @@ export async function readDisk(readBlocks, readBase, each, log) {
     return found;
   }
 
-  await part('notes', async () => {
-    if ((await added('Library/Notes')).length) await take(NOTES, [...await filesIn(now, 'Library/Notes')].map(([name, file]) => [`Notes/${name}`, file]), 'notes');
-  });
+  for (const [bundle, [what, path, is, at]] of SYSTEM) {
+    await part(what, async () => {
+      const found = [...await filesIn(now, path)].filter(([name]) => is.test(name));
+      if (!found.length || !(await added(path, is)).length) return;
+      if (!at && found.length > 1) throw new Error('in the middle of a write');  // shortcut: a journal beside it; give both when it happens
+      await take(bundle, found.map(([name, file]) => [at + name, file]), what);
+    });
+  }
   let containers = [];
   await part('what apps had saved', async () => {
     const folder = await now.at('Applications');
@@ -139,7 +147,7 @@ export async function readDisk(readBlocks, readBase, each, log) {
       if (!app) return;
       const what = `files of ${app.name.slice(0, -4)}`;
       const info = (await now.disk.list(app.id)).find((e) => e.name === 'Info.plist'), bundle = info && plist(await whole(info, 1 << 20)).CFBundleIdentifier;
-      if (!/^[\w.-]{1,200}$/.test(bundle ?? '') || [NOTES, PHOTOS].includes(bundle)) throw Object.assign(new Error('its bundle identifier'), { what });
+      if (!/^[\w.-]{1,200}$/.test(bundle ?? '') || bundle === PHOTOS || SYSTEM.has(bundle)) throw Object.assign(new Error('its bundle identifier'), { what });
       const found = [];
       for (const own of OWN) {
         let at = container;
@@ -198,11 +206,10 @@ export async function bringBack({ identity, home, disks, olds, device }, blank, 
 // Without those that GIVEN says have theirs.
 export const byBundle = async (given = []) => Map.groupBy((await stashed().catch(() => [])).filter(({ bundle }) => !given.includes(bundle)), ({ bundle }) => bundle);
 
-// Nothing for nothing lost.
 export function lostText(name, lost) {
-  if (!lost.length) return '';
-  const what = lost.includes('everything') ? 'What was on it' : new Intl.ListFormat('en').format(lost);
-  return `Your ${name} was updated. ${what[0].toUpperCase()}${what.slice(1)} could not be brought over.`;
+  if (lost.includes('everything')) return `Your ${name} was updated. What was on it could not be brought over.`;
+  const what = new Intl.ListFormat('en').format(lost);
+  return `Your ${name} was updated. Settings and the Home screen start over.${what && ` ${what[0].toUpperCase()}${what.slice(1)} could not be brought over.`}`;
 }
 // Above the list, where there is one, until the visitor has closed it.
 export function tell(text) {

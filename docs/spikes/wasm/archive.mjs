@@ -2,7 +2,7 @@
 // what this iPod runs: most of the archive is made for later ones. A search ends with what only another device here runs.
 import { download, GAVE_WAY } from './apps.mjs';
 import { appsPlace } from './keep.mjs';
-import { NOTES } from './rescue.mjs';
+import { SYSTEM } from './rescue.mjs';
 import { GLASS } from './controls.mjs';
 import { address, goTo, nameOf, newest, othersWithApps, whyNot } from './devices.mjs';
 import { refusal } from './ipa.mjs';
@@ -238,7 +238,7 @@ export function showArchive(guest, { archive, symbols, env, device, devices }, l
     await guest.endStream(stream).catch(complain);
     busy--;
     if (!before) hurry--;
-    if (app.size > 32 << 20) collectGarbage();
+    collectGarbage();  // 280 MB in WebKit after one of 24
   }
   // The apps of the last visit: one at a time, and only while the visitor leaves the iPod alone, for it is slow meanwhile.
   // One they open is the next, and goes on.
@@ -342,14 +342,20 @@ export function showArchive(guest, { archive, symbols, env, device, devices }, l
   new ResizeObserver(show).observe(list);
   start();
   listGenres().catch(complain);
-  guest.notesBack = guest.stash.then(async (files) => {
-    if (files.has(NOTES)) log(`page: notes: ${await guest.giveBack(NOTES, tool ??= await read(`/f${env.IT_INSTALL}`))} files given back`);
-    return true;
-  }).catch((e) => {
-    log(`page: notes: ${e.message}`);
-    return false;
+  guest.systemBack = guest.stash.then(async (files) => {
+    const failed = [];
+    for (const [bundle, [what]] of SYSTEM) {
+      if (!files.has(bundle)) continue;
+      try {
+        log(`page: ${what}: ${await guest.giveBack(bundle, tool ??= await read(`/f${env.IT_INSTALL}`), 0)} files given back`);
+      } catch (e) {
+        log(`page: ${what}: ${e.message}`);
+        failed.push(what);
+      }
+    }
+    return failed;
   });
-  last = guest.notesBack;
+  last = guest.systemBack;
   last.then(installKept).catch(complain);
 }
 

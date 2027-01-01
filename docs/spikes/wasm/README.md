@@ -227,7 +227,8 @@ is hidden and when the visitor rests. It loads again in the build and the saved 
   SHA-256 of its state.bin, which each save names as `home`. Without it nothing can be read, and what visitors' apps had
   saved is lost. `DISKS=DIR` is that directory here (run-chrome.mjs): page-home-NAME with state.bin and nand. Before
   `home` was in a save, there was `identity` alone, build and state together: for those DIR needs the build too, build-NAME.
-- Only the iPod touch 2G's storage can be read this way. The system's own apps (Notes, photos) are not given theirs yet.
+- Only the iPod touch 2G's storage can be read this way. Settings and the order of icons are not brought over:
+  the system has read them by then, and writes them itself.
 
 ## Loading the page again
 

@@ -6,7 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { placeOf } from './paged-file.mjs';
-import { blockReader, FIRST_BLOCK, lostText, NOTES, PHOTOS, readDisk } from './rescue.mjs';
+import { blockReader, FIRST_BLOCK, lostText, PHOTOS, readDisk, SYSTEM } from './rescue.mjs';
+
+const [NOTES] = SYSTEM.keys();
 
 test('the disk lies where the emulator puts it', () => {
   for (const n of [0, 1, 5, 1023, 1024, 2047, 99999, 1835008]) {  // fmss_generated_layout()
@@ -65,6 +67,8 @@ shutil.copy(sys.argv[1], sys.argv[1] + '.copy'); shutil.copy(sys.argv[1] + '-jou
     fs.mkdirSync(path.join(apps, 'D'));
     app('E', NOTES, { 'Documents/notes': 'not the notes' });
     save('Library/Notes/notes.db', 'the notes');
+    save('Library/Preferences/com.apple.weather.plist', 'cities');
+    save('Library/Preferences/com.apple.springboard.plist', 'written by itself');
     save('Media/DCIM/100APPLE/IMG_0002.JPG', 'a new one');
     save('Media/DCIM/100APPLE/.MISC/Info.plist', 'x');
     save('Library/AddressBook/AddressBook.sqlitedb', 'friend');
@@ -95,11 +99,12 @@ shutil.copy(sys.argv[1], sys.argv[1] + '.copy'); shutil.copy(sys.argv[1] + '-jou
   };
   lay(volume);
   const { got, said, lost } = await read();
-  assert.deepEqual(Object.keys(got).sort(), ['com.a.game', NOTES, PHOTOS, 'com.b.broken']);
+  assert.deepEqual(Object.keys(got).sort(), ['com.a.game', NOTES, PHOTOS, 'com.apple.weather', 'com.b.broken']);
   assert.deepEqual(got[NOTES], { 'Notes/notes.db': Buffer.from('the notes') });
+  assert.deepEqual(got['com.apple.weather'], { 'com.apple.weather.plist': Buffer.from('cities') });
   assert.deepEqual(got[PHOTOS], { '100APPLE/IMG_0002.JPG': Buffer.from('a new one') });
-  assert.equal(lostText('iPod', lost), 'Your iPod was updated. Files of The Game and contacts could not be brought over.');
-  assert.equal(lostText('iPod', []), '');
+  assert.equal(lostText('iPod', lost), 'Your iPod was updated. Settings and the Home screen start over. Files of The Game and contacts could not be brought over.');
+  assert.equal(lostText('iPod', []), 'Your iPod was updated. Settings and the Home screen start over.');
   assert.deepEqual(got['com.a.game'], Object.fromEntries(Object.entries(want['com.a.game']).sort(([, a], [, b]) => a.length - b.length)));
   assert.equal(said.filter((s) => /left out/.test(s)).length, 2);
 

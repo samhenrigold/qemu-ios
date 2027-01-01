@@ -148,15 +148,17 @@ static int give_files(const char *from, const char *container)
     return 0;
 }
 
-/* Notes at FROM into the user's LIBRARY, which has none before the app first opens: one that is there may be open, or have
- * newer notes, and stays. 0, or -errno. */
-static int give_notes(const char *from, const char *library)
+/* What an app of the system keeps: NAME at FROM into FOLDER of the user's LIBRARY, which has none before the app first opens.
+ * One that is there may be open, or newer, and stays. 0, or -errno. */
+static int give_new(const char *from, const char *name, const char *library, const char *folder)
 {
     char source[PATH_MAX], to[PATH_MAX];
     struct stat st;
-    snprintf(source, sizeof(source), "%s/Notes", from);
-    snprintf(to, sizeof(to), "%s/Notes", library);
-    if (lstat(source, &st) || lstat(library, &st) || !S_ISDIR(st.st_mode)) return -ENOTDIR;
+    snprintf(source, sizeof(source), "%s/%s", from, name);
+    snprintf(to, sizeof(to), "%s/%s", library, folder);
+    if (lstat(source, &st)) return -errno;
+    if (lstat(to, &st) || !S_ISDIR(st.st_mode)) return -ENOTDIR;
+    snprintf(to, sizeof(to), "%s/%s/%s", library, folder, name);
     if (!lstat(to, &st)) return -EEXIST;
     return rename(source, to) ? -errno : 0;
 }

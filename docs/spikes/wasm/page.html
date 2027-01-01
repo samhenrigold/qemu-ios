@@ -447,10 +447,7 @@ if (man.env.SPIKE_LIVE) {  // the page is played by hand
     back.then(async ({ lost, old }) => {
       if (lost === undefined) return;  // nothing takes the old one's place in this visit
       if (lost) {
-        if (!await guest.notesBack && !lost.includes('notes')) lost.push('notes');
-        const text = lostText(kindOf(man.device), lost);
-        if (text) sayLost({ text, old });
-        else await forgetOld(man.identity);
+        sayLost({ text: lostText(kindOf(man.device), [...new Set([...lost, ...await guest.systemBack])]), old });
       }
       keep();
     }).catch((e) => log(`page: ${e.stack}`));
