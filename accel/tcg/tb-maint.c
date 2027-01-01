@@ -946,7 +946,7 @@ static void do_tb_phys_invalidate(TranslationBlock *tb, bool rm_from_page_list)
     assert_memory_lock();
     qemu_thread_jit_write();
 
-    tb_trace_invalidated();
+    tb_trace_invalidated(tb);
 
     /* make sure no further incoming jumps will be chained to this TB */
     qemu_spin_lock(&tb->jmp_lock);

@@ -36,7 +36,7 @@
 <button id="home">Home</button>
 <ul id="apps" hidden></ul>
 <script type="module">
-import { drainOps, Nand, PAGE, RUN } from './paged-file.mjs';
+import { drainOps, fetchBytes, Nand, PAGE, RUN } from './paged-file.mjs';
 import { Guest, listApps } from './apps.mjs';
 import { showArchive } from './archive.mjs';
 import { connect } from './hooks.mjs';
@@ -100,6 +100,14 @@ if (!crossOriginIsolated || !new OffscreenCanvas(1, 1).getContext('webgl2')) {
 }
 
 const man = await (await fetch('/manifest.json')).json();
+// IT_WEBGL_PROGRAMS=FILE: what the app draws with, compiled while the rest downloads.
+const warmed = man.env.IT_WEBGL_PROGRAMS && new Promise((done) => {
+  const worker = new Worker('/warm-programs.mjs', { type: 'module' });
+  worker.onmessage = ({ data }) => done(data);
+  worker.onerror = ({ message }) => done(`failed: ${message}`);
+  worker.postMessage(`/f${man.env.IT_WEBGL_PROGRAMS}`);
+  setTimeout(done, 10000, 'not ready');
+});
 const data = await Promise.all(man.files.map((p) => fetch(`/f${p}`).then((r) => r.arrayBuffer())));
 const STATE_CHUNK = 4 << 20, state = [];
 for (let at = 0; at < man.stateSize; at += STATE_CHUNK) {
@@ -115,16 +123,7 @@ const NAND_KEPT = 16 << 20;  // shortcut: a longer recording loses pages before 
 let recorded = [];
 const fetches = { requests: 0, bytes: 0, ms: 0, ahead: 0 };
 function fetchRun(place) {
-  const t = performance.now(), start = place * PAGE, end = start + RUN * PAGE;
-  const xhr = new XMLHttpRequest();
-  xhr.open('GET', '/nand', false);
-  xhr.setRequestHeader('Range', `bytes=${start}-${end - 1}`);
-  xhr.overrideMimeType('text/plain; charset=x-user-defined');  // a window's synchronous XHR can't return an ArrayBuffer
-  xhr.send();
-  const text = xhr.responseText;
-  if (xhr.status !== 206 || text.length !== end - start) throw new Error(`NAND ${start}-${end}: ${xhr.status}, ${text.length} bytes`);
-  const bytes = new Uint8Array(text.length);
-  for (let i = 0; i < bytes.length; i++) bytes[i] = text.charCodeAt(i);
+  const t = performance.now(), start = place * PAGE, bytes = fetchBytes('/nand', start, start + RUN * PAGE);
   fetches.requests++;
   fetches.bytes += bytes.length;
   fetches.ms += performance.now() - t;
@@ -168,8 +167,7 @@ async function saveScreen(FS) {
   for (const name of FS.readdir(dir).filter((n) => /\.(ppm|pcm|trace)$/.test(n))) {
     await fetch(`/save/${name}`, { method: 'POST', body: FS.readFile(dir + name) });
   }
-  const blocks = man.env.IT_TB_RECORD;
-  if (blocks) await fetch(`/save/${blocks.replace(/.*\//, '')}`, { method: 'POST', body: FS.readFile(blocks) });
+  for (const record of [man.env.IT_TB_RECORD, man.env.IT_WEBGL_RECORD, man.env.IT_VIDEO_DUMP]) if (record && FS.analyzePath(record).exists) await fetch(`/save/${record.replace(/.*\//, '')}`, { method: 'POST', body: FS.readFile(record) });
   await fetch('/save/nand.json', { method: 'POST', body: JSON.stringify([...new Set([...recorded, ...nand.read])]) });
   if (drawn.copied.length) await fetch('/save/canvas.ppm', { method: 'POST', body: shownPicture() });
   const ppm = FS.readFile(man.env.SPIKE_SHOT);
@@ -374,6 +372,11 @@ function playLive(M) {
   }
 }
 
+if (warmed) {
+  const t = performance.now(), result = await warmed;
+  log(`page: WebGL ${result}; waited ${(performance.now() - t).toFixed(0)} ms for that, ${since()}`);
+}
+
 let lit = false, FS;
 const guest = new Guest();
 const { default: factory } = await import('/qemu-system-arm.js');
@@ -422,10 +425,12 @@ log(`page: module ready ${since()}`);
 watchGuest(M);
 collectGarbage();
 guest.M = M;
+document.addEventListener('visibilitychange', () => guest.send('q', null, Number(document.hidden)));
 if (man.env.SPIKE_LIVE) {
   playLive(M);
   connect(guest, M, man, log);
 }
-if (man.apps) listApps(guest, man, log, collectGarbage);
+if (man.env.SPIKE_RECORD) import('./record.mjs').then(({ record }) => record(guest, man, log));
+else if (man.apps) listApps(guest, man, log, collectGarbage);
 if (man.archive) showArchive(guest, man, log, collectGarbage);
 </script>

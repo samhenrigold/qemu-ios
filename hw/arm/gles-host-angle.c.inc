@@ -710,6 +710,16 @@ static void gles_angle_DrawElements(GLenum mode, GLsizei count, GLenum type, con
 {
     GLES_ANGLE_RECT_DRAW(glDrawElements(mode, count, type, indices));
 }
+#ifdef GLES_HOST_WEBGL
+static void gles_angle_CompressedTexImage2D(GLenum target, GLint level, GLenum ifmt, GLsizei w, GLsizei h, GLint border,
+                                            GLsizei size, const void *data)
+{
+    gles_angle_tex_meta_set(target, level, w, h, ifmt);
+    glCompressedTexImage2D(target, level, ifmt, w, h, border, size, data);
+}
+#undef glCompressedTexImage2D
+#define glCompressedTexImage2D gles_angle_CompressedTexImage2D
+#endif
 #undef glActiveTexture
 #define glActiveTexture gles_angle_ActiveTexture
 #undef glBindTexture
