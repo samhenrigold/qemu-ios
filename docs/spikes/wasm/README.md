@@ -93,6 +93,12 @@ Sizes:
    A state that a page downloads is a third smaller with its free memory zeroed: save-app.py with `put:it_empty:755:/var/tmp/it_empty
    run:/var/tmp/it_empty:48:2` last (it_empty.c, built as contrib/it-install is). Keep the old state: what visitors saved
    is on its NAND.
+   The Home states of 4.2.1 and 5.1.1 have a SpringBoard of their own (long-start.py). iOS ends an app that is not up 20 s
+   after its tap, and Minecraft PE takes 32 s and more in the page without recorded code; there it has 120 s. Home gets out
+   of a hung app meanwhile, and iOS's limits for leaving and closing are as they were: a hung app that is left still ends.
+   Apple's own switch, `SBNoWatchdogs`, takes those away too, and such an app then stays hung until the iPod restarts.
+   To make one: save-app.py with `fetch:/System/Library/CoreServices/SpringBoard.app/SpringBoard:FILE`, long-start.py, `put` with
+   755 to the same place, `run:/bin/launchctl:stop:com.apple.SpringBoard`, and after that the apps opened once, and it_empty.
 7. Browser: `bench.py launch NAME -- node run-chrome.mjs build-wasm/qemu-system-arm.mjs` runs `page.html` in
    headless Chrome with the Node runner's command line. A server on 127.0.0.1 sends COOP and COEP and serves only
    the files the command line names. The page loads the state and boot files into MEMFS first. It fetches the NAND
