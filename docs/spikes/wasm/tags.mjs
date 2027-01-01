@@ -3,12 +3,13 @@
 const ID3 = { TIT2: 'title', TPE1: 'artist', TALB: 'album', TT2: 'title', TP1: 'artist', TAL: 'album' };
 const LIST = { '\xa9nam': 'title', '\xa9ART': 'artist', '\xa9alb': 'album' };
 export const NO_ARTIST = 'Unknown Artist';  // 1.0's iPod opens on its artists, and says No Music when no song has one
+const MOST = 255;  // letters of a name, as in contrib/it-media: itmedia refuses a description over 64 KB
 const ENCODINGS = ['windows-1252', 'utf-16', 'utf-16be', 'utf-8'];
 const latin = (bytes) => String.fromCharCode(...bytes);
 
 export function tagsOf(bytes) {
   const found = {}, say = (key, text) => {
-    const first = text.split('\0')[0].trim();
+    const first = text.split('\0')[0].trim().slice(0, MOST);
     if (key && first) found[key] ??= first;
   };
   try {

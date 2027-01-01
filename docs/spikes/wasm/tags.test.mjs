@@ -13,6 +13,7 @@ test('an MP3 says its names in each version and encoding of ID3', () => {
   assert.deepEqual(tagsOf(tag(3, 0, join(frame('TIT2', [1, ...utf16('Ä b')]), frame('TXXX', [0, 1]), frame('TPE1', [0, 0xe9]), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))), { title: 'Ä b', artist: 'é' });
   assert.deepEqual(tagsOf(tag(4, 0, join(frame('TALB', long, synchsafe), frame('TPE1', [3, ...utf8('One\0Two')], synchsafe)))), { album: 'é'.repeat(100), artist: 'One' });
   assert.deepEqual(tagsOf(tag(2, 0, join(old('TT2', [0, ...utf8('Old')])))), { title: 'Old' });
+  assert.equal(tagsOf(tag(3, 0, frame('TPE1', [0, ...utf8('a'.repeat(70000))]))).artist.length, 255);
   const whole = frame('TIT2', [1, ...utf16('ÿx')]), unsynchronised = join(...[...whole].map((b) => (b === 0xff ? [0xff, 0] : [b])));
   assert.deepEqual(tagsOf(tag(3, 0x80, unsynchronised)), { title: 'ÿx' });
   assert.deepEqual(tagsOf(tag(3, 0, join('TIT2', big(5000), [0, 0], [0, 65]))), { title: 'A' });
