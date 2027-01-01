@@ -17,14 +17,26 @@ struct WasmContext {
 };
 QEMU_BUILD_BUG_ON(WASM_LOW_CTX + sizeof(struct WasmContext) > WASM_LOW_CPU);
 
-/* A TB's exit value when it left for ctx.tb_ptr, which is not compiled. */
+/* The exit value when what runs next is ctx.tb_ptr, which is not compiled. */
 #define WASM_EXIT_TO_TB UINT64_MAX
+
+/*
+ * What a function gives back is an exit value or, with this bit set, where to go
+ * on, which out_run() works out. A TB's address and which goto_tb of it, and
+ * the PC to store if that is not linked << 32; or one of the other two.
+ */
+#define WASM_GO 4
+#define WASM_GO_PROBE WASM_GO       /* to the TB at the PC << 32 */
+#define WASM_GO_PTR (WASM_GO | 8)   /* to the TB whose header is at << 32, or none */
 
 /* The CPU state TBs run on: they have its address as a constant. */
 CPUArchState *tcg_wasm_env(void);
 
-/* The function a TB is in, and which of those in it the TB is */
-typedef uintptr_t (*wasm_tb_func)(uint32_t entry);
+/*
+ * The function a TB is in, called with which of those in it the TB is; or that
+ * of out_run(), with a TB's header.
+ */
+typedef uintptr_t (*wasm_tb_func)(uint32_t arg);
 
 /*
  * A helper: its table index and its encoded function type. The slow path of a
@@ -46,15 +58,10 @@ struct WasmReloc {
 };
 
 /*
- * In place of a helper: the module's own function that goes to the TB it is
- * given; or not a call but an i64 local, one byte, as they come after the
- * function's i32 ones; or the depth of a branch to one of the two exits its TBs
- * share, less that of the TB, which is added here.
+ * In place of a helper: not a call but an i64 local, one byte, as they come
+ * after the function's i32 ones.
  */
-#define WASM_GOTO UINT32_MAX
-#define WASM_LOCAL64 (UINT32_MAX - 1)
-#define WASM_TO_EXIT 0xfffe0000u  /* with what out_follow() takes on the stack */
-#define WASM_TO_PROBE 0xfffd0000u /* with a PC */
+#define WASM_LOCAL64 UINT32_MAX
 
 /* Where in env a TB that leaves by an unlinked goto_tb stores its PC. */
 extern int tcg_wasm_pc_offset;
@@ -117,7 +124,7 @@ struct WasmTBHeader {
     bool queued;
     bool checks_exit; /* first of all, so that it can be run for nothing */
     bool check_left; /* to its function, which does so for the TBs in it at once */
-    bool exits, probes; /* it branches to those of its function */
+    bool probes; /* it goes on at a PC it looks up */
 
     /*
      * The instantiated function (its table index on the one thread that runs
