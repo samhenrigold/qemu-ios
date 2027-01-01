@@ -240,9 +240,11 @@ async function onAudio(memory, at, frames, rate) {
   const context = new AudioContext({ sampleRate: rate, latencyHint: 'interactive' });
   // Playing silence keeps three threads busy, a sixth of what the page takes at rest. Starting again takes some 10 ms,
   // less than `lead`.
-  let silent = 0, resting = false;
+  let silent = 0, resting = false, heard;
   setInterval(() => {
-    silent = Atomics.load(new Int32Array(memory, at, 2), 1) ? 0 : silent + 1;
+    const sounds = Atomics.load(new Int32Array(memory, at + 8 + 4 * frames, 1), 0);
+    silent = sounds === heard ? silent + 1 : 0;
+    heard = sounds;
     if (silent < SILENT_S || context.state !== 'running') return;
     resting = true;
     context.suspend();
