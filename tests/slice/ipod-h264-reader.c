@@ -1,7 +1,7 @@
 /* ASan/UBSan check of the actual experimental H.264 MMIO bit reader.
  *
  * SLICE:head hw/arm/ipod_touch_h264.c range typedef struct IPodH264State | static bool h264_decode(
- * SLICE hw/arm/ipod_touch_h264.c range static uint64_t h264_read | static const MemoryRegionOps
+ * SLICE hw/arm/ipod_touch_h264.c range static void h264_start(IPodH264State *s)\n{ | static const MemoryRegionOps
  * SLICE hw/arm/ipod_touch_h264.c range static int h264_put_rbsp | static const VMStateInfo vmstate_h264_rbsp
  * SLICE hw/arm/ipod_touch_h264.c range static int h264_post_load | static const VMStateDescription h264_vmstate
  * PKG glib-2.0
