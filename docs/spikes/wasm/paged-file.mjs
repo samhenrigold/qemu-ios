@@ -53,7 +53,7 @@ export async function fetchListed(nand, fetchPiece, waits) {
     if (pieces > LISTS || places.some((p) => p >= nand.pages)) throw new Error('not a list for this NAND');
     places.forEach((place, i) => {
       const at = 4 + 4 * count + i * nand.bytes;
-      if (nand.lacks(place)) nand.hold(place, file.slice(at, at + nand.bytes));
+      if (nand.lacks(place)) nand.holdUnread(place, file.slice(at, at + nand.bytes));
     });
     got += count;
     return pieces;
@@ -65,7 +65,8 @@ export async function fetchListed(nand, fetchPiece, waits) {
 
 export class Nand {
   written = new Map();
-  held = new Map();  // the least recently used first
+  held = new Map();  // what was read, or came along with that: the least recently used first
+  unread = new Map();  // what was fetched ahead and not read yet: it stays longer, as the guest itself keeps what it has read
   unsaved = new Set();  // the places written since the last save (keep.mjs)
   read = new Set();  // every place the guest read that it had not written, in order
 
@@ -76,25 +77,38 @@ export class Nand {
   }
 
   lacks(place) {
-    return !this.written.has(place) && !this.held.has(place);
+    return !this.written.has(place) && !this.held.has(place) && !this.unread.has(place);
   }
 
   hold(place, page) {
     this.held.delete(place);
     this.held.set(place, page);
-    if (this.held.size > this.limit) this.held.delete(this.held.keys().next().value);
+    this.#fit();
+  }
+
+  holdUnread(place, page) {
+    this.unread.set(place, page);
+    this.#fit();
+  }
+
+  #fit() {
+    if (this.held.size + this.unread.size <= this.limit) return;
+    const first = this.held.size > RUN ? this.held : this.unread;  // the run that was just fetched is about to be read
+    first.delete(first.keys().next().value);
   }
 
   page(place) {
     let page = this.written.get(place);
     if (page) return page;
-    if (!this.held.has(place)) {
+    page = this.unread.get(place);
+    if (page) this.unread.delete(place);
+    else if (!this.held.has(place)) {
       const first = place - place % RUN, run = this.fetchRun(first / RUN);
       for (let i = 0; i < RUN; i++) {
         if (this.lacks(first + i)) this.hold(first + i, run.slice(i * this.bytes, (i + 1) * this.bytes));
       }
     }
-    page = this.held.get(place);
+    page ??= this.held.get(place);
     this.hold(place, page);
     return page;
   }
@@ -128,6 +142,7 @@ export class Nand {
           }
           this.unsaved.add(place);
           this.held.delete(place);
+          this.unread.delete(place);
         }),
     };
   }
