@@ -15,7 +15,7 @@ export function keepsOf(build) {
   const identity = ({ state }) => hashOf(savesAs, ...(state ? [state] : []));
   // homes: every Home state served, each { device, state, at }.
   const goesOn = (now, homes) => Object.fromEntries(homes.filter((d) => d.device.id === now.device.id && d.state).flatMap((d) => takes.map((wasm) => [hashOf(wasm, d.state), `/${d.at}/manifest.json`])).filter(([whose]) => whose !== identity(now)));
-  return { identity, goesOn };
+  return { identity, goesOn, savesAs: hashOf(savesAs), reads: [savesAs, ...takes].map((wasm) => hashOf(wasm)) };
 }
 
 // A device's arguments with its network cards, and whether it has any.

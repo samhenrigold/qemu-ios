@@ -374,7 +374,8 @@ there is room. `site/upload.sh --remote` puts the large ones into the bucket leg
   version of the site has the indexes of all Home states there ever were (`made/homes`).
 - **To replace a Home state,** name the one it replaces: `BEFORE="ID=FOLDER" site/make.sh BUILD`, FOLDER being the old one's under run/, as in
   play.sh. Without it make.mjs stops. Its manifest is then at `/AT/manifest.json`, AT being the beginning of its state's sha256, and the
-  page of who kept an iPod of it goes there. With a new emulator as well, the old wasm has to be beside the build as `takes-NAME.wasm`.
+  page of who kept an iPod of it goes there. With a new emulator, the wasm of each
+  that was online (`made/emulators`, which upload.sh --remote writes) has to be beside the build as `takes-NAME.wasm`, or make.mjs stops too.
 - `licenses.html` has the licenses of all that is in the emulator. A new library of deps.sh, or another version, goes in there.
 - The manifests name no path of the computer they were made on, and make.mjs stops if its user's name is in anything it gives out.
 - A page that is published (`globalThis.published`) sends no log; it goes to the browser's console.
