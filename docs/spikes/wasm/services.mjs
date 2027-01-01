@@ -2,9 +2,9 @@
 // fetches an address from the guest: Weather asks its provider's two, and the rest is told at once that there is nothing.
 
 // Weather's provider. Open-Meteo (open-meteo.com/en/terms): free for noncommercial use, under 10,000 calls a day, data under CC BY 4.0,
-// so it has to be named. The app's own link and WEATHER_CREDIT name it. Each visitor's browser asks for itself.
+// so it has to be named: the app links to it, but shows the mark of Yahoo, so the site has to name it too. Each visitor's browser asks for itself.
 const PLACES = 'https://geocoding-api.open-meteo.com/v1/search', FORECAST = 'https://api.open-meteo.com/v1/forecast';
-export const WEATHER_CREDIT = 'http://open-meteo.com/';
+const WEATHER_CREDIT = 'http://open-meteo.com/';
 
 const OVER = ['gdata.youtube.com', 'api.openfeint.com'];  // YouTube's old service ended in 2015, OpenFeint in 2012
 const YAHOO = { 'USCA0273|12797509': [37.323, -122.032, 'Cupertino'], 'USNY0996|2459115': [40.7143, -74.006, 'New York'] };
