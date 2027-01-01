@@ -289,7 +289,7 @@ test('no request of the guest has the page fetch an address the guest chose', as
   const inside = ['http://127.0.0.1/', 'http://localhost:8080/', 'http://192.168.1.1/', 'http://10.0.2.2/', 'http://169.254.169.254/', 'http://[fe80::1]/', 'http://router.local/', 'http://router/', 'http://0/', 'http://2130706433/', 'http://0177.0.0.1/'];
   for (const url of inside) for (const line of [`GET ${url}`, `GET /\r\nHost: ${new URL(url).host}`]) {
     const [first, host = ''] = line.split('\r\n'), guest = new Guest(answers(byWayOf('/net')));
-    assert.match(await guest.ask(`${first} HTTP/1.1\r\n${host && `${host}\r\n`}${SAFARI}\r\n`), /^HTTP\/1.0 40[03] /, line);
+    assert.match(await guest.ask(`${first} HTTP/1.1\r\n${host && `${host}\r\n`}${SAFARI}\r\n`), /^HTTP\/1.0 400 |^HTTP\/1.0 403 .*This page isn/s, line);
   }
   const moved = await new Guest(answers(byWayOf('/net'))).ask(`GET http://plain.test/ HTTP/1.1\r\n${SAFARI}\r\n`);
   assert.match(moved, /^HTTP\/1.0 302 OK\r\nLocation: http:\/\/192.168.1.1\/admin\r\n/);  // the guest asks again, and is refused as above

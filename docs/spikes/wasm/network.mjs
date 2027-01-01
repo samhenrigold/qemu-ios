@@ -352,11 +352,15 @@ function withoutTls() {
   return new TransformStream({ transform: (part, out) => plain(latin1(part), out), flush: (out) => plain('', out) });
 }
 
+// What Safari shows where the relay has nothing for it.
+const NOTHING = encode('<!DOCTYPE html><title>Not Available</title><meta name="viewport" content="width=device-width"><body style="font: 17px Helvetica; text-align: center; margin: 80px 20px">This page isn&#8217;t available.');
+
 // The site's own way out (relay.mjs), which decides what may be read. Its replies are marked as data: no browser opens one as a page
 // of the site. What they were is in the X-Net- headers.
 export const byWayOf = (relay) => async ({ url }, signal) => {
   const reply = await fetch(`${relay}?url=${encodeURIComponent(url)}`, { signal, redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer' });
+  if (!reply.headers.has('x-net-status')) return { status: reply.status, headers: [['Content-Type', 'text/html']], body: new Response(NOTHING).body };
   const type = reply.headers.get('x-net-type'), to = reply.headers.get('x-net-location')?.replace(/^https:/i, 'http:');
   const headers = [['Content-Type', type], ['Location', to]].filter(([, value]) => value);
-  return { status: Number(reply.headers.get('x-net-status') ?? reply.status), headers, body: TEXT.test(type) ? reply.body?.pipeThrough(withoutTls()) : reply.body };
+  return { status: Number(reply.headers.get('x-net-status')), headers, body: TEXT.test(type) ? reply.body?.pipeThrough(withoutTls()) : reply.body };
 };
