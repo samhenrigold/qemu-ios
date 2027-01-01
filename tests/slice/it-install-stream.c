@@ -101,5 +101,12 @@ int main(void)
     holds("box/Library/Preferences/com.x.plist", "de", 0644);
     holds("elsewhere/stays", "", 0644);
     assert(access("box/Library/Preferences/old", F_OK) && access("box/Library/Caches", F_OK));
+
+    /* Notes that are there already stay. */
+    assert(!chdir("..") && !receive("9 files.app\n3 - files.app/Notes/notes.db\nold.\n", 7));
+    assert(!mkdir("Library", 0755) && !give_notes("files.app", "Library"));
+    holds("Library/Notes/notes.db", "old", 0644);
+    assert(!mkdir("files.app/Notes", 0755) && give_notes("files.app", "Library") == -EEXIST);
+    holds("Library/Notes/notes.db", "old", 0644);
     return 0;
 }

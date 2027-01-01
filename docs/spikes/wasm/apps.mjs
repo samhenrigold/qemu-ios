@@ -206,6 +206,7 @@ export class Guest {
   // What an app had saved in an iPod of another build (rescue.mjs), by its bundle: a promise. And who has it back.
   stash = Promise.resolve(new Map());
   given = new Set();
+  notesBack = Promise.resolve(true);  // false: they could not be given
 
   // Right after its installation: not while it runs, for the files take the place of those it has open.
   async giveBack(bundle, tool) {

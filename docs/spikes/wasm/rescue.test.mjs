@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { placeOf } from './paged-file.mjs';
-import { blockReader, FIRST_BLOCK, readApps } from './rescue.mjs';
+import { blockReader, FIRST_BLOCK, lostText, NOTES, PHOTOS, readDisk } from './rescue.mjs';
 
 test('the disk lies where the emulator puts it', () => {
   for (const n of [0, 1, 5, 1023, 1024, 2047, 99999, 1835008]) {  // fmss_generated_layout()
@@ -15,11 +15,26 @@ test('the disk lies where the emulator puts it', () => {
   }
 });
 
-test('an app gets what it had saved, and nothing that is not whole', { skip: process.platform !== 'darwin' && 'needs hdiutil' }, async (t) => {
+test('what was saved comes over, nothing that is not whole does, and the rest is named', { skip: process.platform !== 'darwin' && 'needs hdiutil' }, async (t) => {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'rescue.')), image = path.join(work, 'disk.dmg'), at = path.join(work, 'at');
   t.after(() => fs.rmSync(work, { recursive: true, force: true }));
   execFileSync('hdiutil', ['create', '-quiet', '-size', '120m', '-layout', 'NONE', '-fs', 'Case-sensitive HFS+', '-volname', 'test', '-type', 'UDIF', image]);
-  execFileSync('hdiutil', ['attach', '-quiet', '-nobrowse', '-noautofsck', '-mountpoint', at, image]);
+  const attach = () => execFileSync('hdiutil', ['attach', '-quiet', '-nobrowse', '-noautofsck', '-mountpoint', at, image]), detach = () => execFileSync('hdiutil', ['detach', '-quiet', '-force', at]);
+  // The saved state's own disk: a photo and contacts that the iPod had from the start.
+  const user = path.join(at, 'private/var/mobile'), save = (name, bytes) => {
+    fs.mkdirSync(path.dirname(path.join(user, name)), { recursive: true });
+    fs.writeFileSync(path.join(user, name), bytes);
+  };
+  attach();
+  try {
+    save('Media/DCIM/100APPLE/IMG_0001.JPG', 'from the start');
+    save('Library/AddressBook/AddressBook.sqlitedb', 'nobody');
+    save('Library/Calendar/Calendar.sqlitedb', 'nothing');
+  } finally {
+    detach();
+  }
+  const own = fs.readFileSync(image);
+  attach();
   const apps = path.join(at, 'private/var/mobile/Applications'), want = {};
   const app = (id, bundle, files) => {
     fs.mkdirSync(path.join(apps, id, 'The Game.app'), { recursive: true });
@@ -48,8 +63,14 @@ shutil.copy(sys.argv[1], sys.argv[1] + '.copy'); shutil.copy(sys.argv[1] + '-jou
     app('B', 'com.b.broken', { 'Documents/whole': bytes(20000), 'Documents/b.db': bytes(9000), 'Documents/b.db-journal': bytes(9000) });
     app('C', '../../evil', { 'Documents/save': bytes(10) });
     fs.mkdirSync(path.join(apps, 'D'));
+    app('E', NOTES, { 'Documents/notes': 'not the notes' });
+    save('Library/Notes/notes.db', 'the notes');
+    save('Media/DCIM/100APPLE/IMG_0002.JPG', 'a new one');
+    save('Media/DCIM/100APPLE/.MISC/Info.plist', 'x');
+    save('Library/AddressBook/AddressBook.sqlitedb', 'friend');
+    fs.utimesSync(path.join(user, 'Library/Calendar/Calendar.sqlitedb'), 1, 1);
   } finally {
-    execFileSync('hdiutil', ['detach', '-quiet', '-force', at]);
+    detach();
   }
   // On the chips as the emulator has it: a table in block 2 and the volume from block 3 on, each block with its spare.
   const volume = fs.readFileSync(image), count = volume.length / 4096, table = Buffer.alloc(4096);
@@ -61,18 +82,23 @@ shutil.copy(sys.argv[1], sys.argv[1] + '.copy'); shutil.copy(sys.argv[1] + '-jou
     pages.set(FIRST_BLOCK + n, page);
   };
   const lay = (from) => {
+    pages.clear();
     put(2, table);
     for (let i = 0; i < count; i++) put(3 + i, from.subarray(i * 4096, (i + 1) * 4096));
   };
   const fetchPages = async (place, n) => Buffer.concat(Array.from({ length: n }, (_, i) => pages.get(place + i) ?? blank));
   const read = async (written = new Map()) => {
     const got = {}, said = [];
-    await readApps(blockReader(written, fetchPages, 4160), (bundle, name, data) => { (got[bundle] ??= {})[name] = Buffer.from(data); }, (s) => said.push(s));
-    return { got, said };
+    const from = (bytes) => async (first, n) => new Uint8Array(Buffer.concat(Array.from({ length: n }, (_, i) => (first + i === 2 ? table : bytes.subarray((first + i - 3) * 4096, (first + i - 2) * 4096)))));
+    const lost = await readDisk(blockReader(written, fetchPages, 4160), from(own), (bundle, name, data) => { (got[bundle] ??= {})[name] = Buffer.from(data); }, (s) => said.push(s));
+    return { got, said, lost };
   };
   lay(volume);
-  const { got, said } = await read();
-  assert.deepEqual(Object.keys(got).sort(), ['com.a.game', 'com.b.broken']);
+  const { got, said, lost } = await read();
+  assert.deepEqual(Object.keys(got).sort(), ['com.a.game', NOTES, PHOTOS, 'com.b.broken']);
+  assert.deepEqual(got[NOTES], { 'Notes/notes.db': Buffer.from('the notes') });
+  assert.deepEqual(got[PHOTOS], { '100APPLE/IMG_0002.JPG': Buffer.from('a new one') });
+  assert.equal(lostText('iPod', lost), 'Your iPod was updated. Settings, files of The Game, and contacts could not be brought over.');
   assert.deepEqual(got['com.a.game'], Object.fromEntries(Object.entries(want['com.a.game']).sort(([, a], [, b]) => a.length - b.length)));
   assert.equal(said.filter((s) => /left out/.test(s)).length, 2);
 

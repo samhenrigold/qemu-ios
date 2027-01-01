@@ -1,6 +1,7 @@
-// What apps had saved in a kept iPod that another build made, which this one cannot load: read from its disk and given to the
-// apps when they are back. The disk is the one of the saved state it came from, which the server keeps, with what the iPod
-// wrote over it. It is the iPod touch 2G's alone: the others' storage is not laid out like a disk.
+// What was on a kept iPod that another build made, which this one cannot load: read from its disk, and given to the new one.
+// The disk is the one of the saved state it came from, which the server keeps, with what the iPod wrote over it. What apps
+// had saved they get when they are back, the notes come before Notes first opens, and photos are added like the visitor's own.
+// The rest the page names, once. It is the iPod touch 2G's alone: the others' storage is not laid out like a disk.
 import { openDisk } from './disk.mjs';
 import { plist } from './ipa.mjs';
 import { findOld, forgetOld, stash, stashed } from './keep.mjs';
@@ -8,6 +9,16 @@ import { findOld, forgetOld, stash, stashed } from './keep.mjs';
 const MOST_FILE = 32 << 20, MOST_APP = 64 << 20, MOST_ALL = 256 << 20;  // bytes: larger ones are left out, the largest first
 const BLOCK = 4096, RUN = 16, HELD = 4096;  // pages that come together, and that are held
 const OWN = ['Documents', 'Library/Preferences'];
+export const NOTES = 'com.apple.mobilenotes', PHOTOS = 'com.apple.mobileslideshow';
+const USER = ['private/var/mobile', 'mobile'];
+const NOT_YET = [
+  ['contacts', 'Library/AddressBook', /^AddressBook(Images)?\.sqlitedb$/],
+  ['calendar events', 'Library/Calendar', /^Calendar\.sqlitedb$/],
+  ['bookmarks', 'Library/Safari', /^Bookmarks\.\w+$/],
+  ['bookmarks', 'Library/WebClips', /./],
+  ['voice memos', 'Media/Recordings', /\.(m4a|caf)$/i],
+  ['songs', 'Media/iTunes_Control/Music', /./],
+];
 
 // fmss_generated_layout() (hw/arm/ipod_touch_fmss.c) puts the disk's block N at this place and N, in paged-file.mjs's order.
 export const FIRST_BLOCK = 1024;
@@ -28,7 +39,7 @@ export function blockReader(written, fetchPages, bytes) {
   };
 }
 
-// The volume with the apps: the disk's table of partitions is in its block 2, and says where each begins.
+// The volume with the user's files, and their folder: the disk's table of partitions is in its block 2, and says where each begins.
 async function volume(readBlocks) {
   const table = new DataView((await readBlocks(2, 1)).buffer);
   for (let at = 0; at < 8 * 128; at += 128) {
@@ -38,12 +49,9 @@ async function volume(readBlocks) {
       if (first + n + count > last + 1) throw new Error('disk: outside its partition');
       return readBlocks(first + n, count);
     });
-    for (const path of ['private/var/mobile/Applications', 'mobile/Applications']) {
-      const folder = await disk.at(path);
-      if (folder?.folder) return { disk, folder };
-    }
+    for (const path of USER) if ((await disk.at(`${path}/Library`))?.folder) return { disk, at: (name) => disk.at(`${path}/${name}`) };
   }
-  throw new Error('no apps on that disk');
+  throw new Error('no user on that disk');
 }
 
 async function whole(file, most) {
@@ -59,73 +67,149 @@ async function whole(file, most) {
 // Whether the guest's installer takes it (contrib/it-install/install-stream.h).
 const fits = (path) => !/[\x00-\x1f\x7f]/.test(path) && path.split('/').every((p) => p && p !== '.' && p !== '..') && new TextEncoder().encode(path).length < 900;
 
-// each(bundle, path, bytes) gets every file of every app that reads whole.
-export async function readApps(readBlocks, each, log) {
-  const { disk, folder } = await volume(readBlocks);
-  let all = 0;
-  for (const container of await disk.list(folder.id)) {
-    if (!container.folder) continue;
-    try {
-      const inside = await disk.list(container.id), app = inside.find((e) => e.folder && e.name.endsWith('.app'));
-      const info = app && (await disk.list(app.id)).find((e) => e.name === 'Info.plist'), bundle = info && plist(await whole(info, 1 << 20)).CFBundleIdentifier;
-      if (!/^[\w.-]{1,200}$/.test(bundle ?? '')) continue;
-      const found = [], left = new Set();
-      for (const own of OWN) {
-        const at = await own.split('/').reduce(async (from, name) => (await disk.list((await from)?.id ?? 0)).find((e) => e.folder && e.name === name), container);
-        if (at) for await (const [name, file] of disk.below(at)) found.push([`${own}/${name}`, file]);
-      }
-      const given = [];
-      let sum = 0;
-      for (const [path, file] of found.sort(([, a], [, b]) => a.size - b.size)) {
-        try {
-          if (!fits(path)) throw new Error('its name');
-          const bytes = await whole(file, Math.min(MOST_FILE, MOST_APP - sum, MOST_ALL - all - sum));
-          sum += bytes.length;
-          given.push([path, bytes]);
-        } catch (e) {
-          if (e.line) throw e;
-          left.add(path);
-          log(`page: ${bundle}: left out ${path}: ${e.message}`);
-        }
-      }
-      // A database that was being written is whole only together with its journal.
-      const pair = (path) => (path.endsWith('-journal') ? path.slice(0, -8) : `${path}-journal`);
-      const ok = given.filter(([path]) => !left.has(pair(path)));
-      for (const [path, bytes] of ok) await each(bundle, path, bytes);
-      all += sum;
-      log(`page: ${bundle}: ${ok.length} files of its own, ${(sum / 1e6).toFixed(1)} MB`);
-    } catch (e) {
-      if (e.line) throw e;  // the line to the server, not the disk: another time
-      log(`page: an app's files do not read: ${e.message}`);
-    }
-  }
+async function same(a, b) {
+  if (!b || a.size !== b.size) return false;
+  if (a.changed === b.changed) return true;
+  const [one, other] = [await whole(a, MOST_FILE), await whole(b, MOST_FILE)];
+  return one.every((byte, i) => byte === other[i]);
 }
 
-// Once at the start of a page that has no kept iPod of its own: the apps' files by bundle, from an older one or from an
-// earlier visit that did not get to give them all back. False if the line to the server failed: then the old one has to stay.
-export async function bringBack({ identity, home, disks, olds, device }, blank, fetchPagesOf, log) {
-  const old = device.id.startsWith('n72ap') && await findOld(identity, blank).catch((e) => log(`page: the old one is damaged: ${e.message}`));
-  if (old) {
-    const from = old.home ?? olds?.[old.identity], files = [];
-    try {
-      if (from !== home && !disks?.includes(from)) throw new Error('its disk is not here');
-      await readApps(blockReader(old.written, fetchPagesOf(from === home ? device.id : from), device.nandPage), async (bundle, path, bytes) => { files.push({ bundle, path, bytes }); }, log);
-      // An app that did not get its files back in the old one still has them coming, and not what it made without them.
-      const before = await byBundle(old.given), all = files.filter(({ bundle }) => !before.has(bundle));
-      for (const { read, ...file } of [...before.values()].flat()) all.push({ ...file, bytes: await read() });
-      if (all.length) {
-        await stash(all).catch(async (e) => {  // no room for both: then without the old one
-          log(`page: the apps' files: ${e.message}`);
-          await forgetOld();
-          await stash(all);
-        });
-      } else await forgetOld();
-    } catch (e) {
-      log(`page: nothing read from the old one: ${e.message}`);
-      if (e.line) return false;
+// each(bundle, path, bytes) gets every file that reads whole of the disk's apps, and of its notes and photos those that are
+// not on the state's own disk, readBase(). It promises what does not come over, in words.
+export async function readDisk(readBlocks, readBase, each, log) {
+  const now = await volume(readBlocks), base = await volume(readBase), lost = new Set();
+  let all = 0;
+  async function take(bundle, found, what) {
+    const given = [], left = new Set();
+    let sum = 0;
+    for (const [path, file] of found.sort(([, a], [, b]) => a.size - b.size)) {
+      try {
+        if (!fits(path)) throw new Error('its name');
+        const bytes = await whole(file, Math.min(MOST_FILE, MOST_APP - sum, MOST_ALL - all - sum));
+        sum += bytes.length;
+        given.push([path, bytes]);
+      } catch (e) {
+        if (e.line) throw e;
+        left.add(path);
+        lost.add(what);
+        log(`page: ${bundle}: left out ${path}: ${e.message}`);
+      }
     }
+    // A database that was being written is whole only together with its journal.
+    const pair = (path) => (path.endsWith('-journal') ? path.slice(0, -8) : `${path}-journal`);
+    const ok = given.filter(([path]) => !left.has(pair(path)));
+    for (const [path, bytes] of ok) await each(bundle, path, bytes);
+    all += sum;
+    log(`page: ${bundle}: ${ok.length} files of its own, ${(sum / 1e6).toFixed(1)} MB`);
   }
-  return byBundle();
+  // What a damaged part of the disk says ends with that part; the line to the server ends it all, for another time.
+  const part = async (what, read) => {
+    try {
+      await read();
+    } catch (e) {
+      if (e.line) throw e;
+      lost.add(e.what ?? what);
+      log(`page: ${e.what ?? what}: ${e.message}`);
+    }
+  };
+  const filesIn = async ({ disk, at }, path) => {
+    const folder = await at(path), found = new Map();
+    if (folder?.folder) for await (const [name, file] of disk.below(folder)) found.set(name, file);
+    return found;
+  };
+  async function added(path, is = /./) {
+    const before = await filesIn(base, path), found = [];
+    for (const [name, file] of await filesIn(now, path)) if (is.test(name) && !await same(file, before.get(name))) found.push([name, file]);
+    return found;
+  }
+
+  await part('notes', async () => {
+    if ((await added('Library/Notes')).length) await take(NOTES, [...await filesIn(now, 'Library/Notes')].map(([name, file]) => [`Notes/${name}`, file]), 'notes');
+  });
+  let containers = [];
+  await part('what apps had saved', async () => {
+    const folder = await now.at('Applications');
+    if (folder?.folder) containers = (await now.disk.list(folder.id)).filter((e) => e.folder);
+  });
+  for (const container of containers) {
+    await part('files of an app', async () => {
+      const app = (await now.disk.list(container.id)).find((e) => e.folder && e.name.endsWith('.app'));
+      if (!app) return;
+      const what = `files of ${app.name.slice(0, -4)}`;
+      const info = (await now.disk.list(app.id)).find((e) => e.name === 'Info.plist'), bundle = info && plist(await whole(info, 1 << 20)).CFBundleIdentifier;
+      if (!/^[\w.-]{1,200}$/.test(bundle ?? '') || [NOTES, PHOTOS].includes(bundle)) throw Object.assign(new Error('its bundle identifier'), { what });
+      const found = [];
+      for (const own of OWN) {
+        let at = container;
+        for (const name of own.split('/')) at &&= (await now.disk.list(at.id)).find((e) => e.folder && e.name === name);
+        if (at) for await (const [name, file] of now.disk.below(at)) found.push([`${own}/${name}`, file]);
+      }
+      await take(bundle, found, what);
+    });
+  }
+  await part('photos', async () => {
+    const found = (await added('Media/DCIM', /^\d{3}APPLE\/[^./][^/]*$/)).filter(([name]) => !/\.THM$/i.test(name)), is = ([name]) => /\.(jpe?g|png)$/i.test(name);
+    if (!found.every(is)) lost.add('videos');
+    if (found.some(is)) await take(PHOTOS, found.filter(is), 'photos');
+  });
+  for (const [what, path, is] of NOT_YET) {
+    await part(what, async () => {
+      if ((await added(path, is)).length) lost.add(what);
+    });
+  }
+  return [...lost];
+}
+
+// Once at the start of a page that has no kept iPod of its own, as { files, lost }: what there is to give back, by bundle, from
+// an older one or from an earlier visit that did not get to give it all back. LOST is what does not come over, null if there
+// was none, and then the old one stays until forgetOld(). False if the line to the server failed: then it has to stay too.
+export async function bringBack({ identity, home, disks, olds, device }, blank, fetchPagesOf, log) {
+  const old = await findOld(identity, blank, log);
+  if (!old) return { files: await byBundle(), lost: null };
+  const from = old.home ?? olds?.[old.identity], everything = { files: await byBundle(), lost: ['everything'] };
+  try {
+    if (!old.written) throw new Error('damaged');
+    if (!device.id.startsWith('n72ap')) throw new Error('not from this device');
+    if (from !== home && !disks?.includes(from)) throw new Error('its disk is not here');
+    const pages = fetchPagesOf(from === home ? device.id : from), read = (written) => blockReader(written, pages, device.nandPage);
+    // An app that did not get its files back in the old one still has them coming, and not what it made without them.
+    const before = await byBundle(old.given), held = [];
+    for (const { bundle, path, read: bytes } of [...before.values()].flat()) held.push({ bundle, path, bytes: await bytes() });
+    let lost;
+    const fill = async (put) => {
+      for (const file of held) await put(file);
+      lost = await readDisk(read(old.written), read(new Map()), (bundle, path, bytes) => before.has(bundle) || put({ bundle, path, bytes }), log);
+    };
+    await stash(fill).catch(async (e) => {
+      if (e.line) throw e;
+      // shortcut: no room for both, then the old one goes before the visitor has seen what is lost; hold the files in memory if that happens
+      log(`page: what comes over: ${e.message}`);
+      await forgetOld(identity);
+      await stash(fill);
+    });
+    return { files: await byBundle(), lost };
+  } catch (e) {
+    log(`page: nothing read from the old one: ${e.message}`);
+    return !e.line && everything;
+  }
 }
 // Without those that GIVEN says have theirs.
 export const byBundle = async (given = []) => Map.groupBy((await stashed().catch(() => [])).filter(({ bundle }) => !given.includes(bundle)), ({ bundle }) => bundle);
+
+export const lostText = (name, lost) => (lost.includes('everything')
+  ? `Your ${name} was updated. What was on it could not be brought over.`
+  : `Your ${name} was updated. ${new Intl.ListFormat('en').format(['Settings', ...lost])} could not be brought over.`);
+// Until the visitor has closed it.
+export function tell(text) {
+  const dialog = document.createElement('dialog'), form = Object.assign(document.createElement('form'), { method: 'dialog' });
+  form.append(Object.assign(document.createElement('p'), { textContent: text }), Object.assign(document.createElement('button'), { textContent: 'OK' }));
+  dialog.append(form);
+  document.body.append(dialog);
+  dialog.showModal();
+  return new Promise((done) => {
+    dialog.onclose = () => {
+      dialog.remove();
+      done();
+    };
+  });
+}

@@ -45,21 +45,28 @@ async function readPart(file, { at, size, sha256 }) {
   return bytes;
 }
 
-// The newest one of another build, as { identity, home, written }: what it wrote over the disk of its saved state.
-export async function findOld(identity, blank) {
+// The newest one of another build, as { identity, home, written }: what it wrote over the disk of its saved state. Without
+// written if none reads.
+export async function findOld(identity, blank, log) {
+  let found = null;
   const root = await files();
   for (const about of await described(root)) {
-    if (about.identity === identity || !about.logs) continue;
-    const log = await (await root.getFileHandle(about.logs.nand.name)).getFile(), written = new Map();
-    for (const chunk of about.logs.nand.chunks) unpackPages(await readPart(log, chunk), blank, written);
-    return { identity: about.identity, home: about.home, given: about.given, written };
+    if (about.identity === identity) continue;
+    found ??= { identity: about.identity };
+    try {
+      const file = await (await root.getFileHandle(about.logs.nand.name)).getFile(), written = new Map();
+      for (const chunk of about.logs.nand.chunks) unpackPages(await readPart(file, chunk), blank, written);
+      return { identity: about.identity, home: about.home, given: about.given, written };
+    } catch (e) {
+      log(`page: an old one is damaged: ${about.name}: ${e.message}`);
+    }
   }
-  return null;
+  return found;
 }
 // What is kept for apps: [{ bundle, path, size, read() }].
 export async function stashed() {
   const about = await describe(await files(), STASH, STASH_HEAD);
-  return about ? about.parts.map(({ bundle, path, ...part }) => ({ bundle, path, size: part.size, read: () => readPart(about.file, part) })) : [];
+  return about ? about.parts.map(({ bundle, path, ...part }) => ({ bundle, path, size: part.size, sha256: part.sha256, read: () => readPart(about.file, part) })) : [];
 }
 
 // The newest whole one, or null: { mem, dev, gl, nor, phys } in blocks, and the NAND's pages as a Map.
@@ -237,6 +244,7 @@ if (globalThis.WorkerGlobalScope && globalThis.name === 'keep') {
       save.error = `${e}`;
     }
     if (data.more) postMessage({ more: true });
+    if (step === 'file') postMessage(save.error ? { error: save.error } : { more: true });
     if (step !== 'end') return;
     save.close();
     postMessage(save.error ? { error: save.error } : done);
@@ -295,23 +303,29 @@ export function readOps(blocks) {
   };
 }
 
-// Puts FILES, [{ bundle, path, bytes }], where stashed() finds them, and then forgets the device they came from.
-export async function stash(files) {
+// fill(put) gives each file, { bundle, path, bytes }, to put(), and stashed() finds them afterwards.
+export async function stash(fill) {
   const worker = new Worker(`/keep.mjs#${device.id}`, { type: 'module', name: 'keep' });
+  const ask = (message) => new Promise((done, failed) => {
+    worker.onerror = () => failed(new Error('the worker'));
+    worker.onmessage = ({ data }) => (data.error ? failed(new Error(data.error)) : done());
+    worker.postMessage(message);
+  });
   try {
-    await new Promise((done, failed) => {
-      worker.onerror = () => failed(new Error('the worker'));
-      worker.onmessage = ({ data }) => (data.error ? failed(new Error(data.error)) : done());
-      worker.postMessage({ step: 'begin', files: true });
-      for (const f of files) worker.postMessage({ step: 'file', ...f });
-      worker.postMessage({ step: 'end' });
-    });
+    worker.postMessage({ step: 'begin', files: true });
+    await fill((file) => ask({ step: 'file', ...file }));
+    await ask({ step: 'end' });
   } finally {
     worker.terminate();
   }
-  await forgetOld();
 }
-export const forgetOld = () => eraseKept(...SLOTS, ...LOGS.nand, ...LOGS.phys);
+// Those of other builds than IDENTITY.
+export async function forgetOld(identity) {
+  const all = await described(await files()), ours = all.filter((about) => about.identity === identity);
+  const stay = ours.flatMap(({ name, logs }) => [name, logs.nand.name, logs.phys.name]);
+  const names = [...SLOTS, ...LOGS.nand, ...LOGS.phys].filter((name) => !stay.includes(name));
+  if (names.length) await eraseKept(...names);
+}
 
 // save() asks the emulator, which stands still until onKept is done; the NAND's pages follow while it runs, for they are
 // never changed, only replaced.

@@ -1,6 +1,7 @@
 /*
  * it_install STREAM BUNDLE: gives an installed app its own files back, Documents and Library/Preferences, as the stream's
- * NAME.app. They take the place of those it has once all of them are there.
+ * NAME.app. They take the place of those it has once all of them are there. For Notes it is the folder Notes, and only where
+ * there is none.
  * it_install STREAM: installs an app the host sends, while the device runs. The agent (../it-agent) spawns it as root; it goes
  * on by itself, so the agent stays free and its 60 s limit does not count, and reads the app's files from the host's
  * stream (QC_AG_STREAM_READ) straight into a directory of its own: nothing is unpacked or stored twice in the guest.
@@ -88,6 +89,7 @@ static int register_app(const char *path)
 
 static int give_back(const char *from, const char *bundle)
 {
+    if (!strcmp(bundle, "com.apple.mobilenotes")) return give_notes(from, "/private/var/mobile/Library");
     void *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", 2);
     void *mi = dlopen("/System/Library/PrivateFrameworks/MobileInstallation.framework/MobileInstallation", 2);
     void *(*string)(void *, const char *, unsigned) = cf ? dlsym(cf, "CFStringCreateWithCString") : 0;

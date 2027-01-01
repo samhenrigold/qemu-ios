@@ -3,6 +3,7 @@
 // The guest runs apps nobody vouches for. What comes from it is text of bounded length, compared or shown as text.
 
 import { address } from './devices.mjs';
+import { PHOTOS, tell as say } from './rescue.mjs';
 
 const TYPEIN = '/usr/lib/it_typein.dylib', REGION = '/var/tmp/it_region';
 const PASTE_MOST = 65535;   // bytes: it_agent's, for a text and for the pasteboard
@@ -254,8 +255,8 @@ export function connect(guest, M, { env, device }, log) {
   // MB, as the agent takes four parts a second; use it-install's stream when songs are common
   const run = (...argv) => guest.agent('spawn', utf8.encode([...argv, ''].join('\0')));
   const tools = new Set();
-  const bring = async (tool, path, bytes, plist) => {
-    const at = `/var/tmp/${tool}`, id = crypto.randomUUID();
+  const bring = async (tool, path, bytes, { plist, id = crypto.randomUUID() } = {}) => {
+    const at = `/var/tmp/${tool}`;
     if (!tools.has(tool)) await guest.agent(`put ${at} 755`, await file(path));
     tools.add(tool);
     for (let from = 0; from < bytes.length; from += PART) {
@@ -265,11 +266,11 @@ export function connect(guest, M, { env, device }, log) {
     if (plist) await guest.agent(`put ${at}.plist 644`, utf8.encode(plist));
     log(`page: ${tool}: ${(await run(at, ...(plist ? [`${at}.plist`] : []), id, `${at}.file`)).trim().split('\n').at(-1)}`);
   };
-  const photo = async (picture) => {
+  const photo = async (picture, id) => {
     const bitmap = await createImageBitmap(picture), scale = Math.min(1, PHOTO_MOST / Math.max(bitmap.width, bitmap.height));
     const small = new OffscreenCanvas(Math.max(1, Math.round(bitmap.width * scale)), Math.max(1, Math.round(bitmap.height * scale)));
     small.getContext('2d').drawImage(bitmap, 0, 0, small.width, small.height);
-    await bring('itphoto', env.IT_PHOTO, await (await small.convertToBlob({ type: 'image/jpeg', quality: 0.85 })).bytes());
+    await bring('itphoto', env.IT_PHOTO, await (await small.convertToBlob({ type: 'image/jpeg', quality: 0.85 })).bytes(), { id });
   };
   const song = async (sound) => {
     const element = new Audio(URL.createObjectURL(sound));
@@ -280,7 +281,22 @@ export function connect(guest, M, { env, device }, log) {
     URL.revokeObjectURL(element.src);
     const described = songPlist(sound.name, seconds);
     if (!described || sound.size > SONG_MOST) throw new Error(`cannot take ${sound.type}, ${sound.size} bytes`);
-    await bring('itmedia', env.IT_MEDIA, await sound.bytes(), described.plist);
+    await bring('itmedia', env.IT_MEDIA, await sound.bytes(), { plist: described.plist });
+  };
+  // Photos of an iPod of another build (rescue.mjs). The importer takes one with the same id once, however often a visit ends
+  // in the middle; one it does not take as it is, like a screenshot, goes the visitor's way.
+  const bringPhotos = async () => {
+    const photos = (await guest.stash).get(PHOTOS) ?? [];
+    let failures = 0;
+    for (const { path, sha256: id, read } of photos.sort((a, b) => (a.path < b.path ? -1 : 1))) {
+      const bytes = await read();
+      await bring('itphoto', env.IT_PHOTO, bytes, { id }).catch(() => photo(new Blob([bytes]), id)).catch((e) => {
+        failures++;
+        log(`page: ${path}: ${e.message}`);
+      });
+    }
+    if (failures) await say(`${failures === 1 ? 'One photo' : `${failures} photos`} could not be brought over.`);
+    if (photos.length) guest.given.add(PHOTOS);
   };
   const take = async (files) => {
     media.disabled = true;
@@ -324,5 +340,6 @@ export function connect(guest, M, { env, device }, log) {
     await nobodyTouches();
     hasClock = true;
     await follow();
+    if (takesFiles) await bringPhotos();
   };
 }

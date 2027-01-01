@@ -2,6 +2,7 @@
 // what this iPod runs: most of the archive is made for later ones. A search ends with what only another device here runs.
 import { download, GAVE_WAY } from './apps.mjs';
 import { appsPlace } from './keep.mjs';
+import { NOTES } from './rescue.mjs';
 import { GLASS } from './controls.mjs';
 import { address, goTo, nameOf, newest, othersWithApps, whyNot } from './devices.mjs';
 import { refusal } from './ipa.mjs';
@@ -341,7 +342,15 @@ export function showArchive(guest, { archive, symbols, env, device, devices }, l
   new ResizeObserver(show).observe(list);
   start();
   listGenres().catch(complain);
-  installKept().catch(complain);
+  guest.notesBack = guest.stash.then(async (files) => {
+    if (files.has(NOTES)) log(`page: notes: ${await guest.giveBack(NOTES, tool ??= await read(`/f${env.IT_INSTALL}`))} files given back`);
+    return true;
+  }).catch((e) => {
+    log(`page: notes: ${e.message}`);
+    return false;
+  });
+  last = guest.notesBack;
+  last.then(installKept).catch(complain);
 }
 
 // The iPod in a box of its own, and the sheet's two heights: its header alone, or all that a playable iPod leaves. Without a
