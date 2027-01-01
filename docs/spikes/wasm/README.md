@@ -94,7 +94,7 @@ Sizes:
    run:/var/tmp/it_empty:48:2` last (it_empty.c, built as contrib/it-install is). Keep the old state: what visitors saved
    is on its NAND.
    The Home states of 4.2.1 and 5.1.1 have a SpringBoard of their own (long-start.py). iOS ends an app that is not up 20 s
-   after its tap, and Minecraft PE takes 32 s and more in the page without recorded code; there it has 120 s. Home gets out
+   after its tap. In the page Minecraft PE takes 11 s on an idle M4 Max and 32 to 42 s on a busy one; there it has 120 s. Home gets out
    of a hung app meanwhile, and iOS's limits for leaving and closing are as they were: a hung app that is left still ends.
    Apple's own switch, `SBNoWatchdogs`, takes those away too, and such an app then stays hung until the iPod restarts.
    To make one: save-app.py with `fetch:/System/Library/CoreServices/SpringBoard.app/SpringBoard:FILE`, long-start.py, `put` with
