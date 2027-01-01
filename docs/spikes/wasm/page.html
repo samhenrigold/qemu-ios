@@ -37,9 +37,9 @@
 <button id="home">Home</button>
 <ul id="apps" hidden></ul>
 <script type="module">
-import { Ahead, drainOps, fetchBytes, LIST_MAX, Nand, PAGE, PIECE, placesIn } from './paged-file.mjs';
+import { drainOps, fetchListed, fetchRun, Nand, PAGE, PIECE, RUN } from './paged-file.mjs';
 import { Guest, listApps } from './apps.mjs';
-import { fetchAtMost, setUrl } from './sets.mjs';
+import { setUrl } from './sets.mjs';
 import { showArchive } from './archive.mjs';
 import { fitScreen, takeControls } from './controls.mjs';
 import { connect } from './hooks.mjs';
@@ -123,44 +123,36 @@ const state = man.state && drainOps(man.stateSize, fetchState, collectGarbage, (
 log(`page: ${man.files.length} files fetched ${since()}`);
 
 // The NAND. What the guest reads was recorded, for Home (SPIKE_NAND, a run's nand.json) and for apps (sets.mjs), and comes in
-// the background once the saved state has; for what was not, the guest waits. A run adds what it reads to the recording it
-// was given: two runs differ.
+// the background once the saved state has; for what was not, the guest waits.
 const chips = Object.entries(man.paged);
 const NAND_KEPT = 32 << 20;
-let recorded = [], restoring = Boolean(man.state);
-const fetches = { requests: 0, bytes: 0, ms: 0, ahead: 0 };
-function fetchRun(place, count) {
-  const t = performance.now(), start = place * PAGE, bytes = fetchBytes('/nand', start, start + count * PAGE);
+let restoring = Boolean(man.state), appLists = 0;
+const fetches = { requests: 0, ms: 0, ahead: 0 };
+const nand = new Nand(chips.length, chips[0]?.[1], NAND_KEPT / PAGE, (n) => {
+  const t = performance.now(), run = fetchRun(`/nand/${n}`);
   fetches.requests++;
-  fetches.bytes += bytes.length;
   fetches.ms += performance.now() - t;
-  return bytes;
-}
-async function fetchPages(place, count) {
-  const start = place * PAGE;
-  // Not in the browser's cache: Chrome lets one request at a time at a cached address, and the guest's would wait too.
-  const reply = await fetch('/nand', { priority: 'low', cache: 'no-store', headers: { Range: `bytes=${start}-${start + count * PAGE - 1}` } });
-  if (reply.status !== 206) throw new Error(`the NAND: ${reply.status}`);
-  fetches.ahead += count;
-  return new Uint8Array(await reply.arrayBuffer());
-}
-const nand = new Nand(chips.length, chips[0]?.[1], NAND_KEPT / PAGE, fetchRun);
-const guest = new Guest(), ahead = new Ahead(nand, fetchPages, () => restoring || guest.downloads > 0);
-async function fetchAhead(url) {
+  return run;
+});
+const guest = new Guest(), lineTaken = () => restoring || guest.downloads > 0;
+async function fetchAhead(list, waits) {
   try {
-    const list = await fetchAtMost(url, LIST_MAX);
-    if (!list) return [];
-    const places = placesIn(new TextDecoder().decode(list), chips.length * chips[0][1] / PAGE);
-    await ahead.add(places);
-    log(`page: ${places.length} NAND pages ahead, ${fetches.ahead} fetched ${since()}`);
-    return places;
+    fetches.ahead += await fetchListed(nand, async (n) => {
+      const reply = await fetch(`${list}.${n}`, { priority: 'low' });
+      if (!reply.ok) throw new Error(reply.status);
+      return new Uint8Array(await reply.arrayBuffer());
+    }, waits);
+    log(`page: ${fetches.ahead} NAND pages fetched ahead ${since()}`);
   } catch (e) {
-    log(`page: NAND not fetched ahead: ${e}`);
-    return [];
+    log(`page: no NAND pages of ${list} ahead: ${e.message}`);
   }
 }
-guest.onProgram = (name) => fetchAhead(setUrl(name, 'nand.json'));
-if (man.env.SPIKE_NAND) fetchAhead(`/f${man.env.SPIKE_NAND}`).then((places) => { recorded = places; });
+guest.onProgram = async (name) => {
+  appLists++;
+  await fetchAhead(setUrl(name, 'nand.json'), lineTaken);
+  appLists--;
+};
+if (man.env.SPIKE_NAND) fetchAhead(`/f${man.env.SPIKE_NAND}`, () => lineTaken() || appLists > 0);
 
 // What the page shows, as a PPM.
 function shownPicture() {
@@ -176,7 +168,7 @@ async function saveScreen(FS) {
     await fetch(`/save/${name}`, { method: 'POST', body: FS.readFile(dir + name) });
   }
   for (const record of [man.env.IT_TB_RECORD, man.env.IT_WEBGL_RECORD, man.env.IT_VIDEO_DUMP]) if (record && FS.analyzePath(record).exists) await fetch(`/save/${record.replace(/.*\//, '')}`, { method: 'POST', body: FS.readFile(record) });
-  await fetch('/save/nand.json', { method: 'POST', body: JSON.stringify([...new Set([...recorded, ...nand.read])]) });
+  await fetch('/save/nand.json', { method: 'POST', body: JSON.stringify([...nand.read]) });
   if (drawn.copied.length) await fetch('/save/canvas.ppm', { method: 'POST', body: shownPicture() });
   const ppm = FS.readFile(man.env.SPIKE_SHOT);
   const head = /^P6\n(\d+) (\d+)\n255\n/.exec(new TextDecoder().decode(ppm.subarray(0, 32)));
@@ -349,7 +341,7 @@ const M = await factory({
   }],
   print: () => {},
   printErr: (s) => {
-    if (s.startsWith('spike-stat')) s += ` nand_requests=${fetches.requests} nand_bytes=${fetches.bytes} nand_ms=${fetches.ms.toFixed(1)} nand_ahead=${fetches.ahead}`;
+    if (s.startsWith('spike-stat')) s += ` nand_requests=${fetches.requests} nand_bytes=${fetches.requests * RUN * PAGE} nand_ms=${fetches.ms.toFixed(1)} nand_ahead=${fetches.ahead}`;
     log(s);
     if (/CONTEXT LOST|load of migration failed/.test(s)) fail(STOPPED, s);
     if (!lit && +/^spike .*luma=(\S+)/.exec(s)?.[1] > 0.1) {

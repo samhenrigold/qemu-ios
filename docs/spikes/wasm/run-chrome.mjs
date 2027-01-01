@@ -25,7 +25,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { brotliCompress } from 'node:zlib';
-import { PAGE, pageAt, PIECE } from './paged-file.mjs';
+import { LISTED, listFile, PAGE, pageAt, PIECE, RUN, runFile } from './paged-file.mjs';
 
 const argv = process.argv.slice(2);
 const chromeFlags = argv.splice(0, argv.findIndex((a) => !a.startsWith('--')));
@@ -149,15 +149,16 @@ const server = http.createServer(async (req, res) => {
     return res.writeHead(200).flushHeaders();
   }
   const range = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? '');
-  if (url === '/nand') {
-    const total = chips.length * chips[0].pages * PAGE, [start, end] = [Number(range[1]), Number(range[2]) + 1];
-    const first = Math.floor(start / PAGE), count = Math.ceil(end / PAGE) - first;
-    res.writeHead(206, { 'Content-Length': end - start, 'Content-Range': `${range[0].replace('=', ' ')}/${total}` });
-    if (end - start < count * PAGE) return res.end(readPages(first, count).subarray(start - first * PAGE, end - first * PAGE));
-    sent.NAND += end - start;
-    return sendSlowly(res, readPages(first, count));
+  const [, asked, part] = /^(.*\.nand\.json)\.(\d+)$/.exec(url) ?? [, url];  // a piece of a list (paged-file.mjs)
+  const set = process.env.SETS && /^\/sets\/[0-9a-f]{40}\.(tbs|jsonl|nand\.json)$/.test(asked) && path.join(process.env.SETS, path.basename(asked));
+  const run = /^\/nand\/(\d+)$/.exec(url), list = part && fs.existsSync(set || routes.get(asked) || '') && JSON.parse(fs.readFileSync(set || routes.get(asked)));
+  if (run || (list && part * LISTED < list.length)) {
+    let bytes = run ? runFile(readPages(run[1] * RUN, RUN)) : listFile(list, Number(part), (place) => readPages(place, 1));
+    if (process.env.PACK) bytes = await pack(bytes);
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length, ...(process.env.PACK && { 'Content-Encoding': 'br' }) });
+    sent.NAND += bytes.length;
+    return sendSlowly(res, bytes);
   }
-  const set = process.env.SETS && /^\/sets\/[0-9a-f]{40}\.(tbs|jsonl|nand\.json)$/.test(url) && path.join(process.env.SETS, path.basename(url));
   const piece = /^\/state\/(\d+)$/.exec(url), file = piece ? state : set || routes.get(url);
   if (!file || !fs.existsSync(file)) return res.writeHead(404).end();
   const size = fs.statSync(file).size, first = piece ? piece[1] * PIECE : 0;
