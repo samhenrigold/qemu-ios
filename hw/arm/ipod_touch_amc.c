@@ -137,6 +137,27 @@ static bool amc_local(IPodTouchAMCState *s, uint32_t addr, size_t size)
     return addr < limit && size <= limit - addr;
 }
 
+static bool amc_dram(IPodTouchAMCState *s, uint32_t addr, size_t size)
+{
+    return addr >= s->dram_base && addr - s->dram_base < s->dram_size &&
+           size <= s->dram_size - (addr - s->dram_base);
+}
+
+/*
+ * A DMA address: bits 1:0 of a descriptor pointer tag its space,
+ * 1 = system memory, 2 = engine-local (7B500 c06e99f8). Returns the physical
+ * address, or -1 when it is not inside that space.
+ */
+static hwaddr amc_dma_addr(IPodTouchAMCState *s, bool local, uint32_t addr,
+                           size_t size)
+{
+    if (local) {
+        uint32_t at = s->rev21 ? addr : (addr + AMC_WINDOW1_20) % AMC_BUF_SIZE;
+        return amc_local(s, addr, size) && amc_local(s, at, size) ? s->buf_base + at : -1;
+    }
+    return amc_dram(s, addr, size) ? addr : -1;
+}
+
 #ifdef IT_HAVE_AVCODEC
 #include <libavcodec/avcodec.h>
 #include <libavutil/mem.h>
@@ -328,26 +349,6 @@ static void amc_decoder_close(IPodTouchAMCState *s)
         g_free(d);
         s->decoder = NULL;
     }
-}
-
-static bool amc_dram(IPodTouchAMCState *s, uint32_t addr, size_t size)
-{
-    return addr >= s->dram_base && addr - s->dram_base < s->dram_size &&
-           size <= s->dram_size - (addr - s->dram_base);
-}
-
-/*
- * A bank 4 DMA address: bits 1:0 of a descriptor pointer tag its space,
- * 1 = system memory, 2 = engine-local (7B500 c06e99f8). Returns the physical
- * address, or -1 when it is not inside that space.
- */
-static hwaddr amc_dma_addr(IPodTouchAMCState *s, bool local, uint32_t addr,
-                           size_t size)
-{
-    if (local) {
-        return amc_local(s, addr, size) ? s->buf_base + addr : -1;
-    }
-    return amc_dram(s, addr, size) ? addr : -1;
 }
 
 static void amc_decode_fail(IPodTouchAMCState *s)
@@ -614,10 +615,15 @@ static void amc_decode_drain(IPodTouchAMCState *s)
 static void amc_xfer_run(IPodTouchAMCState *s)
 {
     uint32_t n = s->xfer[0], from = s->xfer[1], to = s->xfer[2];
+    hwaddr dram = s->rev21 ? -1 : amc_dma_addr(s, false, to, n);
     g_autofree uint8_t *pcm = g_malloc(MAX(n, 1));
     address_space_read(&address_space_memory, s->buf_base + from,
                        MEMTXATTRS_UNSPECIFIED, pcm, n);
-    if (to == AMC_PORT_LOCAL_21) {
+    if (!s->rev21) {
+        if (dram != -1) {
+            address_space_write(&address_space_memory, dram, MEMTXATTRS_UNSPECIFIED, pcm, n);
+        }
+    } else if (to == AMC_PORT_LOCAL_21) {
         n = MIN(n, AMC_PORT_BYTES - s->port_len);
         memcpy(s->port + s->port_len, pcm, n);
         s->port_len += n;
@@ -657,8 +663,10 @@ static void amc_decode_publish(IPodTouchAMCState *s)
      * 0x101004) enables the DE's completion and not engine 0's, and takes
      * each frame from its slot on that completion, as AMC 2.0's does; 6.1.3
      * enables 0x111000. So a frame goes by job unless the driver enabled
-     * the DE's completion and not engine 0's. */
-    bool jobs = s->rev21 && ((s->int_mask[0] & AMC_E0_DONE) || !(s->int_mask[0] & 4));
+     * the DE's completion and not engine 0's. On AMC 2.0 8C148 enables
+     * 0x45000 and collects by job, 7E18 0x1004 and doesn't. */
+    bool jobs = s->rev21 ? (s->int_mask[0] & AMC_E0_DONE) || !(s->int_mask[0] & 4) :
+                           (s->int_mask[0] & AMC_E0_DONE_20) != 0;
     unsigned slot = d->slot, offset = slot * d->capacity;
     if (jobs) {
         /* A slot holds the larger of a job and the program's capacity: an S16 mono frame's job (2 KiB,
@@ -1240,7 +1248,10 @@ static void ipod_touch_amc_write(void *opaque, hwaddr addr, uint64_t val,
  * 3:2: 2 = an AMC register, 1 = engine-local memory, 0 = the transfer unit.
  * The list runs at once; the job, {?, bytes, from, ?, to} (both engine-local),
  * is queued at its commit and moves the next frame the DE finishes, to the
- * output port when `to` is AMC_PORT_LOCAL_21. The driver takes the frame on
+ * output port when `to` is AMC_PORT_LOCAL_21. AMC 2.0 has no port: there a
+ * link waits for the frame itself (AMC_E0_ON_FRAME) and copies it to the
+ * client's buffer in DRAM, and the last one raises the engine's completion
+ * (8C148 8067df34). The driver takes the frame on
  * CDMA 0x17's completion. Engine 0 raises no completion of its own (the
  * driver enables 1 << 16, [this+0x46c], but that ISR path re-kicks before the
  * CDMA completion has released its IODMACommand: "line 3419" busy, a leaked
@@ -1255,16 +1266,27 @@ static bool amc_engine0(IPodTouchAMCState *s, uint32_t head)
     for (unsigned links = 0; head; links++) {
         uint32_t w[4];
         uint8_t data[64];
-        if (links == AMC_E0_LINKS || !amc_local(s, head & ~3u, sizeof(w)) ||
-            address_space_read(&address_space_memory, s->buf_base + (head & ~3u),
+        hwaddr link = amc_dma_addr(s, s->rev21 || (head & 2), head & ~3u, sizeof(w));
+        if (links == AMC_E0_LINKS || link == -1 ||
+            address_space_read(&address_space_memory, link,
                                MEMTXATTRS_UNSPECIFIED, w, sizeof(w))) {
             return false;
         }
         uint32_t control = le32_to_cpu(w[1]), src = le32_to_cpu(w[2]);
         uint32_t dst = le32_to_cpu(w[3]), bytes = control >> 16;
-        if (!bytes || bytes > sizeof(data) || (bytes & 3) ||
-            !amc_local(s, src, bytes) ||
-            address_space_read(&address_space_memory, s->buf_base + src,
+        hwaddr at = amc_dma_addr(s, s->rev21 || (control & 3) == 1, src, bytes);
+        if (!s->rev21 && ((control >> 7) & 31) == AMC_E0_ON_FRAME) {
+            if (!bytes || (bytes & 3) || (control & 15) != 1 || at == -1 || !amc_dram(s, dst, bytes) ||
+                s->xfers == AMC_XFER_QUEUE) {
+                return false;
+            }
+            uint32_t *x = s->xfer + 3 * s->xfers++;
+            x[0] = bytes; x[1] = at - s->buf_base; x[2] = dst;
+            s->e0_resume = le32_to_cpu(w[0]);
+            return true;
+        }
+        if (!bytes || bytes > sizeof(data) || (bytes & 3) || (!s->rev21 && (control & 3) > 1) || at == -1 ||
+            address_space_read(&address_space_memory, at,
                                MEMTXATTRS_UNSPECIFIED, data, bytes)) {
             return false;
         }
@@ -1281,13 +1303,20 @@ static bool amc_engine0(IPodTouchAMCState *s, uint32_t head)
             }
             break;
         case 1:     /* engine-local memory */
-            if (!amc_local(s, dst, bytes)) {
+            if (amc_dma_addr(s, true, dst, bytes) == -1) {
                 return false;
             }
-            address_space_write(&address_space_memory, s->buf_base + dst,
+            address_space_write(&address_space_memory, amc_dma_addr(s, true, dst, bytes),
                                 MEMTXATTRS_UNSPECIFIED, data, bytes);
             break;
-        default:    /* the transfer unit */
+        default:    /* DRAM on AMC 2.0, the transfer unit on 2.1 */
+            if (!s->rev21) {
+                if (!amc_dram(s, dst, bytes)) {
+                    return false;
+                }
+                address_space_write(&address_space_memory, dst, MEMTXATTRS_UNSPECIFIED, data, bytes);
+                break;
+            }
             if (dst != AMC_XFER_FIFO) {
                 return false;
             }
@@ -1323,6 +1352,9 @@ static bool amc_engine0(IPodTouchAMCState *s, uint32_t head)
                 return true;
             }
             break;
+        }
+        if (!s->rev21 && (control & AMC_E0_RAISE)) {
+            s->pending |= AMC_E0_DONE_20;
         }
         head = le32_to_cpu(w[0]);
     }
@@ -1460,6 +1492,8 @@ static uint64_t ipod_touch_amc_read(void *opaque, hwaddr addr, unsigned size)
          * and 2 read 0). Real 2.1 values are unmeasured; the driver needs only
          * its input bounce buffer at +0x20400 to translate. */
         res = AMC_APERTURE_21;
+    } else if (!s->rev21 && s->codec_decode && (addr == AMC_WINDOW_SIZE || addr == AMC_WINDOW_SIZE + AMC_POS_STRIDE)) {
+        res = addr == AMC_WINDOW_SIZE ? AMC_WINDOW0_20 : AMC_WINDOW1_20;
     } else {
         res = AMC_REG(addr);
     }
@@ -1565,8 +1599,11 @@ static void ipod_touch_amc_write(void *opaque, hwaddr addr, uint64_t val,
 #endif
         } else if (addr == 0x010 && val == 0x20) {
             /* Engine 0 acknowledges its completion the same way (the encoder program raises it). */
-            s->pending &= ~AMC_E0_DONE;
-        } else if (s->rev21 && addr == AMC_E0_HEAD) {
+            s->pending &= ~(s->rev21 ? AMC_E0_DONE : AMC_E0_DONE_20);
+        } else if (!s->rev21 && addr == 0x010 && val == AMC_CMD_START) {
+            /* Engine 0 is reset, as when a stream stops: its client's buffer may be gone. */
+            s->xfers = s->e0_resume = 0;
+        } else if (addr == AMC_E0_HEAD) {
             if (!amc_engine0(s, val)) {
                 warn_report("AMC: engine 0 command list rejected");
             }
