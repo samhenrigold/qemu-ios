@@ -264,6 +264,7 @@ struct MDM9x15State {
     uint8_t pds_last_state[2];
     int64_t pds_fix_due[MDM_INTERFACES + 1][256];
     int64_t pds_acquired_ms;    /* when the receiver has its first position, 0 before anyone asked */
+    bool pds_radio_on;          /* iOS switched the radio on since */
 
     MdmWmsInbox wms_inbox;
     uint8_t wms_events[MDM_INTERFACES + 1][256];
@@ -1012,21 +1013,30 @@ static bool mdm_voice_indicate(MDM9x15State *s, unsigned iface, uint8_t cid)
 
 /*
  * The receiver has its first position a moment after the network helps it, and without one only after a cold start's
- * minute. With a position at once, a phone still searching told iOS 8's CommCenter where it is: that looks up the LTE
- * channels around it in the table it downloads (LASD), aborts on one past 65535, and did so again at each of its
- * restarts, while SpringBoard waited for it with the Home button's presses.
+ * minute, counted from when iOS switches the radio on. With a position at once, a phone still searching told iOS 8's
+ * CommCenter where it is: that looks up the LTE channels around it in the table it downloads (LASD), aborts on one past
+ * 65535, and did so again at each of its restarts, while SpringBoard waited for it with the Home button's presses. In
+ * low power mode, which airplane mode and a slow start look alike in, it takes two minutes.
  */
 #define MDM_PDS_ASSISTED_MS 3000
 #define MDM_PDS_COLD_MS 60000
+#define MDM_PDS_LOW_POWER_MS 120000
 static bool mdm_pds_acquired(MDM9x15State *s, int64_t now)
 {
     if (!s->pds_acquired_ms) {
+        s->pds_acquired_ms = now + MDM_PDS_LOW_POWER_MS;
+    }
+    if (now >= s->pds_acquired_ms) {
+        return true;
+    }
+    if (s->baseband->bb.cfun == 1 && !s->pds_radio_on) {
+        s->pds_radio_on = true;
         s->pds_acquired_ms = now + MDM_PDS_COLD_MS;
     }
     if (mdm_registered(&s->baseband->bb)) {
         s->pds_acquired_ms = MIN(s->pds_acquired_ms, now + MDM_PDS_ASSISTED_MS);
     }
-    return now >= s->pds_acquired_ms;
+    return false;
 }
 
 static uint8_t mdm_pds_tracking_state(const MDM9x15State *s)
@@ -4029,6 +4039,7 @@ static void mdm_update_power(MDM9x15State *s)
         memset(s->nas, 0, sizeof(s->nas));
         mdm_pds_reset(s);
         s->pds_acquired_ms = 0;
+        s->pds_radio_on = false;
         memset(s->dms_mode_events, 0, sizeof(s->dms_mode_events));
         memset(s->dms_mode_notified, 0, sizeof(s->dms_mode_notified));
         memset(s->next_cid, 0, sizeof(s->next_cid));
