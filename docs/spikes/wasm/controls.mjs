@@ -6,7 +6,10 @@ import { devicePicker, kindOf } from './devices.mjs';
 export const GLASS = { width: 320, height: 480 };
 const FINGERS = 5;            // the digitizer's
 const PRESS_MS = 100;         // the guest looks that long before it takes a button for pressed
-const PINCH_APART = 0.12, PINCH_LEAST = 0.01, PINCH_MOST = 0.6;  // of the width, from the middle: the Mac app's
+// A trackpad's pinch starts with the fingers close to open, and far apart to close. In points, across what is on the glass,
+// whose ends may be bars that would take a finger. iPhone OS 3 zooms by how far they move and not by the ratio: e-fold for
+// so many points, measured in Photos.
+const PINCH_OPENS = 30, PINCH_CLOSES = 290, PINCH_LEAST = 6, ZOOMS_IN_3 = 370;
 const GRAVITY = 9.81, SHAKE_G = 2;
 // iPhone OS looks ten times a second. A push wakes it, and it takes for a shake what then differs each time, for less than
 // a second, and ends.
@@ -165,27 +168,33 @@ export function takeControls(M, { device, devices }, log) {
   for (const up of ['pointerup', 'pointercancel']) canvas.addEventListener(up, (e) => finger('u', e.pointerId, ...at(e)));
 
   // The trackpad's pinch: Chrome's is a wheel with Ctrl, Safari's its own events, which a phone sends as well.
-  let apart = 0, middle, ending;
+  let apart = 0, middle, along, ending;
   const pinch = (phase) => {
-    for (const side of [-1, 1]) finger(phase, `pinch${side}`, middle[0] + side * apart * GLASS.width, middle[1]);
+    for (const side of [-1, 1]) finger(phase, `pinch${side}`, ...middle.map((place, i) => place + (i === along ? side * apart / 2 : 0)));
     if (phase === 'u') apart = 0;
   };
-  const pinchTo = (e, width) => {
-    const starts = !apart;
-    if (starts) middle = at(e);
-    if (starts) apart = PINCH_APART;
-    if (starts) pinch('d');
-    apart = clamp(width(apart), PINCH_LEAST, PINCH_MOST);
+  const pinchBy = (e, change) => {
+    if (!apart) {
+      if (change === 1) return;
+      middle = at(e);
+      along = Number(canvas.dataset.turn ?? 0) % 180 ? 1 : 0;
+      const room = 2 * Math.min(middle[along], [GLASS.width, GLASS.height][along] - middle[along]);
+      apart = change > 1 ? PINCH_OPENS : clamp(room, PINCH_OPENS, PINCH_CLOSES);
+      pinch('d');
+    }
+    apart = clamp(device.os.startsWith('3.') ? apart + ZOOMS_IN_3 * Math.log(change) : apart * change, PINCH_LEAST, [GLASS.width, GLASS.height][along]);
     pinch('m');
   };
   const pinchEnds = () => { if (apart) pinch('u'); };
   const onPhone = matchMedia('(pointer: coarse)');
+  let scale = 1;
   for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
     canvas.addEventListener(type, (e) => {
       still(e);
       if (onPhone.matches) return;
       if (type === 'gestureend') pinchEnds();
-      else pinchTo(e, () => PINCH_APART * e.scale);
+      else pinchBy(e, type === 'gesturestart' ? 1 : e.scale / scale);
+      scale = type === 'gesturechange' ? e.scale : 1;
     });
   }
 
@@ -195,7 +204,7 @@ export function takeControls(M, { device, devices }, log) {
     still(e);
     clearTimeout(ending);
     if (e.ctrlKey) {
-      pinchTo(e, (now) => now * Math.exp(-clamp(e.deltaY, -25, 25) / 100));
+      pinchBy(e, Math.exp(-clamp(e.deltaY, -25, 25) / 100));
       ending = setTimeout(pinchEnds, WHEEL_ENDS);
       return;
     }

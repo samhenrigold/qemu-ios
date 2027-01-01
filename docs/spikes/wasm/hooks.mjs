@@ -238,11 +238,11 @@ export function connect(guest, M, { env, device }, log) {
 
   // The tab out of sight: the machine rests, and its sound with it. An install goes on after it.
   const minute = () => Math.floor(Date.now() / 60000);
-  let hasRegion = false, left = minute();
+  let hasClock = false, hasRegion = false, left = minute();
   const rest = () => {
     tell('z', document.hidden ? 1 : 0);
     if (document.hidden) left = minute();
-    else if (hasRegion && left !== minute()) follow().catch(failed('region'));
+    else if (hasClock && left !== minute()) follow().catch(failed('region'));
   };
   document.addEventListener('visibilitychange', rest);
   if (document.hidden) rest();
@@ -300,6 +300,7 @@ export function connect(guest, M, { env, device }, log) {
   // The clock in the status bar is otherwise as it was until the guest's next full minute.
   const follow = async () => {
     await guest.agent(`settime ${Math.round(Date.now() / 1000)}`);
+    if (!hasRegion) return;
     log(`page: region ${(await run(REGION, ...region())).trim()}`);
   };
 
@@ -310,9 +311,8 @@ export function connect(guest, M, { env, device }, log) {
     if (device.typing && env.IT_TYPEIN) await guest.agent(`put ${TYPEIN} 755`, await file(env.IT_TYPEIN));
     const bundle = address().get('open');
     if (bundle && /^[\w.-]{1,255}$/.test(bundle)) await guest.agent(`launch ${bundle}`).catch(failed('open'));
-    if (!env.IT_REGION) return;
-    await guest.agent(`put ${REGION} 755`, await file(env.IT_REGION));
-    hasRegion = true;
+    hasClock = true;
+    if (device.files && env.IT_REGION) await guest.agent(`put ${REGION} 755`, await file(env.IT_REGION)).then(() => { hasRegion = true; });
     await follow();
   };
 }

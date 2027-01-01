@@ -701,6 +701,8 @@ config IPOD_TOUCH_USB
 
 config IPAD1
     bool
+    select SPLIT_IRQ
+    select OR_IRQ
     select PL192
     select IPOD_TOUCH_USB
     select EXYNOS4

@@ -219,13 +219,24 @@ three reloads, and as much a minute later. iOS ends a page at 2 GB. So that load
 Cross-Origin-Opener-Policy: each way is then another browsing context group, for which WebKit takes a new process, and the
 old one ends. A site has to serve such a page too, without that header. It keeps the address's fragment.
 
+## Devices
+
+`play.sh BUILD devices` serves every prepared device from one port, with machine.py's description of each. devices.mjs has the
+choice: `#device=n18ap-9B206` in the address shows that one, without it the first is shown (the iPod touch 2G with 3.1.3).
+Another device is a new page, through /again. `#open=BUNDLE` and `#q=SEARCH` go with it.
+- A device without an App Store (1.0, 1.1.4) has no list. A search goes on with what only another device here runs, and its
+  button switches there.
+- What a device lacks is not offered: typing, files, volume, shake.
+- To add one: a saved state NAME-home as save-home.py makes it, its board in machine.py, and a body in controls.mjs (BODIES)
+  and archive.css, or none.
+
 ## Controls
 
 controls.mjs is the iPod in the visitor's hands.
 - Up to five fingers touch. On a computer the trackpad's pinch is two fingers around the pointer (also the mouse's wheel
   with Ctrl), and its scroll is one finger that drags: the browser doesn't tell when the fingers leave, so ever smaller
   steps at speed count as that, and the guest's own inertia takes over.
-- H is Home, L sleep, + and - the volume, S a shake, the arrow keys tilt, R turns. A phone is
+- H is Home, L sleep, + and - the volume, S a shake, the arrow keys tilt, R turns. The first iPhone has its ring switch. A phone is
   tilted and shaken itself: the iPod reads what the phone's accelerometer does, and a shake as one that 3.1.3 takes.
 - With a mouse and enough room the iPod is drawn around its picture, and its own buttons work. Otherwise Home stands below
   or beside it and the rest is behind the button with three dots, where the screenshot is too.
