@@ -13,7 +13,7 @@ export const PHOTOS = 'com.apple.mobileslideshow';
 // The apps of the system that get theirs, before they first open: it_install.c has the same. [words, folder, what, its place there]
 export const SYSTEM = new Map([
   ['com.apple.mobilenotes', ['notes', 'Library/Notes', /./, 'Notes/']],
-  ['com.apple.mobilesafari', ['bookmarks', 'Library/Safari', /^Bookmarks\.db(-journal)?$/, '']],
+  ['com.apple.mobilesafari', ['bookmarks', 'Library/Safari', /^Bookmarks\.plist$/, '']],
   ['com.apple.mobiletimer', ['alarms and clocks', 'Library/Preferences', /^com\.apple\.mobiletimer\.plist$/, '']],
   ['com.apple.weather', ['cities', 'Library/Preferences', /^com\.apple\.weather\.plist$/, '']],
 ]);
@@ -21,6 +21,7 @@ const USER = ['private/var/mobile', 'mobile'];
 const NOT_YET = [
   ['contacts', 'Library/AddressBook', /^AddressBook(Images)?\.sqlitedb$/],
   ['calendar events', 'Library/Calendar', /^Calendar\.sqlitedb$/],
+  ['bookmarks', 'Library/Safari', /^Bookmarks\.db$/],  // from iOS 4
   ['voice memos', 'Media/Recordings', /\.(m4a|caf)$/i],
   ['songs', 'Media/iTunes_Control/Music', /./],
 ];
@@ -130,9 +131,8 @@ export async function readDisk(readBlocks, readBase, each, log) {
 
   for (const [bundle, [what, path, is, at]] of SYSTEM) {
     await part(what, async () => {
+      if (!(await added(path, is)).length) return;
       const found = [...await filesIn(now, path)].filter(([name]) => is.test(name));
-      if (!found.length || !(await added(path, is)).length) return;
-      if (!at && found.length > 1) throw new Error('in the middle of a write');  // shortcut: a journal beside it; give both when it happens
       await take(bundle, found.map(([name, file]) => [at + name, file]), what);
     });
   }
@@ -167,6 +167,11 @@ export async function readDisk(readBlocks, readBase, each, log) {
       if ((await added(path, is)).length) lost.add(what);
     });
   }
+  await part('the rest', async () => {
+    const rest = (await added('Library', /^(?!Caches\/|Logs\/|Notes\/)/)).map(([name]) => name);
+    log(`page: not taken from the old one's Library: ${rest.slice(0, 40).join(', ')}`);
+  });
+  lost.delete('the rest');
   return [...lost];
 }
 

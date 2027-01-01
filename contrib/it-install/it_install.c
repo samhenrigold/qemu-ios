@@ -91,7 +91,7 @@ static int give_back(const char *from, const char *bundle)
 {
     static const char *const own[][3] = {
         { "com.apple.mobilenotes", "Notes", "." },
-        { "com.apple.mobilesafari", "Bookmarks.db", "Safari" },
+        { "com.apple.mobilesafari", "Bookmarks.plist", "Safari" },
         { "com.apple.mobiletimer", "com.apple.mobiletimer.plist", "Preferences" },
         { "com.apple.weather", "com.apple.weather.plist", "Preferences" },
     };
