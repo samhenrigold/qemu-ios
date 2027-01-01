@@ -68,6 +68,7 @@ int main(void)
     s.timer = &timer;
     s.rext = 499000;
     s.lux = 300;
+    s.steady = 1;
 
     /* CONTROL holds what is written and reads back from its own address. */
     wr(LIGHTSENSOR_CONTROL, 0x04);
@@ -129,6 +130,19 @@ int main(void)
         tick();
         assert(!irq_level);
     }
+    /* The 16th reading outside it is the last at the sensor's own pace; one inside brings that back. */
+    s.steady = 16;
+    s.lux = 300;
+    for (int i = 0; i < 16; i++) {
+        assert(timer.when == now + 998000000);
+        now = timer.when;
+        tick();
+    }
+    assert(irq_level && timer.when == now + 16 * 998000000LL);
+    s.lux = 60;
+    now = timer.when;
+    tick();
+    assert(timer.when == now + 998000000);
     /* Power-down stops converting. */
     wr(LIGHTSENSOR_COMMAND, LIGHTSENSOR_CMD_ENABLE | LIGHTSENSOR_CMD_ADC_PD);
     assert(!timer.pending);

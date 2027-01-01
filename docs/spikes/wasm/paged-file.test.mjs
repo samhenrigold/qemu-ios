@@ -79,18 +79,32 @@ test('erased pages share their zeroes, and writing into one leaves the others', 
   assert.deepEqual(fetched, []);
 });
 
-test('drains a file read in order, and refuses to go back', () => {
-  const chunks = [source.slice(0, 5), source.slice(5, 5000), source.slice(5000, 5001), source.slice(5001, 9000)];
-  const ops = drainOps(chunks), heap = new Int8Array(new SharedArrayBuffer(9000));
-  assert.equal(ops.read(null, heap, 0, 3, 0), 3);
-  assert.equal(chunks.length, 4);
-  assert.equal(ops.read(null, heap, 3, 4998, 3), 4998);
-  assert.equal(chunks.length, 1);
-  assert.throws(() => ops.read(null, heap, 0, 1, 0));
-  assert.equal(ops.read(null, heap, 5001, 9000, 5001), 3999);
-  assert.equal(ops.read(null, heap, 0, 10, 9000), 0);
-  assert.deepEqual(Uint8Array.from(heap), source.slice(0, 9000));
-  assert.equal(chunks.length, 0);
+test('reads a file in order while it downloads, a few pieces ahead and no more', async () => {
+  const size = 50e6, whole = Uint8Array.from({ length: size }, (_, i) => i * 31 + (i >> 12)), heap = new Uint8Array(size);
+  let collected = 0;
+  const fetched = [], again = new Error('again'), turn = () => new Promise((done) => setTimeout(done));
+  const ops = drainOps(size, async (start, end) => {
+    fetched.push(start);
+    return whole.slice(start, end);
+  }, () => collected++, () => again);
+  assert.throws(() => ops.read(null, heap, 0, 3, 0), again);
+  await turn();
+  const ahead = fetched.length;
+  let at = 0;
+  for (let waits = 0; at < size;) {
+    try {
+      at += ops.read(null, heap, at, 32768 + 5, at);
+    } catch (e) {
+      assert.equal(e, again);
+      assert.ok(waits++ < 100);
+      await turn();
+    }
+    assert.ok(fetched.at(-1) <= at + ahead * 4 * 2 ** 20);
+  }
+  assert.ok(Buffer.from(heap).equals(Buffer.from(whole)));
+  assert.equal(collected, 3);
+  assert.equal(ops.read(null, heap, 0, 10, size), 0);
+  assert.throws(() => ops.read(null, heap, 0, 1, 0), /gone/);
 });
 
 test('a run that starts with a byte order mark comes whole', () => {

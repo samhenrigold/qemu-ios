@@ -36,6 +36,7 @@ async function phone() {
 }
 
 const device = await phone();
+let told = false;
 async function open() {
   const port = (PHONE_PORT & 0xff) << 8 | PHONE_PORT >> 8;
   for (;;) {
@@ -45,6 +46,8 @@ async function open() {
       await new Promise((later) => setTimeout(later, 200));
       continue;
     }
+    if (!told) console.log('relay: connected');
+    told = true;
     let used = false;
     tunnel.on('error', () => {});
     tunnel.on('close', () => { if (!used) open(); });

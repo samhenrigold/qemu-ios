@@ -1,0 +1,339 @@
+// The iPod in the visitor's hands: fingers on the glass, a computer's trackpad and keys, tilt and shake, and the buttons.
+// Places on the glass are the guest's, in points, upright however the picture is turned.
+
+export const GLASS = { width: 320, height: 480 };
+const FINGERS = 5;            // the digitizer's
+const PRESS_MS = 100;         // the guest looks that long before it takes a button for pressed
+const PINCH_APART = 0.12, PINCH_LEAST = 0.01, PINCH_MOST = 0.6;  // of the width, from the middle: the Mac app's
+const GRAVITY = 9.81, SHAKE_G = 2;
+// iPhone OS looks ten times a second. A push wakes it, and it takes for a shake what then differs each time, for less than
+// a second, and ends.
+const PUSH_MS = 100, SHAKE = [1, 0, 0, 0, 1, 0, -1, 0, 1, 0, -1, 0, 0, 0];
+// A hand's shake: so strong, one after the other within these times, so many. Steering, steps and a phone set down stay out.
+const SWING_G = 2, SWING_MS = [50, 180], SWINGS = 5;
+const WHEEL_ENDS = 120;       // ms without a wheel event: the browser does not tell that the fingers left
+const clamp = (value, least, most) => Math.min(Math.max(value, least), most);
+const onGlass = (x, y) => [clamp(x, 0, GLASS.width - 1), clamp(y, 0, GLASS.height - 1)];
+
+// The iPod around its picture, in the picture's pixels and from its corner: the Mac app's flat art. Its middle is the
+// picture's. Where there is a mouse and the whole of it fits, its own buttons are the page's.
+const BODY = { width: 397, height: 710, edge: 12 };
+
+// Each of the iPod's pixels gets a whole number of the screen's, and its edges fall between two of them. data-turn is how
+// far its picture is turned (hooks.mjs).
+export function fitScreen() {
+  const canvas = document.getElementById('screen'), ratio = devicePixelRatio, coarse = matchMedia('(pointer: coarse)').matches;
+  const box = canvas.parentElement, alone = box === document.body;  // archive.mjs gives it a box of its own
+  const beside = alone && coarse && innerWidth > innerHeight;  // Home, as in the page's style
+  const turned = Number(canvas.dataset.turn ?? 0), across = turned % 180 !== 0;
+  const fits = (width, height, [w, h]) => ratio * Math.min(width / (across ? h : w), height / (across ? w : h));
+  const device = box.parentElement, whole = alone || coarse ? 0 : Math.floor(fits(device.clientWidth, device.clientHeight, [BODY.width + BODY.edge, BODY.height + BODY.edge]));
+  const body = whole >= ratio;
+  document.body.classList.toggle('with-body', body);
+  const width = box.clientWidth - (beside ? 208 : 0), height = alone ? innerHeight - (coarse && !beside ? 64 : 0) : box.clientHeight;
+  const most = fits(width, height, [GLASS.width, GLASS.height]);
+  const scale = body ? whole : Math.floor(most) || most;  // smaller than its own pixels rather than cut off
+  box.style.setProperty('--pixel', `${scale / ratio}px`);
+  box.style.setProperty('--turn', `${-turned}deg`);
+  canvas.style.width = `${GLASS.width * scale / ratio}px`;
+  canvas.style.height = `${GLASS.height * scale / ratio}px`;
+  canvas.style.rotate = `${-turned}deg`;
+  const aside = (GLASS.height - GLASS.width) / 2 * scale / ratio;
+  canvas.style.margin = across ? `${-aside}px ${aside}px` : '';
+  canvas.style.translate = '';
+  const { x, y } = canvas.getBoundingClientRect(), off = (at) => (Math.round((at) * ratio) - at * ratio) / ratio;
+  canvas.style.translate = `${off(x + scrollX)}px ${off(y + scrollY)}px`;
+}
+
+// Each finger has the lowest number that is free, for as long as it is down.
+export class Fingers {
+  #ids = Array(FINGERS).fill(null);
+
+  press(id) {
+    const n = this.#ids.indexOf(null);
+    if (n >= 0) this.#ids[n] = id;
+    return n;
+  }
+
+  of(id) {
+    return this.#ids.indexOf(id);
+  }
+
+  release(id) {
+    const n = this.of(id);
+    if (n >= 0) this.#ids[n] = null;
+    return n;
+  }
+}
+
+// A scroll as one finger that drags the content, like the Mac app's ScrollDrag: down under the pointer, but with half the
+// glass ahead of it. The browser does not say when the fingers left the trackpad and only its own inertia goes on. Ever
+// smaller steps at speed tell that: the finger lifts there, the guest's inertia takes over, and the rest is dropped.
+// At the edge a finger that is not done starts again on the other side.
+export class Stroke {
+  #point = null;
+  #thrown = false;
+  #falling = 0;
+  #size = 0;
+  #most = 0;
+  #last = -Infinity;
+
+  move(dx, dy, at, now) {
+    const size = Math.hypot(dx, dy), since = now - this.#last, steps = [];
+    if (!size) return steps;
+    if (since > WHEEL_ENDS || size > this.#size * 1.5 + 2) {
+      this.#falling = this.#most = 0;
+      this.#thrown = false;
+    }
+    this.#falling = size <= this.#size ? this.#falling + 1 : 0;
+    this.#most = Math.max(this.#most, size);
+    this.#size = size;
+    this.#last = now;
+    if (this.#thrown) return steps;
+    if (!this.#point) {
+      this.#point = [...at];
+      const along = Math.abs(dx) >= Math.abs(dy) ? 0 : 1, half = [GLASS.width, GLASS.height][along] / 2, ahead = [dx, dy][along] > 0 ? Math.min : Math.max;
+      this.#point[along] = ahead(at[along], half);
+      steps.push(['d', ...this.#point]);
+    }
+    const [x, y] = [this.#point[0] + dx, this.#point[1] + dy];
+    this.#point = onGlass(x, y);
+    steps.push(['m', ...this.#point]);
+    const fast = size / Math.max(Math.min(since, 50), 8) > 0.5, edge = x !== this.#point[0] || y !== this.#point[1];
+    if (fast && size < this.#most * 0.9 && this.#falling >= (edge ? 2 : 4)) this.#thrown = true;
+    return this.#thrown || edge ? [...steps, ...this.end()] : steps;
+  }
+
+  end() {
+    const point = this.#point;
+    this.#point = null;
+    return point ? [['u', ...point]] : [];
+  }
+}
+
+// A hand that shakes the phone: how many pushes back and forth so far, SWINGS of them at the end; 0 while it only moves.
+export class Swings {
+  #held = null;
+  #last = null;
+  #at = -Infinity;
+  #count = 0;
+
+  feel(g, now) {
+    this.#held = this.#held?.map((along, i) => along + (g[i] - along) / 20) ?? g;
+    const push = g.map((along, i) => along - this.#held[i]), back = this.#last?.reduce((sum, along, i) => sum + along * push[i], 0) < 0;
+    if (Math.hypot(...push) < SWING_G) return 0;
+    const since = now - this.#at, goesOn = this.#count < SWINGS && since < SWING_MS[1];
+    if (goesOn && (!back || since < SWING_MS[0])) return this.#count;
+    this.#count = goesOn ? this.#count + 1 : 1;
+    this.#last = push;
+    this.#at = now;
+    return this.#count;
+  }
+}
+
+export function takeControls(M, log) {
+  const canvas = document.getElementById('screen'), fingers = new Fingers();
+  const send = (op, x = 0, y = 0) => M._spike_live(op.charCodeAt(0), op.charCodeAt(1) || 0, Math.round(x), Math.round(y));
+  const at = (e) => [e.offsetX * GLASS.width / canvas.clientWidth, e.offsetY * GLASS.height / canvas.clientHeight];
+  const finger = (phase, id, x, y) => {
+    const n = phase === 'd' ? fingers.press(id) : phase === 'u' ? fingers.release(id) : fingers.of(id);
+    if (n >= 0) send(`${phase}${n}`, ...onGlass(x, y));
+  };
+  const still = (e) => e.preventDefault();
+  const capture = (element, { pointerId }) => {
+    try {
+      element.setPointerCapture(pointerId);
+    } catch {}  // it is gone already
+  };
+
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button) return;
+    capture(canvas, e);
+    finger('d', e.pointerId, ...at(e));
+  });
+  canvas.addEventListener('pointermove', (e) => finger('m', e.pointerId, ...at(e)));
+  for (const up of ['pointerup', 'pointercancel']) canvas.addEventListener(up, (e) => finger('u', e.pointerId, ...at(e)));
+
+  // The trackpad's pinch: Chrome's is a wheel with Ctrl, Safari's its own events, which a phone sends as well.
+  let apart = 0, middle, ending;
+  const pinch = (phase) => {
+    for (const side of [-1, 1]) finger(phase, `pinch${side}`, middle[0] + side * apart * GLASS.width, middle[1]);
+    if (phase === 'u') apart = 0;
+  };
+  const pinchTo = (e, width) => {
+    const starts = !apart;
+    if (starts) middle = at(e);
+    if (starts) apart = PINCH_APART;
+    if (starts) pinch('d');
+    apart = clamp(width(apart), PINCH_LEAST, PINCH_MOST);
+    pinch('m');
+  };
+  const pinchEnds = () => { if (apart) pinch('u'); };
+  const onPhone = matchMedia('(pointer: coarse)');
+  for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
+    canvas.addEventListener(type, (e) => {
+      still(e);
+      if (onPhone.matches) return;
+      if (type === 'gestureend') pinchEnds();
+      else pinchTo(e, () => PINCH_APART * e.scale);
+    });
+  }
+
+  const stroke = new Stroke();
+  const drag = (steps) => steps.forEach(([phase, x, y]) => finger(phase, 'scroll', x, y));
+  canvas.addEventListener('wheel', (e) => {
+    still(e);
+    clearTimeout(ending);
+    if (e.ctrlKey) {
+      pinchTo(e, (now) => now * Math.exp(-clamp(e.deltaY, -25, 25) / 100));
+      ending = setTimeout(pinchEnds, WHEEL_ENDS);
+      return;
+    }
+    const line = e.deltaMode ? 16 : 1, scale = canvas.clientWidth / GLASS.width / line, turn = Number(canvas.dataset.turn ?? 0) * Math.PI / 180;
+    const [dx, dy] = [-e.deltaX / scale, -e.deltaY / scale], [cos, sin] = [Math.cos(turn), Math.sin(turn)];
+    drag(stroke.move(dx * cos - dy * sin, dx * sin + dy * cos, at(e), e.timeStamp));
+    ending = setTimeout(() => drag(stroke.end()), WHEEL_ENDS);
+  }, { passive: false });
+
+  // A button of the iPod's: on the page, or a key.
+  const held = new Map();
+  const press = (op) => {
+    if (held.has(op)) return;
+    held.set(op, performance.now());
+    send(`${op}d`);
+  };
+  const letGo = (op) => {
+    if (!held.has(op)) return;
+    const pressed = held.get(op);
+    held.delete(op);
+    setTimeout(() => send(`${op}u`), Math.max(0, pressed + PRESS_MS - performance.now()));
+  };
+  const button = (element, op) => {
+    element.addEventListener('pointerdown', (e) => {
+      if (e.button) return;
+      capture(element, e);
+      press(op);
+    });
+    for (const up of ['pointerup', 'pointercancel']) element.addEventListener(up, () => letGo(op));
+    // From the keyboard, which presses no pointer.
+    element.addEventListener('click', (e) => {
+      if (e.detail) return;
+      press(op);
+      letGo(op);
+    });
+  };
+  // In g, as the phone's own sensor has them: x to the right, y up, z out of the glass.
+  let felt = '';
+  const feel = (...g) => {
+    const [x, y, z] = g.map((along) => clamp(Math.round(along * 64), -128, 127));
+    if (felt === (felt = `${[x, y, z]}`)) return;  // a phone that lies still tells it 60 times a second
+    M._spike_live(119, z & 255, x, y);
+  };
+  // Back and forth across gravity, then held as before. A phone's shake becomes this too: of a hand's own pushes, looked at
+  // ten times a second, 3.1.3 takes few. So the strong ones wait until it is clear what they are.
+  let shaking;
+  const shake = () => {
+    if (shaking) return;
+    const start = performance.now(), roll = Number(canvas.dataset.turn ?? 0) * Math.PI / 180;
+    shaking = setInterval(() => {
+      const push = SHAKE_G * SHAKE[Math.floor((performance.now() - start) / PUSH_MS)];
+      if (!isNaN(push)) return feel(push * Math.cos(roll) - Math.sin(roll), -push * Math.sin(roll) - Math.cos(roll), push / 2);
+      clearInterval(shaking);
+      shaking = null;
+      tilt();
+    }, 15);
+  };
+
+  const shell = document.createElement('div');
+  shell.id = 'shell';
+  for (const [name, op] of [['Home', 'h'], ['Sleep', 'l'], ['Volume Up', '+'], ['Volume Down', '-']]) {
+    const element = Object.assign(document.createElement('button'), { type: 'button', ariaLabel: name, className: name.toLowerCase().replace(' ', '-') });
+    button(element, op);
+    shell.append(element);
+  }
+  canvas.before(shell);
+
+  const home = document.getElementById('home'), more = document.createElement('button'), menu = document.createElement('div');
+  button(home, 'h');
+  Object.assign(more, { id: 'more', type: 'button', ariaLabel: 'More', popoverTargetElement: menu });
+  Object.assign(menu, { id: 'menu', popover: 'auto' });
+  const item = (text, does) => {
+    const element = Object.assign(document.createElement('button'), { type: 'button', textContent: text });
+    menu.append(element);
+    if (does.length === 1) button(element, does);
+    else element.onclick = does;
+    return element;
+  };
+  item('Screenshot', () => takePicture(canvas).catch((e) => log(`page: screenshot: ${e}`)));
+  const louder = [item('Volume Up', '+'), item('Volume Down', '-')];
+  for (const element of [item('Sleep', 'l'), ...louder]) element.className = 'on-body';
+  if (!onPhone.matches) item('Shake', shake);
+  home.after(more, menu);
+  menu.addEventListener('click', (e) => { if (e.target !== menu && !louder.includes(e.target)) menu.hidePopover(); });
+  menu.addEventListener('beforetoggle', () => {
+    const { top, bottom, left, right } = more.getBoundingClientRect(), above = top > innerHeight / 2 || right > innerWidth / 2;
+    Object.assign(menu.style, above ? { inset: `auto ${innerWidth - right}px ${innerHeight - top + 8}px auto`, maxHeight: `${top - 16}px` }
+      : { inset: `${bottom + 8}px auto auto ${left}px`, maxHeight: `${innerHeight - bottom - 16}px` });
+  });
+
+  const swings = new Swings();
+  followMotion((...g) => {
+    if (shaking) return;
+    const count = swings.feel(g, performance.now());
+    if (!count) feel(...g);
+    else if (count === SWINGS) shake();
+  }, log);
+
+  const KEYS = { h: 'h', l: 'l', '=': '+', '+': '+', '-': '-' }, arrows = new Set();
+  const roll = (from) => ((Number(canvas.dataset.turn ?? 0) + from + 540) % 360) - 180;
+  const tilt = () => send('a', roll(25 * (arrows.has('ArrowLeft') - arrows.has('ArrowRight'))), 25 * (arrows.has('ArrowDown') - arrows.has('ArrowUp')));
+  for (const type of ['keydown', 'keyup']) {
+    addEventListener(type, (e) => {
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.('#archive, #menu')) return;
+      const down = type === 'keydown';
+      if (KEYS[e.key]) (down ? press : letGo)(KEYS[e.key]);
+      if (e.key === 's' && down) shake();
+      if (!e.key.startsWith('Arrow')) return;
+      still(e);
+      arrows[down ? 'add' : 'delete'](e.key);
+      tilt();
+    });
+  }
+}
+
+// The picture as it is seen, in the iPod's own pixels: shared from a phone, saved on a computer.
+async function takePicture(canvas) {
+  const turned = Number(canvas.dataset.turn ?? 0), [w, h] = turned % 180 ? [canvas.height, canvas.width] : [canvas.width, canvas.height];
+  const picture = new OffscreenCanvas(w, h), context = picture.getContext('2d');
+  context.translate(w / 2, h / 2);
+  context.rotate(-turned * Math.PI / 180);
+  context.drawImage(canvas, -canvas.width / 2, -canvas.height / 2);
+  const time = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace('T', ' at ').replaceAll(':', '.');
+  const file = new File([await picture.convertToBlob({ type: 'image/png' })], `iPod ${time}.png`, { type: 'image/png' });
+  if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
+    await navigator.share({ files: [file] }).catch((e) => { if (e.name !== 'AbortError') throw e; });
+    return;
+  }
+  const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(file), download: file.name });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+
+// What a phone feels, which the iPod then feels, once a touch has let Safari ask for it.
+function followMotion(feel, log) {
+  const follow = ({ accelerationIncludingGravity }) => {
+    const { x, y, z } = accelerationIncludingGravity ?? {};
+    if (x != null) feel(x / GRAVITY, y / GRAVITY, z / GRAVITY);  // a computer has none
+  };
+  if (!window.DeviceMotionEvent?.requestPermission) {
+    addEventListener('devicemotion', follow);
+    return;
+  }
+  // Safari asks only from a finished tap: touchend or click, and not pointerup.
+  const ask = (e) => !e.target.closest?.('#archive') && DeviceMotionEvent.requestPermission().then((answer) => {
+    log(`page: motion ${answer}`);
+    for (const type of ['touchend', 'click']) removeEventListener(type, ask, true);
+    if (answer === 'granted') addEventListener('devicemotion', follow);
+  }, (e) => log(`page: motion not asked: ${e}`));
+  for (const type of ['touchend', 'click']) addEventListener(type, ask, true);
+}

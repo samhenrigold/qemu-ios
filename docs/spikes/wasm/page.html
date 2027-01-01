@@ -14,7 +14,8 @@
 <style>
   .live { margin: 0; height: 100vh; display: grid; place-items: center; background: #222; }
   .live canvas { image-rendering: pixelated; touch-action: none; user-select: none; }
-  #home { display: none; }
+  #screen.dark { filter: brightness(0); }
+  #home, #more { display: none; }
   .live:has(#apps:not([hidden])) { grid-template-columns: 1fr 20rem; }
   #apps { align-self: stretch; margin: 0; padding: 1rem; list-style: none; background: #fff; font: 1rem system-ui; overflow: auto; }
   #apps li { display: grid; grid-template-columns: 3rem 1fr auto; gap: .75rem; align-items: center; padding: .5rem 0; }
@@ -39,6 +40,7 @@
 import { drainOps, fetchBytes, Nand, PAGE, RUN } from './paged-file.mjs';
 import { Guest, listApps } from './apps.mjs';
 import { showArchive } from './archive.mjs';
+import { fitScreen, takeControls } from './controls.mjs';
 import { connect } from './hooks.mjs';
 
 if (leaving) await new Promise(() => {});
@@ -54,7 +56,7 @@ const since = () => `${(performance.now() / 1000).toFixed(2)} s after navigation
 const finish = async (code) => {
   await sending;
   await fetch('/done', { method: 'POST', body: `${code}` });
-  location.replace('about:blank');  // a page left open in Safari keeps its memory
+  location.replace('/leave');  // at about:blank, Safari keeps this page's process and its memory
 };
 
 // A page that can't go on says so where the screen was, and stops the emulator's threads, which would go on without it.
@@ -109,11 +111,12 @@ const warmed = man.env.IT_WEBGL_PROGRAMS && new Promise((done) => {
   setTimeout(done, 10000, 'not ready');
 });
 const data = await Promise.all(man.files.map((p) => fetch(`/f${p}`).then((r) => r.arrayBuffer())));
-const STATE_CHUNK = 4 << 20, state = [];
-for (let at = 0; at < man.stateSize; at += STATE_CHUNK) {
-  const reply = await fetch(`/f${man.state}`, { headers: { Range: `bytes=${at}-${Math.min(at + STATE_CHUNK, man.stateSize) - 1}` } });
-  state.push(new Uint8Array(await reply.arrayBuffer()));
+async function fetchState(start, end) {
+  const reply = await fetch(`/f${man.state}`, { headers: { Range: `bytes=${start}-${end - 1}` } });
+  if (!reply.ok) throw new Error(`the state: ${reply.status}`);
+  return new Uint8Array(await reply.arrayBuffer());
 }
+const state = man.state && drainOps(man.stateSize, fetchState, collectGarbage, () => new FS.ErrnoError(6), (e) => fail(reason(`${e}`), `${e.stack}`));  // 6: EAGAIN
 log(`page: ${man.files.length} files fetched ${since()}`);
 
 // The NAND. What the guest reads was recorded (SPIKE_NAND, a run's nand.json) and comes in one piece in the background;
@@ -232,12 +235,29 @@ function drawnTimes() {
 // From audio/webaudio.c, once: the ring in the emulator's memory that the worklet plays. The browser keeps the context
 // suspended until the user touches the page, and the guest does not wait for that.
 const audio = { blocks: [], samples: [] };
-const AUDIO_LEAD_MS = 25, AUDIO_MOST_MS = 70;
+const AUDIO_LEAD_MS = 25, AUDIO_MOST_MS = 70, SILENT_S = 5;
+let onSound = () => {};
 async function onAudio(memory, at, frames, rate) {
   const lead = Math.round((man.env.SPIKE_AUDIO_LEAD ?? AUDIO_LEAD_MS) * rate / 1000);
   const most = lead + Math.round((AUDIO_MOST_MS - AUDIO_LEAD_MS) * rate / 1000);
   const context = new AudioContext({ sampleRate: rate, latencyHint: 'interactive' });
-  for (const gesture of ['pointerdown', 'pointerup', 'keydown']) addEventListener(gesture, () => context.resume());
+  // Playing silence keeps three threads busy, a sixth of what the page takes at rest. Starting again takes some 10 ms,
+  // less than `lead`.
+  let silent = 0, resting = false, heard;
+  setInterval(() => {
+    const sounds = Atomics.load(new Int32Array(memory, at + 8 + 4 * frames, 1), 0);
+    silent = sounds === heard ? silent + 1 : 0;
+    heard = sounds;
+    if (silent < SILENT_S || context.state !== 'running') return;
+    resting = true;
+    context.suspend();
+  }, 1000);
+  onSound = () => {
+    silent = 0;
+    if (resting) context.resume();
+    resting = false;
+  };
+  for (const gesture of ['pointerdown', 'pointerup', 'keydown']) addEventListener(gesture, () => resting || context.resume());
   context.onstatechange = () => log(`page: audio ${context.state} ${since()}, base latency ${(context.baseLatency * 1000).toFixed(1)} ms`);
   await context.audioWorklet.addModule('/audio-worklet.mjs');
   const report = 'SPIKE_AUDIO' in man.env;
@@ -261,8 +281,7 @@ async function saveAudio() {
   await fetch('/save/audio.json', { method: 'POST', body: JSON.stringify(audio.blocks) });
 }
 
-// As collect_garbage() in tcg/wasm64.c does on the vCPU's thread: here it is what the state's reads and then each picture
-// leave, 1.6 MB a second in a game. Doing it when the state has been read stops the page for up to 0.4 s in Safari.
+// As collect_garbage() in tcg/wasm64.c does on the vCPU's thread: here it is what each picture leaves, 1.6 MB a second in a game.
 function collectGarbage() {
   try {
     for (let i = 0; i < 16; i++) new WebAssembly.Memory({ initial: 16384, maximum: 16384 });
@@ -294,83 +313,6 @@ setInterval(() => {
   beat = performance.now();
 }, 200);
 
-// SPIKE_LIVE=1: the page is played by hand. The mouse or a finger touches, H is Home, the arrow keys tilt.
-// Each of the iPod's pixels gets a whole number of the screen's, and its edges fall between two of them. data-turn is how
-// far its picture is turned (hooks.mjs).
-function fitScreen() {
-  const canvas = document.getElementById('screen'), ratio = devicePixelRatio, coarse = matchMedia('(pointer: coarse)').matches;
-  const box = canvas.parentElement, alone = box === document.body;  // archive.mjs gives it a box of its own
-  const beside = alone && coarse && innerWidth > innerHeight;  // Home, as in the page's style
-  const width = box.clientWidth - (beside ? 208 : 0), height = alone ? innerHeight - (coarse && !beside ? 64 : 0) : box.clientHeight;
-  const turned = Number(canvas.dataset.turn ?? 0), across = turned % 180 !== 0;
-  const scale = Math.max(1, Math.floor(ratio * Math.min(width / (across ? 480 : 320), height / (across ? 320 : 480))));
-  canvas.style.width = `${320 * scale / ratio}px`;
-  canvas.style.height = `${480 * scale / ratio}px`;
-  canvas.style.rotate = `${-turned}deg`;
-  canvas.style.margin = across ? `${-80 * scale / ratio}px ${80 * scale / ratio}px` : '';
-  canvas.style.translate = '';
-  const { x, y } = canvas.getBoundingClientRect(), off = (at) => (Math.round((at) * ratio) - at * ratio) / ratio;
-  canvas.style.translate = `${off(x + scrollX)}px ${off(y + scrollY)}px`;
-}
-// A phone's own tilt, once a touch has let Safari ask for it. The angles are the inverse of include/hw/arm/ipod-attitude.h.
-function followMotion(send) {
-  if (!window.DeviceMotionEvent?.requestPermission) return;
-  const degrees = (a) => Math.round(a * 180 / Math.PI);
-  let last = '';
-  const follow = ({ accelerationIncludingGravity: { x, y, z } }) => {
-    const g = Math.hypot(x, y, z);
-    if (!g) return;
-    const angles = [degrees(Math.atan2(-x, -y)), degrees(Math.asin(-z / g))];
-    if (`${angles}` !== last) send('a', ...angles);
-    last = `${angles}`;
-  };
-  // Safari asks only from a finished tap: touchend or click, and not pointerup.
-  const ask = (e) => !e.target.closest?.('#archive') && DeviceMotionEvent.requestPermission().then((answer) => {
-    log(`page: motion ${answer}`);
-    for (const type of ['touchend', 'click']) removeEventListener(type, ask, true);
-    if (answer === 'granted') addEventListener('devicemotion', follow);
-  }, (e) => log(`page: motion not asked: ${e}`));
-  for (const type of ['touchend', 'click']) addEventListener(type, ask, true);
-}
-function playLive(M) {
-  const canvas = document.getElementById('screen'), keys = new Set();
-  const send = (op, x = 0, y = 0) => M._spike_live(op.charCodeAt(0), op.charCodeAt(1) || 0, Math.round(x), Math.round(y));
-  const at = (e) => [e.offsetX * 320 / canvas.clientWidth, e.offsetY * 480 / canvas.clientHeight];
-  document.body.classList.add('live');
-  addEventListener('resize', fitScreen);
-  new ResizeObserver(() => requestAnimationFrame(fitScreen)).observe(document.body);
-  canvas.addEventListener('pointerdown', (e) => {
-    if (!e.isPrimary) return;
-    canvas.setPointerCapture(e.pointerId);
-    send('d', ...at(e));
-  });
-  canvas.addEventListener('pointermove', (e) => { if (e.isPrimary && e.buttons) send('m', ...at(e)); });
-  for (const up of ['pointerup', 'pointercancel']) canvas.addEventListener(up, (e) => { if (e.isPrimary) send('u', ...at(e)); });
-  const home = document.getElementById('home');
-  home.addEventListener('pointerdown', () => send('hd'));
-  for (const up of ['pointerup', 'pointercancel']) home.addEventListener(up, () => send('hu'));
-  // From the keyboard, which presses no pointer.
-  home.addEventListener('click', (e) => {
-    if (e.detail) return;
-    send('hd');
-    setTimeout(() => send('hu'), 100);
-  });
-  followMotion(send);
-  const roll = (from) => ((Number(canvas.dataset.turn ?? 0) + from + 540) % 360) - 180;
-  const tilt = () => send('a', roll(25 * (keys.has('ArrowLeft') - keys.has('ArrowRight'))), 25 * (keys.has('ArrowDown') - keys.has('ArrowUp')));
-  for (const type of ['keydown', 'keyup']) {
-    addEventListener(type, (e) => {
-      if (e.repeat || e.metaKey || e.ctrlKey || e.target.closest?.('#archive')) return;
-      const down = type === 'keydown';
-      if (e.key === 'h') send(down ? 'hd' : 'hu');
-      if (!e.key.startsWith('Arrow')) return;
-      e.preventDefault();
-      keys[down ? 'add' : 'delete'](e.key);
-      tilt();
-    });
-  }
-}
-
 if (warmed) {
   const t = performance.now(), result = await warmed;
   log(`page: WebGL ${result}; waited ${(performance.now() - t).toFixed(0)} ms for that, ${since()}`);
@@ -384,6 +326,7 @@ const M = await factory({
   onFrame,
   onPicture,
   onAudio,
+  onSound: () => onSound(),
   onAgent: guest.onAgent,
   onTaken: guest.onTaken,
   preRun: [(M) => {
@@ -397,7 +340,7 @@ const M = await factory({
       node.stream_ops = { ...node.stream_ops, ...ops };
     };
     chips.forEach(([p, size], chip) => withOps(p, size, nand.ops(chip)));
-    if (man.state) withOps(man.state, man.stateSize, drainOps(state));
+    if (man.state) withOps(man.state, man.stateSize, state);
     Object.assign(M.ENV, man.env);
   }],
   print: () => {},
@@ -425,8 +368,11 @@ watchGuest(M);
 collectGarbage();
 guest.M = M;
 document.addEventListener('visibilitychange', () => guest.send('q', null, Number(document.hidden)));
-if (man.env.SPIKE_LIVE) {
-  playLive(M);
+if (man.env.SPIKE_LIVE) {  // the page is played by hand
+  document.body.classList.add('live');
+  addEventListener('resize', fitScreen);
+  new ResizeObserver(() => requestAnimationFrame(fitScreen)).observe(document.body);
+  takeControls(M, log);
   connect(guest, M, man, log);
 }
 if (man.env.SPIKE_RECORD) import('./record.mjs').then(({ record }) => record(guest, man, log));
