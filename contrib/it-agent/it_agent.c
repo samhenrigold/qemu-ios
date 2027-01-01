@@ -118,7 +118,7 @@ static long (*mlong)(id_, SEL_);
 #define C(n) p_getClass(n)
 
 static id_ s_uti;          /* @"public.utf8-plain-text", retained forever */
-static SEL_ sel_general, sel_setValue, sel_dataForType, sel_bytes, sel_length;
+static SEL_ sel_general, sel_changeCount, sel_setValue, sel_dataForType, sel_bytes, sel_length;
 static SEL_ sel_alloc, sel_init, sel_release, sel_retain, sel_stringWithUTF8;
 static id_ cls_pool, cls_string, cls_pasteboard;
 
@@ -138,6 +138,9 @@ static char pb_last[PB_BUF];  /* the guest text we last told the host about */
  * recorded and not published -- else every boot would put stale guest text
  * over whatever the host's clipboard holds. -2 = text over the cap. */
 static long pb_last_len = -1;
+/* Its changeCount, which tells a copy of the same text again from no copy. -1: the host's text, whose count is not known
+ * yet, so that it is not taken for a copy. */
+static long pb_last_count = -1;
 
 static int objc_setup(void)
 {
@@ -168,6 +171,7 @@ static int objc_setup(void)
     sel_retain = S("retain");
     sel_stringWithUTF8 = S("stringWithUTF8String:");
     sel_general = S("generalPasteboard");
+    sel_changeCount = S("changeCount");
     sel_setValue = S("setValue:forPasteboardType:");
     sel_dataForType = S("dataForPasteboardType:");
     sel_bytes = S("bytes");
@@ -239,18 +243,20 @@ static int pump_host_to_guest(void)
         pb_last[i] = pb_in[i];
     }
     pb_last_len = off;
+    pb_last_count = -1;
     return 1;
 }
 
-/* Guest -> host. Publishes when the guest pasteboard's text changes. */
+/* Guest -> host. Publishes each copy in the guest, also of the text it held already. */
 static void pump_guest_to_host(void)
 {
     id_ pool = m0(m0(cls_pool, sel_alloc), sel_init);
     id_ pb = m0(cls_pasteboard, sel_general);
     const char *bytes = 0;
-    long len = 0;
+    long len = 0, count = pb_last_count;
 
     if (pb) {
+        count = mlong(pb, sel_changeCount);
         /* Explicit UTI. dataForPasteboardType: with a real type is the safe
          * read; -string and -pasteboardTypes are the ones that kill the
          * daemon. */
@@ -270,7 +276,8 @@ static void pump_guest_to_host(void)
     }
 
     int baseline = (pb_last_len == -1);
-    int same = (len == pb_last_len);
+    int same = (len == pb_last_len && (count == pb_last_count || pb_last_count == -1));
+    pb_last_count = count;
     long i;
     if (same) {
         for (i = 0; i < len; i++) {

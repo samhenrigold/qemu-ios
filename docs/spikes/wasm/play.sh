@@ -20,7 +20,8 @@ for app; do
   if [ "$app" = install ] || [ "$app" = archive ]; then
     STATE=page-home BLOCKS=$W/sets/page-home.tbs
     [ "$app" = install ] && LIST=${APPS:-$W/install/apps.json} || SITE=${ARCHIVE:-https://legacystore.app}
-    export IT_INSTALL=$W/install/it_install IT_TYPEIN=${IT_TYPEIN:-$W/hooks/it_typein.dylib} SETS=$W/sets/apps
+    T=${TOOLS:-$W/tools}  # built from contrib/it-install, it-region and it-media
+    export IT_INSTALL=$T/it_install IT_REGION=$T/it_region IT_PHOTO=$T/itphoto IT_MEDIA=$T/itmedia SETS=$W/sets/apps
   fi
   [ -f "$BLOCKS" ] && export IT_TB_PRELOAD=$BLOCKS || unset IT_TB_PRELOAD
   [ -f "${BLOCKS%.tbs}.jsonl" ] && export IT_WEBGL_PROGRAMS=${BLOCKS%.tbs}.jsonl || unset IT_WEBGL_PROGRAMS
