@@ -5,10 +5,14 @@ import http from 'node:http';
 import test from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { byWayOf, Network, readRequest } from './network.mjs';
+import { ask } from './ask.mjs';
 import { relay } from './relay.mjs';
 import { answers } from './services.mjs';
 
 const SYN = 2, RST = 4, ACK = 16, FIN = 1;
+// Guests that never hang up would keep the clock of their network, and this process, going.
+const { setInterval } = globalThis;
+globalThis.setInterval = (...args) => setInterval(...args).unref();
 const later = (ms = 0) => new Promise((done) => setTimeout(done, ms));
 const text = (bytes) => Buffer.from(bytes).toString('latin1');
 const bytes = (s) => Buffer.from(s, 'latin1');
@@ -23,8 +27,8 @@ class Guest {
   flags = 0;
   seen = 0;
   early = new Map();
-  constructor(answer, { lose = () => false, port = 3128 } = {}) {
-    Object.assign(this, { lose, port });
+  constructor(answer, { lose = () => false, port = 3128, mss } = {}) {
+    Object.assign(this, { lose, port, options: mss ? [1, 3, 3, 0, 2, 4, mss >> 8, mss & 255] : [] });
     this.network = new Network((frame) => { queueMicrotask(() => this.take(frame)); return true; }, answer, () => {});
   }
   put(protocol, to, payload) {
@@ -37,10 +41,10 @@ class Guest {
     this.network.onPacket(new Uint8Array(frame));
   }
   tcp(flags, data = [], at = this.at) {
-    const p = Buffer.alloc(20 + data.length);
+    const options = flags & SYN ? this.options : [], size = 20 + options.length, p = Buffer.alloc(size + data.length);
     p.writeUInt16BE(50000, 0); p.writeUInt16BE(this.port, 2); p.writeUInt32BE(at, 4); p.writeUInt32BE(this.next, 8);
-    p[12] = 0x50; p[13] = flags; p.writeUInt16BE(this.window, 14);
-    p.set(data, 20);
+    p[12] = size / 4 << 4; p[13] = flags; p.writeUInt16BE(this.window, 14);
+    p.set(options, 20); p.set(data, size);
     this.at = (at + data.length + (flags & (SYN | FIN) ? 1 : 0)) >>> 0;
     this.put(6, [10, 0, 2, 100], p);
   }
@@ -127,6 +131,16 @@ class SlowReader extends Guest {
     this.tcp(ACK);
   }
 }
+test('no segment is larger than the guest asked for', async () => {
+  const body = 'x'.repeat(5000), guest = new Guest(async () => new Response(body), { mss: 984 });
+  guest.tcp(SYN);
+  await later();
+  guest.tcp(ACK, bytes('GET http://a.test/ HTTP/1.1\r\nHost: a.test\r\n\r\n'));
+  await later(50);
+  assert.ok(guest.reply.endsWith(body));
+  assert.equal(Math.max(...guest.got.map((data) => data.length)), 984);
+});
+
 test('a guest that reads slowly is never waited for longer than it takes', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });  // nothing is sent again by the clock
   const body = Buffer.alloc(200000, 'abcdefghij\n'), guest = new SlowReader(page(body));
@@ -234,7 +248,7 @@ test('a frame of rubbish does nothing worse than nothing', async () => {
 // The page's end and the site's together: what a server gets, and what the guest does.
 const ours = { 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': 'empty' };
 function joined(t, reach, hosts) {
-  const site = relay({ hosts, ...(reach && { reach: async (...asked) => {
+  const site = relay({ hosts, reach: ask, ...(reach && { reach: async (...asked) => {
     const reply = await reach(...asked);
     return { status: reply.status, headers: [...reply.headers], body: reply.body ?? new Response('').body };
   } }) });

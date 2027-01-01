@@ -276,8 +276,10 @@ export function takeControls(guest, { device }, log) {
   for (const element of onBody) element.className = 'on-body';
   item('Sleep', 'l');
   if (!onPhone.matches && device.agent) item('Shake', shake);  // no iPhone OS before 2.0 tells an app of it
+  const about = [['Licenses', '/licenses'], ['Source', 'https://github.com/samhenrigold/qemu-ios/tree/web']].map(([textContent, href]) => Object.assign(document.createElement('a'), { textContent, href, target: '_blank', rel: 'noopener' }));
+  menu.append(Object.assign(document.createElement('hr'), { id: 'about' }), ...about);
   home.after(more, menu);
-  menu.addEventListener('click', (e) => { if (e.target.matches('button') && !louder.includes(e.target)) menu.hidePopover(); });
+  menu.addEventListener('click', (e) => { if (e.target.matches('button, a') && !louder.includes(e.target)) menu.hidePopover(); });
   menu.addEventListener('beforetoggle', () => {
     const { bottom, left, right } = more.getBoundingClientRect(), sides = right > innerWidth / 2 ? `${innerWidth - right}px auto auto` : `auto auto ${left}px`;
     Object.assign(menu.style, { inset: `${bottom + 8}px ${sides}`, maxHeight: `${innerHeight - bottom - 16}px` });

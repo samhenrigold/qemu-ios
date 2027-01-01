@@ -330,8 +330,8 @@ put in the guest at the start: apps opened after that have it, SpringBoard keeps
 
 `WEB=any` for the server gives the guest a network, as `play.sh devices` does: Safari opens any address, and apps reach what they ask for.
 Without it the emulator has no network card, the page makes no network, and `/net` is not there. A device whose machine has wifi=off has none either way:
-the iPod touch 1G, the 3G, and an iPhone of a Home state from before its card.
-- The first iPhone's modem can carry the network too: with `-netdev user,id=cell0` Weather loads over EDGE. After that the phone had no service, once, so it is not on.
+the iPod touch 1G and the 3G. An iPhone of a Home state from before its card has EDGE.
+- The first iPhone also has EDGE, by its modem (cell0): one kept from before its Wi-Fi card has a network that way, and one with the card where Wi-Fi is off.
 - The emulator hands the guest's Ethernet frames to the page (net/web.c) and the page is the network (network.mjs): an address by DHCP,
   names, and the end of each connection to the proxy of the guest's PAC or to a port where a web server can be. The guest asks for
   an address by itself. The Home states of 3.1.3 and 4.2.1 need no change, nor do iPods that were kept while the network was off. 1.0 needs a
@@ -343,6 +343,9 @@ the iPod touch 1G, the 3G, and an iPhone of a Home state from before its card.
 - The guest's TLS is too old for anybody, and ends nowhere here. So all is http: to the guest: links and addresses in pages, scripts and headers
   become that, and the relay finds out by https: first, then http:, how a server is reached. An address typed with https: fails, as does a script that
   insists on it. The Mac app ends the guest's TLS (GuestTLS.c).
+- To have typed https: too, end the guest's TLS 1.0 in the page, so that it works with any relay: with a small TLS library, for browsers give scripts
+  none of its ciphers. The guest must trust a certificate of the page's: through ittrust on 3.1.3 and 4.2.1, in Security.framework's TrustStore.sqlite3 on
+  1.0 (the Mac app's TrustStore1x.swift), so probably new Home states. Then pages can keep their https:, which scripts that check the address need.
 - Cookies are the guest's own, in its storage: a secure one is handed to it as a plain one. The relay has none.
 - What keeps the page alive: 48 connections at once and 100 new ones a second, 15 s to ask, 6 replies at once, 128 KB waiting for the guest on each,
   20 s without an answer from it, 10 minutes, 32 MB a reply. Frames beyond what the emulator or the page takes are lost.
@@ -355,6 +358,7 @@ the iPod touch 1G, the 3G, and an iPhone of a Home state from before its card.
   taken (ipod_touch_sdio.c, update_irq()), and of a burst of 45 segments the guest keeps the first few, so no more than 10 are on their way.
 - Google tells browsers this old to update, and answers no search (2027-01-01). So a search from Safari's field or Google's front page is led to
   DuckDuckGo's plain page, elsewhere() in services.mjs: a few lines to take out. The Mac app has nothing for it. The rest of google.com is untouched.
+  On the published page it is Wiby, a small index of plain sites: DuckDuckGo asks for a picture puzzle when the relay is at Cloudflare.
 - YouTube, the App Store and iTunes can't connect, and Stocks has no chart. For YouTube and Stocks the Mac app has nothing either.
   4.2.1's Weather says "Network unavailable" over the cities it found, as it also asks for the place it is in by https:.
 - Maps' own requests go on to Google, as in the Mac app, 1.0's to the address that later ones use; Google still answers all three (2027-01-01).
@@ -363,10 +367,30 @@ the iPod touch 1G, the 3G, and an iPhone of a Home state from before its card.
   Google's private format. tile.openstreetmap.org's tiles may be used from the visitor's browser, with its Referer, the credit always in view
   and only for what is on screen (operations.osmfoundation.org/policies/tiles).
 - WebP and AVIF pictures become PNG or JPEG in the visitor's browser (network.mjs, older()). Moving ones stand still.
-- On Cloudflare Workers relay.mjs would need another ask(). This one uses node:http and node:https for: the guest's fields and no others, for DuckDuckGo
-  took a request with those fetch() adds for a program's; the codes of a failed connection, by which http: is tried after https: and the guest is told
-  why; 10 s for a connection; connections that stay open; and node:zlib. The rest is Request, Response and streams. And from there
-  nothing on the visitor's own network can be reached.
+- relay.mjs has nothing of Node in it: ask.mjs is how Node reaches a server, and site/worker.mjs how a Cloudflare Worker does.
+
+## A site on Cloudflare
+
+`site/` is the page as a Worker beside legacystore.app, at live.legacystore.app. `site/make.sh BUILD` makes its files into `site/made`, a link to where
+there is room. `site/upload.sh --remote` puts the large ones into the bucket legacystore-live, and `npx wrangler deploy` in `site/` publishes the rest.
+- What is small and asked for by everybody is a static file, which costs nothing: the page in a folder named for its version, manifests, pictures, recorded
+  blocks, and the indexes. All else is packed piece by piece and lies one after the other in a few packs of up to 200 MB in the
+  bucket, each named by what is in it: a pack is never changed. The Worker finds a piece by the index and passes it on as it is.
+- **Keep `site/made`, and never delete a pack of a Home state.** A kept iPod is what it wrote over its Home state's storage. So each
+  version of the site has the indexes of all Home states there ever were (`made/homes`).
+- **To replace a Home state,** name the one it replaces: `BEFORE="ID=FOLDER" site/make.sh BUILD`, FOLDER being the old one's under run/, as in
+  play.sh. Without it make.mjs stops. Its manifest is then at `/AT/manifest.json`, AT being the beginning of its state's sha256, and the
+  page of who kept an iPod of it goes there. With a new emulator, the wasm of each
+  that was online (`made/emulators`, which upload.sh --remote writes) has to be beside the build as `takes-NAME.wasm`, or make.mjs stops too.
+- `licenses.html` has the licenses of all that is in the emulator. A new library of deps.sh, or another version, goes in there.
+- The manifests name no path of the computer they were made on, and make.mjs stops if its user's name is in anything it gives out.
+- A page that is published (`globalThis.published`) sends no log; it goes to the browser's console.
+- Apps come by legacystore.app/ipa/ID, which refuses what the site refuses, from archive.org, and pass through the Worker without being kept.
+- `/net` has one limit, 1,200 questions a minute for each address, counted in each of Cloudflare's places by itself.
+- Against Node's relay a Worker's has less: fetch() names the site to every server it asks (`CF-Worker`, `CF-Ray`, `CDN-Loop`), the order of the
+  guest's fields is lost, servers at Cloudflare see a request of a program of Cloudflare's, and why a server could not be reached is
+  known only by the numbers of Cloudflare's own pages. In wrangler dev not even that: everything that fails is "not answering".
+- To try it here: `site/upload.sh --local`, then `npx wrangler dev --persist-to made/dev` in `site/`.
 
 ## A kept iPod and a new build
 

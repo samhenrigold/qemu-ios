@@ -178,6 +178,11 @@ static void h5_queue(IosBbCore *bb, const uint8_t *data, unsigned len)
     bb->h5_txq_len += len;
 }
 
+static unsigned h5_room(const IosBbCore *bb)
+{
+    return sizeof(bb->h5_txq) - bb->h5_txq_len;
+}
+
 static void h5_send_one_unacked(IosBbCore *bb, const uint8_t *data, unsigned len)
 {
     IosBbH5Pkt *p = &bb->h5_unacked[bb->h5_nunacked++];
@@ -191,8 +196,13 @@ static void h5_send_one_unacked(IosBbCore *bb, const uint8_t *data, unsigned len
 
 static void h5_pump(IosBbCore *bb)
 {
+    unsigned sent = 0;
+
     if (!bb->h5_active) {
         return;
+    }
+    for (unsigned i = 0; i < bb->h5_nunacked; i++) {
+        sent += bb->h5_unacked[i].len;
     }
     while (bb->h5_nunacked < IOS_BB_H5_WINDOW && bb->h5_txq_len >= 2) {
         unsigned len = bb->h5_txq[0] | (bb->h5_txq[1] << 8);
@@ -200,6 +210,11 @@ static void h5_pump(IosBbCore *bb)
         if (2u + len > bb->h5_txq_len) {
             break;
         }
+        /* SLIP can double it, and the UART's side holds 8 KiB (IosBasebandState.out). */
+        if (!bb->h5_wire_out && sent && sent + len > 3 * H5_MAX_PAYLOAD) {
+            break;
+        }
+        sent += len;
         h5_send_one_unacked(bb, bb->h5_txq + 2, len);
         memmove(bb->h5_txq, bb->h5_txq + 2 + len, bb->h5_txq_len - 2 - len);
         bb->h5_txq_len -= 2 + len;
@@ -729,13 +744,20 @@ static void h5_stream(IosBbCore *bb, const uint8_t *data, unsigned len)
         bb->out(bb->opaque, data, len);
         return;
     }
-    if (!bb->h5_active) {
-        /* The kernel drops data before the link is Active; queue it. */
-        h5_queue(bb, data, len);
+    /* A stream: what one packet can't hold goes on in the next. A mux frame cut short would take its missing bytes from
+     * the frames after it, and the phone loses its service. So all of it, or nothing. */
+    if (h5_room(bb) < len + 2 * (len / H5_MAX_PAYLOAD + 1)) {
+        TRACE("h5 tx queue overflow, dropping %u bytes\n", len);
         return;
     }
-    h5_queue(bb, data, len);
-    h5_pump(bb);
+    while (len) {
+        unsigned n = MIN(len, H5_MAX_PAYLOAD);
+
+        h5_queue(bb, data, n);
+        data += n;
+        len -= n;
+    }
+    h5_pump(bb);                                 /* nothing before the link is Active, when the kernel drops it */
 }
 
 /* Channel write: muxed UIH once the multiplexer is up, otherwise channel 0's stream. */
@@ -3185,10 +3207,20 @@ static void data_chan_input(IosBbCore *bb, const uint8_t *data, unsigned len)
     }
 }
 
+bool ios_bb_data_room(const IosBbCore *bb)
+{
+    return !bb->h5 || h5_room(bb) > sizeof(bb->h5_txq) / 2;    /* the rest is for what CommCenter asks meanwhile */
+}
+
 bool ios_bb_data_input(IosBbCore *bb, const uint8_t *pkt, size_t len)
 {
+    /* Ethernet pads a short frame to 60 bytes. The phone reads a stream of IP packets and would take the padding for one. */
+    if (len >= 20) {
+        len = MIN(len, pkt[2] << 8 | pkt[3]);
+    }
     for (int i = 1; i < IOS_BB_MAX_CH; i++) {
         if (bb->ch[i].open && bb->ch[i].data_cid) {
+            TRACE("data: %zu-byte packet from the network, %u bytes waiting\n", len, bb->h5_txq_len);
             /* ponytail: one UIH per <=1500-byte slice; N1 from +cmux if a guest wants smaller. */
             for (size_t off = 0; off < len; off += 1500) {
                 mx_send(bb, i, false, MX_UIH, pkt + off, MIN(len - off, 1500));

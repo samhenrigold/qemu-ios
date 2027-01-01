@@ -121,8 +121,8 @@ body:not(.with-body) #shell { display: none; }
 #menu {
   margin: 0; padding: .375rem; box-sizing: border-box; min-width: 13.5rem; border: 1px solid rgb(255 255 255 / .14); border-radius: 1rem; overflow: auto; background: var(--raised); color: var(--text); box-shadow: 0 12px 40px rgb(0 0 0 / .5);
 }
-#menu button { display: block; width: 100%; min-height: 2.75rem; padding: .25rem .875rem; border: 0; border-radius: .625rem; background: none; color: inherit; font: 1rem system-ui; text-align: start; }
-#menu button:is(:hover, :active) { background: var(--field); }
+#menu :is(button, a) { display: block; box-sizing: border-box; width: 100%; min-height: 2.75rem; padding: .25rem .875rem; border: 0; border-radius: .625rem; background: none; color: inherit; font: 1rem/2.25rem system-ui; text-align: start; text-decoration: none; }
+#menu :is(button, a):is(:hover, :active) { background: var(--field); }
 #menu button:disabled { color: GrayText; }
 #menu hr { margin: .375rem .5rem; border: 0; border-top: 1px solid var(--line); }
 #menu #erase { margin-top: .8125rem; color: #ff6961; }
@@ -209,11 +209,12 @@ body:not(.with-body) #shell { display: none; }
 #carrier :is(h3, p, small, li) { font-size: .8125rem; font-weight: normal; color: color-mix(in srgb, CanvasText 65%, transparent); }
 #carrier form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; align-items: center; padding-bottom: 1rem; }
 #carrier :is(h3, p, ul, div, form > label:only-of-type:has(+ textarea)) { grid-column: 1 / -1; }
-#carrier label { display: grid; grid-template-columns: 4rem minmax(0, 1fr); gap: .5rem; align-items: center; }
+#carrier label { display: grid; grid-template-columns: 3.5rem minmax(0, 1fr); gap: .5rem; align-items: center; }
 #carrier :is(input, textarea, button) { font: inherit; min-width: 0; min-height: 2.25rem; box-sizing: border-box; }
 #carrier textarea { resize: none; padding-block: .5rem; }
 #carrier :is(input:not([type=range]), textarea) { padding-inline: .75rem; border: 0; border-radius: 11px; background: var(--field); color: inherit; -webkit-user-select: text; user-select: text; }
-#carrier form > button { align-self: end; min-width: 4.5rem; }
+#carrier form > button:not([name=close]) { min-width: 4.5rem; padding: 0 .75rem; }
+#carrier textarea + button { align-self: end; }
 #carrier output { min-width: 4.5rem; text-align: end; font-variant-numeric: tabular-nums; }
 #carrier div { display: flex; gap: .5rem; }
 #carrier [name=close] { width: 2.75rem; min-height: 2.75rem; padding: 0; border: 0; background: none; color: inherit; }
@@ -257,7 +258,7 @@ body:not(.with-body) #shell { display: none; }
   #list .name { font-size: .84375rem; }
   #list .about { margin-top: 1px; font-size: .75rem; }
   #list button { min-width: 4.5rem; min-height: 1.625rem; padding: 0 .75rem; border-radius: 10px; font-size: .78125rem; }
-  #menu button { min-height: 1.875rem; font-size: .8125rem; }
+  #menu :is(button, a) { min-height: 1.875rem; font-size: .8125rem; line-height: 1.375rem; }
   .with-body #menu .on-body { display: none; }
 }
 /* A phone on its side: the iPod has the whole height, and the bar is beside it. */

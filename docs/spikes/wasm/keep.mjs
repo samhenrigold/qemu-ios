@@ -471,7 +471,7 @@ export function keepIpod(guest, options) {
     if (!document.hidden && options.quiet() && guest.touched > Math.max(last, 0) && now - guest.touched > REST_MS && now - last > pause) keep();
   }, 1000);
   for (const home of document.querySelectorAll('#home, #shell .home')) home.addEventListener('click', atHome);
-  document.getElementById('menu').append(eraseButton(erase));
+  document.getElementById('about').before(eraseButton(erase));
 }
 
 export function eraseButton(erase) {
