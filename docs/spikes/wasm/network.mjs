@@ -193,9 +193,9 @@ export class Network {
   };
 
   #waiting = [];
-  #send(type, parts) {
+  #send(type, parts, mac = this.#guestMac) {
     const frame = new Uint8Array(14 + parts.reduce((sum, part) => sum + part.length, 0));
-    frame.set(this.#guestMac);
+    frame.set(mac);
     frame.set(MAC, 6);
     frame.set([type >> 8, type & 0xff], 12);
     let at = 14;
@@ -227,12 +227,12 @@ export class Network {
     if (view.getUint16(20) !== 1 || ![ROUTER, NAMES, PROXY].some((ip) => same(wanted, ip))) return;
     this.#send(0x0806, [[0, 1, 8, 0, 6, 4, 0, 2], MAC, wanted, frame.subarray(22, 32)]);
   }
-  #ip(protocol, from, to, parts) {
+  #ip(protocol, from, to, parts, mac) {
     const size = 20 + parts.reduce((sum, part) => sum + part.length, 0);
     const head = [0x45, 0, size >> 8, size & 0xff, 0, 0, 0x40, 0, 64, protocol, 0, 0, ...from, ...to], sum = checksum(head);
     head[10] = sum >> 8;
     head[11] = sum & 0xff;
-    this.#send(0x0800, [head, ...parts]);
+    this.#send(0x0800, [head, ...parts], mac);
   }
 
   #udp(packet, view, from, to) {
@@ -271,7 +271,7 @@ export class Network {
 
   #tcp(packet, view, from, to) {
     const ports = packet.slice(0, 4), port = view.getUint16(2), at = view.getUint32(4), acked = view.getUint32(8), flags = packet[13];
-    const data = packet.subarray((packet[12] >> 4) * 4), key = `${to}:${view.getUint32(0)}`;
+    const data = packet.subarray((packet[12] >> 4) * 4), key = `${to}:${view.getUint32(0)}`, mac = this.#guestMac;  // an iPhone's Wi-Fi or its modem
     const send = (seq, ack, sends, bytes = []) => {
       const head = new Uint8Array(20), fields = new DataView(head.buffer), size = 20 + bytes.length;
       head.set([ports[2], ports[3], ports[0], ports[1]]);
@@ -279,7 +279,7 @@ export class Network {
       fields.setUint32(8, ack);
       head.set([0x50, sends, WINDOW >> 8, WINDOW & 0xff], 12);
       fields.setUint16(16, checksum([...to, ...from, 0, 6, size >> 8, size & 0xff], head, bytes));
-      this.#ip(6, to, from, [head, bytes]);
+      this.#ip(6, to, from, [head, bytes], mac);
     };
     let connection = this.#connections.get(key);
     if (!connection) {

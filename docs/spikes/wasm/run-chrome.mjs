@@ -131,8 +131,9 @@ for (const name of had.filter((f) => f.startsWith('page-home-'))) {
 }
 // The NAND in the order of paged-file.mjs, as a site would serve it from one file.
 for (const d of homes) {
-  const on = answer && !d.args.some((a) => a.includes(',wifi=off'));  // a state without the card (machine.py) stays without a network
-  if (on) d.args = [...d.args.map((a, i) => (d.args[i - 1] === '-M' ? `${a.replace(',wifi=on', '')},wifi=on` : a)), '-netdev', 'user,id=wifi0'];
+  const machine = d.args.indexOf('-M') + 1, on = answer && !d.args[machine].includes(',wifi=off');  // a state without the card (machine.py) stays without a network
+  if (on) d.args[machine] = `${d.args[machine].replace(',wifi=on', '')},wifi=on`;
+  if (on) d.args.push('-netdev', 'user,id=wifi0');
   const symbols = d.symbols && `/${d.at}/symbols.txt`;
   if (symbols) routes.set(symbols, d.symbols);
   if (process.env.SPIKE_KEEP) d.env.SPIKE_KEEP = process.env.SPIKE_KEEP;
