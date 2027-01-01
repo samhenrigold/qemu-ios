@@ -2,6 +2,7 @@
 // links, the visitor's clock and region, which way up the screen is, and a rest while nobody looks.
 // The guest runs apps nobody vouches for. What comes from it is text of bounded length, compared or shown as text.
 
+import { NO_ARTIST, tagsOf } from './tags.mjs';
 import { address } from './devices.mjs';
 import { PHOTOS, tell as say } from './rescue.mjs';
 import { view } from './stage.mjs';
@@ -55,14 +56,15 @@ export function region({ timeZone, locale } = Intl.DateTimeFormat().resolvedOpti
   return [timeZone, `${-now.getTimezoneOffset() * 60}`, region ? `${language}_${region}` : language, /^h2/.test(hourCycle) ? '1' : '0'];
 }
 
-// contrib/it-media's description of a song. shortcut: its title is the file's name, read its tags when albums are missed
-export function songPlist(name, seconds) {
-  const [, title, extension] = /^(.*)\.(mp3|m4a|wav)$/is.exec(name) ?? [];
-  if (!title || !(seconds > 0)) return null;
-  const text = title.replace(/[&<>]/g, (c) => `&#${c.charCodeAt(0)};`).replace(/[\0-\x1f]/g, ' ');
+// contrib/it-media's description of a song, by its TAGS (tags.mjs) or else the file's name.
+export function songPlist(name, seconds, tags = {}) {
+  const [, called, extension] = /^(.*)\.(mp3|m4a|wav)$/is.exec(name) ?? [];
+  if (!called || !(seconds > 0)) return null;
+  const words = Object.entries({ title: called, ...tags }).map(([key, text]) => [key, text.replace(/[\0-\x1f]/g, ' ')]);
+  const entries = words.map(([key, text]) => `<key>${key}</key><string>${text.replace(/[&<>]/g, (c) => `&#${c.charCodeAt(0)};`)}</string>`).join('');
   const filename = `audio.${extension.toLowerCase()}`, ms = Math.round(seconds * 1000);
-  return { filename, title: title.replace(/[\0-\x1f]/g, ' '), extension: extension.toLowerCase(), ms, plist: `<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict><key>filename</key><string>${filename}</string><key>title</key><string>${text}</string>
+  return { filename, ...Object.fromEntries(words), extension: extension.toLowerCase(), ms, plist: `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>filename</key><string>${filename}</string>${entries}
 <key>duration_ms</key><integer>${ms}</integer></dict></plist>` };
 }
 
@@ -324,12 +326,13 @@ export function connect(guest, M, { env, device }, log) {
       element.onerror = () => done(0);
     });
     URL.revokeObjectURL(element.src);
-    const described = songPlist(sound.name, seconds);
-    if (!described || sound.size > SONG_MOST) throw new Error(`cannot take ${sound.type}, ${sound.size} bytes`);
-    if (!old) return bring('itmedia', env.IT_MEDIA, await sound.bytes(), { plist: described.plist });
+    const bytes = sound.size > SONG_MOST ? null : await sound.bytes(), described = bytes && songPlist(sound.name, seconds, tagsOf(bytes));
+    if (!described) throw new Error(`cannot take ${sound.type}, ${sound.size} bytes`);
+    if (!old) return bring('itmedia', env.IT_MEDIA, bytes, { plist: described.plist });
     await send('itsong', env.IT_SONG);
-    await putFile('/var/tmp/itsong.file', await sound.bytes());
-    log(`page: itsong: ${(await run('/var/tmp/itsong', '/var/tmp/itsong.file', described.extension, described.ms, described.title)).trim()}`);
+    await putFile('/var/tmp/itsong.file', bytes);
+    const { extension, ms, title, artist = NO_ARTIST, album = '' } = described;
+    log(`page: itsong: ${(await run('/var/tmp/itsong', '/var/tmp/itsong.file', extension, ms, title, artist, album)).trim()}`);
   };
   // Photos of an iPod of another build (rescue.mjs). The importer takes one with the same id once, however often a visit ends
   // in the middle; one it does not take as it is, like a screenshot, goes the visitor's way.

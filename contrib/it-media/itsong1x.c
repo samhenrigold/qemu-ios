@@ -1,4 +1,4 @@
-/* itsong1x FILE EXTENSION MS TITLE: adds a song to the library of iPhone OS 1.0 (itsong1x.h). The page sends it there, and the
+/* itsong1x FILE EXTENSION MS TITLE ARTIST ALBUM, the last two or "": adds a song to the library of iPhone OS 1.0 (itsong1x.h). The page sends it there, and the
  * file. Written under iTunes' sync lock. An iPod app that runs reads the library again only after a whole sync, for which
  * SpringBoard shows Sync in progress, so there is one only then. */
 #include "itsong1x.h"
@@ -66,11 +66,13 @@ int main(int argc, char **argv)
     struct song s = { .location = location, .stamp = time(NULL) + 2082844800u };
     struct stat st;
     int lock, failed, sync = runs("MobileMusicPlayer");
-    if (argc != 5) return 2;
+    if (argc != 7) return 2;
     for (int i = 0; i < 3; i++) if (!strcmp(argv[2], KINDS[i][0])) s.type = KINDS[i][1], s.kind = KINDS[i][2];
     if (!s.type) return 2;
     if (stat(argv[1], &st)) return fail(argv[1]);
     for (int i = 0; i < 5; i++) if (mkdir(FOLDERS[i], 0755) && errno != EEXIST) return fail(FOLDERS[i]);
+    if (*argv[5]) s.artist = argv[5];
+    if (*argv[6]) s.album = argv[6];
     s.title = argv[4], s.ms = strtoul(argv[3], NULL, 10), s.bytes = st.st_size;
     s.id = (uint64_t)arc4random() << 32 | arc4random() | 4;
     snprintf(path, sizeof(path), "%s/LT%012llX.%s", FOLDERS[4], (unsigned long long)s.id >> 16, argv[2]);
