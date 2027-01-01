@@ -12,7 +12,9 @@
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 #include <glib.h>
 
 #define TARGET_PAGE_BITS 12
@@ -45,27 +47,51 @@ static GLESSurface *framebuffer(unsigned npages)
 }
 
 /* Saves one surface as `saved`, loads it into a table holding it as the surfaces map leaves it (no pages). */
-static GLESSurface *roundtrip(GLESSurface *saved, bool *bad)
+static GLESSurface *roundtrip_by(GLESSurface *saved, bool *bad, FILE *file, size_t cut)
 {
     GHashTable *t = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
     g_hash_table_insert(t, GUINT_TO_POINTER(7), saved);
-    SnapW w = { g_byte_array_new() };
+    SnapW w = { g_byte_array_new(), file };
     snap_put_pages(&w, t);
     GLESSurface *bare = framebuffer(0);
     g_hash_table_replace(t, GUINT_TO_POINTER(7), bare);
-    SnapR r = { w.b->data, w.b->len, 0, false };
+    SnapR r = { w.b->data, file ? (size_t)ftell(file) : w.b->len, 0, false, file };
+    if (file) {
+        assert(!fflush(file) && !ftruncate(fileno(file), r.n - cut));
+        rewind(file);
+    }
     snap_get_pages(&r, t);
     *bad = r.bad || r.off != r.n;
     GLESSurface *in = g_hash_table_lookup(t, GUINT_TO_POINTER(7));
     GLESSurface *got = g_memdup2(in, sizeof(GLESSurface) + in->npages * sizeof(ram_addr_t));
     g_byte_array_free(w.b, true);
+    g_free(r.run);
     g_hash_table_destroy(t);
+    return got;
+}
+
+/* By way of memory, as a saved state has it, and of a file, as the page keeps the iPod: the same comes back. */
+static GLESSurface *roundtrip(GLESSurface *saved, bool *bad)
+{
+    size_t size = sizeof(GLESSurface) + saved->npages * sizeof(ram_addr_t);
+    GLESSurface *again = g_memdup2(saved, size), *got = roundtrip_by(saved, bad, NULL, 0);
+    FILE *file = tmpfile();
+    bool file_bad;
+    GLESSurface *by_file = roundtrip_by(again, &file_bad, file, 0);
+    assert(file_bad == *bad && by_file->npages == got->npages &&
+           !memcmp(by_file->pages, got->pages, got->npages * sizeof(ram_addr_t)));
+    g_free(by_file);
+    fclose(file);
     return got;
 }
 
 int main(void)
 {
     bool bad;
+    FILE *file = tmpfile();
+    g_free(roundtrip_by(framebuffer(150), &bad, file, 1));      /* a file shorter than it was */
+    assert(bad);
+    fclose(file);
     assert(gles_surface_npages(0x0f800000, 1280, 320, 480, 4, false) == 150);
     GLESSurface *got = roundtrip(framebuffer(150), &bad);
     assert(!bad && got->npages == 150 && got->pages[0] == 0x8000000 &&

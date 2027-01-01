@@ -5,6 +5,11 @@
 
 void spike_probe_init(void);
 
+/* gles-host-snapshot.c.inc: whether the machine's state leaves the GL bridge's out, and that one by itself. */
+void gles_snapshot_apart(bool apart);
+void gles_snapshot_to(FILE *out);
+bool gles_snapshot_from(FILE *in, size_t size);
+
 /* SPIKE_FRAMES: 'h' (hash) or 'f' (flip) while the display's refreshes are sampled, else 0. */
 extern char spike_probe_frames;
 extern uint32_t spike_probe_swaps;

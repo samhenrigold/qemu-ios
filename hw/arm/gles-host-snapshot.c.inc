@@ -55,30 +55,42 @@
 
 static uint32_t gles_group_handle(GLESGroup *group);
 
-typedef struct { GByteArray *b; } SnapW;
-typedef struct { const uint8_t *p; size_t n, off; bool bad; } SnapR;
+/* To memory, or to a file as it comes. From memory, or from a file, whose last run srbytes holds in RUN. */
+typedef struct { GByteArray *b; FILE *out; } SnapW;
+typedef struct { const uint8_t *p; size_t n, off; bool bad; FILE *in; uint8_t *run; } SnapR;
 
-static void sw32(SnapW *w, uint32_t v) { g_byte_array_append(w->b, (uint8_t *)&v, 4); }
+static void swraw(SnapW *w, const void *p, size_t n)
+{
+    if (w->out) fwrite(p, 1, n, w->out);
+    else g_byte_array_append(w->b, p, n);
+}
+static void sw32(SnapW *w, uint32_t v) { swraw(w, &v, 4); }
 static void swbytes(SnapW *w, const void *p, uint32_t n)
 {
     sw32(w, n);
-    if (n) g_byte_array_append(w->b, p, n);
+    if (n) swraw(w, p, n);
 }
 static uint32_t sr32(SnapR *r)
 {
     uint32_t v = 0;
     if (r->off + 4 > r->n) { r->bad = true; return 0; }
-    memcpy(&v, r->p + r->off, 4);
+    if (!r->in) memcpy(&v, r->p + r->off, 4);
+    else if (fread(&v, 4, 1, r->in) != 1) r->bad = true;
     r->off += 4;
     return v;
 }
-/* A length-prefixed run; NULL (and r->bad) if it overruns the blob. */
+/* A length-prefixed run, good until the next; NULL (and r->bad) if it overruns the blob. */
 static const uint8_t *srbytes(SnapR *r, uint32_t *n)
 {
     const uint8_t *p;
     *n = sr32(r);
     if (r->bad || r->off + *n > r->n) { r->bad = true; return NULL; }
-    p = r->p + r->off;
+    if (r->in) {
+        p = r->run = g_realloc(r->run, MAX(*n, 1));
+        if (*n && fread(r->run, *n, 1, r->in) != 1) { r->bad = true; return NULL; }
+    } else {
+        p = r->p + r->off;
+    }
     r->off += *n;
     return p;
 }
@@ -663,12 +675,23 @@ static bool snap_put_packed(SnapW *w, GLuint name, GLenum target, unsigned level
 
 static void snap_put_textures(SnapW *w)
 {
-    GByteArray *body = g_byte_array_new();
-    SnapW tw = { body };
     uint32_t count = 0;
     GLint unpack = 4;
 #ifdef GLES_HOST_ANGLE
+    /* None is dropped here, so they are counted first and written straight after: together they can be 200 MB. */
+    SnapW tw = *w;
     GLuint read_fbo = 0;
+    for (GLuint name = 1, gap = 0; snap_scan_textures(&name, &gap); name++) {
+        if (!glIsTexture(name)) { gap++; continue; }
+        gap = 0;
+        count++;
+    }
+    sw32(w, count);
+#else
+    GByteArray *body = g_byte_array_new();
+    SnapW tw = { body };
+#endif
+#ifdef GLES_HOST_ANGLE
     glGenFramebuffersEXT(1, &read_fbo);
 #endif
 
@@ -694,7 +717,9 @@ static void snap_put_textures(SnapW *w)
             }
         }
 #endif
+#ifndef GLES_HOST_ANGLE
         count++;
+#endif
         sw32(&tw, name);
         sw32(&tw, target);
         {
@@ -766,10 +791,11 @@ static void snap_put_textures(SnapW *w)
         glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
         glDeleteFramebuffersEXT(1, &read_fbo);
     }
-#endif
+#else
     sw32(w, count);
-    g_byte_array_append(w->b, body->data, body->len);
+    swraw(w, body->data, body->len);
     g_byte_array_free(body, true);
+#endif
 }
 
 /* Internal formats that can be recreated from RGBA8 bytes as they are;
@@ -848,7 +874,7 @@ static void snap_put_renderbuffers(SnapW *w)
         sw32(&bw, ifmt);
     }
     sw32(w, count);
-    g_byte_array_append(w->b, body->data, body->len);
+    swraw(w, body->data, body->len);
     g_byte_array_free(body, true);
 }
 
@@ -912,7 +938,7 @@ static void snap_put_framebuffers(SnapW *w)
         }
     }
     sw32(w, count);
-    g_byte_array_append(w->b, body->data, body->len);
+    swraw(w, body->data, body->len);
     g_byte_array_free(body, true);
 }
 
@@ -1034,7 +1060,7 @@ static void snap_put_glsl(SnapW *w)
                 }
             }
             sw32(w, count);
-            g_byte_array_append(w->b, body->data, body->len);
+            swraw(w, body->data, body->len);
             g_byte_array_free(body, true);
         }
     }
@@ -1519,9 +1545,8 @@ static GHashTable *snap_new_owned(void)
     return g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
 }
 
-static GByteArray *gles_snapshot_save(void)
+static void gles_snapshot_write(SnapW w)
 {
-    SnapW w = { g_byte_array_new() };
     GLESHost *was = gh_current;
     GHashTable *done = g_hash_table_new(g_direct_hash, g_direct_equal);
     GHashTableIter it;
@@ -1554,12 +1579,17 @@ static GByteArray *gles_snapshot_save(void)
     g_hash_table_destroy(done);
     gh_current = was;
     CGLSetCurrentContext(NULL);     /* the vCPU thread makes its own current */
-    return w.b;
 }
 
-static bool gles_snapshot_load(const uint8_t *p, size_t n)
+static GByteArray *gles_snapshot_save(void)
 {
-    SnapR r = { p, n, 0, false };
+    GByteArray *b = g_byte_array_new();
+    gles_snapshot_write((SnapW){ b });
+    return b;
+}
+
+static bool gles_snapshot_read(SnapR r)
+{
     uint32_t ngroups, ncontexts, version;
 
     if (sr32(&r) != SNAP_MAGIC || ((version = sr32(&r)) < 3 || version > SNAP_VERSION) ||
@@ -1658,11 +1688,17 @@ static bool gles_snapshot_load(const uint8_t *p, size_t n)
     }
     gh_current = &gh_legacy;
     CGLSetCurrentContext(NULL);
+    g_free(r.run);
     if (r.bad) {
         fprintf(stderr, "[gles] snapshot: GL state truncated or corrupt\n");
         return false;
     }
     return true;
+}
+
+static bool gles_snapshot_load(const uint8_t *p, size_t n)
+{
+    return gles_snapshot_read((SnapR){ p, n });
 }
 
 #if defined(GLES_HOST_ANGLE) && !defined(GLES_HOST_ANGLE_ONLY)
@@ -1679,11 +1715,20 @@ typedef struct {
 
 static GLESSnap gles_snap;
 
+#ifdef GLES_HOST_WEBGL
+#include "hw/arm/spike-probe.h"
+static bool gles_snap_apart;
+void gles_snapshot_apart(bool apart) { gles_snap_apart = apart; }
+void gles_snapshot_to(FILE *out) { gles_snapshot_write((SnapW){ .out = out }); }
+bool gles_snapshot_from(FILE *in, size_t size) { return gles_snapshot_read((SnapR){ .n = size, .in = in }); }
+#endif
+
 static int gles_snap_pre_save(void *opaque)
 {
 #ifdef GLES_HOST_WEBGL
     /* the LCD and the compositor of the machine that loads this read memory */
     for (unsigned i = 0; i < ARRAY_SIZE(gles_scanouts); i++) gles_scanout_drop(&gles_scanouts[i], true);
+    if (gles_snap_apart) return 0;
 #endif
 #if defined(GLES_HOST_WITH_ANGLE) && !defined(GLES_HOST_ANGLE_ONLY)
     GByteArray *b = gles_on_angle ? gles_angle_snapshot_save() : gles_snapshot_save();
@@ -1705,6 +1750,9 @@ static int gles_snap_post_save(void *opaque)
 
 static int gles_snap_post_load(void *opaque, int version_id)
 {
+#ifdef GLES_HOST_WEBGL
+    if (gles_snap_apart) return gles_snap_post_save(opaque);
+#endif
 #if defined(GLES_HOST_WITH_ANGLE) && !defined(GLES_HOST_ANGLE_ONLY)
     bool ok = gles_on_angle ? gles_angle_snapshot_load(gles_snap.data, gles_snap.len)
                             : gles_snapshot_load(gles_snap.data, gles_snap.len);
