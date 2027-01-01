@@ -1,8 +1,9 @@
 // SPIKE_RECORD=SECONDS, for record.sh: installs and opens each of the page's apps, taps about in it that long, and ends
 // the run, which saves the blocks (IT_TB_RECORD). With a set for Home given (IT_TB_PRELOAD) it is the app that is recorded,
-// from its launch on.
+// from its launch on; without, it is Home, and the iPod's own apps are opened too.
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 const START = 9000;  // from a launch to the app's first own screen
+const OWN = ['com.apple.Preferences', 'com.apple.mobilenotes', 'com.apple.mobilesafari', 'com.apple.mobileslideshow-Photos', 'com.apple.mobileipod-MediaPlayer'];
 const SPOTS = [[160, 240], [160, 330], [160, 414], [80, 240], [240, 240], [160, 150], [40, 440], [280, 40]];
 
 export async function record(guest, { apps, env }, log) {
@@ -43,6 +44,15 @@ export async function record(guest, { apps, env }, log) {
       if (i % 4 === 3 && !(await guest.agent('frontmost')).startsWith(app.bundle)) await open();
     }
     log(`page: recorded ${app.bundle}, in front at the end: ${(await guest.agent('frontmost')).split('\n')[0]}`);
+    await home();
+  }
+  for (const bundle of env.IT_TB_PRELOAD ? [] : OWN) {
+    await guest.agent(`launch ${bundle}`).catch((e) => log(`page: not recorded: ${e.message}`));
+    await wait(3000);
+    for (const [x, y] of SPOTS.slice(0, 3)) {
+      await tap(x, y);
+      await wait(1000);
+    }
     await home();
   }
   await swipe(40, 280);
