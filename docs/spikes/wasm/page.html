@@ -237,9 +237,11 @@ async function onAudio(memory, at, frames, rate) {
   };
   const gain = new GainNode(context);
   node.connect(gain).connect(context.destination);
-  // Out of sight the machine rests (hooks.mjs): what it had ready fades out instead of breaking off.
+  // Out of sight the machine rests (hooks.mjs): what it had ready fades out
+  // instead of breaking off, and it is heard again a moment after it goes on.
   document.addEventListener('visibilitychange', () => {
-    gain.gain.setTargetAtTime(document.hidden ? 0 : 1, context.currentTime, 0.004);
+    if (document.hidden) gain.gain.setTargetAtTime(0, context.currentTime, 0.004);
+    else gain.gain.setTargetAtTime(1, context.currentTime + 0.1, 0.02);
   });
 }
 // SPIKE_AUDIO=1: what the worklet played (audio.pcm) and when (audio.json), for audio.py.

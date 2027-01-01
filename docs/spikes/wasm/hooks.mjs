@@ -196,7 +196,13 @@ export function connect(guest, M, { env }, log) {
   tell('g', 2);
 
   // The tab out of sight: the machine rests, and its sound with it. An install goes on after it.
-  const rest = () => tell('z', document.hidden ? 1 : 0);
+  const minute = () => Math.floor(Date.now() / 60000);
+  let hasRegion = false, left = minute();
+  const rest = () => {
+    tell('z', document.hidden ? 1 : 0);
+    if (document.hidden) left = minute();
+    else if (hasRegion && left !== minute()) follow().catch(failed('region'));
+  };
   document.addEventListener('visibilitychange', rest);
   if (document.hidden) rest();
 
@@ -249,6 +255,12 @@ export function connect(guest, M, { env }, log) {
     if (env.IT_PHOTO) take([...e.dataTransfer.files]);
   });
 
+  // The clock in the status bar is otherwise as it was until the guest's next full minute.
+  const follow = async () => {
+    await guest.agent(`settime ${Math.round(Date.now() / 1000)}`);
+    log(`page: region ${(await run(REGION, ...region())).trim()}`);
+  };
+
   // From the agent's first report on: what it is asked while the saved state loads is lost.
   const start = async () => {
     if (env.IT_TYPEIN) await guest.agent(`put ${TYPEIN} 755`, await file(env.IT_TYPEIN));
@@ -256,6 +268,7 @@ export function connect(guest, M, { env }, log) {
     if (bundle) await guest.agent(`launch ${bundle}`).catch(failed('open'));
     if (!env.IT_REGION) return;
     await guest.agent(`put ${REGION} 755`, await file(env.IT_REGION));
-    log(`page: region ${(await run(REGION, ...region())).trim()}`);
+    hasRegion = true;
+    await follow();
   };
 }
