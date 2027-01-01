@@ -24,9 +24,16 @@ body.with-archive.alone { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 .with-archive #more, .with-archive #hooks button { font: inherit; margin: .25rem 0 .5rem; padding: .6rem .75rem; color-scheme: dark; touch-action: manipulation; }
 .with-archive #keyboard { grid-area: 2 / 1; justify-self: end; }
 .with-archive #more { display: block; grid-area: 2 / 3; justify-self: start; min-width: 2.75rem; }
-/* With a mouse the choice of device is here, and on a phone in the menu. */
-#device > div > #devices { grid-area: 2 / 1; justify-self: end; margin: .25rem 0 .5rem; }
-.with-body #device > div > #devices { position: absolute; grid-area: auto; top: .75rem; left: 4.25rem; margin: 0; }
+/* The choice of device: beside Home where the Keyboard is while the iPod takes text, or in the corner beside a drawn one. */
+#devices { position: relative; grid-area: 2 / 1; justify-self: end; margin: .25rem 0 .5rem; color-scheme: dark; }
+#hooks:has(#keyboard:not([hidden])) ~ #devices { display: none; }
+#devices select { position: absolute; inset: 0; width: 100%; opacity: 0; font: inherit; touch-action: manipulation; }
+#devices button { font: inherit; width: 100%; padding: .6rem .75rem; white-space: nowrap; }
+#devices button::after { content: ''; display: inline-block; width: .35em; height: .35em; margin: 0 0 .15em .5em; border: solid currentColor; border-width: 0 1.5px 1.5px 0; rotate: 45deg; }
+#devices:has(:focus-visible) button { outline: 3px solid #6cb4ff; outline-offset: 2px; }
+.with-body #devices { position: absolute; grid-area: auto; top: .75rem; left: 4.25rem; margin: 0; }
+.with-body #devices button { display: none; }
+.with-body #devices select { position: static; opacity: 1; min-height: 2.75rem; }
 #more::before { content: ''; display: inline-block; width: .25em; height: .25em; margin: 0 .5em; vertical-align: .2em; border-radius: 50%; background: currentColor; box-shadow: -.5em 0, .5em 0; }
 #menu { inset: auto; margin: 0; padding: .25rem; box-sizing: border-box; border: 1px solid color-mix(in srgb, CanvasText 20%, transparent); border-radius: .75rem; overflow: auto; background: Canvas; color: CanvasText; }
 #menu:popover-open { display: grid; }
@@ -40,7 +47,8 @@ body.with-archive.alone { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
   .with-archive #home { grid-area: 2 / 3; }
   .with-archive #keyboard { grid-area: 1 / 3; align-self: end; }
   .with-archive #more { grid-area: 3 / 3; align-self: start; }
-  #device > div > #devices { grid-area: 1 / 3; align-self: end; margin: 0 .125rem; }
+  #devices { grid-area: 1 / 3; place-self: end stretch; margin: 0 .125rem; text-align: center; font-size: .875rem; }
+  #devices button { padding: .75rem 0; }
   #menu:popover-open { grid-template-columns: auto auto; }
 }
 /* The device itself, where controls.mjs finds room for it. --pixel is one of its own, --turn how it is held, and the other
@@ -105,8 +113,6 @@ body.with-archive.alone { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 #shell .ringer::before { bottom: 45%; }
 #shell .ringer[aria-pressed=true]::before { inset-block: 45% 0; background: #e8731c; }
 #menu [aria-pressed=true]::after { content: '✓'; float: right; margin-left: 1rem; }
-#devices { font: inherit; color-scheme: dark; min-height: 2.75rem; max-width: 100%; }
-#menu #devices { color-scheme: inherit; margin: .25rem .5rem; grid-column: 1 / -1; }
 /* A link the iPod opens, over the foot of the list: never over the iPod or Home, and nothing moves for it. */
 .with-archive #link { width: 22rem; padding-right: calc(1rem + env(safe-area-inset-right)); padding-bottom: calc(.75rem + env(safe-area-inset-bottom)); border-top: 1px solid color-mix(in srgb, CanvasText 15%, transparent); }
 /* On a phone on its side with the iPod on its side too, the iPod has the whole screen, and the link its left. */

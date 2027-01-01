@@ -349,7 +349,8 @@ if (man.device.body) document.body.dataset.body = man.device.body;
 keepIn(man.device);
 const nor = man.files.find((p) => p.endsWith('/nor-rw.bin'));
 let kept = null;
-keeps = !!man.env.SPIKE_KEEP && !!navigator.storage?.getDirectory && await claimKept();
+const canKeep = async () => navigator.storage?.getDirectory?.().then(() => true, () => false);  // not in WebKit's private browsing
+keeps = !!man.env.SPIKE_KEEP && !!await canKeep() && await claimKept();
 if (keeps) {
   const begun = performance.now();
   kept = await findKept(man.identity, nand.erased, log).catch((e) => log(`page: ${e.stack}`));

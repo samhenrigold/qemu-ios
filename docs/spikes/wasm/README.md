@@ -230,6 +230,8 @@ Another device is a new page, through /again. `#open=BUNDLE` and `#q=SEARCH` go 
 - A device without an App Store (1.0, 1.1.4) has no list. A search goes on with what only another device here runs, and its
   button switches there.
 - What a device lacks is not offered: typing, files, volume, shake.
+- The choice is beside the three dots, or beside Home where there's no drawn body: there with its kind and version only, and
+  not while the Keyboard has that place.
 - To add one: a saved state NAME-home as save-home.py makes it, its board in machine.py, and a body in controls.mjs (BODIES)
   and archive.css, or none.
 

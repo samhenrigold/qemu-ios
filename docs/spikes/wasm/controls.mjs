@@ -160,7 +160,7 @@ export function takeControls(M, { device, devices }, log) {
   };
 
   canvas.addEventListener('pointerdown', (e) => {
-    if (e.button) return;
+    if (e.button || menu.matches(':popover-open')) return;  // that one closes the menu
     capture(canvas, e);
     finger('d', e.pointerId, ...at(e));
   });
@@ -305,8 +305,7 @@ export function takeControls(M, { device, devices }, log) {
   if (!onPhone.matches && device.agent) item('Shake', shake);  // no iPhone OS before 2.0 tells an app of it
   home.after(more, menu);
   const picker = devicePicker(device, devices);
-  if (onPhone.matches) menu.prepend(picker);
-  else more.after(picker);
+  more.after(picker);
   picker.hidden = devices.length < 2;
   menu.addEventListener('click', (e) => { if (e.target.matches('button') && !louder.includes(e.target)) menu.hidePopover(); });
   menu.addEventListener('beforetoggle', () => {

@@ -25,13 +25,17 @@ export async function fetchManifest() {
   return (reply?.ok ? reply : await fetch('/manifest.json')).json();
 }
 
+// The browser cuts a long name at its end, where the version is. So a short one covers the choice where there's little room.
 export function devicePicker(device, devices) {
-  const picker = document.createElement('select');
-  picker.id = 'devices';
+  const box = document.createElement('div'), shown = document.createElement('button'), picker = document.createElement('select');
+  box.id = 'devices';
+  Object.assign(shown, { type: 'button', tabIndex: -1, ariaHidden: true });
+  shown.textContent = `${kindOf(device)} ${device.os}`;
   picker.ariaLabel = 'Device';
   picker.append(...devices.toSorted(byVersion).map((d) => new Option(nameOf(d), d.id, d.id === device.id, d.id === device.id)));
   picker.onchange = () => goTo({ id: picker.value });
-  return picker;
+  box.append(shown, picker);
+  return box;
 }
 
 // Those with an App Store besides the one shown, the oldest first.
