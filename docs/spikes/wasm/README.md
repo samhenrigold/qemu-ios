@@ -97,7 +97,9 @@ Sizes:
    in the tab.
 8. The NAND over a slow line: every run leaves the pages its guest read in `nand.json`. `SPIKE_NAND=FILE` fetches those
    in the background once the saved state is there, and the run adds its own; give it two or three runs of a scene, for no
-   two read the same. `NET=50:20` serves the NAND with a 50 ms round trip at 20 Mbit/s.
+   two read the same. `NET=50:20` serves the NAND with a 50 ms round trip at 20 Mbit/s, and `NET=50:20:all`
+   everything. `PACK=DIR` packs what a site would: the saved state comes in pieces of 4 MB, each a file of its own
+   (`/state/N`), for a range of a packed file can't be unpacked.
 
 ## The wasm TCG backend (qemu-wasm)
 

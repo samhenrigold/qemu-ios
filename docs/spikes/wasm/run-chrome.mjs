@@ -18,15 +18,19 @@
 // ARCHIVE=ORIGIN lists all of legacystore.app's apps, from there or from a copy of the site. A copy at http: is asked through
 //   this server, as /archive/: a phone could not reach it. SYMBOLS=FILE: symbols.py's output, to check an app against
 //   (default: the device's install.symbols).
+// NET=MS:MBIT serves the NAND as over a line with that round trip and speed, NET=MS:MBIT:all everything.
+// PACK=DIR serves what is fetched whole, and the saved state in its pieces, in brotli as a site would; DIR keeps the packed.
 // MEM_EVERY=SECONDS logs the page process's memory footprint that often (WebKit: then each of page and GPU process).
 import { execFile, spawn } from 'node:child_process';
-import crypto from 'node:crypto';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { pageAt, RUN } from './paged-file.mjs';
+import { promisify } from 'node:util';
+import { brotliCompress } from 'node:zlib';
+import { pageAt, PIECE } from './paged-file.mjs';
 
 const argv = process.argv.slice(2);
 const chromeFlags = argv.splice(0, argv.findIndex((a) => !a.startsWith('--')));
@@ -76,12 +80,11 @@ const routes = new Map([
   ['/audio-worklet.mjs', path.join(here, 'audio-worklet.mjs')],
   ['/qemu-system-arm.js', path.join(build, 'qemu-system-arm.js')],
   ['/qemu-system-arm.wasm', path.join(build, 'qemu-system-arm.wasm')],
-  ...served.flatMap(({ files, state, env, apps }) => [...files, state, env.SPIKE_NAND, ...(apps || []).flatMap((a) => [a.file, a.icon])].filter(Boolean)).map((f) => [`/f${f}`, f]),
+  ...served.flatMap(({ files, env, apps }) => [...files, env.SPIKE_NAND, ...(apps || []).flatMap((a) => [a.file, a.icon])].filter(Boolean)).map((f) => [`/f${f}`, f]),
 ]);
 // What a kept device (keep.mjs) has to come from: this build and its saved state, by what is in them, so that a copy does.
-const identity = ({ state }) => [path.join(build, 'qemu-system-arm.wasm'), ...(state ? [state] : [])].reduce((hash, file) => hash.update(fs.readFileSync(file)), crypto.createHash('sha256')).digest('hex');
+const identity = ({ state }) => [path.join(build, 'qemu-system-arm.wasm'), ...(state ? [state] : [])].reduce((hash, file) => hash.update(fs.readFileSync(file)), createHash('sha256')).digest('hex');
 // The NAND in the order of paged-file.mjs, as a site would serve it from one file.
-// NET=MS:MBIT serves it as over a line with that round trip and speed.
 for (const d of served) {
   const symbols = d.symbols && `/${d.device.id}/symbols.txt`;
   if (symbols) routes.set(symbols, d.symbols);
@@ -89,30 +92,34 @@ for (const d of served) {
   d.manifest = JSON.stringify({ ...d, identity: identity(d), symbols, devices, archive: through ? '/archive' : site });
   d.chips = Object.entries(d.paged).map(([f, size]) => ({ fd: fs.openSync(f), pages: size / d.device.nandPage }));
 }
-const [roundTrip, mbit] = (process.env.NET ?? '0:Infinity').split(':').map(Number);
+const [roundTrip, mbit, all] = (process.env.NET ?? '0:Infinity').split(':').map((s) => (s === 'all' ? true : Number(s)));
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 let lineFree = 0;
-function readPages({ chips, device: { nandPage: PAGE } }, count, placeAt) {
+function readPages({ chips, device: { nandPage: PAGE } }, first, count) {
   const run = Buffer.alloc(count * PAGE);
   for (let i = 0; i < count; i++) {
-    const [chip, page] = pageAt(chips.length, placeAt(i));
+    const [chip, page] = pageAt(chips.length, first + i);
     fs.readSync(chips[chip].fd, run, i * PAGE, PAGE, page * PAGE);
   }
   return run;
 }
-async function sendPages(d, res, first, count) {
+async function sendSlowly(res, bytes) {
   if (roundTrip) await wait(roundTrip);
-  for (let i = 0; i < count && !res.destroyed; i += RUN) {
-    const run = readPages(d, Math.min(RUN, count - i), (at) => first + i + at);
-    lineFree = Math.max(lineFree, performance.now()) + run.length * 8 / mbit / 1000;
+  for (let at = 0; at < bytes.length && !res.destroyed; at += 1 << 16) {
+    const part = bytes.subarray(at, at + (1 << 16));
+    lineFree = Math.max(lineFree, performance.now()) + part.length * 8 / mbit / 1000;
     if (lineFree > performance.now()) await wait(lineFree - performance.now());
-    res.write(run);
-    sent.NAND += run.length;
+    res.write(part);
   }
   res.end();
 }
+async function pack(bytes) {
+  const file = path.join(process.env.PACK, `${createHash('sha1').update(bytes).digest('hex')}.br`);
+  if (!fs.existsSync(file)) fs.writeFileSync(file, await promisify(brotliCompress)(bytes));  // as small as it gets, by default
+  return fs.readFileSync(file);
+}
 const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm' };
-const sent = { emulator: 0, files: 0, NAND: 0 };
+const sent = { emulator: 0, files: 0, state: 0, NAND: 0 };
 
 async function askSite(req, res) {
   const gone = new AbortController();
@@ -174,22 +181,30 @@ const server = http.createServer(async (req, res) => {
     const total = chips.length * chips[0].pages * PAGE, [start, end] = [Number(range[1]), Number(range[2]) + 1];
     const first = Math.floor(start / PAGE), count = Math.ceil(end / PAGE) - first;
     res.writeHead(206, { 'Content-Length': end - start, 'Content-Range': `${range[0].replace('=', ' ')}/${total}` });
-    if (end - start < count * PAGE) return res.end(readPages(d, count, (i) => first + i).subarray(start - first * PAGE, end - first * PAGE));
-    return sendPages(d, res, first, count);
+    if (end - start < count * PAGE) return res.end(readPages(d, first, count).subarray(start - first * PAGE, end - first * PAGE));
+    sent.NAND += end - start;
+    return sendSlowly(res, readPages(d, first, count));
   }
   const [, of, list] = /^\/([\w-]+)\/sets\/([0-9a-f]{40}\.nand\.json)$/.exec(url) ?? [], lists = served.find(({ device }) => device.id === of)?.sets;
   const set = list ? lists && path.join(lists, list)
     : process.env.SETS && /^\/sets\/[0-9a-f]{40}\.(tbs|jsonl)$/.test(url) && path.join(process.env.SETS, path.basename(url));
-  const file = set || routes.get(url);
+  const [, whose, piece] = /^\/([\w-]+)\/state\/(\d+)$/.exec(url) ?? [];
+  const file = piece ? served.find(({ device }) => device.id === whose)?.state : set || routes.get(url);
   if (!file || !fs.existsSync(file)) return res.writeHead(404).end();
-  const size = fs.statSync(file).size;
-  const [start, end] = range ? [Number(range[1]), Number(range[2])] : [0, size - 1];
+  const size = fs.statSync(file).size, first = piece ? piece * PIECE : 0;
+  const [start, end] = range ? [Number(range[1]), Number(range[2])] : [first, Math.min(size, piece ? first + PIECE : size) - 1];
   if (start > end || end >= size) return res.writeHead(size ? 416 : 200).end();
-  res.writeHead(range ? 206 : 200, {
-    'Content-Type': types[path.extname(file)] ?? 'application/octet-stream', 'Content-Length': end - start + 1,
-    ...(range && { 'Content-Range': `bytes ${start}-${end}/${size}` }),
-  });
-  sent[url.startsWith('/f/') ? 'files' : 'emulator'] += end - start + 1;
+  const head = { 'Content-Type': types[path.extname(file)] ?? 'application/octet-stream', ...(range && { 'Content-Range': `bytes ${start}-${end}/${size}` }) };
+  const kind = piece ? 'state' : url.startsWith('/f/') ? 'files' : 'emulator', packs = process.env.PACK && !range && !/\.(ipa|png|jpg)$/.test(file);
+  if (packs || all) {
+    let bytes = fs.readFileSync(file).subarray(start, end + 1);
+    if (packs) [bytes, head['Content-Encoding']] = [await pack(bytes), 'br'];
+    res.writeHead(range ? 206 : 200, { ...head, 'Content-Length': bytes.length });
+    sent[kind] += bytes.length;
+    return sendSlowly(res, bytes);
+  }
+  res.writeHead(range ? 206 : 200, { ...head, 'Content-Length': end - start + 1 });
+  sent[kind] += end - start + 1;
   fs.createReadStream(file, { start, end }).pipe(res);
 });
 await new Promise((ready) => server.listen(process.env.SERVE ?? 0, '127.0.0.1', ready));

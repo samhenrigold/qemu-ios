@@ -172,6 +172,7 @@ KEYS = [(16, 295), (48, 295), (80, 295), (112, 295), (144, 295), (176, 295), (20
 DIGITS = [(x, y) for y in (264, 325, 385) for x in (43, 119, 199)] + [(43, 264)]
 scroll = (160, 420, 0, -6)
 N = int(os.environ.get("SAMPLES", "20"))
+PLAY = float(os.environ.get("PLAY", "20"))  # seconds of a heavy game: some of its programs come after 50
 FLICKS = max(4, N * 3 // 5)
 CASES = {
     "home": lambda: (segment("page drag", lambda: drags(N, 60, 200, 16, 0)),
@@ -200,10 +201,10 @@ CASES |= {
     "videos": lambda: segment("movie", lambda: (ev("d", 160, 397), wait(100), ev("u", 160, 397), wait(30000))),
     "sketchbook": lambda: segment("strokes", lambda: strokes(6, 3)),
     "beatmaker": lambda: segment("pads", lambda: presses([(320 - y, x) for y in (280, 200, 120, 40) for x in (200, 280, 360, 440)] * 4, hold=60, gap=140)),
-    "pvz": lambda: segment("lawn", lambda: planting(20)),
-    "gta": lambda: segment("driving", lambda: drive(20)),
-    "asphalt": lambda: segment("race", lambda: tilts(20, 10, period=3, level=90)),
-    "realracing": lambda: segment("race", lambda: tilts(20, float(os.environ.get("TILT", "4")), period=3, level=90)),
+    "pvz": lambda: segment("lawn", lambda: planting(PLAY)),
+    "gta": lambda: segment("driving", lambda: drive(PLAY)),
+    "asphalt": lambda: segment("race", lambda: tilts(PLAY, 10, period=3, level=90)),
+    "realracing": lambda: segment("race", lambda: tilts(PLAY, float(os.environ.get("TILT", "4")), period=3, level=90)),
     "rrhard": lambda: segment("race", steered),
     "taptap": lambda: segment("song", lambda: presses([(x, 440) for x in (60, 160, 260)] * 14, hold=100, gap=300)),
 }
