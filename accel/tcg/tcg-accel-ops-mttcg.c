@@ -36,6 +36,8 @@
 #include "hw/core/boards.h"
 #include "tcg/startup.h"
 #include "tcg-accel-ops.h"
+#include "exec/translation-block.h"
+#include "accel/tcg/tb-trace.h"
 #include "tcg-accel-ops-mttcg.h"
 #include "system/cpu-timers.h"
 
@@ -317,6 +319,9 @@ static void mttcg_cpu_loop(void *arg)
     do {
         bool idle = cpu_thread_is_idle(cpu);
 
+        while (idle && tb_trace_idle(cpu)) {
+            idle = cpu_thread_is_idle(cpu);
+        }
         if (idle) {
             tcg_wasm_idle();
             qatomic_set(&cpu->idle, true);

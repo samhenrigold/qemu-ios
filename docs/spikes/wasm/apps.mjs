@@ -73,12 +73,11 @@ export class Guest {
     }
   }
 
-  // True if there is a set for the program, an executable's bytes.
-  async #giveBlocks(program) {
+  // The set for the program, an executable's bytes, if there is one.
+  async #blocksOf(program) {
     const url = SETS.replace('{program}', hex(await crypto.subtle.digest('SHA-1', program)));
     const reply = await fetch(url, { signal: AbortSignal.timeout(10000) });
-    if (reply.ok) await this.#send('t', new Uint8Array(await reply.arrayBuffer()));
-    return reply.ok;
+    return reply.ok && new Uint8Array(await reply.arrayBuffer());
   }
 
   // The number of the next install, which its icon carries too.
@@ -113,7 +112,7 @@ export class Guest {
         this.#send('b', line);
       });
       for await (const { bytes, program } of appStream(ipa)) {
-        if (program) blocks = this.#giveBlocks(bytes).catch(() => false);
+        if (program) blocks = this.#blocksOf(bytes).catch(() => false);
         for (let at = 0; at < bytes.length && !outcome;) {
           const n = Math.min(PIECE - filled, bytes.length - at);
           piece.set(bytes.subarray(at, at + n), filled);
@@ -129,7 +128,9 @@ export class Guest {
     }
     const { status, text } = outcome;
     if (status) throw new Error(`install: ${status} ${text}`);
-    return `${text} blocks=${await blocks}`;
+    const set = await blocks;
+    if (set) await this.#send('t', set);  // now: the guest's memory is searched once for the app's code
+    return `${text} blocks=${set ? set.length : 0}`;
   }
 }
 

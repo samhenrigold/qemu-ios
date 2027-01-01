@@ -7,7 +7,9 @@
 
 void tb_trace_gen(CPUState *cpu, TranslationBlock *tb, int64_t ns);
 void tb_trace_invalidated(const TranslationBlock *tb);
-/* Queues the IT_TB_PRELOAD set for translation on @cpu's thread. */
+/* On @cpu's thread, which has nothing to do: a millisecond of what waits for that. True if more does. */
+bool tb_trace_idle(CPUState *cpu);
+/* Before @cpu runs: compiles what the IT_TB_PRELOAD set says will run often. */
 void tb_trace_preload(CPUState *cpu);
 /* Copies @data, a set: an app's, before it first runs. */
 void tb_trace_add(CPUState *cpu, const void *data, size_t len);

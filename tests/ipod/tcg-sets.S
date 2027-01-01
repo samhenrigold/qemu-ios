@@ -1,7 +1,7 @@
 @ Checks for tests/ipod/tcg-sets-test.sh: a page of code that is replaced, changed and put back, while a set of blocks
 @ recorded for it is given (accel/tcg/tb-trace.c). Run as the iPod's bootrom (at 0, SVC mode, MMU off). One character
 @ per check on the semihosting console: its letter in lowercase if it passed, uppercase if not; then 'E'. With RECORD
-@ it also calls the page's other function, and goes on for ever.
+@ it also calls the page's other function, and goes on for ever. With IDLE it only puts the page there and sleeps.
         .syntax unified
         .arch armv6k
         .arm
@@ -12,6 +12,15 @@ _start:
         .fill   7, 4, 0xeafffffe
 .Lreset:
         ldr     sp, =RAM + 0x8000
+#ifdef IDLE
+        ldr     r0, =0x1000
+        bl      .Lcopy
+        mov     r0, #'i'
+        bl      .Lputc
+1:      mov     r0, #0
+        mcr     p15, 0, r0, c7, c0, 4   @ wait for an interrupt
+        b       1b
+#endif
         ldr     r0, =0x1000             @ the first page
         mov     r1, #1
         mov     r2, #'a'
@@ -47,16 +56,20 @@ _start:
 @ copies the page at r0 to PAGE and calls it: r1 = what it should return, r2 = the check's letter
 .Lcopy_call:
         push    {r1, r2, lr}
+        bl      .Lcopy
+        ldr     r4, =PAGE
+        blx     r4
+        pop     {r1, r2, lr}
+        b       .Lcheck
+@ the page at r0 to PAGE
+.Lcopy:
         ldr     r4, =PAGE
         mov     r3, #0x1000
 1:      ldr     r1, [r0], #4
         str     r1, [r4], #4
         subs    r3, r3, #4
         bne     1b
-        bl      .Lflush
-        ldr     r4, =PAGE
-        blx     r4
-        pop     {r1, r2, lr}
+        b       .Lflush
 @ r0 = got, r1 = expected, r2 = the check's letter
 .Lcheck:
         cmp     r0, r1

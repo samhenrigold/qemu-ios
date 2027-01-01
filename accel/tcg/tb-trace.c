@@ -8,18 +8,20 @@
  * and that state and invalidated by a write like any other.
  *
  * IT_TB_RECORD=FILE    records a set
- * IT_TB_PRELOAD=FILE   the set of a saved state, translated before the guest
- *                      runs where its pages are in memory where they were
- * IT_TB_SET=FILE, or tb_trace_add(): more sets, such as an app's. When a page
- *                      runs for the first time, the blocks recorded for that
- *                      address and content are translated with it, wherever in
- *                      memory it is. The other sets' pages are found so too.
+ * IT_TB_PRELOAD=FILE   the set of a saved state
+ * IT_TB_SET=FILE, or tb_trace_add(): more sets, such as an app's
+ *
+ * A page of code is known by its virtual address and its content, wherever in
+ * memory it is. Memory is searched for a new set's pages, and a page that comes
+ * later is looked up when it first runs. The blocks that ran often are compiled
+ * at once: those of IT_TB_PRELOAD before the guest runs. The rest, and what a
+ * later search finds, wait until the guest is idle, which costs it nothing.
  *
  * With IT_TB_PRELOAD given a recording leaves out what that set has.
  *
  * The file, little-endian: "ITBS1", 3 zeros, u32 states, u32 pages; a state is
- * u64 cs_base, u32 flags; a page u32 virtual page, u32 physical page or 0, u64
- * hash of its content, u32 blocks; a block u16 offset / 2 | hot << 15, u8 state.
+ * u64 cs_base, u32 flags; a page u32 virtual page, u64 hash of its content, u32
+ * blocks; a block u16 offset / 2 | hot << 15, u8 state.
  */
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
@@ -35,6 +37,10 @@
 #include "accel/tcg/tb-cpu-state.h"
 #include "qemu/timer.h"
 #include "qemu/units.h"
+#include "qemu/main-loop.h"
+#include "exec/icount.h"
+#include "system/memory.h"
+#include "system/ramblock.h"
 #include "accel/tcg/tb-trace.h"
 #include "tcg/tcg.h"
 #include "tb-internal.h"
@@ -45,31 +51,47 @@
 #define PAGE 4096
 #define SET_MAGIC "ITBS1\0\0"
 #define STATE_LEN 12
-#define PAGE_LEN 20
+#define PAGE_LEN 16
 #define BLOCK_LEN 3
 #define HOT 0x8000
 /* A block that starts above may reach into the next page, which need not be mapped. */
 #define LAST_OFFSET (PAGE - 4)
 
 typedef struct TBPage {
-    struct TBPage *next; /* the same page in another set */
+    struct TBPage *next; /* of the same content, in another set or at another address */
     const uint8_t *data, *states;
     unsigned nstates;
+    uint32_t done_at; /* the physical page + 1 its blocks were last translated for, or are to be */
     bool own; /* of the IT_TB_PRELOAD set */
 } TBPage;
+
+/* Blocks to translate when there is time: @p's, whose content is at the physical page @at. */
+typedef struct TBWork {
+    const TBPage *p;
+    uint32_t at;
+} TBWork;
 
 typedef struct TBRecord {
     uint64_t hash, state;
     TranslationBlock *tb;
-    uint32_t page, hint;
+    uint32_t page;
     uint16_t at;
 } TBRecord;
 
-static GHashTable *pages; /* by page_key() */
+static GHashTable *pages; /* by the hash of their content */
 static GHashTable *seen; /* the CPU states the guest has been in, or its own set has */
 static GArray *records;
 static unsigned flushes;
 static bool recording, translating;
+static GQueue hot_work, work;
+
+/* The guest's memory, and how much of it is searched for the newest sets' pages. */
+static struct RAM {
+    const uint8_t *host;
+    uint32_t at, pages; /* the physical page it starts at */
+} ram[16];
+static unsigned ram_parts;
+static uint32_t ram_pages, searched;
 
 /*
  * The pages looked up already, by RAM page: that page's number << 32 | the
@@ -81,7 +103,7 @@ static uint64_t hashes[1 << 16];
 
 static struct {
     uint64_t gen, gen_ns, invalidated;
-    uint64_t preloaded, stale, preload_ns;
+    uint64_t preload_ns, found, idle_ns;
     uint64_t pages_ahead, ahead, ahead_ns, strange;
 } stats;
 
@@ -105,9 +127,20 @@ static uint64_t page_hash(const void *page)
     return h ^ h >> 32;
 }
 
-static uint64_t page_key(uint32_t page, uint64_t hash)
+/* The fields of a page in a set. */
+static uint32_t page_of(const TBPage *p)
 {
-    return hash ^ page * 0x9e3779b97f4a7c15ull;
+    return ldl_le_p(p->data);
+}
+
+static uint64_t hash_of(const TBPage *p)
+{
+    return ldq_le_p(p->data + 4);
+}
+
+static uint32_t blocks_of(const TBPage *p)
+{
+    return ldl_le_p(p->data + 12);
 }
 
 /* 0, which no guest's is, for one that does not fit. */
@@ -131,8 +164,8 @@ static void init_tables(void)
     }
 }
 
-/* Takes @data. Each page of the set, in its order, also goes to @all. */
-static bool add_set(uint8_t *data, size_t len, GPtrArray *all)
+/* Takes @data. */
+static void add_set(uint8_t *data, size_t len, bool own)
 {
     size_t at = 16;
     uint32_t nstates, npages;
@@ -154,7 +187,7 @@ static bool add_set(uint8_t *data, size_t len, GPtrArray *all)
         if (len - p < PAGE_LEN) {
             goto bad;
         }
-        blocks = ldl_le_p(data + p + 16);
+        blocks = ldl_le_p(data + p + 12);
         p += PAGE_LEN;
         if (blocks > PAGE || blocks > (len - p) / BLOCK_LEN) {
             goto bad;
@@ -162,29 +195,33 @@ static bool add_set(uint8_t *data, size_t len, GPtrArray *all)
         p += blocks * BLOCK_LEN;
     }
     for (uint32_t i = 0; i < npages; i++) {
-        uint64_t key = page_key(ldl_le_p(data + at), ldq_le_p(data + at + 8));
+        uint64_t key = ldq_le_p(data + at + 4);
         TBPage *page = g_new(TBPage, 1), *have = g_hash_table_lookup(pages, &key);
 
-        *page = (TBPage){ .data = data + at, .states = states, .nstates = nstates, .own = all };
+        *page = (TBPage){ .data = data + at, .states = states, .nstates = nstates, .own = own };
         if (have) {
             page->next = have->next;
             have->next = page;
         } else {
             g_hash_table_insert(pages, new_key(key), page);
         }
-        if (all) {
-            g_ptr_array_add(all, page);
-        }
-        at += PAGE_LEN + ldl_le_p(page->data + 16) * BLOCK_LEN;
+        at += PAGE_LEN + blocks_of(page) * BLOCK_LEN;
     }
-    return true;
+    for (uint32_t i = 0; own && i < nstates; i++) {
+        uint64_t key = state_key(ldl_le_p(states + i * STATE_LEN + 8), ldq_le_p(states + i * STATE_LEN));
+
+        if (key) {
+            g_hash_table_add(seen, new_key(key));
+        }
+    }
+    searched = 0;
+    return;
 bad:
     error_report("tb-trace: not a set of blocks");
     g_free(data);
-    return false;
 }
 
-static void read_set(const char *variable, GPtrArray *all)
+static void read_set(const char *variable, bool own)
 {
     char *data;
     gsize len;
@@ -196,14 +233,14 @@ static void read_set(const char *variable, GPtrArray *all)
         error_report("tb-trace: cannot read %s", getenv(variable));
         exit(2);
     }
-    add_set((uint8_t *)data, len, all);
+    add_set((uint8_t *)data, len, own);
 }
 
-static void record(TranslationBlock *tb, uint32_t page, uint32_t hint, uint64_t hash)
+static void record(TranslationBlock *tb, uint32_t page, uint64_t hash)
 {
     TBRecord r = {
         .hash = hash, .state = state_key(tb->flags, tb->cs_base), .tb = tb,
-        .page = page, .hint = hint, .at = (tb->pc % PAGE) / 2,
+        .page = page, .at = (tb->pc % PAGE) / 2,
     };
 
     if (recording) {
@@ -211,11 +248,15 @@ static void record(TranslationBlock *tb, uint32_t page, uint32_t hint, uint64_t 
     }
 }
 
-/* The blocks of @p, which @cpu can run: its memory has that content at @page. */
-static void translate_page(CPUState *cpu, const TBPage *p, uint32_t page, uint64_t hash,
-                           const TranslationBlock *but)
+static uint32_t slot_of(uint64_t ram_page)
 {
-    uint32_t n = ldl_le_p(p->data + 16);
+    return ram_page % ARRAY_SIZE(looked_up);
+}
+
+/* The blocks of @p that ran often, or the others. @cpu has the page mapped. */
+static void translate_page(CPUState *cpu, const TBPage *p, bool hot, const TranslationBlock *but)
+{
+    uint32_t n = blocks_of(p);
     const uint8_t *block = p->data + PAGE_LEN;
 
     /* A flush by a full buffer would leave from here by a longjmp. */
@@ -225,11 +266,11 @@ static void translate_page(CPUState *cpu, const TBPage *p, uint32_t page, uint64
     for (uint32_t i = 0; i < n; i++, block += BLOCK_LEN) {
         uint16_t at = lduw_le_p(block);
         const uint8_t *state = p->states + block[2] * STATE_LEN;
-        TCGTBCPUState s = { .pc = ((vaddr)page * PAGE) | ((at & ~HOT) * 2 % PAGE), .cflags = curr_cflags(cpu) };
+        TCGTBCPUState s = { .pc = (vaddr)page_of(p) * PAGE + (at & ~HOT) * 2 % PAGE, .cflags = curr_cflags(cpu) };
         TranslationBlock *tb;
         uint64_t key;
 
-        if (block[2] >= p->nstates || s.pc % PAGE > LAST_OFFSET) {
+        if (!(at & HOT) == hot || block[2] >= p->nstates || s.pc % PAGE > LAST_OFFSET) {
             continue;
         }
         s.cs_base = ldq_le_p(state);
@@ -243,36 +284,145 @@ static void translate_page(CPUState *cpu, const TBPage *p, uint32_t page, uint64
             tb = (TranslationBlock *)but;
         } else {
             tb = tb_gen_code(cpu, s);
-            record(tb, page, 0, hash);
+            record(tb, page_of(p), hash_of(p));
         }
-        if (at & HOT) {
+        if (hot) {
             tcg_wasm_instantiate_tb(tb->tc.ptr);
         }
         stats.ahead++;
     }
 }
 
-static void look_up_page(CPUState *cpu, TranslationBlock *tb, uint32_t slot, uint32_t page)
+static const uint8_t *ram_page_host(uint32_t at)
 {
-    uint64_t key = page_key(page, hashes[slot]);
-    TBPage *p = g_hash_table_lookup(pages, &key);
-    int64_t t0 = get_clock();
-
-    if (!p) {
-        return;
+    for (unsigned i = 0; i < ram_parts; i++) {
+        if (at - ram[i].at < ram[i].pages) {
+            return ram[i].host + (size_t)(at - ram[i].at) * PAGE;
+        }
     }
-    translating = true;
-    for (; p; p = p->next) {
-        translate_page(cpu, p, page, hashes[slot], tb);
-        stats.pages_ahead++;
-    }
-    translating = false;
-    stats.ahead_ns += get_clock() - t0;
+    return NULL;
 }
 
-static uint32_t slot_of(uint64_t ram_page)
+static void add_work(GQueue *queue, TBPage *p, uint32_t at)
 {
-    return ram_page % ARRAY_SIZE(looked_up);
+    TBWork *w = g_new(TBWork, 1);
+
+    *w = (TBWork){ .p = p, .at = at };
+    p->done_at = at + 1;
+    g_queue_push_tail(queue, w);
+}
+
+static void do_work(CPUState *cpu, GQueue *queue)
+{
+    g_autofree TBWork *w = g_queue_pop_head(queue);
+    const uint8_t *host = ram_page_host(w->at);
+    vaddr va = (vaddr)page_of(w->p) * PAGE;
+    uint64_t ram_page = qemu_ram_addr_from_host((void *)host) / PAGE;
+    uint32_t slot = slot_of(ram_page);
+
+    /* As in tb_trace_gen(): and then it has nothing to look up. */
+    qatomic_set_mb(&looked_up[slot], ram_page << 32 | (page_of(w->p) + 1));
+    hashes[slot] = page_hash(host);
+    if (hashes[slot] != hash_of(w->p)) {
+        qatomic_set(&looked_up[slot], 0);
+        return;
+    }
+    /* The translator reads through the TLB, and the guest may have something else there or nothing. */
+    tlb_set_page(cpu, va, (hwaddr)w->at * PAGE, PAGE_READ | PAGE_EXEC, cpu_mmu_index(cpu, true), PAGE);
+    translating = true;
+    translate_page(cpu, w->p, queue == &hot_work, NULL);
+    translating = false;
+    tlb_flush_page(cpu, va);
+}
+
+static bool find_ram(Int128 start, Int128 len, const MemoryRegion *mr, hwaddr offset, void *opaque)
+{
+    uint64_t at = int128_get64(start) / PAGE, n = int128_get64(len) / PAGE;
+
+    if (memory_region_is_ram((MemoryRegion *)mr) && ram_parts < ARRAY_SIZE(ram) && at + n < UINT32_MAX) {
+        ram[ram_parts++] = (struct RAM){ memory_region_get_ram_ptr((MemoryRegion *)mr) + offset, at, n };
+        ram_pages += n;
+    }
+    return false;
+}
+
+static void find_all_ram(CPUState *cpu)
+{
+    if (!ram_parts) {
+        RCU_READ_LOCK_GUARD();
+        flatview_for_each_range(address_space_to_flatview(cpu->as), find_ram, NULL);
+    }
+}
+
+/* Looks for the sets' pages in the next @n of the guest's memory. */
+static void search(uint32_t n)
+{
+    for (; n && searched < ram_pages; n--, searched++) {
+        uint32_t i = 0, in = searched;
+        uint64_t key;
+
+        while (in >= ram[i].pages) {
+            in -= ram[i++].pages;
+        }
+        key = page_hash(ram[i].host + (size_t)in * PAGE);
+        for (TBPage *p = g_hash_table_lookup(pages, &key); p; p = p->next) {
+            if (p->done_at != ram[i].at + in + 1) {
+                add_work(&hot_work, p, ram[i].at + in);
+                add_work(&work, p, ram[i].at + in);
+                stats.found += blocks_of(p);
+            }
+        }
+    }
+}
+
+bool tb_trace_idle(CPUState *cpu)
+{
+    int64_t t0 = get_clock();
+    bool more;
+
+    if (!pages || !g_hash_table_size(pages)) {
+        return false;
+    }
+    find_all_ram(cpu);
+    if (searched == ram_pages && !hot_work.length && !work.length) {
+        return false;
+    }
+    /* Whatever wakes the guest needs the BQL, and waits no longer than one page takes. */
+    bql_unlock();
+    do {
+        if (hot_work.length) {
+            do_work(cpu, &hot_work);
+        } else if (searched < ram_pages) {
+            search(64);
+        } else {
+            do_work(cpu, &work);
+        }
+        more = hot_work.length || searched < ram_pages || work.length;
+    } while (more && get_clock() - t0 < SCALE_MS);
+    if (!more) {
+        tcg_wasm_instantiate_tb(NULL);
+    }
+    stats.idle_ns += get_clock() - t0;
+    bql_lock();
+    return more;
+}
+
+static void look_up_page(CPUState *cpu, TranslationBlock *tb, uint64_t hash, hwaddr pa)
+{
+    int64_t t0 = get_clock();
+
+    for (TBPage *p = g_hash_table_lookup(pages, &hash); p; p = p->next) {
+        if (page_of(p) == tb->pc / PAGE) {
+            translating = true;
+            translate_page(cpu, p, true, tb);
+            translating = false;
+            if (ram_page_host(pa / PAGE)) {
+                add_work(&work, p, pa / PAGE);
+            }
+            stats.pages_ahead++;
+        }
+    }
+    stats.ahead_ns += get_clock() - t0;
 }
 
 void tb_trace_invalidated(const TranslationBlock *tb)
@@ -308,7 +458,7 @@ void tb_trace_gen(CPUState *cpu, TranslationBlock *tb, int64_t ns)
     stats.gen_ns += ns;
     if (!pages) {
         init_tables();
-        read_set("IT_TB_SET", NULL);
+        read_set("IT_TB_SET", false);
     }
     /* One-off blocks (an instruction count in cflags) are not worth keeping. */
     if (tb_page_addr0(tb) == -1 || tb->cflags != curr_cflags(cpu)) {
@@ -334,9 +484,9 @@ void tb_trace_gen(CPUState *cpu, TranslationBlock *tb, int64_t ns)
             qatomic_set_mb(&looked_up[slot], looking);
             hashes[slot] = page_hash(host - tb->pc % PAGE);
         }
-        record(tb, page, full->phys_addr / PAGE, hashes[slot]);
+        record(tb, page, hashes[slot]);
         if (first) {
-            look_up_page(cpu, tb, slot, page);
+            look_up_page(cpu, tb, hashes[slot], full->phys_addr);
         }
     }
 }
@@ -354,12 +504,10 @@ static int by_page(const void *a, const void *b)
 /* Whether the IT_TB_PRELOAD set has the block, and as hot as it is now. */
 static bool have_already(const TBRecord *r, bool hot)
 {
-    uint64_t key = page_key(r->page, r->hash);
+    for (const TBPage *p = g_hash_table_lookup(pages, &r->hash); p; p = p->next) {
+        const uint8_t *block = p->data + PAGE_LEN, *end = block + blocks_of(p) * BLOCK_LEN;
 
-    for (const TBPage *p = g_hash_table_lookup(pages, &key); p; p = p->next) {
-        const uint8_t *block = p->data + PAGE_LEN, *end = block + ldl_le_p(p->data + 16) * BLOCK_LEN;
-
-        for (; p->own && block < end; block += BLOCK_LEN) {
+        for (; p->own && page_of(p) == r->page && block < end; block += BLOCK_LEN) {
             const uint8_t *state = p->states + block[2] * STATE_LEN;
 
             if ((lduw_le_p(block) & ~HOT) == r->at && block[2] < p->nstates &&
@@ -408,9 +556,8 @@ void tb_trace_save(void)
         }
         if (!last || last->page != r->page || last->hash != r->hash) {
             stl_le_p(b, r->page);
-            stl_le_p(b + 4, getenv("IT_TB_PRELOAD") ? 0 : r->hint);
-            stq_le_p(b + 8, r->hash);
-            stl_le_p(b + 16, 0);
+            stq_le_p(b + 4, r->hash);
+            stl_le_p(b + 12, 0);
             g_byte_array_append(out, b, PAGE_LEN);
             count_at = out->len - 4;
             npages++;
@@ -433,49 +580,20 @@ void tb_trace_save(void)
 
 static void preload_work(CPUState *cpu, run_on_cpu_data unused)
 {
-    g_autoptr(GPtrArray) set = g_ptr_array_new();
-    int mmu_idx = cpu_mmu_index(cpu, true);
     int64_t t0 = get_clock();
-    uint8_t bytes[PAGE];
 
     init_tables();
-    read_set("IT_TB_SET", NULL);
-    read_set("IT_TB_PRELOAD", set);
-    if (set->len) {
-        const TBPage *p = g_ptr_array_index(set, 0);
-
-        for (unsigned i = 0; i < p->nstates; i++) {
-            const uint8_t *state = p->states + i * STATE_LEN;
-            uint64_t key = state_key(ldl_le_p(state + 8), ldq_le_p(state));
-
-            if (key) {
-                g_hash_table_add(seen, new_key(key));
-            }
-        }
+    read_set("IT_TB_SET", false);
+    read_set("IT_TB_PRELOAD", true);
+    find_all_ram(cpu);
+    search(UINT32_MAX);
+    while (hot_work.length) {
+        do_work(cpu, &hot_work);
     }
-    translating = true;
-    for (guint i = 0; i < set->len; i++) {
-        const TBPage *p = g_ptr_array_index(set, i);
-        uint32_t page = ldl_le_p(p->data), hint = ldl_le_p(p->data + 4), blocks = ldl_le_p(p->data + 16);
-        uint64_t hash = ldq_le_p(p->data + 8), ahead = stats.ahead;
-
-        cpu_physical_memory_read((hwaddr)hint * PAGE, bytes, PAGE);
-        if (!hint || page_hash(bytes) != hash) {
-            stats.stale += blocks;
-            continue;
-        }
-        /*
-         * The translator reads through the TLB. The page may not be mapped yet, so map it for the translation;
-         * everything is flushed below.
-         */
-        tlb_set_page(cpu, (vaddr)page * PAGE, (hwaddr)hint * PAGE, PAGE_READ | PAGE_EXEC, mmu_idx, PAGE);
-        translate_page(cpu, p, page, hash, NULL);
-        stats.preloaded += stats.ahead - ahead;
-        stats.ahead = ahead;
+    while (icount_enabled() && work.length) { /* an idle moment is the host's, and a run with -icount repeatable */
+        do_work(cpu, &work);
     }
     tcg_wasm_instantiate_tb(NULL);
-    translating = false;
-    tlb_flush(cpu);
     stats.preload_ns = get_clock() - t0;
 }
 
@@ -491,14 +609,12 @@ typedef struct NewSet {
     uint8_t data[];
 } NewSet;
 
-static void add_work(CPUState *cpu, run_on_cpu_data arg)
+static void add_new_set(CPUState *cpu, run_on_cpu_data arg)
 {
     g_autofree NewSet *set = arg.host_ptr;
 
     init_tables();
-    add_set(g_memdup2(set->data, set->len), set->len, NULL);
-    /* Pages that ran before are looked up again when they run anything new. */
-    memset(looked_up, 0, sizeof(looked_up));
+    add_set(g_memdup2(set->data, set->len), set->len, false);
 }
 
 void tb_trace_add(CPUState *cpu, const void *data, size_t len)
@@ -507,19 +623,19 @@ void tb_trace_add(CPUState *cpu, const void *data, size_t len)
 
     set->len = len;
     memcpy(set->data, data, len);
-    async_run_on_cpu(cpu, add_work, RUN_ON_CPU_HOST_PTR(set));
+    async_run_on_cpu(cpu, add_new_set, RUN_ON_CPU_HOST_PTR(set));
 }
 
 void tb_trace_report(const char *label)
 {
     fprintf(stderr, "spike-stat %s tb_gen=%" PRIu64 " tb_gen_ms=%.1f"
-            " tb_invalidated=%" PRIu64 " preloaded=%" PRIu64 " stale=%" PRIu64
+            " tb_invalidated=%" PRIu64 " found=%" PRIu64
             " preload_ms=%.1f pages_ahead=%" PRIu64 " ahead=%" PRIu64
-            " ahead_ms=%.1f strange=%" PRIu64
+            " ahead_ms=%.1f idle_ms=%.1f to_do=%u strange=%" PRIu64
             " code_mb=%.1f code_max_mb=%.1f flushes=%u", label,
-            stats.gen, stats.gen_ns / 1e6, stats.invalidated, stats.preloaded,
-            stats.stale, stats.preload_ns / 1e6, stats.pages_ahead, stats.ahead,
-            stats.ahead_ns / 1e6, stats.strange, tcg_code_size() / 1e6,
+            stats.gen, stats.gen_ns / 1e6, stats.invalidated, stats.found,
+            stats.preload_ns / 1e6, stats.pages_ahead, stats.ahead,
+            stats.ahead_ns / 1e6, stats.idle_ns / 1e6, hot_work.length + work.length, stats.strange, tcg_code_size() / 1e6,
             tcg_code_capacity() / 1e6, qatomic_read(&tb_ctx.tb_flush_count));
     tcg_wasm_report();
     fputc('\n', stderr);
