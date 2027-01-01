@@ -114,7 +114,7 @@ static int give_alarms(const char *from)
     dict_get = cf ? dlsym(cf, "CFDictionaryGetValue") : 0;
     string_get = cf ? dlsym(cf, "CFStringGetCString") : 0;
     if (!string || !data || !parse || !type || !dictionary || !array || !number || !boolean || !text || !count || !item || !number_get || !boolean_get ||
-        !dict_get || !string_get || !port || !alarms || !add) return -ENOSYS;
+        !dict_get || !string_get) return -ENOSYS;
     snprintf(path, sizeof(path), "%s/com.apple.springboard.plist", from);
     int fd = open(path, O_RDONLY | O_NOFOLLOW);
     ssize_t size = fd < 0 ? -1 : read(fd, file, sizeof(file));
@@ -123,6 +123,7 @@ static int give_alarms(const char *from)
     void *list = settings && type(settings) == dictionary() ? dict_get(settings, string(0, "AlarmList", UTF8)) : 0;
     long n = list && type(list) == array() ? count(list) : 0;
     if (!n) return 0;
+    if (!port || !alarms || !add) return -ENOSYS;   /* 4.x: Clock has them itself */
     if (n > MOST) return -E2BIG;
     int status = alarms(port(), &there);
     if (status) return -EIO;

@@ -93,6 +93,8 @@ Sizes:
    A state that a page downloads is a third smaller with its free memory zeroed: save-app.py with `put:it_empty:755:/var/tmp/it_empty
    run:/var/tmp/it_empty:48:2` last (it_empty.c, built as contrib/it-install is). Keep the old state: what visitors saved
    is on its NAND.
+   Make every device's Home state from one in which Notes, Safari, Clock and Weather were never opened, nothing was searched
+   for and no photo added: rescue.mjs gives a visitor's own files only to a system that has none yet.
    The Home states of 4.2.1 and 5.1.1 have a SpringBoard of their own (long-start.py). iOS ends an app that is not up 20 s
    after its tap, and Minecraft PE takes 32 s and more in the page without recorded code; there it has 120 s. Home gets out
    of a hung app meanwhile, and iOS's limits for leaving and closing are as they were: a hung app that is left still ends.
