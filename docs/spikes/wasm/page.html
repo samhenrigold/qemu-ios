@@ -46,13 +46,15 @@ import { fitScreen, layOut } from './stage.mjs';
 
 if (leaving) await new Promise(() => {});
 
+// A published page (site/make.mjs) has nobody to tell.
+const PUBLISHED = Boolean(globalThis.published);
 const queue = [];
 let sending;
 async function send() {
   while (queue.length) await fetch('/log', { method: 'POST', body: queue.splice(0).map((s) => `${s}\n`).join('') }).catch(() => {});
   sending = null;
 }
-const log = (s) => { queue.push(s); sending ??= send(); };
+const log = PUBLISHED ? (s) => console.debug(s) : (s) => { queue.push(s); sending ??= send(); };
 const since = () => `${(performance.now() / 1000).toFixed(2)} s after navigation`;
 const finish = async (code) => {
   await sending;
@@ -92,7 +94,7 @@ async function fail(text, why, from) {
   log(`page: failed ${since()}: ${why}`);
   log(`page: shows "${text}"`);
   await sending;
-  await fetch('/done', { method: 'POST', body: '1' });
+  if (!PUBLISHED) await fetch('/done', { method: 'POST', body: '1' });
 }
 let man;
 const kind = () => (man ? kindOf(man.device) : 'iPod'), stopped = () => `The ${kind()} stopped.`;
@@ -111,7 +113,7 @@ window.onunhandledrejection = (e) => {
   else if (offline(e.reason)) failLoading(e.reason);
   else fail(reason(`${e.reason}`), why);
 };
-fetch('/alive').catch(() => {});
+if (!PUBLISHED) fetch('/alive').catch(() => {});
 
 log(`page: isolated ${crossOriginIsolated}, ${document.visibilityState}, ${navigator.userAgent}`);
 if (!crossOriginIsolated || !new OffscreenCanvas(1, 1).getContext('webgl2')) {

@@ -18,7 +18,7 @@ BEFORE=${BEFORE-n72ap-7E18=../keep-forever/page-home-279d7e48fb n72ap-8C148=n72a
 if [ "$1" = devices ]; then
   LIST= OLDER=
   for home in $DEVICES $BEFORE; do
-    id=${home%%=*} NAME=devices-${home%%=*}
+    id=${home%%=*} NAME=${RUNS:-devices}-${home%%=*}
     [[ " $DEVICES " == *" $id "* ]] || continue
     STATE=$id-home; [ -d "$W/run/$STATE"2 ] && STATE+=2  # the newer one
     BLOCKS=$W/boards/sets/$STATE.tbs SYMBOLS= FILES= SETS=$W/boards/sets/$id
@@ -40,6 +40,7 @@ if [ "$1" = devices ]; then
     )
     [ "$home" = "$id" ] && LIST+=${LIST:+,}$W/run/$NAME.json || OLDER+=${OLDER:+,}$W/run/$NAME.json
   done
+  [ -n "${RUNS:-}" ] && { echo "$LIST"; exit; }  # only described, for site/make.mjs
   echo "http://127.0.0.1:$PORT/"
   WEB=${WEB-any} SPIKE_KEEP=1 DISKS=${DISKS-$W/keep-forever} DEVICES=$LIST OLDER=$OLDER ARCHIVE=${ARCHIVE:-https://legacystore.app} SETS=$W/sets/apps SERVE=$PORT exec node run-chrome.mjs "$BUILD/qemu-system-arm.mjs"
 fi

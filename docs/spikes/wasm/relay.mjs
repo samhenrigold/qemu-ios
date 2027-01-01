@@ -3,46 +3,24 @@
 // body and not in its address, which a server in front of this may log.
 // A question and its answer are a line of JSON each, { method, url, headers, by } and { status, headers, by }, and then the bytes.
 // by: http: or https:, by which the server was reached, for the page's next question.
-import http from 'node:http';
-import https from 'node:https';
-import { pipeline, Readable } from 'node:stream';
-import zlib from 'node:zlib';
 
 const MOST_ASKED = 1 << 20, MOST = 32 << 20, WAIT_MS = 30000, TURNS = 3;
 const HOP = /^(connection|proxy-.*|keep-alive|te|trailer|transfer-encoding|upgrade|expect|host|content-length|accept-encoding)$/i;
 const NO_WAY = /^(ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENETUNREACH|EPROTO|ETIMEDOUT|ERR_SSL_.*|ERR_TLS_.*|CERT_.*|.*_CERT.*|UNABLE_TO_.*)$/;
+const NAME = /^[!#$%&'*+.^`|~\w-]+$/, VALUE = /^[\t\x20-\x7e\x80-\xff]*$/;
 const CERTIFICATE = /CERT|UNABLE_TO_|ALTNAME/, NO_NAME = /^(ENOTFOUND|EAI_AGAIN)$/;
 
 const withScheme = (url, by) => Object.assign(new URL(url), { protocol: by });
 const samePage = (a, b) => withScheme(a, 'http:').href === withScheme(b, 'http:').href;
 
-// A server gets what the guest sent, without the fields that fetch() would add.
-const PACKED = { gzip: zlib.createGunzip, 'x-gzip': zlib.createGunzip, deflate: zlib.createInflate, br: zlib.createBrotliDecompress };
-const CONNECT_MS = 10000, ways = { 'http:': [http, new http.Agent({ keepAlive: true })], 'https:': [https, new https.Agent({ keepAlive: true })] };
-const ask = (href, asked) => new Promise((done, fail) => {
-  const { method, headers, body, signal } = asked, url = new URL(href), [by, agent] = ways[url.protocol];
-  const request = by.request(url, { method, agent, signal, maxHeaderSize: 64 << 10, headers: [...headers, ['Accept-Encoding', 'gzip, deflate'], ...(body ? [['Content-Length', body.length]] : [])].reduce((all, [name, value]) => ({ ...all, [name]: value }), {}) });
-  request.on('socket', (socket) => {
-    if (!socket.connecting) return;
-    const late = setTimeout(() => request.destroy(Object.assign(new Error('no connection'), { code: 'ETIMEDOUT' })), CONNECT_MS);
-    for (const event of ['connect', 'close']) socket.once(event, () => clearTimeout(late));
-  });
-  request.on('error', (e) => (request.reusedSocket && e.code === 'ECONNRESET' ? done(ask(href, asked)) : fail(e)));  // the server had ended that one
-  request.on('response', (reply) => {
-    const pairs = reply.rawHeaders.reduce((all, value, i) => (i % 2 ? [...all.slice(0, -1), [all.at(-1), value]] : [...all, value.toLowerCase()]), []);
-    const open = method !== 'HEAD' && ![204, 304].includes(reply.statusCode) && PACKED[reply.headers['content-encoding']?.toLowerCase()];
-    const unpacked = open ? pipeline(reply, open(), () => {}) : reply;
-    done({ status: reply.statusCode, headers: open ? pairs.filter(([name]) => !/^content-(encoding|length)$/.test(name)) : pairs, body: Readable.toWeb(unpacked) });
-  });
-  request.end(body);
-});
-
 // A page elsewhere says https: of itself: what the guest says of it as http: has to match.
 const asThere = (headers, by) => headers.filter(([name]) => !HOP.test(name))
   .map(([name, value]) => [name, by === 'https:' && /^(referer|origin)$/i.test(name) ? value.replace(/^http:/, 'https:') : value]);
 
+// reach(href, { method, headers, body, signal }) asks a server, and follows nothing: ask.mjs has Node's, site/worker.mjs a Worker's.
+// It promises { status, headers: [[name, value], ...], body }, unpacked, or fails with an error that has Node's code.
 // hosts: { NAME: ORIGIN } are names of this server's own, for tests.
-export const relay = ({ hosts = {}, reach = ask } = {}) => async (request) => {
+export const relay = ({ reach, hosts = {} }) => async (request) => {
   const say = (status, text) => new Response(text, { status, headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' } });
   if (request.method !== 'POST') return say(405, 'POST only');
   if (request.headers.get('sec-fetch-site') !== 'same-origin' || request.headers.get('sec-fetch-dest') !== 'empty') return say(403, 'For this site only');
@@ -50,10 +28,11 @@ export const relay = ({ hosts = {}, reach = ask } = {}) => async (request) => {
   let asked, url, body;
   try {
     const bytes = new Uint8Array(await request.arrayBuffer()), end = bytes.indexOf(10);
+    if (bytes.length > MOST_ASKED) return say(413, 'Too large');
     asked = JSON.parse(new TextDecoder().decode(bytes.subarray(0, end)));
     url = new URL(asked.url);
     if (bytes.length > end + 1) body = bytes.subarray(end + 1);
-    for (const [name, value] of asked.headers) http.validateHeaderValue(name, value);
+    if (!asked.headers.every(([name, value]) => NAME.test(name) && VALUE.test(value))) throw new Error('not a header');
   } catch {
     return say(400, 'Not a question');
   }

@@ -33,13 +33,15 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { brotliCompress } from 'node:zlib';
+import { hashOf, keepsOf } from './identity.mjs';
 import { LISTED, listFile, pageAt, PIECE, RUN, runFile } from './paged-file.mjs';
+import { ask } from './ask.mjs';
 import { relay } from './relay.mjs';
 
 const argv = process.argv.slice(2);
 const chromeFlags = argv.splice(0, argv.findIndex((a) => !a.startsWith('--')));
 const [modPath, ...args] = argv;
-const web = process.env.WEB?.split(' '), answer = web?.[0] === 'any' && relay({ hosts: Object.fromEntries(web.slice(1).map((name) => name.split('='))) });
+const web = process.env.WEB?.split(' '), answer = web?.[0] === 'any' && relay({ reach: ask, hosts: Object.fromEntries(web.slice(1).map((name) => name.split('='))) });
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(SPIKE|IT)_/.test(k)));
 
 function describe() {
@@ -65,7 +67,6 @@ if (process.env.DESCRIBE) {
 const site = process.env.ARCHIVE, through = site?.startsWith('http:');
 const served = process.env.DEVICES ? process.env.DEVICES.split(',').map((f) => JSON.parse(fs.readFileSync(f))) : [describe()];
 const devices = served.map(({ device: { id, name, os, install } }) => ({ id, name, os, install: install && { device: install.device, os: install.os } }));
-const hashOf = (...files) => files.reduce((hash, file) => hash.update(fs.readFileSync(file)), createHash('sha256')).digest('hex');
 // OLDER=FILE,FILE... has the same for Home states that are served only to those who kept a device that came from them. Each
 // has its place by its contents.
 const older = (process.env.OLDER ?? '').split(',').filter(Boolean).map((f) => JSON.parse(fs.readFileSync(f))), homes = [...served, ...older];
@@ -110,13 +111,7 @@ const routes = new Map([
   ['/qemu-system-arm.wasm', path.join(build, 'qemu-system-arm.wasm')],
   ...homes.flatMap(({ files, env, apps }) => [...files, ...(apps || []).flatMap((a) => [a.file, a.icon])].filter(Boolean)).map((f) => [`/f${f}`, f]),
 ]);
-// What a kept device (keep.mjs) has to come from: this build and its saved state, by what is in them, so that a copy does.
-// saves-as.wasm beside the build is an older one whose kept devices it takes, and which takes its: see the README for when.
-const savesAs = ['saves-as.wasm', 'qemu-system-arm.wasm'].map((name) => path.join(build, name)).find((file) => fs.existsSync(file));
-const identity = ({ state }) => hashOf(savesAs, ...(state ? [state] : []));
-// takes-NAME.wasm are older ones whose kept devices go on in this build, each over the Home state it came from.
-const takes = fs.readdirSync(build).filter((f) => /^takes-.*\.wasm$/.test(f)).map((f) => path.join(build, f));
-const goesOn = ({ device: { id } }) => Object.fromEntries(homes.filter((d) => d.device.id === id && d.state).flatMap((d) => takes.map((wasm) => [hashOf(wasm, d.state), `/${d.at}/manifest.json`])));
+const { identity, goesOn } = keepsOf(build);
 // DISKS=DIR has the saved states that were served before, page-home-NAME, and the builds from before saves named their state,
 // build-NAME: the page reads what apps saved from a kept device of an older build (rescue.mjs), which has only what was
 // written over its state's disk. A save names the state by its contents; those first ones named build and state together.
@@ -139,7 +134,7 @@ for (const d of homes) {
   if (symbols) routes.set(symbols, d.symbols);
   if (process.env.SPIKE_KEEP) d.env.SPIKE_KEEP = process.env.SPIKE_KEEP;
   const bytes = [...d.files, path.join(build, 'qemu-system-arm.wasm')].reduce((sum, f) => sum + fs.statSync(f).size, d.stateSize ?? 0);
-  d.manifest = JSON.stringify({ ...d, relay: on ? '/net' : undefined, bytes, identity: identity(d), goesOn: goesOn(d), home: d.state && hashOf(d.state), disks: Object.keys(disks), olds, symbols, devices, archive: through ? '/archive' : site });
+  d.manifest = JSON.stringify({ ...d, relay: on ? '/net' : undefined, bytes, identity: identity(d), goesOn: goesOn(homes.filter(({ device }) => device.id === d.device.id)), home: d.state && hashOf(d.state), disks: Object.keys(disks), olds, symbols, devices, archive: through ? '/archive' : site });
   d.chips = Object.entries(d.paged).map(([f, size]) => ({ fd: fs.openSync(f), pages: size / d.device.nandPage }));
 }
 const [roundTrip, mbit, all] = (process.env.NET ?? '0:Infinity').split(':').map((s) => (s === 'all' ? true : Number(s)));

@@ -54,7 +54,8 @@ export function showArchive(guest, man, log, collectGarbage) {
   async function load(page, how) {
     const reply = await fetch(page.url, { signal: search.signal, cache: how });
     if (!reply.ok) throw new Error(`${page.url}: ${reply.status}`);
-    const { apps, next_url } = await reply.json();
+    const answer = await reply.json(), { apps, next_url } = answer;
+    if (!page.start && !('next_url' in answer)) form.genre.parentElement.hidden = true;  // a site that does not page its list knows no genres either
     page.used = performance.now();
     page.apps = apps.map(trim).filter((app) => !page.needs || !found.has(app.bundle_id)).map((app) => ({ ...app, needs: page.needs }));
     for (const { bundle_id } of page.apps) found.add(bundle_id);

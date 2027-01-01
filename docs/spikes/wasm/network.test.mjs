@@ -5,6 +5,7 @@ import http from 'node:http';
 import test from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { byWayOf, Network, readRequest } from './network.mjs';
+import { ask } from './ask.mjs';
 import { relay } from './relay.mjs';
 import { answers } from './services.mjs';
 
@@ -234,7 +235,7 @@ test('a frame of rubbish does nothing worse than nothing', async () => {
 // The page's end and the site's together: what a server gets, and what the guest does.
 const ours = { 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': 'empty' };
 function joined(t, reach, hosts) {
-  const site = relay({ hosts, ...(reach && { reach: async (...asked) => {
+  const site = relay({ hosts, reach: ask, ...(reach && { reach: async (...asked) => {
     const reply = await reach(...asked);
     return { status: reply.status, headers: [...reply.headers], body: reply.body ?? new Response('').body };
   } }) });
