@@ -18,7 +18,8 @@
  * later search finds, wait until the guest has little to do, as on its Home
  * screen: not between the frames of a game, and not while tb_trace_rest().
  *
- * With IT_TB_PRELOAD given a recording leaves out what that set has.
+ * With IT_TB_PRELOAD given a recording leaves out what that set has, and with
+ * IT_TB_HOT what did not run often: 1 KB of memory each, for 10 us when it runs.
  *
  * The file, little-endian: "ITBS1", 3 zeros, u32 states, u32 pages; a state is
  * u64 cs_base, u32 flags; a page u32 virtual page, u64 hash of its content, u32
@@ -586,7 +587,7 @@ void tb_trace_save(void)
         for (; i < records->len && !by_page(r, &g_array_index(records, TBRecord, i)); i++) {
             hot |= tcg_wasm_tb_is_hot(g_array_index(records, TBRecord, i).tb->tc.ptr);
         }
-        if (have_already(r, hot)) {
+        if (have_already(r, hot) || (!hot && getenv("IT_TB_HOT"))) {
             continue;
         }
         if (!g_hash_table_lookup_extended(index, &r->state, NULL, &number)) {
@@ -674,6 +675,18 @@ void tb_trace_add(CPUState *cpu, const void *data, size_t len)
     set->len = len;
     memcpy(set->data, data, len);
     async_run_on_cpu(cpu, add_new_set, RUN_ON_CPU_HOST_PTR(set));
+}
+
+static void forget_work(CPUState *cpu, run_on_cpu_data unused)
+{
+    if (records) {
+        g_array_set_size(records, 0);
+    }
+}
+
+void tb_trace_forget(CPUState *cpu)
+{
+    async_run_on_cpu(cpu, forget_work, RUN_ON_CPU_NULL);
 }
 
 void tb_trace_report(const char *label)

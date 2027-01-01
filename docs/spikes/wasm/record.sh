@@ -2,6 +2,7 @@
 # Records what the page compiles ahead, in Chrome, unseen and silent: the code a guest runs (NAME.tbs,
 # accel/tcg/tb-trace.c) and the WebGL programs it draws with (NAME.jsonl beside it, if it draws with any).
 # usage: record.sh BUILD home              OUT/int-glrt-home.tbs: Home, and installing and opening apps (HOME_APPS)
+#                                          of which only what runs often is kept: the rest takes 140 MB at rest
 #        record.sh BUILD app IPA [SECONDS] OUT/apps/SHA1-OF-ITS-EXECUTABLE.tbs, from its first launch and SECONDS (20) of
 #                                          tapping about in it: what Home's set does not have
 #        record.sh BUILD state NAME...     OUT/NAME.tbs for a saved state NAME, played by interact.py
@@ -43,7 +44,7 @@ keep() {
 
 case $WHAT in
   home)
-    page rec-home "$OUT/int-glrt-home.tbs" 6 ${HOME_APPS:-$W/apps/twitterfon/186732.ipa $W/apps/ibeer/27375.ipa} ;;
+    IT_TB_HOT=1 page rec-home "$OUT/int-glrt-home.tbs" 6 ${HOME_APPS:-$W/apps/twitterfon/186732.ipa $W/apps/ibeer/27375.ipa} ;;
   app)
     sha=$(node --input-type=module -e '
       import { appStream } from "./ipa.mjs"; import { openAsBlob } from "node:fs"; import { createHash } from "node:crypto";
@@ -57,5 +58,5 @@ case $WHAT in
         node run-chrome.mjs "$BUILD"
       keep "rec-$state" "$OUT/$state.tbs"
     done ;;
-  *) sed -n '2,10p' "$0"; exit 2 ;;
+  *) sed -n '2,12p' "$(basename "$0")"; exit 2 ;;
 esac

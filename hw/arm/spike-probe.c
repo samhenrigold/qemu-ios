@@ -371,7 +371,9 @@ static void live_poll(void *opaque)
     while (live_got != qatomic_load_acquire(&live_put)) {
         LiveInput *e = &live[live_got % ARRAY_SIZE(live)];
 
-        if (e->op[0] == 'e') {     /* the end, for record.mjs */
+        if (e->op[0] == 'f') {            /* for record.mjs: the recording starts, and ends */
+            tb_trace_forget(first_cpu);
+        } else if (e->op[0] == 'e') {
             tb_trace_save();
             probe_quit();
         } else if (strchr("rbngkvztq", e->op[0])) {

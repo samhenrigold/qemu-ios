@@ -17,6 +17,8 @@ void tb_trace_rest(bool rest);
 void tb_trace_preload(CPUState *cpu);
 /* Copies @data, a set: an app's, before it first runs. */
 void tb_trace_add(CPUState *cpu, const void *data, size_t len);
+/* The recording starts here. */
+void tb_trace_forget(CPUState *cpu);
 void tb_trace_save(void);
 void tb_trace_report(const char *label);
 
