@@ -106,7 +106,8 @@ const server = http.createServer(async (req, res) => {
   if (through && req.method === 'GET' && req.url.startsWith('/archive/')) return askSite(req, res);
   const url = decodeURIComponent(req.url);
   if (req.method === 'POST') {
-    const body = Buffer.concat(await req.toArray());
+    const body = await req.toArray().then(Buffer.concat, () => null);
+    if (!body) return;  // the page went away while it sent this
     res.end();
     if (url === '/log') process.stderr.write(body);
     if (url.startsWith('/save/')) fs.writeFileSync(path.join(path.dirname(env.SPIKE_SHOT), path.basename(url)), body);
