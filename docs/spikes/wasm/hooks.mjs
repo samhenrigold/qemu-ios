@@ -8,6 +8,7 @@ const PART = 128 << 10;     // bytes of a file given to it_agent at once
 const PHOTO_MOST = 1024;    // pixels on a photo's longer side: the iPod shows 480
 const SONG_MOST = 32 << 20;
 const TURNING = 3000;      // ms
+const HOME_MS = 1500, ASKED_MS = 100;  // after a press of Home, the iPod turns by then, and is asked this often
 const HOST_MOST = 60;       // characters: two lines on a phone
 const COPY_WAIT = 2000;     // ms from the visitor's tap to the guest's copy
 const utf8 = new TextEncoder();
@@ -203,8 +204,18 @@ export function connect(guest, M, { env }, log) {
     turnedAt = performance.now();
     face({ ...facing, turn: { 0: 90, 90: 270 }[facing.turn] ?? 0, by: facing.front ? 'hand' : 'guest' });
   });
-  // Home is upright, which the guest tells only once the app is gone.
-  const atHome = () => face({ ...facing, turn: 0, by: 'guest' });
+  // Home is upright, and the iPod turns when it has taken the app's place: turned on the press, it would show the app lying
+  // down. The guest is asked, for its own report comes a quarter of a second later.
+  let presses = 0;
+  const atHome = async () => {
+    const press = ++presses, end = performance.now() + HOME_MS, pause = (ms) => new Promise((done) => setTimeout(done, ms, ''));
+    while (facing.turn && press === presses && performance.now() < end) {
+      const answer = await Promise.race([guest.agent('frontmost').catch(() => ''), pause(end - performance.now())]);
+      if (answer.endsWith('\nHome Screen\n')) break;
+      await pause(ASKED_MS);
+    }
+    if (facing.turn && press === presses) face({ ...facing, turn: 0, by: 'guest' });
+  };
   for (const home of document.querySelectorAll('#home, #shell .home')) home.addEventListener('click', atHome);
   addEventListener('keyup', (e) => { if (e.key === 'h' && !elsewhere(e.target)) atHome(); });
   const report = (text) => {
