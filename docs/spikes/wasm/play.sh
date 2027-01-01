@@ -16,7 +16,8 @@ DEVICES=${DEVICES:-n72ap-7E18 m68ap-1A543a n45ap-4A102 n72ap-8C148 n18ap-9B206} 
 if [ "$1" = devices ]; then
   LIST=
   for id in $DEVICES; do
-    STATE=$id-home BLOCKS=$W/boards/sets/$id-home.tbs SYMBOLS= FILES= SETS=$W/boards/sets/$id
+    STATE=$id-home; [ -d "$W/run/$STATE"2 ] && STATE+=2  # the newer one
+    BLOCKS=$W/boards/sets/$STATE.tbs SYMBOLS= FILES= SETS=$W/boards/sets/$id
     [ "$id" = n72ap-7E18 ] && STATE=page-home2 BLOCKS=$W/sets/page-home2.tbs SYMBOLS=$W/archive/symbols.txt FILES=1 SETS=$W/sets/apps
     (
       [ -f "$BLOCKS" ] && export IT_TB_PRELOAD=$BLOCKS
