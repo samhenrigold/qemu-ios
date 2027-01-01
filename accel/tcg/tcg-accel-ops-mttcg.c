@@ -29,6 +29,7 @@
 #include "system/replay.h"
 #include "exec/icount.h"
 #include "qemu/main-loop.h"
+#include "qemu/doing.h"
 #include "qemu/notify.h"
 #include "qemu/guest-random.h"
 #include "qemu/timer.h"
@@ -298,6 +299,12 @@ static void *mttcg_cpu_thread_fn(void *arg)
     force_rcu.cpu = cpu;
     rcu_add_force_rcu_notifier(&force_rcu.notifier);
     tcg_register_thread();
+#ifdef EMSCRIPTEN
+    if (cpu == first_cpu) {
+        doing_thread = DOING_VCPU + 1;
+        doing_set(DOING_INTERRUPTS, (uintptr_t)&cpu->interrupt_request);
+    }
+#endif
 
     bql_lock();
     qemu_thread_get_self(cpu->thread);
@@ -326,7 +333,9 @@ static void mttcg_cpu_loop(void *arg)
             tcg_wasm_idle();
             qatomic_set(&cpu->idle, true);
         }
+        doing(DOING_SLEEP);
         qemu_process_cpu_events(cpu);
+        doing(DOING_RUN);
         if (idle) {
             qatomic_set(&cpu->exec_seen, true);
             qatomic_set(&cpu->idle, false);

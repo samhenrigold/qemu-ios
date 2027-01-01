@@ -26,6 +26,11 @@
  * So the correct clock is left uncorrected on purpose, with the evidence
  * written down, rather than traded for measurably worse animation. Anyone
  * fixing it properly needs to deal with the dispatch latency first.
+ *
+ * The wasm build does run the iPod touch 2G's at 6 MHz (freq-hz), which leaves a
+ * third of the timer interrupts. In WebKit on a Mac it took 2 to 7% off the vCPU's
+ * cycles and 30 to 40% off the main loop's thread, and as many frames as before,
+ * 98 to 100%, came within 2 ms of the cadence (2026-12-31, two pairs of three apps).
  */
 /*
  * Cached, because the second caller sits on the counter-read path: this file's

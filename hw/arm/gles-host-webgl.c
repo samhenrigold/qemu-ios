@@ -10,6 +10,7 @@
  * Copyright (c) 2026 the qemu-ios contributors.
  */
 #include "qemu/osdep.h"
+#include "qemu/doing.h"
 #include "qemu/thread.h"
 #include "qemu/units.h"
 #include "qemu/bitops.h"
@@ -142,9 +143,12 @@ static void webgl_wait(uint64_t seq, double *ms)
 {
     double t0 = emscripten_get_now();
 
+    Doing before = doing(DOING_GRAPHICS);
+
     qemu_mutex_lock(&done_lock);
     while (finished < seq) qemu_cond_wait(&done_cond, &done_lock);
     qemu_mutex_unlock(&done_lock);
+    doing(before);
     *ms += emscripten_get_now() - t0;
 }
 
@@ -2230,6 +2234,7 @@ static Program *use_program(const Key *key, int nu)
     if (!gl.last) {
         double t0 = emscripten_get_now();
         g_autofree char *v = vertex_source(key, nu), *f = fragment_source(key, nu);
+        Doing before = doing(DOING_SHADER);
 
         gl.last = g_new0(Program, 1);
         gl.last->program = link_program(v, f);
@@ -2240,6 +2245,7 @@ static Program *use_program(const Key *key, int nu)
         g_hash_table_insert(gl.programs, g_memdup2(key, sizeof(*key)), gl.last);
         stats.programs++;
         stats.compile_ms += emscripten_get_now() - t0;
+        doing(before);
     }
     if (gl.program != gl.last->program) glUseProgram(gl.program = gl.last->program);
     return gl.last;
@@ -2479,6 +2485,7 @@ static void webgl_run(void *opaque)
     Batch *b = opaque;
     double t0 = emscripten_get_now();
 
+    doing(DOING_RUN);
     if (b->verts->len) glBufferData(GL_ARRAY_BUFFER, b->verts->len, b->verts->data, GL_STREAM_DRAW);
     if (b->index->len) glBufferData(GL_ELEMENT_ARRAY_BUFFER, b->index->len * 4, b->index->data, GL_STREAM_DRAW);
     for (guint at = 0; at < b->cmds->len;) {
@@ -2499,6 +2506,7 @@ static void webgl_run(void *opaque)
     qemu_cond_broadcast(&done_cond);
     qemu_mutex_unlock(&done_lock);
     g_free(b);
+    doing(DOING_SLEEP);
 }
 
 static void webgl_setup(void)
@@ -2568,15 +2576,20 @@ static int webgl_state;         /* 0 not tried, 1 up, -1 none */
 
 static void *webgl_main(void *opaque)
 {
-    int opened = webgl_open(PANEL_W, PANEL_H), up = opened ? 1 : -1;
+    int opened, up;
 
+    doing_thread = DOING_GL + 1;
+    opened = webgl_open(PANEL_W, PANEL_H);
+    up = opened ? 1 : -1;
     has_pvrtc = opened & 2 && !getenv("IT_GLES_DECODE_PVRTC");     /* =1: decode it here all the same */
-    if (up > 0) fprintf(stderr, "[webgl] PVRTC %s\n", has_pvrtc ? "passed on" : "decoded");
+    if (up > 0) fprintf(stderr, "[webgl] PVRTC %s
+", has_pvrtc ? "passed on" : "decoded");
     if (up > 0) webgl_setup();
     qemu_mutex_lock(&done_lock);
     webgl_state = up;
     qemu_cond_broadcast(&done_cond);
     qemu_mutex_unlock(&done_lock);
+    doing(DOING_SLEEP);
     if (up > 0) emscripten_exit_with_live_runtime();
     return NULL;
 }
