@@ -167,8 +167,11 @@ only has to move them. `save-app.py ... install:IPA` does the same natively. app
 from.
 - The requests go from the page to contrib/it-agent through `spike_send` (hw/arm/spike-probe.c); nothing waits for them.
 - What the guest writes stays in the tab's memory, a NAND page at a time (paged-file.mjs).
-- A recorded block set is good after an install for everything but the app itself and what it loads first, if it was
-  recorded from the same saved state: blocks are found by physical address.
+- Recorded blocks (accel/tcg/tb-trace.c): a Home set (`IT_TB_PRELOAD`), recorded with `IT_TB_RECORD` from the saved state
+  by using Home and installing and opening apps that will not be measured, and a set for each app, recorded with the Home
+  set given. A page is found by its address and content, so a set is good for any device state. The page asks for
+  `/sets/SHA1.tbs`, by the SHA-1 of the app's executable (`SETS=DIR`), and hands it over once the app is installed: what is
+  in memory is then compiled while the iPod is idle, before the app is opened.
 
 ## Sound
 

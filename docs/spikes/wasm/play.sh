@@ -17,8 +17,8 @@ for app; do
   done
   LIST=
   if [ "$app" = install ]; then
-    STATE=int-glrt-home BLOCKS=$W/install/blocks/home.tbs LIST=${APPS:-$W/install/apps.json}
-    export IT_INSTALL=$W/install/it_install
+    STATE=int-glrt-home BLOCKS=$W/install/blocks/home2.tbs LIST=${APPS:-$W/install/apps.json}
+    export IT_INSTALL=$W/install/it_install SETS=$W/install/sets
   fi
   [ -f "$BLOCKS" ] && export IT_TB_PRELOAD=$BLOCKS || unset IT_TB_PRELOAD
   APPS=$LIST SERVE=$PORT FROM=$STATE SPIKE_CONT=1 SPIKE_LIVE=1 SPIKE_CANVAS=1 SPIKE_FRAMES=flip AUDIO=webaudio,timer-period=5000 \
