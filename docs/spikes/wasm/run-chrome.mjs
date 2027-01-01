@@ -109,10 +109,17 @@ async function askSite(req, res) {
   }
 }
 
+let ended;  // the page's exit code, once it goes by itself
 const server = http.createServer(async (req, res) => {
   if (req.url === '/again') return res.writeHead(200, { 'Content-Type': 'text/html' }).end('<script>location.replace(`/${location.hash}`)</script>');
+  // Out of the page's browsing context group and into another: Safari takes a new process each way and ends the first.
+  if (req.url === '/leave') return res.writeHead(200, { 'Content-Type': 'text/html' }).end('<script>location.replace("/left")</script>');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+  if (req.url === '/left') {
+    if (!process.env.SERVE) setTimeout(stop, 500, ended);
+    return res.writeHead(200, { 'Content-Type': 'text/html' }).end();
+  }
   if (through && req.method === 'GET' && req.url.startsWith('/archive/')) return askSite(req, res);
   const url = decodeURIComponent(req.url);
   if (req.method === 'POST') {
@@ -122,12 +129,15 @@ const server = http.createServer(async (req, res) => {
     if (url === '/log') process.stderr.write(body);
     if (url.startsWith('/save/')) fs.writeFileSync(path.join(path.dirname(env.SPIKE_SHOT), path.basename(url)), body);
     if (url === '/shot') fs.writeFileSync(env.SPIKE_SHOT.replace(/\.ppm$/, '') + '.png', body);
-    if (url === '/done' && !process.env.SERVE) stop(Number(body));
+    if (url === '/done' && !process.env.SERVE) {
+      ended = Number(body);
+      setTimeout(stop, 5000, ended).unref();  // a page that failed stays
+    }
     return;
   }
   if (url === '/manifest.json') return res.end(manifest);
   if (url === '/alive' && !process.env.SERVE) {
-    res.on('close', () => stop(1, 'the page died'));
+    res.on('close', () => ended ?? stop(1, 'the page died'));
     return res.writeHead(200).flushHeaders();
   }
   const range = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? '');

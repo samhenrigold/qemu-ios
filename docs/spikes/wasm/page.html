@@ -54,7 +54,7 @@ const since = () => `${(performance.now() / 1000).toFixed(2)} s after navigation
 const finish = async (code) => {
   await sending;
   await fetch('/done', { method: 'POST', body: `${code}` });
-  location.replace('about:blank');  // a page left open in Safari keeps its memory
+  location.replace('/leave');  // at about:blank, Safari keeps this page's process and its memory
 };
 
 // A page that can't go on says so where the screen was, and stops the emulator's threads, which would go on without it.
