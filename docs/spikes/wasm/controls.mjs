@@ -145,7 +145,7 @@ export class Swings {
 }
 
 // Where on the glass a place in the window is, for a picture of that width before it is turned, in a box that holds it
-// turned. Not by offsetX: an iPhone's Safari gets that wrong for a turned picture once the phone itself is turned.
+// turned.
 export function placeOnGlass({ clientX, clientY }, { x, y, width, height }, across, turned) {
   const angle = turned * Math.PI / 180, points = GLASS.width / across;
   const right = (clientX - x - width / 2) * points, down = (clientY - y - height / 2) * points;

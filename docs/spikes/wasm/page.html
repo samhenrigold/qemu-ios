@@ -12,7 +12,9 @@
   const shownId = new URLSearchParams(location.hash.slice(1)).get('device'), homePicture = `${shownId ? `/${encodeURIComponent(shownId)}` : ''}/home.png`;
   if (!leaving) new Image().src = homePicture;  // ahead of all else
 </script>
-<meta name="viewport" content="width=device-width, viewport-fit=cover">
+<!-- initial-scale: without it an iPhone that is turned zooms the page by 2.2, and archive.mjs, which leaves a zoomed page
+     alone, keeps the height it had upright: the iPod was cut off at the bottom. -->
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <style>
   html { background: #222; }
   .live { margin: 0; height: 100vh; display: grid; place-items: center; }
