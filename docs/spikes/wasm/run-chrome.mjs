@@ -27,7 +27,7 @@ import { archive, bucket, hosts, relay } from './relay.mjs';
 const argv = process.argv.slice(2);
 const chromeFlags = argv.splice(0, argv.findIndex((a) => !a.startsWith('--')));
 const [modPath, ...args] = argv;
-const places = process.env.WEB?.split(' ').map((place) => (/^\d{8}$/.test(place) ? archive(place) : hosts(Object.fromEntries([place.split('=')]))));
+const places = process.env.WEB && process.env.WEB.split(' ').map((place) => (/^\d{8}$/.test(place) ? archive(place) : hosts(Object.fromEntries([place.split('=')]))));
 const allow = bucket(5, 60), answer = places && relay({ places, allow: () => allow('') });
 if (places) {
   args[args.indexOf('-M') + 1] += ',wifi=on';
@@ -48,7 +48,7 @@ for (const p of new Set([...args, ...Object.values(env)].flatMap((a) => a.split(
 }
 const apps = process.env.APPS && JSON.parse(fs.readFileSync(process.env.APPS));
 const site = process.env.ARCHIVE, through = site?.startsWith('http:'), symbols = process.env.SYMBOLS && '/symbols.txt';
-const manifest = JSON.stringify({ relay: places && '/net', archive: through ? '/archive' : site, symbols, apps, args, env, files, paged, state, stateSize: state && fs.statSync(state).size, dirs: [...dirs] });
+const manifest = JSON.stringify({ relay: places ? '/net' : undefined, archive: through ? '/archive' : site, symbols, apps, args, env, files, paged, state, stateSize: state && fs.statSync(state).size, dirs: [...dirs] });
 const here = import.meta.dirname, build = path.dirname(path.resolve(modPath));
 const routes = new Map([
   ['/', path.join(here, 'page.html')],

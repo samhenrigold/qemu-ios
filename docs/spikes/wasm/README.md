@@ -224,7 +224,7 @@ put in the guest at the start: apps opened after that have it, SpringBoard keeps
 ## Network
 
 Off unless run-chrome.mjs gets `WEB=`: `WEB=20100401` is the web as web.archive.org has it from about that day, `WEB=NAME=ORIGIN` one
-server. Without it the emulator has no network card, the page loads nothing for it, and `/net` is not there.
+server. Without it the emulator has no network card, the page makes no network, and `/net` is not there.
 - The emulator hands the guest's Ethernet frames to the page (net/web.c) and the page is the network (network.mjs): an address by DHCP,
   names, and the end of each connection to the proxy of the guest's PAC or to port 80. All else gets a reset. The saved state needs no
   change: the guest asks for an address by itself.
@@ -236,8 +236,18 @@ server. Without it the emulator has no network card, the page loads nothing for 
 - relay.mjs is the site's end, written for any server with `Request` and `Response`. It asks only its list of places, and what it connects
   to is never the request's choice. It sends no cookies, lets none back, follows no redirect out of the archive, and ends a reply after 8 MB or 20 s.
   Its replies are marked as data and sandboxed: an old page opened from the site's own address would otherwise run as one of the site's.
+- One guest gets 48 connections at once and 100 new ones a second, 15 s to ask, 6 replies at once, 128 KB waiting for it on each, and
+  two minutes; then a reset. Frames beyond what the emulator or the page takes are lost.
 - No https: for the guest. Its TLS is too old, and the page has no end for it, as the Mac app has (GuestTLS.c). Links in pages become http:.
-- A site that turns this on needs its own limit by visitor (`allow`), and a cache shared by all: web.archive.org sees one address for them all.
+- A site that turns this on needs its own limit by visitor (`allow`).
+- YouTube, Stocks, the App Store, iTunes and Maps get an error at once. For YouTube and Stocks the Mac app has nothing either.
+- Maps: the Mac app passes the app's own requests to Google, whose server allows no other site's page; passing them on through a relay would
+  rehost its tiles, which its terms forbid (cloud.google.com/maps-platform/terms, 3.2.3). Another source needs a translator for Google's private
+  format, which nobody here has read. Tiles that a page may use: tile.openstreetmap.org (operations.osmfoundation.org/policies/tiles: from the
+  visitor's browser, with its Referer, its credit always in view, only what is on screen, no promise), or OpenFreeMap's vectors, to be drawn.
+- The web of 2010: web.archive.org answers plain programs with 429 and names them as bots since September 2026 (blog.archive.org, "An update on
+  Wayback Machine access"). It publishes no rate and no rule for a relay, and a relay is one address for all visitors. So ask
+  info@archive.org before a site uses it. Here `archive()` is tested against made-up answers only, and rests after a 429 for as long as it is told.
 
 ## Recommendation
 
