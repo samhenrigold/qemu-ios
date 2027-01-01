@@ -1082,6 +1082,18 @@ static const QemuInputHandler ipod_touch_lcd_mtt_handler = {
  * When something is looking at the console, the frame is pushed to the host here: QEMU's own display refresh is a
  * free-running 30 ms timer, which would resample the guest's 57 fps at 33 and judder.
  */
+/* The plane set-up as the panel takes it at a vblank. A movie's plane goes on without a commit of window 1, and a page
+ * committed twice before it (lcd_commit) then stayed on the panel for the whole movie. */
+static void lcd_latch(IPodTouchLCDState *s)
+{
+    s->scanout_base = lcd_scanout_base(s);
+    memcpy(s->plane_scanout, s->plane_regs, sizeof(s->plane_regs));
+    if (s->front_valid && !s->s5l8900 && lcd_needs_plane_composition(s->plane_scanout, s->pw, s->ph)) {
+        s->front_valid = false;
+        s->invalidate = 1;
+    }
+}
+
 static void refresh_timer_tick(void *opaque)
 {
     IPodTouchLCDState *s = (IPodTouchLCDState *)opaque;
@@ -1110,8 +1122,7 @@ static void refresh_timer_tick(void *opaque)
      * have reached yet. The driver already assumes the register takes effect at
      * the next vblank; that is what its triple buffering is for.
      */
-    s->scanout_base = lcd_scanout_base(s);
-    memcpy(s->plane_scanout, s->plane_regs, sizeof(s->plane_regs));
+    lcd_latch(s);
 
     if (s->con && qemu_console_is_visible(s->con)) {
         lcd_in_vsync_present = true;
