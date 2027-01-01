@@ -16,46 +16,33 @@
      alone, keeps the height it had upright: the iPod was cut off at the bottom. -->
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <style>
-  html { background: #222; }
-  .live { margin: 0; height: 100vh; display: grid; place-items: center; }
-  .live canvas { image-rendering: pixelated; touch-action: none; user-select: none; }
+  html { background: #141416; }
   #screen.dark { filter: brightness(0); }
   #screen[inert] { filter: brightness(.35); background-size: 100% 100%; }
   #coming { position: absolute; left: 50%; top: 50%; translate: -50% -50%; width: 10rem; color-scheme: dark; }
-  #home, #more { display: none; }
-  .live:has(#apps:not([hidden])) { grid-template-columns: 1fr 20rem; }
-  #apps { align-self: stretch; margin: 0; padding: 1rem; list-style: none; background: #fff; font: 1rem system-ui; overflow: auto; }
-  #apps li { display: grid; grid-template-columns: 3rem 1fr auto; gap: .75rem; align-items: center; padding: .5rem 0; }
-  #apps img { width: 100%; border-radius: 18%; }
-  @media (pointer: coarse) {
-    .live { height: auto; min-height: 100dvh; grid-template-rows: auto auto; align-content: start; justify-items: center; gap: .5rem; }
-    .live:has(#apps:not([hidden])) { grid-template-columns: 1fr; }
-    .live canvas { -webkit-user-select: none; -webkit-touch-callout: none; }
-    .live #home { display: block; font: 1rem system-ui; padding: .6rem 2rem; }
-    .live #apps { width: 100%; box-sizing: border-box; }
-  }
-  @media (pointer: coarse) and (orientation: landscape) {
-    .live:not(.with-archive) #home { position: absolute; right: 0; top: 50%; padding: .6rem 1.5rem; translate: 0 -50%; }
-  }
+  body:not(.live) #home { display: none; }
 </style>
 <link rel="stylesheet" href="/archive.css">
 <canvas id="screen"></canvas>
 <progress id="coming" aria-label="Loading"></progress>
 <p id="failed" role="alert" hidden><span></span> <button onclick="location.reload()">Reload</button></p>
-<button id="home">Home</button>
+<button id="home" aria-label="Home"></button>
 <ul id="apps" hidden></ul>
 <script type="module">
 import { drainOps, fetchListed, fetchRun, Nand, PIECE, RUN } from './paged-file.mjs';
 import { claimKept, eraseButton, eraseKept, findKept, forgetOld, isThere, keepIn, keepIpod, keptIdentity, keptPicture, readOps } from './keep.mjs';
 import { Guest, listApps } from './apps.mjs';
-import { layOut, showArchive } from './archive.mjs';
-import { fitScreen, GLASS, takeControls } from './controls.mjs';
+import { showArchive } from './archive.mjs';
+import { GLASS, takeControls } from './controls.mjs';
 import { fetchManifest, kindOf, nameOf } from './devices.mjs';
 import { COLLECT_EVERY_MS, collectGarbage } from './collect.mjs';
 import { offerDownloads } from './downloads.mjs';
 import { connect } from './hooks.mjs';
 import { connectCarrier } from './carrier.mjs';
 import { bringBack, byBundle, lostText, tell } from './rescue.mjs';
+import { byWayOf, Network } from './network.mjs';
+import { answers } from './services.mjs';
+import { fitScreen, layOut } from './stage.mjs';
 
 if (leaving) await new Promise(() => {});
 
@@ -167,7 +154,7 @@ if (man.device.body) document.body.dataset.body = man.device.body;
 const coming = document.getElementById('coming'), canvas = document.getElementById('screen');
 const startsLive = (is) => {
   for (const id of ['screen', 'shell']) document.getElementById(id).inert = !is;
-  for (const id of ['home', 'more']) document.getElementById(id).disabled = !is;
+  for (const id of ['home', 'more', 'rotate']) document.getElementById(id).disabled = !is;
   if (is) canvas.style.backgroundImage = '';
 };
 if (man.env.SPIKE_LIVE) {  // the page is played by hand
@@ -176,12 +163,11 @@ if (man.env.SPIKE_LIVE) {  // the page is played by hand
   if (last?.facing) canvas.dataset.turn = last.facing.turn;
   document.body.classList.add('live');
   addEventListener('resize', fitScreen);
-  new ResizeObserver(() => requestAnimationFrame(fitScreen)).observe(document.body);
   takeControls(guest, man, log);
+  if (man.archive && man.device.install) showArchive(guest, man, log, collectGarbage);
+  else layOut(man);
   startsLive(false);
 }
-if (man.archive && man.device.install) showArchive(guest, man, log, collectGarbage);
-else if (man.archive) layOut(man.device);
 
 // How much has come of all it needs to start.
 let came = 0;
@@ -435,6 +421,14 @@ const withOps = (p, size, ops) => {
   node.usedBytes = size;
   node.stream_ops = { ...node.stream_ops, ...ops };
 };
+// What the guest's Wi-Fi leads to, if it is switched on.
+const network = man.relay && new Network((frame) => {
+  const buffer = M._spike_buffer(frame.length);
+  M.HEAPU8.set(frame, buffer);
+  if (M._spike_send('y'.charCodeAt(0), buffer, frame.length)) return true;
+  M._spike_free(buffer);
+  return false;
+}, answers(byWayOf(man.relay)), (what, address) => log(`page: network: ${man.env.SPIKE_NET ? `${address}: ` : ''}${what}`));
 const { default: factory } = await import('/qemu-system-arm.js');
 const M = await factory({
   arguments: man.args,
@@ -447,6 +441,7 @@ const M = await factory({
   onSound: () => onSound(),
   onAgent: guest.onAgent,
   onTaken: guest.onTaken,
+  onPacket: network?.onPacket,
   onModem: (is) => guest.onModem?.(JSON.parse(is)),
   preRun: [(M) => {
     FS = M.FS;

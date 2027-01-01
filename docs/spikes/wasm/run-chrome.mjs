@@ -20,6 +20,8 @@
 //   (default: the device's install.symbols).
 // NET=MS:MBIT serves the NAND as over a line with that round trip and speed, NET=MS:MBIT:all everything.
 // PACK=DIR serves what is fetched whole, and the saved state in its pieces, in brotli as a site would; DIR keeps the packed.
+// WEB=any gives the guest a network (network.mjs), and what it asks for goes through this server as it would through the site
+//   (relay.mjs), to anything this computer reaches. NAME=ORIGIN after it, for tests, is a server under a name of its own. SPIKE_NET=1 logs addresses.
 // MEM_EVERY=SECONDS logs the page process's memory footprint that often (WebKit: then each of page and GPU process).
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -27,14 +29,17 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { brotliCompress } from 'node:zlib';
 import { LISTED, listFile, pageAt, PIECE, RUN, runFile } from './paged-file.mjs';
+import { relay } from './relay.mjs';
 
 const argv = process.argv.slice(2);
 const chromeFlags = argv.splice(0, argv.findIndex((a) => !a.startsWith('--')));
 const [modPath, ...args] = argv;
+const web = process.env.WEB?.split(' '), answer = web?.[0] === 'any' && relay({ hosts: Object.fromEntries(web.slice(1).map((name) => name.split('='))) });
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(SPIKE|IT)_/.test(k)));
 
 function describe() {
@@ -91,9 +96,12 @@ const routes = new Map([
   ['/controls.mjs', path.join(here, 'controls.mjs')],
   ['/carrier.mjs', path.join(here, 'carrier.mjs')],
   ['/ipa.mjs', path.join(here, 'ipa.mjs')],
+  ['/network.mjs', path.join(here, 'network.mjs')],
+  ['/services.mjs', path.join(here, 'services.mjs')],
   ['/warm-programs.mjs', path.join(here, 'warm-programs.mjs')],
   ['/archive.mjs', path.join(here, 'archive.mjs')],
   ['/archive.css', path.join(here, 'archive.css')],
+  ...['stage.mjs', 'sheet.mjs', 'sheet-physics.mjs', 'ipod-frame.png', 'iphone-frame.png'].map((f) => [`/${f}`, path.join(here, f)]),
   ['/devices.mjs', path.join(here, 'devices.mjs')],
   ['/watch.mjs', path.join(here, 'watch.mjs')],
   ['/collect.mjs', path.join(here, 'collect.mjs')],
@@ -124,11 +132,14 @@ for (const name of had.filter((f) => f.startsWith('page-home-'))) {
 }
 // The NAND in the order of paged-file.mjs, as a site would serve it from one file.
 for (const d of homes) {
+  const machine = d.args.indexOf('-M') + 1, on = answer && !d.args[machine].includes(',wifi=off');  // a state without the card (machine.py) stays without a network
+  if (on) d.args[machine] = `${d.args[machine].replace(',wifi=on', '')},wifi=on`;
+  if (on) d.args.push('-netdev', 'user,id=wifi0');
   const symbols = d.symbols && `/${d.at}/symbols.txt`;
   if (symbols) routes.set(symbols, d.symbols);
   if (process.env.SPIKE_KEEP) d.env.SPIKE_KEEP = process.env.SPIKE_KEEP;
   const bytes = [...d.files, path.join(build, 'qemu-system-arm.wasm')].reduce((sum, f) => sum + fs.statSync(f).size, d.stateSize ?? 0);
-  d.manifest = JSON.stringify({ ...d, bytes, identity: identity(d), goesOn: goesOn(d), home: d.state && hashOf(d.state), disks: Object.keys(disks), olds, symbols, devices, archive: through ? '/archive' : site });
+  d.manifest = JSON.stringify({ ...d, relay: on ? '/net' : undefined, bytes, identity: identity(d), goesOn: goesOn(d), home: d.state && hashOf(d.state), disks: Object.keys(disks), olds, symbols, devices, archive: through ? '/archive' : site });
   d.chips = Object.entries(d.paged).map(([f, size]) => ({ fd: fs.openSync(f), pages: size / d.device.nandPage }));
 }
 const [roundTrip, mbit, all] = (process.env.NET ?? '0:Infinity').split(':').map((s) => (s === 'all' ? true : Number(s)));
@@ -157,7 +168,7 @@ async function pack(bytes) {
   if (!fs.existsSync(file)) fs.writeFileSync(file, await promisify(brotliCompress)(bytes));  // as small as it gets, by default
   return fs.readFileSync(file);
 }
-const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm' };
+const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.png': 'image/png', '.mjs': 'text/javascript', '.wasm': 'application/wasm' };
 const sent = { emulator: 0, files: 0, state: 0, NAND: 0 };
 
 async function askSite(req, res) {
@@ -192,6 +203,13 @@ const server = http.createServer(async (req, res) => {
     return res.writeHead(200, { 'Content-Type': 'text/html' }).end();
   }
   if (through && req.method === 'GET' && req.url.startsWith('/archive/')) return askSite(req, res);
+  if (answer && req.url === '/net') {
+    const gone = new AbortController();
+    res.on('close', () => gone.abort());
+    const reply = await answer(new Request(`http://${req.headers.host}/net`, { method: req.method, headers: req.headers, signal: gone.signal, ...(req.method === 'POST' && { body: Readable.toWeb(req), duplex: 'half' }) }));
+    res.writeHead(reply.status, Object.fromEntries(reply.headers));
+    return reply.body ? pipeline(reply.body, res).catch(() => {}) : res.end();
+  }
   const url = decodeURIComponent(req.url);
   if (req.method === 'POST') {
     const body = await req.toArray().then(Buffer.concat, () => null);

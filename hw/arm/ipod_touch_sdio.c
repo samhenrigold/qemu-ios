@@ -224,10 +224,19 @@ static void trigger_irq(void *opaque)
  * timeout and the download gets slower still. Whatever is slow, this is not
  * it.
  */
+/* The Broadcom driver shuts the card's interrupt out (bit 1 of the mask) while
+ * it serves the card, and its handler leaves a masked bit in the status: with
+ * the line up for one it would be called without end. The mask is not applied
+ * to bit 0, nor for the Marvell, whose drivers were not looked at for it. */
+static void update_irq(IPodTouchSDIOState *s)
+{
+    qemu_set_irq(s->irq, (s->irq_reg & (s->mrvl ? ~0u : s->irq_mask | 0x1)) != 0);
+}
+
 static void raise_irq_soon(IPodTouchSDIOState *s, uint32_t bits)
 {
     s->irq_reg |= bits;
-    qemu_irq_raise(s->irq);
+    update_irq(s);
 }
 
 /* --- the SDIO device core's mailbox ------------------------------------- */
@@ -369,6 +378,32 @@ static bool sdio_fullmac_can_receive(void *opaque)
 void ipod_touch_sdio_setup_net(IPodTouchSDIOState *s)
 {
     bcm_fullmac_setup_net(&s->fullmac, DEVICE(s), TYPE_IPOD_TOUCH_SDIO, "wifi0");
+}
+
+/* The next LEN bytes of F, the frame at the head of the queue, which goes once the host has all of it. */
+static void sdpcm_take(IPodTouchSDIOState *s, SDPCMFrame *f, uint8_t *buf, uint32_t len)
+{
+    uint32_t n = MIN(f->len - f->read_off, len);
+
+    memcpy(buf, f->data + f->read_off, n);
+    f->read_off += n;
+    if (f->read_off >= f->len) {
+        g_queue_pop_head(s->rx_fifo);
+        g_free(f->data);
+        g_free(f);
+        /* Frames that came while sdio_fullmac_can_receive() said no wait in the
+         * net layer until it is told to look again: otherwise they stay there
+         * until the network sends another, and arrive after it. */
+        if (s->fullmac.nic && sdio_fullmac_can_receive(s)) {
+            qemu_flush_queued_packets(qemu_get_queue(s->fullmac.nic));
+        }
+    }
+    if (g_queue_is_empty(s->rx_fifo)) {
+        /* Nothing left to collect. Leaving the frame indication set makes the
+         * driver read again, get a zero-length frame and hand it to its command
+         * manager, which then complains that no command is pending - forever. */
+        sdpcm_reg_write(s, SDPCM_INTSTATUS, sdpcm_reg_read(s, SDPCM_INTSTATUS) & ~I_HMB_FRAME_IND);
+    }
 }
 
 /* One frame written by the host on function 2. */
@@ -728,25 +763,7 @@ static void sdio_exec_cmd(IPodTouchSDIOState *s)
                 }
 
                 if (f) {
-                    uint32_t left = f->len - f->read_off;
-                    uint32_t n = MIN(left, xfer_len);
-                    memcpy(buf, f->data + f->read_off, n);
-                    f->read_off += n;
-                    if (f->read_off >= f->len) {
-                        g_queue_pop_head(s->rx_fifo);
-                        g_free(f->data);
-                        g_free(f);
-                    }
-                    if (g_queue_is_empty(s->rx_fifo)) {
-                        /* Nothing left to collect. Leaving the frame
-                         * indication set makes the driver read again, get a
-                         * zero-length frame and hand it to its command
-                         * manager, which then complains that no command is
-                         * pending - forever. */
-                        sdpcm_reg_write(s, SDPCM_INTSTATUS,
-                                        sdpcm_reg_read(s, SDPCM_INTSTATUS) &
-                                        ~I_HMB_FRAME_IND);
-                    }
+                    sdpcm_take(s, f, buf, xfer_len);
                 }
                 /* With nothing queued the buffer stays all zeros, which is how
                  * the dongle says "no more frames". A well-formed tag claiming
@@ -802,14 +819,19 @@ static void ipod_touch_sdio_write(void *opaque, hwaddr addr, uint64_t value, uns
             break;
         case SDIO_IRQ:
             /* The driver writes back the status word it just read, so this is
-             * write-one-to-clear. Only drop the line once nothing is left. */
+             * write-one-to-clear. */
             s->irq_reg &= ~(uint32_t)value;
-            if (!s->irq_reg) {
-                qemu_irq_lower(s->irq);
-            }
+            update_irq(s);
             break;
         case SDIO_IRQMASK:
             s->irq_mask = value;
+            /* The card holds its line for as long as it has something for the
+             * host. The driver takes a few frames at a time and waits to be
+             * told of the rest, which the card's next frame did otherwise. */
+            if ((value & 0x2) && ipod_touch_sdio_card_irq(s)) {
+                s->irq_reg |= 0x2;
+            }
+            update_irq(s);
             break;
         case SDIO_BADDR:
             s->baddr = value;

@@ -1,11 +1,11 @@
-// legacystore.app's whole archive beside the iPod: a sidebar, or on a narrow screen a sheet to drag up. Its answers hold only
+// legacystore.app's whole archive, in the sheet or sidebar of stage.mjs. Its answers hold only
 // what this iPod runs: most of the archive is made for later ones. A search ends with what only another device here runs.
 import { download, GAVE_WAY } from './apps.mjs';
 import { appsPlace } from './keep.mjs';
 import { SYSTEM } from './rescue.mjs';
-import { GLASS } from './controls.mjs';
 import { address, goTo, nameOf, newest, othersWithApps, whyNot } from './devices.mjs';
 import { refusal } from './ipa.mjs';
+import { layOut } from './stage.mjs';
 
 const BUILT_FOR = { armv6: 6, armv7: 9 };  // by the cpusubtype that runs it, as device.cpu
 const TYPING_MS = 300, FLYING_MS = 100;  // typing has stopped, and the list has slowed down enough to look at
@@ -17,24 +17,27 @@ const trim = ({ name, developer, bundle_id, ipa_id, icon_url, size, sha1, versio
 
 const MARKUP = `
   <header>
-    <button id="grabber" type="button" aria-label="Apps" aria-controls="list"></button>
+    <button id="grabber" type="button" aria-label="Full Height"></button>
     <form role="search">
-      <input type="search" name="q" placeholder="Search" aria-label="Search" autocomplete="off" autocapitalize="off" enterkeyhint="search">
-      <select name="genre" aria-label="Genre"><option value="">All Genres</option></select>
+      <label class="field"><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M12.2 12.2l3.6 3.6"/></svg>
+        <input type="search" name="q" placeholder="Search" aria-label="Search" autocomplete="off" autocapitalize="off" enterkeyhint="search">
+        <button type="button" name="clear" aria-label="Clear"></button></label>
+      <div class="pill"><select name="genre" aria-label="Genre"><option value="">All Genres</option></select></div>
     </form>
   </header>
-  <div id="list"><ul role="list"></ul><p id="message"></p></div>
-  <p id="said" role="status"></p>`;
+  <div id="list"><ul role="list"></ul><p id="message"></p></div>`;
 
-export function showArchive(guest, { archive, symbols, env, device, devices }, log, collectGarbage) {
+export function showArchive(guest, man, log, collectGarbage) {
+  const { archive, symbols, env, device, devices } = man;
   const asks = ({ install: { device, os } }) => new URLSearchParams({ device, os, limit: 50 });
   const forDevice = asks(device), others = othersWithApps(device, devices);
   const complain = (e) => log(`page: ${e.stack ?? e}`);
-  const body = document.body, side = document.createElement('aside');
+  const side = document.createElement('aside'), said = Object.assign(document.createElement('p'), { id: 'said', role: 'status' });
   side.id = 'archive';
   side.setAttribute('aria-label', 'Apps');
   side.innerHTML = MARKUP;
-  layOut(device, side);
+  const library = layOut(man, side);
+  document.body.append(said);
   const form = side.querySelector('form'), list = side.querySelector('#list'), rows = list.querySelector('ul'), message = side.querySelector('#message');
 
   // What an app's button says, by its bundle: Install where there is nothing here.
@@ -42,7 +45,7 @@ export function showArchive(guest, { archive, symbols, env, device, devices }, l
   function say(app, state) {
     states.set(app.bundle_id, state);
     for (const row of shown.values()) if (row.app?.bundle_id === app.bundle_id) label(row);
-    if (!state.waiting && (state.about || state.text === 'Open')) side.querySelector('#said').textContent = `${app.name}: ${state.about ?? state.text}`;
+    if (!state.waiting && (state.about || state.text === 'Open')) said.textContent = `${app.name}: ${state.about ?? state.text}`;
   }
 
   // The pages of the present search. Only the last few used keep their apps: the browser's cache has the others.
@@ -112,7 +115,7 @@ export function showArchive(guest, { archive, symbols, env, device, devices }, l
   const shown = new Map();
   let slowing;
   function show() {
-    const height = parseFloat(getComputedStyle(document.documentElement).fontSize) * 4;
+    const height = parseFloat(getComputedStyle(list).getPropertyValue('--row'));
     const first = Math.floor(list.scrollTop / height), end = list.clientHeight >= height ? Math.ceil((list.scrollTop + list.clientHeight) / height) : first;
     rows.style.height = `${count() * height}px`;
     for (const [index, row] of shown) {
@@ -161,6 +164,7 @@ export function showArchive(guest, { archive, symbols, env, device, devices }, l
   function label(row) {
     const { text, about, busy, disabled, needs } = stateOf(row.app), button = row.querySelector('button');
     button.textContent = text;
+    button.className = text === 'Open' ? 'open' : '';
     button.disabled = Boolean(disabled);
     button.ariaDisabled = Boolean(busy);  // disabled would take the keyboard's focus away for as long as it installs
     button.setAttribute('aria-label', needs ? `Switch to ${nameOf(needs)} for ${row.app.name}` : `${text} ${row.app.name}`);
@@ -313,7 +317,10 @@ export function showArchive(guest, { archive, symbols, env, device, devices }, l
     }
   }, 3000);
 
-  const open = (app) => guest.agent(`launch ${app.bundle_id}`);
+  const open = (app) => {
+    library.close();
+    return guest.agent(`launch ${app.bundle_id}`);
+  };
 
   async function listGenres() {
     const reply = await fetch(`${archive}/api/v1/genres`), { data } = await reply.json();
@@ -333,8 +340,16 @@ export function showArchive(guest, { archive, symbols, env, device, devices }, l
     clearTimeout(typing);
     typing = setTimeout(start, TYPING_MS);
   };
+  form.q.onfocus = () => library.open('large');
+  form.clear.onclick = () => {
+    form.q.value = '';
+    form.q.focus();
+    now();
+  };
+  side.querySelector('#grabber').onclick = library.grow;
   form.genre.onchange = now;
   form.q.value = address().get('q') ?? '';
+  if (form.q.value) library.open();
   form.onsubmit = (e) => {
     e.preventDefault();
     form.q.blur();
@@ -359,79 +374,4 @@ export function showArchive(guest, { archive, symbols, env, device, devices }, l
   });
   last = guest.systemBack;
   last.then(installKept).catch(complain);
-}
-
-// The iPod in a box of its own, and the sheet's two heights: its header alone, or all that a playable iPod leaves. Without a
-// side, for a device that had no App Store, the iPod has the page.
-export function layOut({ name }, side) {
-  const body = document.body, device = document.createElement('main'), inner = document.createElement('div'), glass = document.createElement('div');
-  device.id = 'device';
-  glass.id = 'glass';
-  device.append(inner);
-  inner.append(glass, ...['home', 'hooks', 'more', 'devices', 'menu'].map((id) => document.getElementById(id)).filter(Boolean));
-  const screen = document.getElementById('screen');
-  screen.role = 'img';
-  screen.ariaLabel = name;
-  glass.append(...['shell', 'screen', 'coming', 'failed'].map((id) => document.getElementById(id)));
-  body.prepend(device, ...(side ? [side] : []));
-  body.classList.add('with-archive');
-  body.classList.toggle('alone', !side);
-  new ResizeObserver(() => requestAnimationFrame(() => dispatchEvent(new Event('resize')))).observe(glass);
-
-  if (!side) return;
-
-  const header = side.querySelector('header'), grabber = side.querySelector('#grabber'), input = side.querySelector('input');
-  let up = address().has('q'), sheet = 0, drag;
-  const tall = () => visualViewport.height;
-  const lowest = () => header.offsetHeight + parseFloat(getComputedStyle(side.querySelector('#list')).paddingBottom);
-  const highest = () => {
-    const playable = GLASS.height * Math.ceil(devicePixelRatio / 2) / devicePixelRatio;
-    return Math.max(tall() - playable - 16, tall() / 2);
-  };
-  const set = (height) => body.style.setProperty('--sheet', `${sheet = height}px`);
-  function settle(to = up) {
-    up = to;
-    grabber.ariaExpanded = up;
-    set(up ? highest() : lowest());
-  }
-  // What the phone's keyboard leaves, which Safari also scrolls the page to. Not what a pinch shows.
-  function fit() {
-    if (visualViewport.scale !== 1) return;
-    body.style.top = `${visualViewport.offsetTop}px`;
-    body.style.setProperty('--tall', `${tall()}px`);
-    settle();
-  }
-  for (const type of ['resize', 'scroll']) visualViewport.addEventListener(type, fit);
-  new ResizeObserver(() => settle()).observe(header);
-  body.classList.add('dragging');  // in its place from the start: the sheet does not slide in
-  fit();
-  requestAnimationFrame(() => body.classList.remove('dragging'));
-
-  grabber.onclick = () => settle(!up);
-  input.onfocus = () => settle(true);
-  addEventListener('focusin', ({ target }) => { if (target.id === 'typed') settle(false); });
-  header.addEventListener('pointerdown', (e) => {
-    if (e.isPrimary && getComputedStyle(grabber).display !== 'none') drag = { from: sheet, y: e.clientY, last: e.clientY, down: false };
-  });
-  header.addEventListener('pointermove', (e) => {
-    if (!drag || !e.isPrimary) return;
-    if (!drag.moving && Math.abs(e.clientY - drag.y) < 8) return;
-    if (!drag.moving) {
-      drag.moving = true;
-      header.setPointerCapture(e.pointerId);
-      body.classList.add('dragging');
-    }
-    if (e.clientY !== drag.last) drag.down = e.clientY > drag.last;
-    drag.last = e.clientY;
-    set(Math.min(highest(), Math.max(lowest(), drag.from + drag.y - e.clientY)));
-  });
-  for (const type of ['pointerup', 'pointercancel']) {
-    header.addEventListener(type, () => {
-      if (drag?.moving) {
-        body.classList.remove('dragging');
-        settle(!drag.down);
-      }
-      drag = null;
-    });
-  }
 }

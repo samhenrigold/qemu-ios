@@ -38,6 +38,9 @@ if enable_passt
   system_ss.add(files('passt.c'))
 endif
 system_ss.add(when: slirp, if_true: files('slirp.c'))
+if host_os == 'emscripten'
+  system_ss.add(files('web.c'))
+endif
 if host_os == 'darwin'
   system_ss.add(when: slirp, if_true: files('slirp-dns.c'))
 endif

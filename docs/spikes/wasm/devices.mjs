@@ -25,14 +25,19 @@ export async function fetchManifest() {
   return (reply?.ok ? reply : await fetch('/manifest.json')).json();
 }
 
-// The browser cuts a long name at its end, where the version is. So a short one covers the choice where there's little room.
+// Under each kind of device its versions. A short name covers the choice.
 export function devicePicker(device, devices) {
-  const box = document.createElement('div'), shown = document.createElement('button'), picker = document.createElement('select');
-  box.id = 'devices';
-  Object.assign(shown, { type: 'button', tabIndex: -1, ariaHidden: true });
+  const box = document.createElement('div'), shown = document.createElement('span'), picker = document.createElement('select');
+  Object.assign(box, { id: 'devices', className: 'pill', hidden: devices.length < 2 });
+  shown.ariaHidden = true;
   shown.textContent = `${kindOf(device)} ${device.os}`;
   picker.ariaLabel = 'Device';
-  picker.append(...devices.toSorted(byVersion).map((d) => new Option(nameOf(d), d.id, d.id === device.id, d.id === device.id)));
+  const kinds = Map.groupBy(devices.toSorted(byVersion), ({ name }) => name);
+  picker.append(...[...kinds].map(([label, those]) => {
+    const group = Object.assign(document.createElement('optgroup'), { label });
+    group.append(...those.map(({ id, os }) => new Option(`${version(os)[0] < 4 ? 'iPhone OS' : 'iOS'} ${os}`, id, id === device.id, id === device.id)));
+    return group;
+  }));
   picker.onchange = () => goTo({ id: picker.value });
   box.append(shown, picker);
   return box;

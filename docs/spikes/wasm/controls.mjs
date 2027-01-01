@@ -1,7 +1,7 @@
 // The iPod in the visitor's hands: fingers on the glass, a computer's trackpad and keys, tilt and shake, and the buttons.
 // Places on the glass are the guest's, in points, upright however the picture is turned.
 
-import { devicePicker, kindOf } from './devices.mjs';
+import { kindOf } from './devices.mjs';
 
 export const GLASS = { width: 320, height: 480 };
 const FINGERS = 5;            // the digitizer's
@@ -19,44 +19,6 @@ const SWING_G = 2, SWING_MS = [50, 180], SWINGS = 5;
 const WHEEL_ENDS = 120;       // ms without a wheel event: the browser does not tell that the fingers left
 const clamp = (value, least, most) => Math.min(Math.max(value, least), most);
 const onGlass = (x, y) => [clamp(x, 0, GLASS.width - 1), clamp(y, 0, GLASS.height - 1)];
-
-// The device around its picture, in the picture's pixels, and where in it the picture's middle is: the Mac app's flat art,
-// which archive.css draws. Where there is a mouse and the whole of it fits, its own buttons are the page's.
-const BODIES = {
-  'ipod-touch': { width: 397, height: 710, x: 198.5, y: 355 },
-  'ipod-touch-1': { width: 395, height: 706, x: 197.5, y: 353 },
-  iphone: { width: 379, height: 727, x: 191, y: 369 },
-};
-const EDGE = 12;
-
-// Each of the iPod's pixels gets a whole number of the screen's, and its edges fall between two of them. data-turn is how
-// far its picture is turned (hooks.mjs).
-export function fitScreen() {
-  const canvas = document.getElementById('screen'), ratio = devicePixelRatio, coarse = matchMedia('(pointer: coarse)').matches;
-  const box = canvas.parentElement, alone = box === document.body;  // archive.mjs gives it a box of its own
-  const beside = alone && coarse && innerWidth > innerHeight;  // Home, as in the page's style
-  const turned = Number(canvas.dataset.turn ?? 0), across = turned % 180 !== 0;
-  const fits = (width, height, [w, h]) => ratio * Math.min(width / (across ? h : w), height / (across ? w : h));
-  const shell = BODIES[document.body.dataset.body], device = box.parentElement;
-  const room = shell && [Math.max(shell.x, shell.width - shell.x), Math.max(shell.y, shell.height - shell.y)].map((half) => 2 * half + EDGE);
-  const whole = alone || coarse || !shell ? 0 : Math.floor(fits(device.clientWidth, device.clientHeight, room));
-  const body = whole >= ratio;
-  document.body.classList.toggle('with-body', body);
-  const width = box.clientWidth - (beside ? 208 : 0), height = alone ? innerHeight - (coarse && !beside ? 64 : 0) : box.clientHeight;
-  const most = fits(width, height, [GLASS.width, GLASS.height]);
-  const scale = body ? whole : Math.floor(most) || most;  // smaller than its own pixels rather than cut off
-  box.style.setProperty('--pixel', `${scale / ratio}px`);
-  box.style.setProperty('--turn', `${-turned}deg`);
-  for (const [name, n] of Object.entries(shell ?? {})) box.style.setProperty(`--${name}`, n);
-  canvas.style.width = `${GLASS.width * scale / ratio}px`;
-  canvas.style.height = `${GLASS.height * scale / ratio}px`;
-  canvas.style.rotate = `${-turned}deg`;
-  const aside = (GLASS.height - GLASS.width) / 2 * scale / ratio;
-  canvas.style.margin = across ? `${-aside}px ${aside}px` : '';
-  canvas.style.translate = '';
-  const { x, y } = canvas.getBoundingClientRect(), off = (at) => (Math.round((at) * ratio) - at * ratio) / ratio;
-  canvas.style.translate = `${off(x + scrollX)}px ${off(y + scrollY)}px`;
-}
 
 // Each finger has the lowest number that is free, for as long as it is down.
 export class Fingers {
@@ -153,7 +115,7 @@ export function placeOnGlass({ clientX, clientY }, { x, y, width, height }, acro
 }
 
 // Until the screen shows what the iPod draws, it is inert, and nothing of this reaches the guest.
-export function takeControls(guest, { device, devices }, log) {
+export function takeControls(guest, { device }, log) {
   const canvas = document.getElementById('screen'), fingers = new Fingers();
   const send = (op, x = 0, y = 0) => canvas.inert || guest.M._spike_live(op.charCodeAt(0), op.charCodeAt(1) || 0, Math.round(x), Math.round(y));
   const at = (e) => placeOnGlass(e, canvas.getBoundingClientRect(), canvas.clientWidth, Number(canvas.dataset.turn ?? 0));
@@ -307,28 +269,30 @@ export function takeControls(guest, { device, devices }, log) {
     else element.onclick = does;
     return element;
   };
-  item('Screenshot', () => takePicture(canvas, kindOf(device)).catch((e) => log(`page: screenshot: ${e}`)));
-  const louder = hasVolume ? [item('Volume Up', '+'), item('Volume Down', '-')] : [];
-  const onBody = [item('Sleep', 'l'), ...louder];
+  item('Screenshot', () => takePicture(canvas, kindOf(device)).catch((e) => log(`page: screenshot: ${e}`))).id = 'picture';
+  menu.append(document.createElement('hr'));
+  const louder = hasVolume ? [item('Volume Up', '+'), item('Volume Down', '-')] : [], onBody = [...louder];
   if (device.buttons.includes('ringer')) onBody.push(ringer(item('Silent', () => {})));
   for (const element of onBody) element.className = 'on-body';
+  item('Sleep', 'l');
   if (!onPhone.matches && device.agent) item('Shake', shake);  // no iPhone OS before 2.0 tells an app of it
   home.after(more, menu);
-  const picker = devicePicker(device, devices);
-  more.after(picker);
-  picker.hidden = devices.length < 2;
   menu.addEventListener('click', (e) => { if (e.target.matches('button') && !louder.includes(e.target)) menu.hidePopover(); });
   menu.addEventListener('beforetoggle', () => {
-    const { top, bottom, left, right } = more.getBoundingClientRect(), above = top > innerHeight / 2 || right > innerWidth / 2;
-    Object.assign(menu.style, above ? { inset: `auto ${innerWidth - right}px ${innerHeight - top + 8}px auto`, maxHeight: `${top - 16}px` }
-      : { inset: `${bottom + 8}px auto auto ${left}px`, maxHeight: `${innerHeight - bottom - 16}px` });
+    const { bottom, left, right } = more.getBoundingClientRect(), sides = right > innerWidth / 2 ? `${innerWidth - right}px auto auto` : `auto auto ${left}px`;
+    Object.assign(menu.style, { inset: `${bottom + 8}px ${sides}`, maxHeight: `${innerHeight - bottom - 16}px` });
   });
 
+  // The phone feels how it is held itself, and the iPod may be turned by hand on it.
+  const asTurned = ([x, y, z]) => {
+    const by = (Number(canvas.dataset.turn ?? 0) - (screen.orientation?.angle ?? 0)) * Math.PI / 180;
+    return [x * Math.cos(by) + y * Math.sin(by), y * Math.cos(by) - x * Math.sin(by), z];
+  };
   const swings = new Swings();
   followMotion((...g) => {
     if (shaking) return;
     const count = swings.feel(g, performance.now());
-    if (!count) feel(...g);
+    if (!count) feel(...asTurned(g));
     else if (count === SWINGS) shake();
   }, log);
 
@@ -337,7 +301,7 @@ export function takeControls(guest, { device, devices }, log) {
   const tilt = () => send('a', roll(25 * (arrows.has('ArrowLeft') - arrows.has('ArrowRight'))), 25 * (arrows.has('ArrowDown') - arrows.has('ArrowUp')));
   for (const type of ['keydown', 'keyup']) {
     addEventListener(type, (e) => {
-      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.('#archive, #menu, #devices, #carrier')) return;
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.('#archive, #menu, #bar select, #carrier')) return;
       const down = type === 'keydown';
       if (KEYS[e.key]) (down ? press : letGo)(KEYS[e.key]);
       if (e.key === 's' && down) shake();

@@ -48,6 +48,7 @@
 #include <emscripten.h>
 #include "hw/core/sysbus.h"
 #include "hw/arm/ipod_touch_2g.h"
+#include "net/web.h"
 #endif
 
 static QEMUTimer *probe_timer;
@@ -314,8 +315,9 @@ static void spike_running(void *opaque, bool running, RunState state)
  * a buffer, that LENGTH is the next one's stream (0: none); 't', the blocks
  * recorded for it; 'q', whether the page is hidden. For hooks.mjs: 'g', tell the page what the guest does
  * (Module.onGuest), with 2 also taking the web links it opens; 'k', type the character LENGTH; 'v', a string for the
- * guest's pasteboard; 'c', a string for an iPhone's modem (live_modem); 'z', hold the machine (1) or let it go on (0); 's', give the page what it keeps (Module.onKept), all of the NAND's if LENGTH is 2. False when there is no room now. Pointers are
- * doubles, which JavaScript's numbers are. */
+ * guest's pasteboard; 'c', a string for an iPhone's modem (live_modem); 'z', hold the machine (1) or let it go on (0); 's',
+ * give the page what it keeps (Module.onKept), all of the NAND's if LENGTH is 2. For network.mjs: 'y', an Ethernet frame of
+ * LENGTH bytes. False when there is no room now. Pointers are doubles, which JavaScript's numbers are. */
 EMSCRIPTEN_KEEPALIVE double spike_buffer(int size);
 EMSCRIPTEN_KEEPALIVE double spike_buffer(int size)
 {
@@ -500,6 +502,9 @@ static void live_agent(LiveInput *e, IPodAgent *agent)
         g_free(e->data);
     } else if (e->op[0] == 'z') {
         live_hold(e->x);
+    } else if (e->op[0] == 'y') {
+        net_web_send(e->data, e->x);
+        g_free(e->data);
     } else if (e->op[0] == 's') {
         live_keep(e->x == 2);
     } else if (e->op[0] == 'w') {
@@ -541,7 +546,7 @@ static void live_poll(void *opaque)
             probe_quit();
         } else if (!agent && strchr("rbn", e->op[0])) {
             g_free(e->data);
-        } else if (strchr("rbngkvwzstqc", e->op[0])) {
+        } else if (strchr("rbngkvwzstqcy", e->op[0])) {
             live_agent(e, agent);
         } else {
             probe_input(e->op, e->x, e->y);

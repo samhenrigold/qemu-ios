@@ -276,12 +276,11 @@ Another device is a new page, through /again. `#open=BUNDLE` and `#q=SEARCH` go 
 - A device without an App Store (1.0, 1.1.4) has no list. A search goes on with what only another device here runs, and its
   button switches there.
 - What a device lacks is not offered: typing, files, volume, shake.
-- The choice is beside the three dots, or beside Home where there's no drawn body: there with its kind and version only, and
-  not while the Keyboard has that place.
+- The choice is at the left of the bar, with the kind and version of the one shown.
 - Until the iPod is there, its place has a dimmed picture that takes no touches: `/ID/home.png`, which a site makes from the
   screen.ppm beside the saved state, or for a kept device the last one it showed, from its save. The bar over it follows
   the bytes of all that is needed to start (the manifest's `bytes`).
-- To add one: a saved state NAME-home as save-home.py makes it, its board in machine.py, and a body in controls.mjs (BODIES)
+- To add one: a saved state NAME-home as save-home.py makes it, its board in machine.py, and a body in stage.mjs (BODIES)
   and archive.css, or none.
 
 ## Controls
@@ -293,8 +292,13 @@ controls.mjs is the iPod in the visitor's hands.
 - H is Home, L sleep, + and - the volume, S a shake, the arrow keys tilt, R turns. The first iPhone has its ring switch. An iPhone with a
   modem has the Mac app's Carrier panel in the menu (carrier.mjs): name, signal, calls and SMS. A phone is
   tilted and shaken itself: the iPod reads what the phone's accelerometer does, and a shake as one that 3.1.3 takes.
-- With a mouse and enough room the iPod is drawn around its picture, and its own buttons work. Otherwise Home stands below
-  or beside it and the rest is behind the button with three dots, where the screenshot is too.
+- stage.mjs is the page around it: the bar with the device, the zoom, the apps and the button with three dots, and the
+  iPod in its frame, whose buttons work. Hide Bezels leaves its picture and a Home button. Fit makes it as large as the
+  room, up to a tenth less where each of its pixels then gets a whole number of the screen's. Only so it is sharp.
+- What the visitor chose (zoom, bezels, Auto-Rotate) is in localStorage.view. Turned by hand on a phone that tells its tilt,
+  the iPod feels what it would, turned so (controls.mjs).
+- sheet.mjs has the apps: a sheet, from 760 px on a sidebar, and a drawer where the iPod lies on a short screen. The page is
+  higher than the window (--bleed), for Safari paints only that behind its bar, and ends what is fixed above it.
 - A sleeping iPod keeps its last picture. The machine tells the page that the backlight is off, and the page shows it black.
 
 ## Hooks
@@ -314,6 +318,48 @@ put in the guest at the start: apps opened after that have it, SpringBoard keeps
   Info.plist says (ipa.mjs, facing()), then as the guest reports (SBGetUIOrientation). Many games never tell the guest,
   and some name the wrong side, so neither is enough alone. The iPod is held the same way. R turns it by hand.
 - Out of sight, the page holds the machine. A test can define document.hidden and dispatch visibilitychange.
+
+## Network
+
+`WEB=any` for the server gives the guest a network, as `play.sh devices` does: Safari opens any address, and apps reach what they ask for.
+Without it the emulator has no network card, the page makes no network, and `/net` is not there. A device whose machine has wifi=off has none either way:
+the iPod touch 1G, the 3G, and an iPhone of a Home state from before its card.
+- The first iPhone's modem can carry the network too: with `-netdev user,id=cell0` Weather loads over EDGE. After that the phone had no service, once, so it is not on.
+- The emulator hands the guest's Ethernet frames to the page (net/web.c) and the page is the network (network.mjs): an address by DHCP,
+  names, and the end of each connection to the proxy of the guest's PAC or to a port where a web server can be. The guest asks for
+  an address by itself. The Home states of 3.1.3 and 4.2.1 need no change, nor do iPods that were kept while the network was off. 1.0 needs a
+  state that was booted with its card (machine.py), for its kernel looks for it only then.
+- relay.mjs is the server's end, `POST /net`, for Node. It asks for what the page wants asked, with the guest's own headers and no others, and has no list and no blocks: the guest reaches whatever the computer with the relay does. On a public server that
+  is the server's own network too, so whoever publishes it decides about that then.
+- The relay keeps nothing and logs nothing, and what it is asked is in the request's body, for a server in front may log addresses. What is typed on a page,
+  passwords too, goes through it in the clear. The page's log has no addresses either, unless `SPIKE_NET=1`.
+- The guest's TLS is too old for anybody, and ends nowhere here. So all is http: to the guest: links and addresses in pages, scripts and headers
+  become that, and the relay finds out by https: first, then http:, how a server is reached. An address typed with https: fails, as does a script that
+  insists on it. The Mac app ends the guest's TLS (GuestTLS.c).
+- Cookies are the guest's own, in its storage: a secure one is handed to it as a plain one. The relay has none.
+- What keeps the page alive: 48 connections at once and 100 new ones a second, 15 s to ask, 6 replies at once, 128 KB waiting for the guest on each,
+  20 s without an answer from it, 10 minutes, 32 MB a reply. Frames beyond what the emulator or the page takes are lost.
+- services.mjs answers what the Mac app's WebProxyAdapters answers. Weather asks Open-Meteo from the visitor's browser. Its terms
+  (open-meteo.com/en/terms, read 2026-12-31): noncommercial use only, which a site with advertising or subscriptions is not and one that takes
+  donations is; 600 calls a minute and 10,000 a day for an address; CC BY 4.0, so it has to be named; coordinates and addresses in its logs for 90 days.
+- At Home with nobody using it, off and on, medians of three runs of each in Chrome, on a busy Mac: 3.1.3 13.3 and 11.6 % of a core, 580 and 597 MB;
+  4.2.1 18.8 and 18.5 %, 610 and 617 MB; 1.0 12.3 and 12.3 %, 325 and 389 MB. The runs of one kind differ by up to 2.4 points and 30 MB.
+- 5 MB come in 2.3 s (Chrome on this Mac, five in a row). It was 35 s: the guest's driver waited to be told of frames that it had not
+  taken (ipod_touch_sdio.c, update_irq()), and of a burst of 45 segments the guest keeps the first few, so no more than 10 are on their way.
+- Google tells browsers this old to update, and answers no search (2027-01-01). So a search from Safari's field or Google's front page is led to
+  DuckDuckGo's plain page, elsewhere() in services.mjs: a few lines to take out. The Mac app has nothing for it. The rest of google.com is untouched.
+- YouTube, the App Store and iTunes can't connect, and Stocks has no chart. For YouTube and Stocks the Mac app has nothing either.
+  4.2.1's Weather says "Network unavailable" over the cities it found, as it also asks for the place it is in by https:.
+- Maps' own requests go on to Google, as in the Mac app, 1.0's to the address that later ones use; Google still answers all three (2027-01-01).
+  Nothing of it is stored. Whoever publishes this decides whether that may be: the service is undocumented and meant for Google's own apps, it can end any
+  day, and Google's terms for its maps forbid to rehost or cache them (cloud.google.com/maps-platform/terms, 3.2.3). Another source needs a translator for
+  Google's private format. tile.openstreetmap.org's tiles may be used from the visitor's browser, with its Referer, the credit always in view
+  and only for what is on screen (operations.osmfoundation.org/policies/tiles).
+- WebP and AVIF pictures become PNG or JPEG in the visitor's browser (network.mjs, older()). Moving ones stand still.
+- On Cloudflare Workers relay.mjs would need another ask(). This one uses node:http and node:https for: the guest's fields and no others, for DuckDuckGo
+  took a request with those fetch() adds for a program's; the codes of a failed connection, by which http: is tried after https: and the guest is told
+  why; 10 s for a connection; connections that stay open; and node:zlib. The rest is Request, Response and streams. And from there
+  nothing on the visitor's own network can be reached.
 
 ## A kept iPod and a new build
 
