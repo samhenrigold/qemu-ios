@@ -7,7 +7,7 @@
  * machine that loaded paused. SPIKE_EVERY_MS sets the tick (default 1000).
  * SPIKE_SCRIPT="MS:OP[:X:Y];..." injects input at guest-clock offsets from the
  * first tick that finds the machine running, so that with -icount every build
- * does the same guest work: d/m/u touch down/move/up at X,Y (320x480), hd/hu
+ * does the same guest work: d/m/u touch down/move/up at X,Y (in points: 320x480, an iPad 1024x768), hd/hu
  * Home down/up, ld/lu the sleep button, a tilt to X degrees of roll and Y of
  * pitch, s write the screen to SPIKE_SHOT-MS.ppm, q quit, p translate the IT_TB_PRELOAD set
  * (accel/tcg/tb-trace.c; without a p it is done before the machine runs).
@@ -29,6 +29,7 @@
 #include "accel/tcg/tb-trace.h"
 #include "exec/icount.h"
 #include "system/runstate.h"
+#include "system/system.h"
 #include "qapi/error.h"
 #include "qapi/qapi-commands-misc.h"
 #include "hw/arm/spike-probe.h"
@@ -252,8 +253,10 @@ static void script_step(void *opaque)
             object_property_parse(qdev_get_machine(), "accel-roll", roll, &error_fatal);
             object_property_parse(qdev_get_machine(), "accel-pitch", pitch, &error_fatal);
         } else {
-            qemu_input_queue_abs(NULL, INPUT_AXIS_X, x, 0, 320);
-            qemu_input_queue_abs(NULL, INPUT_AXIS_Y, y, 0, 480);
+            DisplaySurface *s = qemu_console_surface(qemu_console_lookup_by_index(0));
+            int scale = surface_width(s) == 640 ? 2 : 1;
+            qemu_input_queue_abs(NULL, INPUT_AXIS_X, x, 0, surface_width(s) / scale);
+            qemu_input_queue_abs(NULL, INPUT_AXIS_Y, y, 0, surface_height(s) / scale);
             if (op[0] != 'm') {
                 qemu_input_queue_btn(NULL, INPUT_BUTTON_LEFT, op[0] == 'd');
             }
@@ -301,13 +304,10 @@ static void probe_tick(void *opaque)
     timer_mod(probe_timer, now + probe_every_ms);
 }
 
-void spike_probe_init(void)
+static void probe_start_timer(Notifier *n, void *unused)
 {
     const char *env = getenv("SPIKE_PROBE");
 
-    if (!env) {
-        return;
-    }
     probe_quit_at = atof(env);
     script_next = g_strdup(getenv("SPIKE_SCRIPT"));
     if (getenv("SPIKE_FRAMES")) {
@@ -326,3 +326,13 @@ void spike_probe_init(void)
     probe_timer = timer_new_ms(QEMU_CLOCK_REALTIME, probe_tick, NULL);
     timer_mod(probe_timer, probe_start + probe_every_ms);
 }
+
+static void probe_register(void)
+{
+    static Notifier start = { .notify = probe_start_timer };
+
+    if (getenv("SPIKE_PROBE")) {
+        qemu_add_machine_init_done_notifier(&start);
+    }
+}
+type_init(probe_register)
