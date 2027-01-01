@@ -12,10 +12,13 @@
 #define qemu_log_mask(...) ((void)0)
 typedef uint64_t hwaddr;
 typedef struct DeviceState { int runs, stops, rests; } DeviceState;
-typedef struct { bool running, fw_size_mask; uint32_t fw_base, fw_size, self_addr, ctrl_regs[16]; DeviceState *core; } S5L8930IOPState;
+typedef struct { bool running, fw_size_mask; uint32_t fw_base, fw_size, fw_config, self_addr, ctrl_regs[16]; DeviceState *core; } S5L8930IOPState;
 static void s5l8930_iop_core_run(DeviceState *d, uint32_t base, uint32_t size) { d->runs++; }
 static void s5l8930_iop_core_stop(DeviceState *d) { d->stops++; }
 static void s5l8930_iop_core_rest(DeviceState *d) { d->rests++; }
+#define DEVICE(s) ((DeviceState *)NULL)
+static void s5l8930_iop_core_set_iop(DeviceState *d, DeviceState *iop) {}
+static void iop_run(S5L8930IOPState *s) {}
 #include "slice.h"
 
 int main(void)
