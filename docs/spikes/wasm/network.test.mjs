@@ -51,9 +51,11 @@ class Guest {
     assert.equal(total, 65535, 'checksum');
     const at = p.readUInt32BE(38), flags = p[47], data = p.subarray(54);
     if (data.length && this.lose(this.seen++)) return;
+    if (!(flags & SYN) && ((at - this.next) | 0) > 0) return;
     this.flags |= flags;
     if (flags & RST) return;
     if (flags & SYN) this.next = at;
+    if (data.length && !this.window) return this.tcp(ACK);
     if (at !== this.next || !(data.length || flags & (SYN | FIN))) return;
     this.next = (at + data.length + (flags & (SYN | FIN) ? 1 : 0)) >>> 0;
     this.got.push(data);
@@ -101,6 +103,17 @@ test('a closed window holds the reply until the guest opens it', async () => {
   guest.window = 65535;
   guest.tcp(ACK);
   assert((await asked).endsWith('x'.repeat(5000)));
+});
+
+test('a guest that stops reading is told at the place it has come to', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const guest = new Guest(page('x'.repeat(300000)));
+  Object.defineProperty(guest, 'window', { get: () => (guest.got.length > 20 ? 0 : 65535) });
+  guest.tcp(SYN);
+  await later();
+  guest.tcp(ACK, bytes('GET http://plain.test/ HTTP/1.0\r\n\r\n'));
+  for (let i = 0; i < 40 && !(guest.flags & RST); i++) { t.mock.timers.tick(1000); await later(2); }
+  assert(guest.flags & RST);
 });
 
 test('a reply that breaks off or is too long ends in a reset, not as if it were whole', async () => {

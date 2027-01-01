@@ -62,6 +62,10 @@ class Connection {
       this.#away++;
     }
   }
+  // What the guest is to get next. It takes no notice of a segment that is further on.
+  get #now() {
+    return this.#queue[this.#away]?.at ?? this.#end;
+  }
   get unsent() {
     return this.#queue.length * SEGMENT;
   }
@@ -77,7 +81,8 @@ class Connection {
     this.#add(FIN);
   }
   reset() {
-    this.send(this.#end, this.next, RST | ACK);
+    // It has taken all that is on its way, or none of it.
+    for (const at of new Set([this.#now, this.#queue[0]?.at ?? this.#now])) this.send(at, this.next, RST | ACK);
     this.drop();
   }
   drop() {
@@ -108,7 +113,7 @@ class Connection {
         if (flags & FIN) this.#closed.there = true;
         if (data.length && !this.#asked) this.#hear(data);
       }
-      this.send(this.#end, this.next, ACK);
+      this.send(this.#now, this.next, ACK);
     }
     this.#pump();
     if (this.#closed.there && !this.#asked) this.reset();
