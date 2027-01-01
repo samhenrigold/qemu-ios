@@ -239,6 +239,11 @@ server. Without it the emulator has no network card, the page makes no network, 
 - One guest gets 48 connections at once and 100 new ones a second, 15 s to ask, 6 replies at once, 128 KB waiting for it on each, and
   two minutes; then a reset. Frames beyond what the emulator or the page takes are lost.
 - No https: for the guest. Its TLS is too old, and the page has no end for it, as the Mac app has (GuestTLS.c). Links in pages become http:.
+- At Home with nobody using it, on against off, four runs of each in Chrome: the first picture after 4.4 and 4.5 s, 15.7 and 14.5 % of a
+  core, 735 and 720 MB. Only the processor's share is more than the runs differ among themselves, and that by little.
+- During a download the guest's driver now and then misses that frames have come: six queued, the dongle's indication set, the
+  controller's status 0 and its mask 3. Telling the card's interrupt again when the driver unmasks it stopped the guest for good after a few
+  hundred KB, so that is not the remedy; the network sends again after 0.4 s, which wakes the driver.
 - A site that turns this on needs its own limit by visitor (`allow`).
 - YouTube, Stocks, the App Store, iTunes and Maps get an error at once. For YouTube and Stocks the Mac app has nothing either.
 - Maps: the Mac app passes the app's own requests to Google, whose server allows no other site's page; passing them on through a relay would
