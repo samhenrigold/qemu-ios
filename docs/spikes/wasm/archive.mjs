@@ -403,7 +403,9 @@ export function layOut({ name }, side) {
   }
   for (const type of ['resize', 'scroll']) visualViewport.addEventListener(type, fit);
   new ResizeObserver(() => settle()).observe(header);
+  body.classList.add('dragging');  // in its place from the start: the sheet does not slide in
   fit();
+  requestAnimationFrame(() => body.classList.remove('dragging'));
 
   grabber.onclick = () => settle(!up);
   input.onfocus = () => settle(true);
