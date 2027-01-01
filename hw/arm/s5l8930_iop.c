@@ -56,7 +56,10 @@ bool s5l8930_iop_io_failed(void)
  * ("MOP", an outstanding memory op; never set here), CTRL=0, wait CTRL&2
  * "ARM7M failed to stop". Offsets 0x00-0x24 are the IOP's own cache controls
  * and are never touched by the AP.
+ * At 0x08 later firmware (5.1.1 on the S5L8922, its idle task at 0xef18) writes 1 with its interrupts off when no task
+ * can run, where earlier ones only go round yield(): the core rests until an interrupt.
  */
+#define IOP_REST            0x008
 #define IOP_CTRL            0x100
 #define IOP_CTRL_STOPPED    (1u << 1)
 #define IOP_CTRL_RUN        0x1
@@ -432,7 +435,13 @@ static void iop_ctrl_write(void *opaque, hwaddr offset, uint64_t value,
     case IOP_SELF:
         s->self_addr = value;
         break;
-    case 0x00 ... 0x3c:
+    case IOP_REST:
+        if (value == 1 && s->core) {
+            s5l8930_iop_core_rest(s->core);
+        }
+        break;
+    case 0x00 ... IOP_REST - 4:
+    case IOP_REST + 4 ... 0x3c:
         s->ctrl_regs[offset / 4] = value;
         qemu_log_mask(LOG_UNIMP, "%s: cache control 0x%04" HWADDR_PRIx " <- 0x%08" PRIx64 "\n",
                       __func__, offset, value);
