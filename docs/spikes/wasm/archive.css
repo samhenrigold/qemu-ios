@@ -253,6 +253,11 @@ body:not([data-body=ipod-touch]) #shell .home:active { background: linear-gradie
   #carrier :is(input, textarea, button) { min-height: 2.75rem; }
   #bar:has(#link:not([hidden])) :is(#devices, #zoom) { display: none; }
 }
+@media (max-width: 22rem) {
+  #bar, #bar > div:last-child { gap: .25rem; }
+  #bar { padding-inline: .5rem; }
+  #bar .pill { padding: 0 .625rem; }
+}
 @media (min-width: 760px) {
   #library svg { display: none; }
   #library svg:last-child { display: block; }
