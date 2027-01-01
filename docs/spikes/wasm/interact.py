@@ -170,6 +170,7 @@ CASES |= {
                      segment("typing", lambda: presses((KEYS * 2)[:N], hold=120, gap=280))),
     "sketchbook": lambda: segment("strokes", lambda: strokes(6, 3)),
     "asphalt": lambda: segment("race", lambda: tilts(20, 10, period=3, level=90)),
+    "realracing": lambda: segment("race", lambda: tilts(20, 4, period=3, level=90)),
     "taptap": lambda: segment("song", lambda: presses([(x, 440) for x in (60, 160, 260)] * 14, hold=100, gap=300)),
 }
 CASES_COLD = {"calculator": lambda: presses(DIGITS + DIGITS[:4]),

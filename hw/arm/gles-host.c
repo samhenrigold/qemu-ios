@@ -4118,6 +4118,10 @@ static void gles_report_progress(void)
  * nowhere, and silently returning 0 would make a black screen look like a
  * successful present.
  */
+#ifdef GLES_HOST_WEBGL
+static bool gles_present_keep(CPUState *cpu, uint32_t base, uint32_t stride, uint32_t w, uint32_t h, uint32_t format);
+#endif
+
 static int gles_present_to_surface(CPUState *cpu, uint32_t base, uint32_t stride,
                                    uint32_t width, uint32_t height,
                                    uint32_t format)
@@ -4200,6 +4204,17 @@ static int gles_present_to_surface(CPUState *cpu, uint32_t base, uint32_t stride
         }
     }
 
+#ifdef GLES_HOST_WEBGL
+    if (gles_present_keep(cpu, base, stride, width, height, format)) {
+        gh.presents++;
+        gles_frame_end();
+        gles_note_scene();
+        gles_note_frame_gap();
+        gles_report_progress();
+        return 0;
+    }
+    webgl_count_read(READ_PRESENTED);
+#endif
     /* Every accepted drawable pixel is copied, including landscape edges. */
     {
         uint32_t rw = MIN(width, gh.drawable_width);
@@ -5838,6 +5853,7 @@ static bool gles_surface_copy(GLuint from, const GLESSurface *src, GLuint to, GL
 
 #ifdef GLES_HOST_WEBGL
 static void gles_scanout_release(CPUState *cpu, GLuint texture);
+static void gles_scanout_sampled(ram_addr_t ram, GLuint texture);
 #endif
 
 static int64_t gles_bind_surface(CPUState *cpu, const uint32_t *a, uint32_t id)
@@ -5919,6 +5935,9 @@ static int64_t gles_bind_surface(CPUState *cpu, const uint32_t *a, uint32_t id)
         int r = gles_surface_resolve(cpu, id, surface);
         if (r < 0) return -1;                   /* reissued once the page is in */
         if (r > 0) surface->npages = 0;         /* not RAM: re-read through the MMU at every draw */
+#ifdef GLES_HOST_WEBGL
+        if (!r) gles_scanout_sampled(surface->pages[0], texture);
+#endif
     }
     if (!gh.surfaces) gh.surfaces = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
     GLESSurface *old = g_hash_table_lookup(gh.surfaces, GUINT_TO_POINTER(texture));
@@ -6225,12 +6244,13 @@ static int gles_surface_writeback(CPUState *cpu, GLuint texture, GLESSurface *s)
 /*
  * What the panel scans out, kept on the GPU.
  *
- * Reading a frame back stalls WebGL for milliseconds, and the page only has to show it. So a finished frame in a
- * display surface (one whose memory the LCD has scanned out before) stays in its texture, still `dirty`, and the LCD
- * asks for it here at the next refresh. Its guest memory is written when something is known to read it: another
- * binding of it, a composition of planes, a saved state, a screendump, the texture's deletion. For the guest's own
- * CPU (a screenshot), which cannot be seen coming, the frame on the panel is also written once it has stood for
- * GLES_SCANOUT_SETTLE_MS; from then on a write by the CPU makes the memory the panel's picture again.
+ * Reading a frame back stalls WebGL for milliseconds, and the page only has to show it. So a finished frame whose memory
+ * the LCD has scanned out before, on either plane, stays in a texture: CoreAnimation's in the one it drew, an app's in a
+ * copy of its drawable (gles_present_keep). Its surface is still `dirty`, and the LCD asks for it here at the next refresh.
+ * Its guest memory is written when something is known to read it: another binding of it, as the compositor's, a saved
+ * state, a screendump, the texture's deletion. For the guest's own CPU (a screenshot), which cannot be seen coming, a
+ * frame is also written once it has stood for GLES_SCANOUT_SETTLE_MS. A page the guest's CPU has written since is left
+ * alone: the frame would have been in memory before that.
  * shortcut: a guest that reads the panel's memory while it is moving gets the frame before the motion; trap reads of
  * those pages if an app does.
  */
@@ -6238,12 +6258,88 @@ static int gles_surface_writeback(CPUState *cpu, GLuint texture, GLESSurface *s)
 static struct GLESScanout {
     GLESGroup *group;
     GLuint texture;
+    bool own;           /* the texture is gles_present_keep's, not the guest's */
     ram_addr_t ram;
     uint64_t serial;    /* of the frame, across all of them */
     int64_t at;         /* when it was finished, host ms */
-} gles_scanouts[4];
-static ram_addr_t gles_panel_bases[4];  /* the latest the LCD scanned out, the current one first */
-static uint64_t gles_scanout_serial, gles_scanout_shown;
+} gles_scanouts[8];
+static ram_addr_t gles_panel_bases[8];  /* the latest the LCD scanned out, the current ones first */
+static uint64_t gles_scanout_serial;
+
+/* IT_GLES_READBACK=1: an app's frames, the planes and repeated commits go through the guest's memory, to compare with. */
+bool gles_scanout_through_memory(void)
+{
+    static int on = -1;
+
+    if (on < 0) on = getenv("IT_GLES_READBACK") != NULL;
+    return on;
+}
+
+static GLESSurface *gles_scanout_surface(const struct GLESScanout *r)
+{
+    GLESSurface *s = r->group ? g_hash_table_lookup(r->group->surfaces, GUINT_TO_POINTER(r->texture)) : NULL;
+
+    return s && s->kept && s->npages && s->pages[0] == r->ram ? s : NULL;
+}
+
+/* The kept surface whose memory starts at `ram`, if there is one. */
+static GLESSurface *gles_scanout_find(ram_addr_t ram, struct GLESScanout **found)
+{
+    for (unsigned i = 0; i < ARRAY_SIZE(gles_scanouts); i++) {
+        GLESSurface *s = gles_scanouts[i].ram == ram ? gles_scanout_surface(&gles_scanouts[i]) : NULL;
+        if (s) {
+            *found = &gles_scanouts[i];
+            return s;
+        }
+    }
+    return NULL;
+}
+
+static void gles_scanout_write(struct GLESScanout *r, GLESSurface *s, unsigned cause)
+{
+    size_t row = (size_t)s->width * 4, size = row * s->height;
+    g_autofree uint8_t *pixels = g_malloc(size), *rows = g_malloc(size);
+
+    webgl_count_read(cause);
+    if (!es1_read_texture(r->group->root->context, r->texture, s->width, s->height, pixels)) {
+        gles_refuse("scanout:read");
+        return;
+    }
+    for (unsigned y = 0; y < s->height; y++) memcpy(rows + y * row, pixels + (s->window ? s->height - 1 - y : y) * row, row);
+    gles_surface_changed(s);
+    for (size_t at = 0; at < size; at += TARGET_PAGE_SIZE) {
+        ram_addr_t ram = r->ram + at;
+        size_t page = ram >> TARGET_PAGE_BITS, n = MIN(size - at, TARGET_PAGE_SIZE);
+
+        if (page < gles_page_gen_len && gles_page_gen[page] > s->gen) continue;
+        WITH_RCU_READ_LOCK_GUARD() {
+            memcpy(qemu_map_ram_ptr(NULL, ram), rows + at, n);
+        }
+        physical_memory_set_dirty_range(ram, n, DIRTY_CLIENTS_ALL);
+    }
+    s->dirty = false;
+    gles_surface_changed(s);
+    s->gen = gles_gen;
+}
+
+/* Forgets a kept frame, written to its memory first if `write`: without, another has taken its place there. */
+static void gles_scanout_drop(struct GLESScanout *r, bool write)
+{
+    GLESSurface *s = gles_scanout_surface(r);
+
+    if (s) {
+        if (write && s->dirty) gles_scanout_write(r, s, READ_MEMORY);
+        s->kept = s->dirty = false;
+    }
+    if (r->own && r->group) {
+        CGLContextObj was = angle_current;
+        CGLSetCurrentContext(r->group->root);
+        g_hash_table_remove(r->group->surfaces, GUINT_TO_POINTER(r->texture));
+        glDeleteTextures(1, &r->texture);
+        CGLSetCurrentContext(was);
+    }
+    *r = (struct GLESScanout){ 0 };
+}
 
 static bool gles_scanout_keep(GLuint texture, GLESSurface *s)
 {
@@ -6251,8 +6347,8 @@ static bool gles_scanout_keep(GLuint texture, GLESSurface *s)
     bool known = false;
 
     if (!s->drawn && s->kept) return true;
-    if (!gh.group || !s->npages || s->format != GLES_SURFACE_BGRA32 || s->width != GLES_FB_WIDTH ||
-        s->height != GLES_FB_HEIGHT || s->stride != s->width * 4 || (s->base & ~TARGET_PAGE_MASK)) {
+    if (!gh.group || !s->npages || s->format != GLES_SURFACE_BGRA32 || s->stride != s->width * 4 ||
+        (s->base & ~TARGET_PAGE_MASK)) {
         return false;
     }
     for (unsigned i = 0; i < ARRAY_SIZE(gles_panel_bases); i++) known |= gles_panel_bases[i] == s->pages[0];
@@ -6263,7 +6359,8 @@ static bool gles_scanout_keep(GLuint texture, GLESSurface *s)
         if (c->ram == s->pages[0]) { r = c; break; }
         if (!r || c->serial < r->serial) r = c;
     }
-    *r = (struct GLESScanout){ gh.group, texture, s->pages[0], ++gles_scanout_serial, g_get_monotonic_time() / 1000 };
+    if (r->group != gh.group || r->texture != texture) gles_scanout_drop(r, r->ram != s->pages[0]);
+    *r = (struct GLESScanout){ gh.group, texture, r->own, s->pages[0], ++gles_scanout_serial, g_get_monotonic_time() / 1000 };
     gles_surface_changed(s);
     s->gen = gles_gen;
     s->drawn = false;
@@ -6271,38 +6368,60 @@ static bool gles_scanout_keep(GLuint texture, GLESSurface *s)
     return true;
 }
 
-/* The kept surface whose memory starts at `ram`, if there is one. */
-static GLESSurface *gles_scanout_find(ram_addr_t ram, struct GLESScanout **found)
+/* The drawable, presented into the surface at `base`: a copy of it is kept for the panel and nothing is read back. False
+ * where the panel does not scan that memory out, or not as it is. */
+static bool gles_present_keep(CPUState *cpu, uint32_t base, uint32_t stride, uint32_t w, uint32_t h, uint32_t format)
 {
-    for (unsigned i = 0; i < ARRAY_SIZE(gles_scanouts); i++) {
-        struct GLESScanout *r = &gles_scanouts[i];
-        GLESSurface *s = r->group && r->ram == ram ? g_hash_table_lookup(r->group->surfaces, GUINT_TO_POINTER(r->texture)) : NULL;
-        if (s && s->kept && s->npages && s->pages[0] == ram) {
-            *found = r;
-            return s;
-        }
+    if (gles_scanout_through_memory()) return false;
+    unsigned npages = gles_surface_npages(base, stride, w, h, 4, false);
+    g_autofree GLESSurface *s = NULL;
+    struct GLESScanout *r = NULL;
+    GLint bound = 0;
+    GLuint texture;
+    bool known = false;
+
+    if (!gh.group || !npages || format != GLES_SURFACE_BGRA32 || stride != w * 4 || (base & ~TARGET_PAGE_MASK) ||
+        w != gh.drawable_width || h != gh.drawable_height) {
+        return false;
     }
-    return NULL;
+    s = g_malloc0(sizeof(*s) + npages * sizeof(ram_addr_t));
+    if (gles_surface_map(cpu, base, npages, s->pages, 0) != npages) return false;
+    for (unsigned i = 0; i < ARRAY_SIZE(gles_panel_bases); i++) known |= gles_panel_bases[i] == s->pages[0];
+    for (unsigned i = 1; i < npages; i++) known &= s->pages[i] == s->pages[0] + i * TARGET_PAGE_SIZE;
+    if (!known) return false;
+    *s = (GLESSurface){ .base = base, .stride = stride, .width = w, .height = h, .format = format, .target = GL_TEXTURE_2D,
+                        .window = true, .dirty = true, .drawn = true, .npages = npages };
+    for (unsigned i = 0; i < ARRAY_SIZE(gles_scanouts); i++) {
+        struct GLESScanout *c = &gles_scanouts[i];
+        if (c->own && c->group == gh.group && c->ram == s->pages[0]) r = c;
+    }
+    texture = r ? r->texture : gles_private_name(glIsTexture);
+    GLESSurface *old = r ? g_hash_table_lookup(gh.surfaces, GUINT_TO_POINTER(texture)) : NULL;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    if (!old || old->width != w || old->height != h) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    }
+    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, gh.fbo);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, gles_host_fbo(gh.bound_framebuffer));
+    glBindTexture(GL_TEXTURE_2D, bound);
+    glFlush();
+
+    GLESSurface *kept = g_steal_pointer(&s);
+    g_hash_table_replace(gh.surfaces, GUINT_TO_POINTER(texture), kept);
+    gles_scanout_keep(texture, kept);
+    if (gles_scanout_find(kept->pages[0], &r)) r->own = true;
+    return true;
 }
 
-/* A kept frame into its memory, while the panel scans that out: it is the display's, whichever process runs now. */
-static void gles_scanout_write(struct GLESScanout *r, GLESSurface *s)
+/* Before the compositor samples the memory at `ram` through another texture. */
+static void gles_scanout_sampled(ram_addr_t ram, GLuint texture)
 {
-    size_t row = (size_t)s->width * 4;
-    g_autofree uint8_t *pixels = g_malloc(row * s->height);
+    struct GLESScanout *r;
+    GLESSurface *s = gles_scanout_find(ram, &r);
 
-    if (!es1_read_texture(r->group->root->context, r->texture, s->width, s->height, pixels)) {
-        gles_refuse("scanout:read");
-        return;
-    }
-    WITH_RCU_READ_LOCK_GUARD() {
-        uint8_t *host = qemu_map_ram_ptr(NULL, r->ram);
-        for (unsigned y = 0; y < s->height; y++) memcpy(host + y * row, pixels + (s->window ? s->height - 1 - y : y) * row, row);
-    }
-    physical_memory_set_dirty_range(r->ram, row * s->height, DIRTY_CLIENTS_ALL);
-    s->dirty = false;
-    gles_surface_changed(s);
-    s->gen = gles_gen;
+    if (s && s->dirty && (r->texture != texture || r->group != gh.group)) gles_scanout_write(r, s, READ_SAMPLED);
 }
 
 static bool gles_scanout_ram(hwaddr pa, ram_addr_t *ram)
@@ -6324,41 +6443,142 @@ void gles_scanout_flush(hwaddr pa)
     ram_addr_t ram;
     GLESSurface *s = gles_scanout_ram(pa, &ram) ? gles_scanout_find(ram, &r) : NULL;
 
-    if (s && s->dirty) {
-        webgl_count_read(READ_MEMORY);
-        gles_scanout_write(r, s);
+    if (s && s->dirty) gles_scanout_write(r, s, READ_MEMORY);
+}
+
+/* The frame at a commit of the page already on the panel (lcd_commit), which the guest may draw over from here on. */
+static struct { GLuint picture; unsigned w, h; bool flip, shown; } gles_latched;
+
+bool gles_scanout_latch(hwaddr pa, unsigned w, unsigned h)
+{
+    struct GLESScanout *r;
+    ram_addr_t ram;
+    GLESSurface *s = gles_scanout_ram(pa, &ram) ? gles_scanout_find(ram, &r) : NULL;
+
+    if (!s || s->width != w || s->height != h || gles_scanout_through_memory()) return false;
+    if (gles_surface_changed(s)) return false;      /* drawn by the CPU as well: gles_scanout_present sorts that out */
+    if (!gles_latched.picture) gles_latched.picture = es1_new_picture();
+    es1_copy_picture(gles_latched.picture, r->group->root->context, r->texture, w, h);
+    gles_latched.w = w; gles_latched.h = h;
+    gles_latched.flip = s->window;
+    gles_latched.shown = false;
+    return true;
+}
+
+void gles_scanout_present_latched(const uint8_t (*lut)[256], bool changed)
+{
+    if (gles_latched.shown && !changed) return;
+    es1_present((Es1Plane[2]){ { .name = gles_latched.picture, .flip = gles_latched.flip, .w = gles_latched.w,
+                                 .h = gles_latched.h } }, lut);
+    gles_latched.shown = true;
+}
+
+void gles_scanout_read_latched(uint8_t *bgra)
+{
+    size_t row = (size_t)gles_latched.w * 4;
+    g_autofree uint8_t *pixels = g_malloc(row * gles_latched.h);
+
+    webgl_count_read(READ_MEMORY);
+    es1_read_picture(gles_latched.picture, gles_latched.w, gles_latched.h, pixels);
+    for (unsigned y = 0; y < gles_latched.h; y++) {
+        memcpy(bgra + y * row, pixels + (gles_latched.flip ? gles_latched.h - 1 - y : y) * row, row);
     }
 }
 
-bool gles_scanout_present(hwaddr pa, const uint8_t (*lut)[256], bool changed)
-{
-    struct GLESScanout *r;
+/* A plane the guest's CPU drew, as a picture, uploaded again when its memory changed. */
+static struct GLESMemoryPlane {
     GLESSurface *s;
-    ram_addr_t ram;
+    GLuint picture;
+    uint64_t serial;
+} gles_memory_planes[2];
 
-    if (!gles_scanout_ram(pa, &ram)) return false;
-    if (gles_panel_bases[0] != ram) {
-        unsigned i = 0;
-        while (i < ARRAY_SIZE(gles_panel_bases) - 1 && gles_panel_bases[i] != ram) i++;
-        memmove(gles_panel_bases + 1, gles_panel_bases, i * sizeof(*gles_panel_bases));
-        gles_panel_bases[0] = ram;
+static bool gles_memory_plane(struct GLESMemoryPlane *m, const GLESScanPlane *p, ram_addr_t ram)
+{
+    size_t row = (size_t)p->w * 4, size = p->stride * (p->h - 1) + row;
+    unsigned npages = ((ram & ~TARGET_PAGE_MASK) + size + TARGET_PAGE_SIZE - 1) >> TARGET_PAGE_BITS;
+    GLESSurface *s = m->s;
+    bool fresh = !s || s->npages != npages || s->pages[0] != (ram & TARGET_PAGE_MASK) || s->width != p->w ||
+                 s->height != p->h || s->stride != p->stride;
+
+    if (size > gles_ram_block_end(ram) - ram) return false;
+    if (fresh) {
+        g_free(s);
+        s = m->s = g_malloc0(sizeof(*s) + npages * sizeof(ram_addr_t));
+        s->width = p->w; s->height = p->h; s->stride = p->stride; s->npages = npages;
+        for (unsigned i = 0; i < npages; i++) s->pages[i] = (ram & TARGET_PAGE_MASK) + i * TARGET_PAGE_SIZE;
     }
-    s = gles_scanout_find(ram, &r);
-    if (!s) return false;
-    if (gles_surface_changed(s)) {
-        if (!s->dirty) {
-            s->kept = false;
-            return false;
+    if (gles_surface_changed(s) || fresh) {
+        g_autofree uint8_t *pixels = g_malloc(row * p->h);
+        WITH_RCU_READ_LOCK_GUARD() {
+            const uint8_t *host = qemu_map_ram_ptr(NULL, ram);
+            for (unsigned y = 0; y < p->h; y++) memcpy(pixels + y * row, host + (size_t)y * p->stride, row);
         }
-        gles_refuse("scanout:cpu-write");       /* over a frame that is not in its memory: what it drew is lost */
+        if (!m->picture) m->picture = es1_new_picture();
+        es1_set_picture(m->picture, pixels, p->w, p->h);
+        m->serial = ++gles_scanout_serial;
         s->gen = gles_gen;
     }
-    if (changed || r->serial != gles_scanout_shown) {
-        es1_present(r->group->root->context, r->texture, s->window, lut);
-        gles_scanout_shown = r->serial;
-    } else if (s->dirty && g_get_monotonic_time() / 1000 - r->at > GLES_SCANOUT_SETTLE_MS) {
-        webgl_count_read(READ_SETTLED);
-        gles_scanout_write(r, s);
+    return true;
+}
+
+bool gles_scanout_present(const GLESScanPlane planes[2], const uint8_t (*lut)[256], bool changed)
+{
+    static GLESScanPlane shown[2];
+    static uint64_t shown_serial[2];
+    Es1Plane out[2] = { 0 };
+    uint64_t serial[2] = { 0 };
+    ram_addr_t ram[2] = { 0 };
+    bool any = false;
+    int64_t now = g_get_monotonic_time() / 1000;
+
+    for (unsigned i = 0; i < ARRAY_SIZE(gles_scanouts); i++) {
+        GLESSurface *s = gles_scanout_surface(&gles_scanouts[i]);
+        if (s && s->dirty && now - gles_scanouts[i].at > GLES_SCANOUT_SETTLE_MS) gles_scanout_write(&gles_scanouts[i], s, READ_SETTLED);
+    }
+    for (int p = 0; p < 2; p++) {
+        struct GLESScanout *r;
+        GLESSurface *s;
+        unsigned i = 0;
+
+        if (!planes[p].pa) continue;
+        if (!gles_scanout_ram(planes[p].pa, &ram[p])) return false;
+        while (i < ARRAY_SIZE(gles_panel_bases) - 1 && gles_panel_bases[i] != ram[p]) i++;
+        memmove(gles_panel_bases + 1, gles_panel_bases, i * sizeof(*gles_panel_bases));
+        gles_panel_bases[0] = ram[p];
+
+        s = gles_scanout_find(ram[p], &r);
+        if (!s) continue;
+        if (gles_surface_changed(s)) {          /* the guest's CPU drew there: its memory is the picture again */
+            if (s->dirty) {
+                gles_refuse("scanout:cpu-write");
+                gles_scanout_write(r, s, READ_MEMORY);
+            }
+            s->kept = false;
+            continue;
+        }
+        if (s->width != planes[p].w || s->height != planes[p].h || s->stride != planes[p].stride) {
+            if (s->dirty) gles_scanout_write(r, s, READ_MEMORY);
+            continue;
+        }
+        out[p] = (Es1Plane){ r->group->root->context, r->texture, s->window };
+        serial[p] = r->serial;
+        any = true;
+    }
+    if (!any) return false;
+    for (int p = 0; p < 2; p++) {
+        if (!planes[p].pa) continue;
+        if (!out[p].context) {
+            if (!gles_memory_plane(&gles_memory_planes[p], &planes[p], ram[p])) return false;
+            out[p].name = gles_memory_planes[p].picture;
+            serial[p] = gles_memory_planes[p].serial;
+        }
+        out[p].x = planes[p].x; out[p].y = planes[p].y; out[p].w = planes[p].w; out[p].h = planes[p].h;
+        out[p].rotation = planes[p].rotation;
+    }
+    if (changed || memcmp(serial, shown_serial, sizeof(serial)) || memcmp(planes, shown, sizeof(shown))) {
+        es1_present(out, lut);
+        memcpy(shown_serial, serial, sizeof(serial));
+        memcpy(shown, planes, sizeof(shown));
     }
     return true;
 }
@@ -6431,6 +6651,9 @@ static bool gles_refresh_surfaces_1(CPUState *cpu)
             GLESSurface *surface = g_hash_table_lookup(gh.surfaces, GUINT_TO_POINTER(name));
             if (!surface || surface->dirty || surface->detached) continue;
             if (surface->npages) {      /* re-read only memory written since its upload */
+#ifdef GLES_HOST_WEBGL
+                gles_scanout_sampled(surface->pages[0], name);
+#endif
                 if (!gles_surface_changed(surface)) continue;
                 if (!gles_surface_mapped(cpu, surface)) {
                     /* The memory is no longer the surface's: the texture keeps its pixels. */
@@ -10544,10 +10767,7 @@ static void gles_group_unref(GLESGroup *group)
     if (!group || --group->refs) return;
 #ifdef GLES_HOST_WEBGL
     for (unsigned i = 0; i < ARRAY_SIZE(gles_scanouts); i++) {
-        struct GLESScanout *r = &gles_scanouts[i], *found;
-        GLESSurface *s = r->group == group && r->ram == gles_panel_bases[0] ? gles_scanout_find(r->ram, &found) : NULL;
-        if (s && s->dirty) gles_scanout_write(found, s);
-        if (r->group == group) *r = (struct GLESScanout){ 0 };
+        if (gles_scanouts[i].group == group) gles_scanout_drop(&gles_scanouts[i], true);
     }
 #endif
     if (group->root) CGLReleaseContext(group->root);
@@ -10690,6 +10910,9 @@ static void gles_drop_all(void);
  * Keep handles monotonic so a stale request cannot name a new context. */
 static void gles_drop_all(void)
 {
+#ifdef GLES_HOST_WEBGL
+    memset(gles_scanouts, 0, sizeof(gles_scanouts));    /* their memory is another machine's by now */
+#endif
     if (gles_contexts) {
         GHashTableIter it;
         gpointer value;

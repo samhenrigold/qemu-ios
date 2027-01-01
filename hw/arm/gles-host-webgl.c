@@ -89,7 +89,7 @@ QEMU_BUILD_BUG_ON(U_AMBIENT != 34 || U_DIFFUSE != 35);     /* vertex_lighting sp
 typedef struct { GLfloat pos[4], color[4], tex[DRAW_UNITS][4], normal[3]; } Vertex;
 
 enum { C_RASTER, C_DRAW, C_CLEAR, C_TEX_IMAGE, C_TEX_SUB, C_TEX_PARAM, C_TEX_DELETE, C_MIPMAP, C_COPY, C_RB_STORAGE,
-       C_RB_DELETE, C_FBO, C_FBO_DELETE, C_READ, C_PRESENT };
+       C_RB_DELETE, C_FBO, C_FBO_DELETE, C_READ, C_PRESENT, C_NONE };
 typedef struct { uint32_t op, size; } Cmd;
 typedef struct { Cmd c; Raster raster; } CRaster;
 typedef struct { Cmd c; Key key; GLuint fbo, tex[DRAW_UNITS]; GLenum mode; uint32_t first, count, nu; bool indexed;
@@ -98,11 +98,12 @@ typedef struct { Cmd c; GLuint fbo; GLbitfield mask; GLfloat color[4], depth; GL
 typedef struct { Cmd c; GLuint id; GLint level, x, y; GLsizei w, h; uint8_t *rgba; } CTex;
 typedef struct { Cmd c; GLuint id; GLint p[5]; } CTexParam;
 typedef struct { Cmd c; GLuint id; } CId;
-typedef struct { Cmd c; GLuint fbo, tex; GLint level, xo, yo, x, y; GLsizei w, h; } CCopy;
+typedef struct { Cmd c; GLuint fbo, from, tex; GLint level, xo, yo, x, y; GLsizei w, h; } CCopy;    /* from: a texture, in place of fbo */
 typedef struct { Cmd c; GLuint id; GLenum format; GLsizei w, h; } CStorage;
 typedef struct { Cmd c; GLuint id, color, depth, stencil; GLint level; bool texture; } CFbo;
 typedef struct { Cmd c; GLuint fbo, tex; GLint x, y; GLsizei w, h; uint8_t *rgba; } CRead;
-typedef struct { Cmd c; GLuint tex; bool flip; uint8_t *lut; double at; uint32_t *hash; } CPresent;
+typedef struct { GLuint tex; GLint place[4], how[4]; } Plane;    /* x, y, w, h; rotation, flip */
+typedef struct { Cmd c; Plane planes[2]; uint8_t *lut; double at; uint32_t *hash; } CPresent;
 
 typedef struct {
     GByteArray *cmds, *verts;
@@ -1449,12 +1450,7 @@ bool es1_read_texture(Es1Context *c, GLuint name, uint32_t w, uint32_t h, uint8_
     Tex *t = named(c->group->tex, name);
 
     if (!t || !(t->levels & 1) || t->w != (GLint)w || t->h != (GLint)h) return false;
-    read_rgba(0, t->id, 0, 0, w, h, bgra);
-    for (size_t i = 0; i < (size_t)w * h; i++) {
-        uint8_t r = bgra[i * 4];
-        bgra[i * 4] = bgra[i * 4 + 2];
-        bgra[i * 4 + 2] = r;
-    }
+    es1_read_picture(t->id, w, h, bgra);
     return true;
 }
 
@@ -1816,38 +1812,60 @@ void es1_draw_tex(const float q[5], const GLint *const crop[], unsigned units)
 
 /* ------------------------------------------------------------------ presenting */
 
-static GLuint ram_tex;          /* the panel's own picture, when the guest's CPU drew it */
 static uint32_t (*hashes)[2];   /* of each picture presented, once webgl_hash_pictures */
 #define HASHES 65536
 
-static void present(GLuint tex, bool flip, const uint8_t (*lut)[256])
+void es1_present(const Es1Plane planes[2], const uint8_t (*lut)[256])
 {
     CPresent *c = emit(C_PRESENT, sizeof(*c));
 
-    c->tex = tex;
-    c->flip = flip;
+    for (int i = 0; i < 2; i++) {
+        const Es1Plane *p = &planes[i];
+        Tex *t = p->context ? named(p->context->group->tex, p->name) : NULL;
+        c->planes[i] = (Plane){ t ? t->id : p->context ? 0 : p->name, { p->x, p->y, p->w, p->h }, { p->rotation, p->flip } };
+    }
     c->lut = lut ? g_memdup2(lut, 768) : NULL;
     c->at = emscripten_get_now();
     if (hashes && stats.presents < HASHES) c->hash = hashes[stats.presents];
     stats.presents++;
     webgl_submit();
 }
-void es1_present(Es1Context *c, GLuint name, bool flip, const uint8_t (*lut)[256])
+GLuint es1_new_picture(void) { return ++next_id; }
+void es1_set_picture(GLuint name, const void *bgra, int w, int h)
 {
-    Tex *t = named(c->group->tex, name);
+    CTex *c = emit(C_TEX_IMAGE, sizeof(*c));
 
-    if (t) present(t->id, flip, lut);
+    c->id = name; c->w = w; c->h = h;
+    c->rgba = to_rgba(BASE_RGBA, w, h, GL_BGRA_EXT, GL_UNSIGNED_BYTE, 1, bgra);
+}
+void es1_copy_picture(GLuint name, Es1Context *context, GLuint from, int w, int h)
+{
+    Tex *t = named(context->group->tex, from);
+    CTex *c = emit(C_TEX_IMAGE, sizeof(*c));
+    CCopy *copy;
+
+    c->id = name; c->w = w; c->h = h;
+    copy = emit(C_COPY, sizeof(*copy));
+    copy->from = t ? t->id : 0; copy->tex = name; copy->w = w; copy->h = h;
+    if (!t) copy->c.op = C_NONE;
+}
+void es1_read_picture(GLuint name, int w, int h, uint8_t *bgra)
+{
+    read_rgba(0, name, 0, 0, w, h, bgra);
+    for (size_t i = 0; i < (size_t)w * h; i++) {
+        uint8_t r = bgra[i * 4];
+        bgra[i * 4] = bgra[i * 4 + 2];
+        bgra[i * 4 + 2] = r;
+    }
 }
 bool webgl_present_pixels(const void *bgrx, int w, int h)
 {
-    CTex *c;
+    static GLuint picture;
 
     if (!es1_available()) return false;
-    if (!ram_tex) ram_tex = ++next_id;
-    c = emit(C_TEX_IMAGE, sizeof(*c));
-    c->id = ram_tex; c->w = w; c->h = h;
-    c->rgba = to_rgba(BASE_RGB, w, h, GL_BGRA_EXT, GL_UNSIGNED_BYTE, 1, bgrx);
-    present(ram_tex, false, NULL);
+    if (!picture) picture = es1_new_picture();
+    es1_set_picture(picture, bgrx, w, h);
+    es1_present((Es1Plane[2]){ { .name = picture, .w = w, .h = h } }, NULL);
     return true;
 }
 uint32_t webgl_presents(void) { return stats.presents; }
@@ -1895,9 +1913,9 @@ static struct {
     GLuint names;
     Raster want, now;
     GLbitfield caps;
-    GLuint bound[DRAW_UNITS + 1], fbo, program;
+    GLuint bound[DRAW_UNITS + 2], fbo, program;    /* the sampled ones, one to change and the panel's second plane */
     unsigned active;
-    GLuint vao, vbo, ibo, blank_vao, show, show_lut, lut_tex, scratch_fbo;
+    GLuint vao, vbo, ibo, blank_vao, show, show_place, show_how, show_lut, lut_tex, scratch_fbo;
     GHashTable *programs;
     Key last_key;
     Program *last;
@@ -2312,9 +2330,15 @@ static void run_present(CPresent *c)
     use_fbo(0);
     set_raster(&plain);
     glUseProgram(gl.program = gl.show);
-    use_tex(DRAW_UNITS, c->tex);
+    for (int i = 0; i < 2; i++) {
+        if (!c->planes[i].tex) continue;
+        use_tex(DRAW_UNITS + i, c->planes[i].tex);
+        glUniform4iv(gl.show_place + i, 1, c->planes[i].place);
+        c->planes[i].how[2] = 1;
+    }
+    for (int i = 0; i < 2; i++) glUniform4iv(gl.show_how + i, 1, c->planes[i].how);
     glBindVertexArray(gl.blank_vao);
-    glUniform2f(gl.show_lut, c->flip, c->lut != NULL);
+    glUniform1i(gl.show_lut, c->lut != NULL);
     if (c->lut) {
         uint8_t rgba[256][4];
         for (int i = 0; i < 256; i++) for (int k = 0; k < 4; k++) rgba[i][k] = k < 3 ? c->lut[k * 256 + i] : 255;
@@ -2366,7 +2390,7 @@ static void run(Cmd *cmd)
     }
     case C_TEX_DELETE: {
         GLuint *name = name_of(((CId *)cmd)->id);
-        for (int i = 0; i <= DRAW_UNITS; i++) if (gl.bound[i] == *name) gl.bound[i] = 0;
+        for (unsigned i = 0; i < ARRAY_SIZE(gl.bound); i++) if (gl.bound[i] == *name) gl.bound[i] = 0;
         glDeleteTextures(1, name);
         *name = 0;
         break;
@@ -2378,10 +2402,12 @@ static void run(Cmd *cmd)
         break;
     case C_COPY: {
         CCopy *c = (CCopy *)cmd;
-        use_fbo(*name_of(c->fbo));
+        use_fbo(c->from ? gl.scratch_fbo : *name_of(c->fbo));
+        if (c->from) glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *name_of(c->from), 0);
         use_tex(DRAW_UNITS, c->tex);
         use_unit(DRAW_UNITS);
         glCopyTexSubImage2D(GL_TEXTURE_2D, c->level, c->xo, c->yo, c->x, c->y, c->w, c->h);
+        if (c->from) glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
         break;
     }
     case C_RB_STORAGE: {
@@ -2464,14 +2490,25 @@ static void webgl_setup(void)
 
     gl.show = link_program(
         "#version 300 es\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3 : -1, gl_VertexID == 2 ? 3 : -1, 0, 1); }",
-        "#version 300 es\nprecision highp float; uniform sampler2D picture, lut; uniform vec2 how; out vec4 pixel;\n"
-        "void main() { ivec2 at = ivec2(gl_FragCoord.xy); if (how.x == 0.0) at.y = textureSize(picture, 0).y - 1 - at.y;\n"
-        "vec4 c = texelFetch(picture, at, 0); if (how.y != 0.0) { ivec3 i = ivec3(c.rgb * 255.0 + 0.5);\n"
-        "c.rgb = vec3(texelFetch(lut, ivec2(i.r, 0), 0).r, texelFetch(lut, ivec2(i.g, 0), 0).g, texelFetch(lut, ivec2(i.b, 0), 0).b); }\n"
-        "pixel = vec4(c.rgb, 1); }");
+        /* lcd_compose_planes(), to the same rounding: 8-bit integers */
+        "#version 300 es\nprecision highp float; precision highp int; uniform sampler2D p0, p1, lut;\n"
+        "uniform ivec4 place[2], how[2]; uniform int has_lut; out vec4 pixel;\n"
+        "ivec4 from(sampler2D picture, int i, ivec2 panel, out bool there) {\n"
+        "ivec4 r = place[i]; int turn = how[i].x; ivec2 d = panel - r.xy, size = turn == 0 ? r.zw : r.wz;\n"
+        "there = how[i].z == 1 && all(greaterThanEqual(d, ivec2(0))) && all(lessThan(d, size)); if (!there) return ivec4(0);\n"
+        "ivec2 s = turn == 0 ? d : turn == 3 ? ivec2(d.y, r.w - 1 - d.x) : ivec2(r.z - 1 - d.y, d.x);\n"
+        "if (how[i].y == 1) s.y = r.w - 1 - s.y; return ivec4(texelFetch(picture, s, 0) * 255.0 + 0.5); }\n"
+        "void main() { ivec2 at = ivec2(gl_FragCoord.x, " stringify(PANEL_H) " - 1 - int(gl_FragCoord.y)); bool a, b;\n"
+        "ivec4 under = from(p0, 0, at, a), over = from(p1, 1, at, b);\n"
+        "ivec3 c = b ? min(over.rgb + (under.rgb * (255 - over.a) + 127) / 255, 255) : under.rgb;\n"
+        "pixel = vec4(vec3(c) / 255.0, 1); if (has_lut == 1)\n"
+        "pixel.rgb = vec3(texelFetch(lut, ivec2(c.r, 0), 0).r, texelFetch(lut, ivec2(c.g, 0), 0).g, texelFetch(lut, ivec2(c.b, 0), 0).b); }");
     glUseProgram(gl.show);
-    glUniform1i(glGetUniformLocation(gl.show, "picture"), DRAW_UNITS);
-    gl.show_lut = glGetUniformLocation(gl.show, "how");
+    glUniform1i(glGetUniformLocation(gl.show, "p0"), DRAW_UNITS);
+    glUniform1i(glGetUniformLocation(gl.show, "p1"), DRAW_UNITS + 1);
+    gl.show_place = glGetUniformLocation(gl.show, "place");
+    gl.show_how = glGetUniformLocation(gl.show, "how");
+    gl.show_lut = glGetUniformLocation(gl.show, "has_lut");
     glGenTextures(1, &gl.lut_tex);
     glBindTexture(GL_TEXTURE_2D, gl.bound[0] = gl.lut_tex);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 256, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
@@ -2539,8 +2576,10 @@ void webgl_report(void)
     if (webgl_state <= 0) return;
     webgl_submit();
     webgl_wait(submitted, &stats.read_wait_ms);
-    fprintf(stderr, "webgl reads: other surfaces %" PRIu64 ", rebound %" PRIu64 ", memory %" PRIu64 ", settled %" PRIu64 "\n",
-            stats.causes[READ_SURFACE], stats.causes[READ_REBOUND], stats.causes[READ_MEMORY], stats.causes[READ_SETTLED]);
+    fprintf(stderr, "webgl reads: other surfaces %" PRIu64 ", rebound %" PRIu64 ", memory %" PRIu64 ", settled %" PRIu64
+            ", sampled %" PRIu64 ", presented elsewhere %" PRIu64 "\n",
+            stats.causes[READ_SURFACE], stats.causes[READ_REBOUND], stats.causes[READ_MEMORY], stats.causes[READ_SETTLED],
+            stats.causes[READ_SAMPLED], stats.causes[READ_PRESENTED]);
     if (hashes) emscripten_proxy_sync(webgl_queue, webgl_thread, hashes_finish, NULL);
     fprintf(stderr, "webgl presents=%" PRIu64 " draws=%" PRIu64 " batches=%" PRIu64 " exec_ms=%.1f programs=%" PRIu64
             " compile_ms=%.1f reads=%" PRIu64 " read_wait_ms=%.1f throttle_ms=%.1f\n", stats.presents, stats.draws,

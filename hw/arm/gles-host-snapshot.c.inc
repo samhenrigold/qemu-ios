@@ -1650,9 +1650,8 @@ static GLESSnap gles_snap;
 static int gles_snap_pre_save(void *opaque)
 {
 #ifdef GLES_HOST_WEBGL
-    struct GLESScanout *r;
-    GLESSurface *s = gles_scanout_find(gles_panel_bases[0], &r);
-    if (s && s->dirty) gles_scanout_write(r, s);    /* the LCD of the machine that loads this reads memory */
+    /* the LCD and the compositor of the machine that loads this read memory */
+    for (unsigned i = 0; i < ARRAY_SIZE(gles_scanouts); i++) gles_scanout_drop(&gles_scanouts[i], true);
 #endif
 #if defined(GLES_HOST_WITH_ANGLE) && !defined(GLES_HOST_ANGLE_ONLY)
     GByteArray *b = gles_on_angle ? gles_angle_snapshot_save() : gles_snapshot_save();

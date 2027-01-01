@@ -112,6 +112,8 @@ static bool lcd_in_vsync_present;
 
 /* The last frame went from the GPU to the page (gles_scanout_present), past the console's surface. */
 static bool lcd_console_behind;
+/* The committed frame (lcd_commit) is the GPU's copy, and `front` is behind. */
+static bool lcd_front_on_gpu;
 
 static int lcd_vsync_legacy(void)
 {
@@ -486,8 +488,14 @@ static void lcd_commit(IPodTouchLCDState *s)
     if (!s->front) {
         s->front = g_malloc(s->pw * s->ph * 4);
     }
-    /* shortcut: a frame on the GPU is read back here, about 1 ms, for each repeated commit; copy it to a second texture
-     * if that shows. It cannot stay where it is: the guest already draws the next frame there. */
+#ifdef __EMSCRIPTEN__
+    lcd_front_on_gpu = gles_scanout_latch(base, s->pw, s->ph);
+    if (lcd_front_on_gpu) {
+        s->front_valid = true;
+        s->front_gen++;
+        return;
+    }
+#endif
     gles_scanout_flush(base);
     lcd_bus_read(s, base, s->front, s->pw * s->ph * 4);
     s->front_valid = true;
@@ -858,6 +866,43 @@ static void lcd_refresh_composed(IPodTouchLCDState *lcd, DisplaySurface *surface
     dpy_gfx_update(lcd->con, 0, 0, sw, sh);
 }
 
+#ifdef __EMSCRIPTEN__
+/* The enabled planes, if the GPU can put them together as lcd_compose_planes() would: no video, no IOMMU. */
+static bool lcd_gpu_planes(const IPodTouchLCDState *s, const uint32_t *r, GLESScanPlane out[2])
+{
+    memset(out, 0, 2 * sizeof(*out));
+    if (s->xlate || r[1] & 8 || gles_scanout_through_memory()) return false;
+    for (unsigned i = 0; i < 2; i++) {
+        const uint32_t *p = r + (0x20 + i * 0x20) / 4;
+        unsigned rotation = p[0] >> 22;
+
+        if (!(r[1] & (0x10u << i))) continue;
+        out[i] = (GLESScanPlane){ .pa = p[1], .w = p[4] >> 16, .h = p[4] & 0xffff, .stride = p[2] * 4,
+                                  .x = p[5] >> 16, .y = p[5] & 0xffff, .rotation = rotation };
+        if (!out[i].w || out[i].w > 2048 || !out[i].h || out[i].h > 2048 || p[2] > 8192 || p[3] ||
+            (p[0] & 0xf00) != 0x700 || (rotation != 0 && rotation != 1 && rotation != 3) ||
+            !lcd_plane_range(p[1], out[i].stride, out[i].h, out[i].w * 4)) return false;
+    }
+    return true;
+}
+
+static bool lcd_present_from_gpu(IPodTouchLCDState *lcd, const GLESScanPlane planes[2])
+{
+    int bri = lcd_bright_effective();
+
+    lcd_bright_lut_sync(lcd, bri);
+    if (!gles_scanout_present(planes, bri == 255 && lcd->gamma_identity ? NULL : lcd_bright_lut,
+                              lcd->invalidate || bri != lcd->last_bright)) {
+        return false;
+    }
+    lcd->last_bright = bri;
+    lcd->last_present_ns = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
+    lcd->invalidate = 0;
+    lcd_console_behind = true;
+    return true;
+}
+#endif
+
 static void lcd_refresh(void *opaque)
 {
     // printf("%s: refreshing LCD screen\n", __func__);
@@ -902,6 +947,22 @@ static void lcd_refresh(void *opaque)
     if (lcd->front_valid) {     /* the committed frame of a page drawn in place (lcd_commit) */
         int bri = lcd_bright_effective();
 
+#ifdef __EMSCRIPTEN__
+        if (lcd_front_on_gpu && lcd_in_vsync_present) {
+            lcd_bright_lut_sync(lcd, bri);
+            gles_scanout_present_latched(bri == 255 && lcd->gamma_identity ? NULL : lcd_bright_lut,
+                                         lcd->invalidate || bri != lcd->last_bright);
+            lcd->last_bright = bri;
+            lcd->last_present_ns = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
+            lcd->invalidate = 0;
+            lcd_console_behind = true;
+            return;
+        }
+        if (lcd_front_on_gpu) {
+            gles_scanout_read_latched(lcd->front);
+            lcd->invalidate = 1;
+        }
+#endif
         if (lcd->front_shown_gen == lcd->front_gen && !lcd->invalidate && lcd->last_surface == surface &&
             lcd->last_bright == bri) {
             return;
@@ -924,6 +985,10 @@ static void lcd_refresh(void *opaque)
     /* The S5L8900 layout keeps its own words in plane_regs (LCDCON2, VIDCON,
      * window 2); the S5L8720 plane test would misread them as a composition. */
     if (!composed && !lcd->s5l8900 && lcd_needs_plane_composition(planes, lcd->pw, lcd->ph)) {
+#ifdef __EMSCRIPTEN__
+        GLESScanPlane gpu[2];
+        if (lcd_in_vsync_present && lcd_gpu_planes(lcd, planes, gpu) && lcd_present_from_gpu(lcd, gpu)) return;
+#endif
         if (!lcd->rotbuf) lcd->rotbuf = g_malloc(lcd->pw * lcd->ph * 4);
         gles_scanout_flush(planes[0x24 / 4]);
         gles_scanout_flush(planes[0x44 / 4]);
@@ -957,15 +1022,8 @@ static void lcd_refresh(void *opaque)
 
 #ifdef __EMSCRIPTEN__
     if (lcd_in_vsync_present) {
-        lcd_bright_lut_sync(lcd, bri);
-        if (gles_scanout_present(lcd->scanout_base, bri == 255 && lcd->gamma_identity ? NULL : lcd_bright_lut,
-                                 lcd->invalidate || bri != lcd->last_bright)) {
-            lcd->last_bright = bri;
-            lcd->last_present_ns = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
-            lcd->invalidate = 0;
-            lcd_console_behind = true;
-            return;
-        }
+        GLESScanPlane panel[2] = { { .pa = lcd->scanout_base, .w = lcd->pw, .h = lcd->ph, .stride = lcd->pw * 4 } };
+        if (lcd_present_from_gpu(lcd, panel)) return;
     } else {
         gles_scanout_flush(lcd->scanout_base);
     }

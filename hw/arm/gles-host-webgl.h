@@ -19,8 +19,24 @@ int es1_none(void);
 void es1_draw_tex(const float quad[5], const GLint *const crop[], unsigned units);
 /* Texture `name`'s level 0 as BGRA rows, first row first, waiting for the drawing before it. */
 bool es1_read_texture(Es1Context *c, GLuint name, uint32_t w, uint32_t h, uint8_t *bgra);
-/* Texture `name` on the page's canvas, first row at the top (last, with flip); lut, if given, is applied per channel. */
-void es1_present(Es1Context *c, GLuint name, bool flip, const uint8_t (*lut)[256]);
+/* A picture the panel scans out: a texture of a context, or with no context one of our own, named by `name` (es1_new_picture).
+ * Its first row is at the top, its last with `flip`. rotation is the display controller's: 0, or 1 or 3 for a landscape
+ * picture on the portrait panel. */
+typedef struct {
+    Es1Context *context;
+    GLuint name;
+    bool flip;
+    int x, y, w, h, rotation;
+} Es1Plane;
+/* Planes 0 and 1 on the page's canvas over black, the second by its alpha, premultiplied; one with no name is not there.
+ * lut, if given, is then applied to each channel. */
+void es1_present(const Es1Plane planes[2], const uint8_t (*lut)[256]);
+GLuint es1_new_picture(void);
+void es1_set_picture(GLuint name, const void *bgra, int w, int h);
+/* Texture `from` of a context as it is now, into the picture. */
+void es1_copy_picture(GLuint name, Es1Context *c, GLuint from, int w, int h);
+/* Its rows as BGRA, waiting for the drawing before it. */
+void es1_read_picture(GLuint name, int w, int h, uint8_t *bgra);
 
 extern __typeof__(glActiveTexture) es1_glActiveTexture;
 extern __typeof__(glAlphaFunc) es1_glAlphaFunc;
