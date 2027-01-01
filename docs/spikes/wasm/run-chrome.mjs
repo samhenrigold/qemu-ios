@@ -20,7 +20,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { PAGE, pageAt, RUN } from './paged-file.mjs';
+import { pageAt, RUN } from './paged-file.mjs';
 
 const argv = process.argv.slice(2);
 const chromeFlags = argv.splice(0, argv.findIndex((a) => !a.startsWith('--')));
@@ -40,7 +40,9 @@ for (const p of new Set([...args, ...Object.values(env)].flatMap((a) => a.split(
 }
 const apps = process.env.APPS && JSON.parse(fs.readFileSync(process.env.APPS));
 const site = process.env.ARCHIVE, through = site?.startsWith('http:'), symbols = process.env.SYMBOLS && '/symbols.txt';
-const manifest = JSON.stringify({ archive: through ? '/archive' : site, symbols, apps, args, env, files, paged, state, stateSize: state && fs.statSync(state).size, dirs: [...dirs] });
+const geometry = files.find((f) => f.endsWith('/geometry.json'));
+const { page_bytes = 4096, spare_bytes = 64 } = geometry ? JSON.parse(fs.readFileSync(geometry)) : {}, PAGE = page_bytes + spare_bytes;
+const manifest = JSON.stringify({ nandPage: PAGE, archive: through ? '/archive' : site, symbols, apps, args, env, files, paged, state, stateSize: state && fs.statSync(state).size, dirs: [...dirs] });
 const here = import.meta.dirname, build = path.dirname(path.resolve(modPath));
 const routes = new Map([
   ['/', path.join(here, 'page.html')],

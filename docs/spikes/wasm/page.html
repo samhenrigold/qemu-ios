@@ -36,7 +36,7 @@
 <button id="home">Home</button>
 <ul id="apps" hidden></ul>
 <script type="module">
-import { drainOps, fetchBytes, Nand, PAGE, RUN } from './paged-file.mjs';
+import { drainOps, fetchBytes, Nand, RUN } from './paged-file.mjs';
 import { Guest, listApps } from './apps.mjs';
 import { showArchive } from './archive.mjs';
 import { connect } from './hooks.mjs';
@@ -118,7 +118,7 @@ log(`page: ${man.files.length} files fetched ${since()}`);
 
 // The NAND. What the guest reads was recorded (SPIKE_NAND, a run's nand.json) and comes in one piece in the background;
 // for what was not, the guest waits. A run adds what it reads to the recording it was given: two runs differ.
-const chips = Object.entries(man.paged);
+const chips = Object.entries(man.paged), PAGE = man.nandPage;
 const NAND_KEPT = 16 << 20;  // shortcut: a longer recording loses pages before they are read, raise it when one is
 let recorded = [];
 const fetches = { requests: 0, bytes: 0, ms: 0, ahead: 0 };
@@ -129,7 +129,7 @@ function fetchRun(place) {
   fetches.ms += performance.now() - t;
   return bytes;
 }
-const nand = new Nand(chips.length, chips[0]?.[1], NAND_KEPT / PAGE, fetchRun);
+const nand = new Nand(chips.length, chips[0]?.[1], NAND_KEPT / PAGE, fetchRun, PAGE);
 async function fetchAhead() {
   const pages = fetch('/nand-ahead', { priority: 'low' });
   recorded = await (await fetch(`/f${man.env.SPIKE_NAND}`)).json();
