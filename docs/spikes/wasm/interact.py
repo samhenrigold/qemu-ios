@@ -134,6 +134,26 @@ def strokes(n, seconds):
         wait(500)
 
 
+def planting(seconds):
+    """Plants vs. Zombies' level 3-10: takes seeds from the belt and plants them on grass and water, about one every 0.7 s."""
+    for i in range(int(seconds / 0.7)):
+        for x, y in ((26, 15 + 35 * (i % 2)), (138 + 42 * (i // 4 % 7), (65, 110, 255, 300)[i % 4]), (138 + 42 * (i // 2 % 7), (165, 205)[i % 2])):
+            ev("d", 320 - y, x)
+            wait(80)
+            ev("u", 320 - y, x)
+            wait(150)
+
+
+def drive(seconds):
+    """GTA: Chinatown Wars at the wheel, one finger: the accelerator, let go to steer, and out of a wall backwards."""
+    for i in range(int(seconds / 5)):
+        for x, y, ms in ((441, 246, 1500), (113, 246, 450), (441, 246, 1500), (35, 246, 300), (441, 177, 900)):
+            ev("d", 320 - y, x)
+            wait(ms)
+            ev("u", 320 - y, x)
+            wait(50)
+
+
 def still(seconds):
     ev("a", 0, 0)
     wait(1000 * seconds)
@@ -169,7 +189,11 @@ CASES |= {
     "tabs": lambda: (segment("open New Tweet", lambda: (ev("d", 297, 42), wait(100), ev("u", 297, 42), wait(1500))),
                      segment("typing", lambda: presses((KEYS * 2)[:N], hold=120, gap=280))),
     "sketchbook": lambda: segment("strokes", lambda: strokes(6, 3)),
+    "beatmaker": lambda: segment("pads", lambda: presses([(320 - y, x) for y in (280, 200, 120, 40) for x in (200, 280, 360, 440)] * 4, hold=60, gap=140)),
+    "pvz": lambda: segment("lawn", lambda: planting(20)),
+    "gta": lambda: segment("driving", lambda: drive(20)),
     "asphalt": lambda: segment("race", lambda: tilts(20, 10, period=3, level=90)),
+    "realracing": lambda: segment("race", lambda: tilts(20, 4, period=3, level=90)),
     "taptap": lambda: segment("song", lambda: presses([(x, 440) for x in (60, 160, 260)] * 14, hold=100, gap=300)),
 }
 CASES_COLD = {"calculator": lambda: presses(DIGITS + DIGITS[:4]),
@@ -177,7 +201,7 @@ CASES_COLD = {"calculator": lambda: presses(DIGITS + DIGITS[:4]),
 # contrib/it-gltest's scene, saved while the job sleeps before it draws; gl200 has 200 more draws a frame.
 CASES["gl0"] = CASES["gl200"] = lambda: (segment("job start", lambda: (ev("m", 1, 1), wait(18000))),
                                          segment("animation", lambda: (ev("m", 1, 1), wait(10000))))
-ARCHIVED = {"cube", "doodle", "ibeer", "taptap"}
+ARCHIVED = {"cube", "doodle", "ibeer", "taptap", "asphalt", "realracing", "gta", "pvz"}
 if long and app in ARCHIVED:
     for _ in range(int(os.environ.get("ROUNDS", "6"))):
         CASES[app]()
