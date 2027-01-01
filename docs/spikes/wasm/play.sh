@@ -17,7 +17,7 @@ if [ "$1" = devices ]; then
   LIST=
   for id in $DEVICES; do
     STATE=$id-home BLOCKS=$W/boards/sets/$id-home.tbs SYMBOLS= FILES= SETS=$W/boards/sets/$id
-    [ "$id" = n72ap-7E18 ] && STATE=page-home BLOCKS=$W/sets/page-home.tbs SYMBOLS=$W/archive/symbols.txt FILES=1 SETS=$W/sets/apps
+    [ "$id" = n72ap-7E18 ] && STATE=page-home2 BLOCKS=$W/sets/page-home2.tbs SYMBOLS=$W/archive/symbols.txt FILES=1 SETS=$W/sets/apps
     (
       [ -f "$BLOCKS" ] && export IT_TB_PRELOAD=$BLOCKS
       [ "$id" = n18ap-9B206 ] && export IT_TB_PRELOAD_NOW=1  # README.md, Installing apps: it has few idle moments at first
@@ -41,7 +41,7 @@ for app; do
   done
   LIST= SITE= BLOCKS=$W/sets/${STATE%-menu}.tbs
   if [ "$app" = install ] || [ "$app" = archive ]; then
-    STATE=page-home BLOCKS=$W/sets/page-home.tbs
+    STATE=page-home2 BLOCKS=$W/sets/page-home2.tbs
     [ "$app" = install ] && LIST=${APPS:-$W/install/apps.json} || SITE=${ARCHIVE:-https://legacystore.app}
     T=${TOOLS:-$W/tools}  # built from contrib/it-install, it-region and it-media
     export IT_INSTALL=$T/it_install IT_REGION=$T/it_region IT_PHOTO=$T/itphoto IT_MEDIA=$T/itmedia SETS=$W/sets/apps

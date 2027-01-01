@@ -3,7 +3,7 @@
 # accel/tcg/tb-trace.c), the WebGL programs it draws with (NAME.jsonl beside it, if it draws with any), and the pages of
 # the NAND it reads (NAME.nand.json, paged-file.mjs), which are good for that NAND alone. Those are added to the ones of an
 # earlier recording, for no two runs read the same: record twice, and delete the lists when the saved state is another.
-# usage: record.sh BUILD home              OUT/$HOME_STATE.tbs (page-home): Home, and installing and opening apps (HOME_APPS)
+# usage: record.sh BUILD home              OUT/$HOME_STATE.tbs (page-home2): Home, and installing and opening apps (HOME_APPS)
 #                                          of which only what runs often is kept: the rest takes 140 MB at rest
 #        record.sh BUILD app IPA [SECONDS] OUT/apps/SHA1-OF-ITS-EXECUTABLE.tbs, from its first launch and SECONDS (20) of
 #                                          tapping about in it: what Home's set does not have
@@ -18,7 +18,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 W=$HOME/Developer/ltm-scratch.noindex/wasm OUT=${OUT:-$W/sets} BUILD=$1/qemu-system-arm.mjs WHAT=$2; shift 2
 mkdir -p "$OUT/apps"
-HOME_STATE=${HOME_STATE:-page-home}
+HOME_STATE=${HOME_STATE:-page-home2}
 export IT_INSTALL=${IT_INSTALL:-$W/install/it_install}
 
 # page NAME FILE SECONDS IPA...: installs and uses the apps in HOME_STATE
