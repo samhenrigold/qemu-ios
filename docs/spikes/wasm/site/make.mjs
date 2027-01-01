@@ -6,6 +6,7 @@
 // state, by which the Worker finds a piece.
 // Keep OUT. A visitor's iPod is what it wrote over its Home state's storage, so a Home state that was online once stays there for good:
 // what OUT/homes has is not made again, and goes along with every later version.
+// shortcut: an old Home state's storage is there, but no manifest leads to it: write one for each before the first Home state is replaced
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
