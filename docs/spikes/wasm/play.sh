@@ -20,6 +20,7 @@ if [ "$1" = devices ]; then
     [ "$id" = n72ap-7E18 ] && STATE=page-home BLOCKS=$W/sets/page-home.tbs SYMBOLS=$W/archive/symbols.txt FILES=1 SETS=$W/sets/apps
     (
       [ -f "$BLOCKS" ] && export IT_TB_PRELOAD=$BLOCKS
+      [ "$id" = n18ap-9B206 ] && export IT_TB_PRELOAD_NOW=1  # README.md, Installing apps: it has few idle moments at first
       [ -f "${BLOCKS%.tbs}.jsonl" ] && export IT_WEBGL_PROGRAMS=${BLOCKS%.tbs}.jsonl
       [ -f "${BLOCKS%.tbs}.nand.json" ] && export SPIKE_NAND=${BLOCKS%.tbs}.nand.json
       [ -n "$SYMBOLS" ] && export SYMBOLS || unset SYMBOLS

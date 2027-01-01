@@ -247,21 +247,32 @@ async function lookUp(copy) {
 
 // A download that breaks off goes on where the server answers a Range with 206, else from the start: archive.org often
 // ends a file early, and answers one with the whole file. onProgress never goes back.
-export async function download({ url, size, sha1 }, onProgress, tries = 5, rest = 3000) {
-  let parts = [], got = 0, most = 0;
+// One of some ten connections to it brings 350 KB a second where the others bring 10 MB: one that has brought little in
+// `slow` ms and would take 2.5 times that again is closed, and another goes on, if the server said that it can begin there.
+// Twice at most, as the visitor's own line may be what is slow. A refusal (429, 503) is never asked again.
+export async function download({ url, size, sha1 }, onProgress, tries = 5, rest = 3000, slow = 4000) {
+  let parts = [], got = 0, most = 0, others = 2;
   while (got < size) {
     try {
       const reply = await fetch(url, got ? { headers: { Range: `bytes=${got}-` } } : {});
       if (!reply.ok) throw Object.assign(new Error(`${url}: ${reply.status}`), { final: true });
       if (reply.status !== 206) [parts, got] = [[], 0];
+      const began = performance.now(), from = got, canGoOn = reply.headers.get('Accept-Ranges') === 'bytes' || reply.status === 206;
+      let crawls = false;
       for (const reader = reply.body.getReader(); got <= size;) {
         const { done, value } = await reader.read();
         if (done) break;
         parts.push(value);
         got += value.length;
         onProgress(most = Math.max(most, Math.min(got / size, 1)));
+        const ms = performance.now() - began;
+        crawls = others && canGoOn && ms > slow && (size - got) * ms > (got - from) * slow * 2.5;
+        if (!crawls) continue;
+        others--;
+        await reader.cancel();
+        break;
       }
-      if (got < size) throw Object.assign(new Error(`${url}: ${got} bytes of ${size}`), { final: true });
+      if (got < size && !crawls) throw Object.assign(new Error(`${url}: ${got} bytes of ${size}`), { final: true });
     } catch (e) {
       if (e.final || !--tries) throw e;
       await new Promise((done) => setTimeout(done, rest));

@@ -8,15 +8,15 @@
  * and that state and invalidated by a write like any other.
  *
  * IT_TB_RECORD=FILE    records a set
- * IT_TB_PRELOAD=FILE   the set of a saved state
+ * IT_TB_PRELOAD=FILE   the set of a saved state; IT_TB_PRELOAD_NOW=1: all before the guest goes on
  * IT_TB_SET=FILE, or tb_trace_add(): more sets, such as an app's
  *
  * A page of code is known by its virtual address and its content, wherever in
  * memory it is. Memory is searched for a new set's pages, and a page that comes
  * later is looked up when it first runs. The blocks that ran often are compiled
- * at once: those of IT_TB_PRELOAD before the guest runs. The rest, and what a
- * later search finds, wait for moments in which the guest has nothing to do,
- * but not while tb_trace_rest(): between the frames of a game, say.
+ * at once, but those of IT_TB_PRELOAD in the guest's idle moments, first of all.
+ * The rest, and what a later search finds, wait for such moments too, but not
+ * while tb_trace_rest(): between the frames of a game, say.
  *
  * With IT_TB_PRELOAD given a recording leaves out what that set has, and with
  * IT_TB_HOT what did not run often: 1 KB of memory each, for 10 us when it runs.
@@ -666,7 +666,7 @@ void tb_trace_preload(CPUState *cpu)
 void tb_trace_preload_soon(CPUState *cpu)
 {
     if (getenv("IT_TB_PRELOAD")) {
-        async_run_on_cpu(cpu, preload_work, RUN_ON_CPU_HOST_INT(true));
+        async_run_on_cpu(cpu, preload_work, RUN_ON_CPU_HOST_INT(!getenv("IT_TB_PRELOAD_NOW")));
     }
 }
 

@@ -198,6 +198,9 @@ only has to move them. `save-app.py ... install:IPA` does the same natively. app
 from.
 - The requests go from the page to contrib/it-agent through `spike_send` (hw/arm/spike-probe.c); nothing waits for them.
 - What the guest writes stays in the tab's memory, a NAND page at a time (paged-file.mjs).
+- Home's set is compiled in the guest's idle moments. 5.1.1 has too few of them in its first three seconds, and a touch then
+  waited a second instead of 0.2: `IT_TB_PRELOAD_NOW=1` has it all compiled before the guest goes on, for a first touch that
+  is slower in the first half second. 3.1.3 and 4.2.1 are better off without.
 - Recorded blocks (accel/tcg/tb-trace.c) are compiled before they are needed. `record.sh` makes them all: Home's set
   (`IT_TB_PRELOAD`), a set for each app beside it, and those of saved states. A page of code is found by its address and
   content, so a set is good for any device state. The page asks for `/sets/SHA1.tbs`, by the SHA-1 of the app's executable
