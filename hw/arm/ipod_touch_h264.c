@@ -16,6 +16,16 @@
 #include <libavutil/opt.h>
 
 #endif
+#ifdef EMSCRIPTEN               /* the browser's VideoDecoder, whatever FFmpeg is there for the sound */
+#define H264_WEB
+#include <emscripten.h>
+#include <emscripten/proxying.h>
+#include <emscripten/threading.h>
+#include "qemu/main-loop.h"
+#endif
+#if defined(IT_HAVE_AVCODEC) || defined(H264_WEB)
+#define H264_DECODER
+#endif
 
 /* Experimental 7E18 M2H264 bit reader and native progressive I/P
  * reconstruction. The machine h264-decode option must be explicitly enabled. */
@@ -32,6 +42,13 @@ typedef struct IPodH264State {
 #ifdef IT_HAVE_AVCODEC
     AVCodecContext *codec;
     AVFrame *frame;
+#endif
+#ifdef H264_WEB
+    struct H264WebPicture *decoding; /* its interrupt is still to come, and 0x1000 reads 1 */
+    unsigned web_pictures;           /* in the page's hands, given up by the guest or not */
+    bool more_slices;                /* of the picture, still to be started */
+#endif
+#ifdef H264_DECODER
     bool partial;
     unsigned partial_start;
     uint32_t partial_key[3];
@@ -42,7 +59,7 @@ typedef struct IPodH264State {
 #endif
 } IPodH264State;
 
-#ifdef IT_HAVE_AVCODEC
+#ifdef H264_DECODER
 typedef struct H264SoftwareSlice {
     uint32_t regs[0xd8 / 4], weights[32];
     unsigned references[16], bit;
@@ -75,7 +92,10 @@ static void h264_host_decoder_close(IPodH264State *s)
 static void h264_decoder_close(IPodH264State *s)
 {
     h264_host_decoder_close(s);
-#ifdef IT_HAVE_AVCODEC
+#ifdef H264_WEB
+    s->decoding = NULL;
+#endif
+#ifdef H264_DECODER
     s->partial = false;
     g_clear_pointer(&s->partial_slices, g_ptr_array_unref);
     s->partial_bytes = 0;
@@ -133,7 +153,7 @@ static void h264_nal(IPodH264State *s)
     }
 }
 
-#ifdef IT_HAVE_AVCODEC
+#ifdef H264_DECODER
 /* Build a coded NAL from parsed hardware fields. The macroblock payload is
  * preserved bit-for-bit; original software-only SPS/PPS IDs are irrelevant. */
 static void h264_put(uint8_t *buf, unsigned *bit, uint32_t value, unsigned n)
@@ -295,9 +315,13 @@ static bool h264_slice_nals(IPodH264State *s, GByteArray **sps,
     /* CAVLC I_PCM padding follows the NAL's byte alignment, so the payload
      * must keep its alignment after header replacement. Without a decoder
      * option carrying the original alignment (pcm_bit_offset == NULL), widen
-     * frame_num (5..12 bits) until the synthetic header preserves it. The
-     * offset path keeps 16-bit frame numbers for retained/replayed slices. */
-    unsigned frame_num_bits = pcm_bit_offset ? 16 : 5;
+     * frame_num (5..12 bits) until the synthetic header preserves it, unless
+     * the picture's first slice has set the width. The
+     * offset path keeps 16-bit frame numbers for retained/replayed slices.
+     * shortcut: I_PCM in a later CAVLC slice then loses its alignment, pad
+     * those headers another way if an encoder is found that does this. */
+    unsigned frame_num_bits = pcm_bit_offset ? 16 : s->frame_num_bits ? s->frame_num_bits : 5;
+    bool widen = !pcm_bit_offset && !s->frame_num_bits;
     *pps = h264_pps(chroma, cabac, weighted, s->regs[0x1018 / 4], 0);
     g_autofree uint8_t *picture = g_malloc0(s->rbsp->len + 512);
     h264_put(picture, &bit, idr ? 0x65 : 0x41, 8);
@@ -366,7 +390,7 @@ static bool h264_slice_nals(IPodH264State *s, GByteArray **sps,
     unsigned payload = s->bit, end = s->rbsp->len * 8;
     if (pcm_bit_offset) {
         *pcm_bit_offset = cabac ? 0 : (payload - bit) & 7;
-    } else if (!cabac && ((payload - bit) & 7)) {
+    } else if (widen && !cabac && ((payload - bit) & 7)) {
         unsigned pad = (payload - bit) & 7;
         h264_insert_zeros(picture, frame_num_pos, pad, &bit);
         frame_num_bits += pad;
@@ -384,8 +408,13 @@ static bool h264_slice_nals(IPodH264State *s, GByteArray **sps,
     h264_put(config, &sps_bit, 0, 1);
     h264_ue(config, &sps_bit, width - 1);
     h264_ue(config, &sps_bit, height - 1);
-    h264_put(config, &sps_bit, 0xc, 4); /* frame-only, direct8x8, no crop/VUI */
-    h264_put(config, &sps_bit, 1, 1);
+    h264_put(config, &sps_bit, 6, 3); /* frame-only, direct8x8, no crop */
+    if (pcm_bit_offset) {
+        h264_put(config, &sps_bit, 1, 2); /* no VUI */
+    } else {
+        /* VUI: video_full_range_flag, 9 bits from the end, and nothing else. */
+        h264_put(config, &sps_bit, 0x9b, 8); h264_put(config, &sps_bit, 1, 8);
+    }
     *sps = h264_escape(config, sps_bit);
     if (cabac) {
         while (bit % 8) {
@@ -453,6 +482,102 @@ static GByteArray *h264_reference_pixels(IPodH264State *s, uint32_t y,
     return h264_escape(picture, bit);
 }
 
+static GByteArray *h264_replay_slice(IPodH264State *s, H264SoftwareSlice *job,
+                                    GByteArray **sps, GByteArray **pps,
+                                    unsigned *pcm_bit_offset)
+{
+    IPodH264State saved = {.rbsp = job->rbsp, .bit = job->bit};
+    H264References references = {.count = s->partial_reference_count};
+    GByteArray *slice = NULL;
+    saved.frame_num_bits = s->frame_num_bits;
+    memcpy(saved.regs + 0x1000 / 4, job->regs, sizeof(job->regs));
+    memcpy(saved.regs + 0x400 / 4, job->weights, 16 * sizeof(uint32_t));
+    memcpy(saved.regs + 0x480 / 4, job->weights + 16, 16 * sizeof(uint32_t));
+    memcpy(references.list, job->references, sizeof(references.list));
+    if (!h264_slice_nals(&saved, sps, pps, &slice, &references,
+                         pcm_bit_offset)) return NULL;
+    s->frame_num_bits = saved.frame_num_bits;
+    return slice;
+}
+
+/* Keeps the started slice with those of its picture. False for one that is no part of it, or that no decoder here takes. */
+static bool h264_collect_slice(IPodH264State *s)
+{
+    uint32_t y, uv, key[3];
+    unsigned mw = s->regs[0x1030 / 4], mh = s->regs[0x1034 / 4];
+    if (!mw || mw > 128 || !mh || mh > 128) return false;
+    unsigned bytes = mw * mh * 256;
+    unsigned first = s->regs[0x1038 / 4] * mw + s->regs[0x103c / 4];
+    unsigned type = s->regs[0x102c / 4];
+    unsigned refs = type == 0 ? s->regs[0x1040 / 4] + 1 : 0;
+    if ((type != 0 && type != 2) || (type == 0 && (!refs || refs > 16))) return false;
+    if (!h264_planes(s, s->regs[0x106c / 4], bytes, &y, &uv)) return false;
+    key[0] = y; key[1] = uv;
+    key[2] = mw | (mh << 8) | ((s->regs[0x1024 / 4] & 31) << 16) |
+             (s->regs[0x1020 / 4] << 21) | (s->regs[0x104c / 4] << 22) |
+             (s->regs[0x1018 / 4] << 23);
+    if (first && (!s->partial || first <= s->partial_start ||
+                  memcmp(key, s->partial_key, sizeof(key)))) return false;
+    H264References references = {0};
+    if (!first) {
+        s->partial_reference_count = 0;
+        s->partial_bytes = 0;
+        if (!s->partial_slices) {
+            s->partial_slices = g_ptr_array_new_with_free_func(h264_software_slice_free);
+        }
+        g_ptr_array_set_size(s->partial_slices, 0);
+        memcpy(s->partial_key, key, sizeof(key));
+    }
+    for (unsigned i = 0; i < refs; i++) {
+        uint32_t ry, ruv;
+        if (!h264_planes(s, s->regs[0x100 / 4 + i], bytes, &ry, &ruv)) return false;
+        unsigned j;
+        for (j = 0; j < s->partial_reference_count; j++) {
+            if (ry == s->partial_references[j][0] &&
+                ruv == s->partial_references[j][1]) break;
+        }
+        if (j == s->partial_reference_count) {
+            if (j == 16) return false;
+            s->partial_references[j][0] = ry;
+            s->partial_references[j][1] = ruv;
+            s->partial_reference_count++;
+        }
+        references.list[i] = j;
+    }
+    size_t retained = sizeof(H264SoftwareSlice) + s->rbsp->len;
+    if (retained > 64 * 1024 * 1024 - s->partial_bytes) return false;
+    H264SoftwareSlice *job = g_new0(H264SoftwareSlice, 1);
+    memcpy(job->regs, s->regs + 0x1000 / 4, sizeof(job->regs));
+    memcpy(job->weights, s->regs + 0x400 / 4, 16 * sizeof(uint32_t));
+    memcpy(job->weights + 16, s->regs + 0x480 / 4, 16 * sizeof(uint32_t));
+    memcpy(job->references, references.list, sizeof(job->references));
+    job->bit = s->bit;
+    job->rbsp = g_byte_array_sized_new(s->rbsp->len);
+    g_byte_array_append(job->rbsp, s->rbsp->data, s->rbsp->len);
+    g_ptr_array_add(s->partial_slices, job);
+    s->partial_bytes += retained;
+    s->partial_start = first;
+    return true;
+}
+
+/* A finished picture into guest memory. */
+static bool h264_store_picture(uint32_t y, uint32_t uv, const uint8_t *pixels, unsigned bytes)
+{
+    if (address_space_write(&address_space_memory, y, MEMTXATTRS_UNSPECIFIED, pixels, bytes) ||
+        address_space_write(&address_space_memory, uv, MEMTXATTRS_UNSPECIFIED, pixels + bytes, bytes / 2)) return false;
+    const char *dump_path = getenv("IT_VIDEO_DUMP");
+    FILE *dump = dump_path ? fopen(dump_path, "ab") : NULL;
+    if (dump) {
+        if (fwrite(pixels, 1, bytes * 3 / 2, dump) != bytes * 3 / 2) {
+            warn_report("H264: diagnostic frame dump failed");
+        }
+        fclose(dump);
+    }
+    return true;
+}
+#endif
+
+#ifdef IT_HAVE_AVCODEC
 /* One hardware job is one slice. libavcodec's chunk mode retains a partial
  * picture between jobs; a single-slice picture completes in its own job.
  * ponytail: commit DMA on picture completion. Replay only when a later slice
@@ -480,83 +605,19 @@ static int h264_software_packet(IPodH264State *s, const GByteArray *nal,
     return 1;
 }
 
-static GByteArray *h264_replay_slice(IPodH264State *s, H264SoftwareSlice *job,
-                                    unsigned *pcm_bit_offset)
-{
-    IPodH264State saved = {.rbsp = job->rbsp, .bit = job->bit};
-    H264References references = {.count = s->partial_reference_count};
-    g_autoptr(GByteArray) sps = NULL, pps = NULL;
-    GByteArray *slice = NULL;
-    memcpy(saved.regs + 0x1000 / 4, job->regs, sizeof(job->regs));
-    memcpy(saved.regs + 0x400 / 4, job->weights, 16 * sizeof(uint32_t));
-    memcpy(saved.regs + 0x480 / 4, job->weights + 16, 16 * sizeof(uint32_t));
-    memcpy(references.list, job->references, sizeof(references.list));
-    if (!h264_slice_nals(&saved, &sps, &pps, &slice, &references,
-                         pcm_bit_offset)) return NULL;
-    return slice;
-}
-
 static bool h264_decode_software(IPodH264State *s)
 {
     g_autoptr(GByteArray) sps = NULL, pps = NULL, slice = NULL;
-    uint32_t y, uv, key[3] = {0};
     g_autofree uint8_t *pixels = NULL;
     unsigned pcm_bit_offset;
-    unsigned mw = s->regs[0x1030 / 4], mh = s->regs[0x1034 / 4];
-    if (!mw || mw > 128 || !mh || mh > 128) goto fail;
-    unsigned width = mw * 16, height = mh * 16, bytes = width * height;
-    unsigned first = s->regs[0x1038 / 4] * mw + s->regs[0x103c / 4];
-    unsigned type = s->regs[0x102c / 4];
-    unsigned refs = type == 0 ? s->regs[0x1040 / 4] + 1 : 0;
-    if ((type != 0 && type != 2) || (type == 0 && (!refs || refs > 16))) goto fail;
-    if (!h264_planes(s, s->regs[0x106c / 4], bytes, &y, &uv)) goto fail;
-    key[0] = y; key[1] = uv;
-    key[2] = mw | (mh << 8) | ((s->regs[0x1024 / 4] & 31) << 16) |
-             (s->regs[0x1020 / 4] << 21) | (s->regs[0x104c / 4] << 22) |
-             (s->regs[0x1018 / 4] << 23);
-    if (first && (!s->partial || first <= s->partial_start ||
-                  memcmp(key, s->partial_key, sizeof(key)))) goto fail;
-    H264References references = {0};
-    if (!first) {
-        s->partial_reference_count = 0;
-        s->partial_bytes = 0;
-        if (!s->partial_slices) {
-            s->partial_slices = g_ptr_array_new_with_free_func(h264_software_slice_free);
-        }
-        g_ptr_array_set_size(s->partial_slices, 0);
-    }
+    unsigned first = s->regs[0x1038 / 4] * s->regs[0x1030 / 4] + s->regs[0x103c / 4];
     unsigned previous_count = s->partial_reference_count;
-    for (unsigned i = 0; i < refs; i++) {
-        uint32_t ry, ruv;
-        if (!h264_planes(s, s->regs[0x100 / 4 + i], bytes, &ry, &ruv)) goto fail;
-        unsigned j;
-        for (j = 0; j < s->partial_reference_count; j++) {
-            if (ry == s->partial_references[j][0] &&
-                ruv == s->partial_references[j][1]) break;
-        }
-        if (j == s->partial_reference_count) {
-            if (j == 16) goto fail;
-            s->partial_references[j][0] = ry;
-            s->partial_references[j][1] = ruv;
-            s->partial_reference_count++;
-        }
-        references.list[i] = j;
-    }
-    references.count = s->partial_reference_count;
-    if (!h264_slice_nals(s, &sps, &pps, &slice, &references,
-                         &pcm_bit_offset)) goto fail;
-    size_t retained = sizeof(H264SoftwareSlice) + s->rbsp->len;
-    if (retained > 64 * 1024 * 1024 - s->partial_bytes) goto fail;
-    H264SoftwareSlice *job = g_new0(H264SoftwareSlice, 1);
-    memcpy(job->regs, s->regs + 0x1000 / 4, sizeof(job->regs));
-    memcpy(job->weights, s->regs + 0x400 / 4, 16 * sizeof(uint32_t));
-    memcpy(job->weights + 16, s->regs + 0x480 / 4, 16 * sizeof(uint32_t));
-    memcpy(job->references, references.list, sizeof(job->references));
-    job->bit = s->bit;
-    job->rbsp = g_byte_array_sized_new(s->rbsp->len);
-    g_byte_array_append(job->rbsp, s->rbsp->data, s->rbsp->len);
-    g_ptr_array_add(s->partial_slices, job);
-    s->partial_bytes += retained;
+    if (!h264_collect_slice(s)) goto fail;
+    unsigned width = s->regs[0x1030 / 4] * 16, height = s->regs[0x1034 / 4] * 16, bytes = width * height;
+    unsigned references = s->partial_reference_count;
+    slice = h264_replay_slice(s, s->partial_slices->pdata[s->partial_slices->len - 1],
+                              &sps, &pps, &pcm_bit_offset);
+    if (!slice) goto fail;
     bool recreate = !s->codec;
     if (recreate) {
         const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_H264);
@@ -572,10 +633,9 @@ static bool h264_decode_software(IPodH264State *s)
         if (av_opt_set_int(s->codec->priv_data, "enable_er", 1, 0) < 0 ||
             avcodec_open2(s->codec, codec, NULL) < 0) goto fail;
     }
-    if (recreate || !first || references.count != previous_count) {
+    if (recreate || !first || references != previous_count) {
         avcodec_flush_buffers(s->codec);
         av_frame_unref(s->frame);
-        memcpy(s->partial_key, key, sizeof(key));
         if (h264_software_packet(s, sps, 0) != 0 ||
             h264_software_packet(s, pps, 0) != 0) goto fail;
         if (s->regs[0x1020 / 4]) {
@@ -584,8 +644,8 @@ static bool h264_decode_software(IPodH264State *s)
         }
         /* Guest DMA owns every reference. Start each
          * picture with an IDR and seed the active L0 list from its real planes. */
-        for (unsigned i = 0; i < references.count; i++) {
-            unsigned index = references.count - 1 - i;
+        for (unsigned i = 0; i < references; i++) {
+            unsigned index = references - 1 - i;
             g_autoptr(GByteArray) ref = h264_reference_pixels(s,
                 s->partial_references[index][0], s->partial_references[index][1], i);
             if (!ref || h264_software_packet(s, ref, 0) != 1) goto fail;
@@ -593,15 +653,15 @@ static bool h264_decode_software(IPodH264State *s)
         }
         for (unsigned i = 0; i + 1 < s->partial_slices->len; i++) {
             unsigned replay_offset;
+            g_autoptr(GByteArray) replay_sps = NULL, replay_pps = NULL;
             g_autoptr(GByteArray) replay = h264_replay_slice(s,
-                s->partial_slices->pdata[i], &replay_offset);
+                s->partial_slices->pdata[i], &replay_sps, &replay_pps, &replay_offset);
             if (!replay || h264_software_packet(s, replay, replay_offset) != 0) goto fail;
         }
     }
     int complete = h264_software_packet(s, slice, pcm_bit_offset);
     if (complete < 0) goto fail;
     s->partial = !complete;
-    s->partial_start = first;
     if (!complete) return true;
     g_ptr_array_set_size(s->partial_slices, 0);
     s->partial_bytes = 0;
@@ -619,16 +679,7 @@ static bool h264_decode_software(IPodH264State *s)
             pixels[bytes + row * width + x * 2 + 1] = frame->data[2][row * frame->linesize[2] + x];
         }
     }
-    if (address_space_write(&address_space_memory, y, MEMTXATTRS_UNSPECIFIED, pixels, bytes) ||
-        address_space_write(&address_space_memory, uv, MEMTXATTRS_UNSPECIFIED, pixels + bytes, bytes / 2)) goto fail;
-    const char *dump_path = getenv("IT_VIDEO_DUMP");
-    FILE *dump = dump_path ? fopen(dump_path, "ab") : NULL;
-    if (dump) {
-        if (fwrite(pixels, 1, bytes * 3 / 2, dump) != bytes * 3 / 2) {
-            warn_report("H264: diagnostic frame dump failed");
-        }
-        fclose(dump);
-    }
+    if (!h264_store_picture(s->partial_key[0], s->partial_key[1], pixels, bytes)) goto fail;
     av_frame_unref(frame);
     return true;
 fail:
@@ -637,10 +688,233 @@ fail:
 }
 #endif
 
+static void h264_done(IPodH264State *s, bool ok)
+{
+    s->regs[0x1074 / 4] = ok ? 1 : 2;
+    s->regs[0x1070 / 4] = ok ?
+        ((s->regs[0x1034 / 4] - 1) << 16) | (s->regs[0x1030 / 4] - 1) : 0;
+    s->regs[0x1000 / 4] = 0;
+    h264_set_irq(s, true);
+}
+
+#ifdef H264_WEB
+/* A whole picture on its way through the page's VideoDecoder, which answers later: the guest gets its interrupt then. */
+typedef struct H264WebPicture {
+    IPodH264State *s;
+    uint32_t y, uv, reference[2];
+    unsigned width, height, count, range;
+    int cabac, result;          /* result: 1 decoded, 0 no decoder for this, -1 damaged */
+    GByteArray *stream;
+    uint32_t ends[17];          /* of the references, each a picture, and then this one */
+    uint8_t *pixels;
+} H264WebPicture;
+
+enum { H264_WEB_PICTURES = 4 }; /* a guest that never waits for one gets errors beyond this */
+
+/* One decoder for the page. Every picture starts with a key frame, so a damaged one leaves nothing behind, and one whose
+ * decoder the browser took away meanwhile is asked of another. WebKit hands out full range and stretches what is not, Chrome
+ * keeps what the stream says: whichever the frame has is what the next stream claims, and the values stay as they are. */
+EM_JS(void, h264_web_page, (double picture, double stream, double ends, int count, double pixels, int width, int height, int range, int cabac), {
+  const web = Module.h264 ||= { queue: Promise.resolve(), supported: {}, fullRange: false };
+  const codec = cabac ? 'avc1.4D4033' : 'avc1.42C033';
+  const config = { codec, optimizeForLatency: true };
+  const late = (ms) => new Promise((_, no) => setTimeout(() => no(new Error('late')), ms));
+  const close = () => {
+    if (web.decoder && web.decoder.state !== 'closed') web.decoder.close();
+    web.frame?.close();
+    web.decoder = web.frame = null;
+  };
+  const decode = async () => {
+    if (web.codec !== codec || web.decoder?.state !== 'configured') {
+      close();
+      web.decoder = new VideoDecoder({ output: (frame) => { web.frame?.close(); web.frame = frame; }, error: () => {} });
+      web.decoder.configure(config);
+      web.codec = codec;
+    }
+    for (let i = 0, from = stream; i < count; i++) {
+      const to = stream + HEAPU32[ends / 4 + i], data = HEAPU8.slice(from, to);
+      if (!i && !web.fullRange) data[range >> 3] &= ~(0x80 >> (range & 7));
+      web.decoder.decode(new EncodedVideoChunk({ type: i ? 'delta' : 'key', timestamp: i, data }));
+      from = to;
+    }
+    await web.decoder.flush();
+    const { frame } = web, luma = width * height;
+    web.frame = null;
+    try {
+      if (frame?.timestamp !== count - 1 || frame.visibleRect.width !== width || frame.visibleRect.height !== height) throw new Error('no picture');
+      if (frame.colorSpace.fullRange !== web.fullRange) {
+        web.fullRange = !web.fullRange;
+        throw new Error('range');
+      }
+      const size = frame.allocationSize(), out = HEAPU8.subarray(pixels, pixels + luma * 3 / 2);
+      if (frame.format === 'NV12') {
+        await frame.copyTo(out, { layout: [{ offset: 0, stride: width }, { offset: luma, stride: width }] });
+      } else if (frame.format === 'I420') {
+        const planes = new Uint8Array(size);
+        const [y, u, v] = await frame.copyTo(planes);
+        for (let row = 0; row < height; row++) out.set(planes.subarray(y.offset + row * y.stride, y.offset + row * y.stride + width), row * width);
+        for (let row = 0, to = luma; row < height / 2; row++) {
+          for (let x = 0; x < width / 2; x++) {
+            out[to++] = planes[u.offset + row * u.stride + x];
+            out[to++] = planes[v.offset + row * v.stride + x];
+          }
+        }
+      } else throw new Error(`format ${frame.format}`);
+    } finally {
+      frame?.close();
+    }
+  };
+  web.queue = web.queue.then(async () => {
+    if (!(codec in web.supported)) web.supported[codec] = !!globalThis.VideoDecoder && (await VideoDecoder.isConfigSupported(config).catch(() => 0)).supported;
+    if (!web.supported[codec]) return 0;
+    for (let tries = 0; tries < 3; tries++) {
+      try {
+        await Promise.race([decode(), late(2000)]);
+        return 1;
+      } catch {
+        close();
+      }
+    }
+    return -1;
+  }).then((result) => _h264_web_done(picture, result));
+});
+
+static void h264_web_send(void *opaque)
+{
+    H264WebPicture *p = opaque;
+
+    h264_web_page((uintptr_t)p, (uintptr_t)p->stream->data, (uintptr_t)p->ends, p->count, (uintptr_t)p->pixels,
+                  p->width, p->height, p->range, p->cabac);
+}
+
+static void h264_web_finish(void *opaque)
+{
+    H264WebPicture *p = opaque;
+    IPodH264State *s = p->s;
+    unsigned bytes = p->width * p->height;
+
+    s->web_pictures--;
+    if (s->decoding == p) {
+        bool ok = p->result != 0;
+        s->decoding = NULL;
+        if (!ok) {
+            warn_report_once("H264: this browser decodes no such video");
+        } else if (p->result < 0) {     /* the picture before, or black */
+            warn_report_once("H264: a damaged picture");
+            memset(p->pixels, 16, bytes);
+            memset(p->pixels + bytes, 128, bytes / 2);
+            if (p->reference[0]) {
+                address_space_read(&address_space_memory, p->reference[0], MEMTXATTRS_UNSPECIFIED, p->pixels, bytes);
+                address_space_read(&address_space_memory, p->reference[1], MEMTXATTRS_UNSPECIFIED, p->pixels + bytes, bytes / 2);
+            }
+        }
+        h264_done(s, ok && h264_store_picture(p->y, p->uv, p->pixels, bytes));
+    }
+    g_byte_array_unref(p->stream);
+    g_free(p->pixels);
+    g_free(p);
+}
+
+/* On the page's thread, which must not wait for the BQL. */
+EMSCRIPTEN_KEEPALIVE void h264_web_done(double picture, int result);
+EMSCRIPTEN_KEEPALIVE void h264_web_done(double picture, int result)
+{
+    H264WebPicture *p = (void *)(uintptr_t)picture;
+
+    p->result = result;
+    aio_bh_schedule_oneshot(qemu_get_aio_context(), h264_web_finish, p);
+}
+
+static void h264_web_nal(H264WebPicture *p, const GByteArray *nal)
+{
+    g_byte_array_append(p->stream, (const uint8_t *)"\0\0\0\1", 4);
+    g_byte_array_append(p->stream, nal->data, nal->len);
+}
+
+/* The collected slices as one picture, behind the references they want. */
+static bool h264_web_submit(IPodH264State *s)
+{
+    g_autoptr(GPtrArray) slices = g_ptr_array_new_with_free_func((GDestroyNotify)g_byte_array_unref);
+    g_autoptr(GByteArray) sps = NULL, pps = NULL;
+    unsigned references = s->partial_reference_count;
+    H264WebPicture *p;
+
+    if (s->web_pictures == H264_WEB_PICTURES || !h264_size_ok(s)) return false;
+    s->frame_num_bits = 0;
+    for (unsigned i = 0; i < s->partial_slices->len; i++) {
+        g_autoptr(GByteArray) slice_sps = NULL, slice_pps = NULL;
+        GByteArray *slice = h264_replay_slice(s, s->partial_slices->pdata[i], &slice_sps, &slice_pps, NULL);
+        if (!slice) return false;
+        g_ptr_array_add(slices, slice);
+        if (!i) {
+            sps = g_steal_pointer(&slice_sps);
+            pps = g_steal_pointer(&slice_pps);
+        }
+    }
+    p = g_new0(H264WebPicture, 1);
+    *p = (H264WebPicture){ .s = s, .y = s->partial_key[0], .uv = s->partial_key[1], .cabac = s->regs[0x1020 / 4],
+                           .width = s->regs[0x1030 / 4] * 16, .height = s->regs[0x1034 / 4] * 16,
+                           .stream = g_byte_array_new() };
+    p->pixels = g_malloc(p->width * p->height * 3 / 2);
+    p->range = (4 + sps->len) * 8 - ctz32(sps->data[sps->len - 1]) - 9;
+    h264_web_nal(p, sps);
+    h264_web_nal(p, pps);
+    if (p->cabac) {
+        g_autoptr(GByteArray) seed_pps = h264_pps(0, false, false, false, 1);
+        h264_web_nal(p, seed_pps);
+    }
+    for (unsigned i = 0; i < references; i++) {
+        uint32_t *at = s->partial_references[references - 1 - i];
+        g_autoptr(GByteArray) reference = h264_reference_pixels(s, at[0], at[1], i);
+        if (!reference) {
+            g_byte_array_unref(p->stream);
+            g_free(p->pixels);
+            g_free(p);
+            return false;
+        }
+        h264_web_nal(p, reference);
+        p->ends[p->count++] = p->stream->len;
+        memcpy(p->reference, at, sizeof(p->reference));
+    }
+    for (unsigned i = 0; i < slices->len; i++) h264_web_nal(p, slices->pdata[i]);
+    p->ends[p->count++] = p->stream->len;
+    s->decoding = p;
+    s->web_pictures++;
+    emscripten_proxy_async(emscripten_proxy_get_system_queue(), emscripten_main_runtime_thread_id(), h264_web_send, p);
+    return true;
+}
+
+/* The browser does not say when a picture is complete, and FFmpeg does. Its slices lie behind each other in the guest's
+ * memory as in the file, each after its length. Should they not, every slice is taken for the last and the picture
+ * decoded again with each: right, only slower. */
+static bool h264_more_slices(IPodH264State *s)
+{
+    uint64_t at = ((uint64_t)(s->regs[0x1200 / 4] & 0x3fffff) << 10) + (s->regs[0x1810 / 4] & 0x7fffff);
+    unsigned width = s->regs[0x1030 / 4], first = s->regs[0x1038 / 4] * width + s->regs[0x103c / 4], zeros = 0;
+    uint8_t next[9];
+
+    if (at + sizeof(next) > 0x10000000 ||
+        address_space_read(&address_space_memory, at, MEMTXATTRS_UNSPECIFIED, next, sizeof(next))) return false;
+    uint32_t length = ldl_be_p(next), bits = ldl_be_p(next + 5);
+    if (length < 2 || length > 4 * 1024 * 1024 || ((next[4] ^ s->regs[0x1628 / 4]) & 0x9f)) return false;
+    zeros = bits ? clz32(bits) : 32;
+    if (zeros > 14) return false;
+    unsigned start = (bits >> (31 - 2 * zeros)) - 1;
+    return start > first && start < width * s->regs[0x1034 / 4];
+}
+#endif
+
 static bool h264_decode(IPodH264State *s)
 {
 #ifdef IT_HAVE_AVCODEC
     return h264_decode_software(s);
+#elif defined(H264_WEB)
+    s->decoding = NULL;
+    s->partial = h264_collect_slice(s);
+    s->more_slices = s->partial && h264_more_slices(s);
+    if (s->partial && (s->more_slices || h264_web_submit(s))) return true;
+    h264_decoder_close(s);
+    return false;
 #else
     warn_report_once("H264: built without libavcodec; the iPod touch 2G decodes no video");
     return false;
@@ -686,11 +960,10 @@ static void h264_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
         h264_set_irq(s, false);
     } else if (addr == 0x1000 && value == 1) {
         bool ok = h264_decode(s);
-        s->regs[0x1074 / 4] = ok ? 1 : 2;
-        s->regs[0x1070 / 4] = ok ?
-            ((s->regs[0x1034 / 4] - 1) << 16) | (s->regs[0x1030 / 4] - 1) : 0;
-        s->regs[addr / 4] = 0;
-        h264_set_irq(s, true);
+#ifdef H264_WEB
+        if (s->decoding) return;
+#endif
+        h264_done(s, ok);
     } else if (addr == 0x1600 && (value & 0x801) == 0x801) {
         h264_nal(s);
     } else if (addr == 0x1078 && (value == 1 || value == 3)) {
@@ -774,7 +1047,7 @@ static const VMStateInfo vmstate_h264_rbsp = {
     .name = "h264-rbsp", .get = h264_get_rbsp, .put = h264_put_rbsp,
 };
 
-#ifdef IT_HAVE_AVCODEC
+#ifdef H264_DECODER
 /* Retain guest slice inputs, never native decoder objects. The existing replay
  * path rebuilds the decoder from these inputs and guest-owned reference planes. */
 static int h264_put_slices(QEMUFile *f, void *pv, size_t size,
@@ -837,7 +1110,10 @@ static int h264_pre_load(void *opaque)
 {
     IPodH264State *s = opaque;
     h264_decoder_close(s);
-#ifdef IT_HAVE_AVCODEC
+#ifdef H264_WEB
+    s->more_slices = false;
+#endif
+#ifdef H264_DECODER
     s->partial_start = 0;
     s->partial_reference_count = 0;
     memset(s->partial_key, 0, sizeof(s->partial_key));
@@ -850,7 +1126,7 @@ static int h264_post_load(void *opaque, int version_id)
 {
     IPodH264State *s = opaque;
     if (s->bit > s->rbsp->len * 8) return -EINVAL;
-#ifdef IT_HAVE_AVCODEC
+#ifdef H264_DECODER
     if (s->partial_reference_count > 16 || s->partial_start >= 16384 ||
         (s->partial && (!s->partial_slices || !s->partial_slices->len)) ||
         (!s->partial && s->partial_slices && s->partial_slices->len)) return -EINVAL;
@@ -862,8 +1138,42 @@ static int h264_post_load(void *opaque, int version_id)
 #endif
     h264_host_decoder_close(s);
     h264_set_irq(s, s->irq_level);
+#ifdef H264_WEB
+    if (s->regs[0x1000 / 4] && !(s->partial && h264_web_submit(s))) h264_done(s, false);
+#endif
     return 0;
 }
+
+#ifdef H264_DECODER
+#define H264_PICTURE_FIELDS \
+        VMSTATE_BOOL_V(partial, IPodH264State, 2), \
+        VMSTATE_UINT32_V(partial_start, IPodH264State, 2), \
+        VMSTATE_UINT32_ARRAY_V(partial_key, IPodH264State, 3, 2), \
+        VMSTATE_UINT32_2DARRAY_V(partial_references, IPodH264State, 16, 2, 2), \
+        VMSTATE_UINT32_V(partial_reference_count, IPodH264State, 2), \
+        VMSTATE_SINGLE(partial_slices, IPodH264State, 2, vmstate_h264_slices, GPtrArray *)
+#endif
+
+#ifdef H264_WEB
+/* Only within a picture, so that other states go on loading in a build without this, and its in this one. */
+static bool h264_picture_needed(void *opaque)
+{
+    IPodH264State *s = opaque;
+    return s->decoding || s->more_slices;
+}
+
+static const VMStateDescription h264_picture_vmstate = {
+    .name = "ipod-h264/picture",
+    .version_id = 2,
+    .minimum_version_id = 2,
+    .needed = h264_picture_needed,
+    .fields = (const VMStateField[]) {
+        H264_PICTURE_FIELDS,
+        VMSTATE_BOOL(more_slices, IPodH264State),
+        VMSTATE_END_OF_LIST()
+    },
+};
+#endif
 
 static const VMStateDescription h264_vmstate = {
     .name = "ipod-h264",
@@ -878,15 +1188,13 @@ static const VMStateDescription h264_vmstate = {
         VMSTATE_BOOL(irq_level, IPodH264State),
         VMSTATE_SINGLE(rbsp, IPodH264State, 1, vmstate_h264_rbsp, GByteArray *),
 #ifdef IT_HAVE_AVCODEC
-        VMSTATE_BOOL_V(partial, IPodH264State, 2),
-        VMSTATE_UINT32_V(partial_start, IPodH264State, 2),
-        VMSTATE_UINT32_ARRAY_V(partial_key, IPodH264State, 3, 2),
-        VMSTATE_UINT32_2DARRAY_V(partial_references, IPodH264State, 16, 2, 2),
-        VMSTATE_UINT32_V(partial_reference_count, IPodH264State, 2),
-        VMSTATE_SINGLE(partial_slices, IPodH264State, 2, vmstate_h264_slices, GPtrArray *),
+        H264_PICTURE_FIELDS,
 #endif
         VMSTATE_END_OF_LIST()
     },
+#ifdef H264_WEB
+    .subsections = (const VMStateDescription * const[]) { &h264_picture_vmstate, NULL },
+#endif
 };
 
 static void h264_class_init(ObjectClass *klass, const void *data)
