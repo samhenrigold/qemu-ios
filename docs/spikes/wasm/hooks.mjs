@@ -60,10 +60,10 @@ export function songPlist(name, seconds) {
   const [, title, extension] = /^(.*)\.(mp3|m4a|wav)$/is.exec(name) ?? [];
   if (!title || !(seconds > 0)) return null;
   const text = title.replace(/[&<>]/g, (c) => `&#${c.charCodeAt(0)};`).replace(/[\0-\x1f]/g, ' ');
-  const filename = `audio.${extension.toLowerCase()}`;
-  return { filename, plist: `<?xml version="1.0" encoding="UTF-8"?>
+  const filename = `audio.${extension.toLowerCase()}`, ms = Math.round(seconds * 1000);
+  return { filename, title: title.replace(/[\0-\x1f]/g, ' '), extension: extension.toLowerCase(), ms, plist: `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict><key>filename</key><string>${filename}</string><key>title</key><string>${text}</string>
-<key>duration_ms</key><integer>${Math.round(seconds * 1000)}</integer></dict></plist>` };
+<key>duration_ms</key><integer>${ms}</integer></dict></plist>` };
 }
 
 function add(parent, tag, properties) {
@@ -326,7 +326,10 @@ export function connect(guest, M, { env, device }, log) {
     URL.revokeObjectURL(element.src);
     const described = songPlist(sound.name, seconds);
     if (!described || sound.size > SONG_MOST) throw new Error(`cannot take ${sound.type}, ${sound.size} bytes`);
-    await bring('itmedia', env.IT_MEDIA, await sound.bytes(), { plist: described.plist });
+    if (!old) return bring('itmedia', env.IT_MEDIA, await sound.bytes(), { plist: described.plist });
+    await send('itsong', env.IT_SONG);
+    await putFile('/var/tmp/itsong.file', await sound.bytes());
+    log(`page: itsong: ${(await run('/var/tmp/itsong', '/var/tmp/itsong.file', described.extension, described.ms, described.title)).trim()}`);
   };
   // Photos of an iPod of another build (rescue.mjs). The importer takes one with the same id once, however often a visit ends
   // in the middle; one it does not take as it is, like a screenshot, goes the visitor's way.
@@ -351,7 +354,7 @@ export function connect(guest, M, { env, device }, log) {
     media.disabled = false;
   };
   const picker = document.createElement('input');
-  Object.assign(picker, { type: 'file', multiple: true, accept: old ? 'image/*' : 'image/*,audio/*' });
+  Object.assign(picker, { type: 'file', multiple: true, accept: 'image/*,audio/*' });
   picker.onchange = () => take([...picker.files]).then(() => { picker.value = ''; });
   let takesFiles = false;  // once the guest answers
   const media = button({ id: 'files', textContent: 'Add Files', hidden: true, onclick: () => picker.click() });
