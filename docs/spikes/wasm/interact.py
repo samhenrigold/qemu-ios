@@ -113,6 +113,14 @@ def tilts(seconds, degrees, period=1.6, pitch=0, level=0):
     ev("a", level, pitch)
 
 
+def steered():
+    """The steering recorded beside the saved state, from the moment it was saved."""
+    for line in open(f"{runs}/{prefix}-{app}/tilts.txt"):
+        ms, roll = line.split()
+        script.append(f"{max(1, int(ms))}:a:{roll}:0")
+    wait(float(ms) - now)
+
+
 def cube_game():
     """One game: a second tap would pause it if it is still going."""
     ev("d", 160, 414)
@@ -194,6 +202,7 @@ CASES |= {
     "gta": lambda: segment("driving", lambda: drive(20)),
     "asphalt": lambda: segment("race", lambda: tilts(20, 10, period=3, level=90)),
     "realracing": lambda: segment("race", lambda: tilts(20, float(os.environ.get("TILT", "4")), period=3, level=90)),
+    "rrhard": lambda: segment("race", steered),
     "taptap": lambda: segment("song", lambda: presses([(x, 440) for x in (60, 160, 260)] * 14, hold=100, gap=300)),
 }
 CASES_COLD = {"calculator": lambda: presses(DIGITS + DIGITS[:4]),
