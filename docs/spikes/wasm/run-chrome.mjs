@@ -131,12 +131,13 @@ for (const name of had.filter((f) => f.startsWith('page-home-'))) {
 }
 // The NAND in the order of paged-file.mjs, as a site would serve it from one file.
 for (const d of homes) {
-  if (answer) d.args = [...d.args.map((a, i) => (d.args[i - 1] === '-M' ? `${a.replace(/,wifi=\w+/, '')},wifi=on` : a)), '-netdev', 'user,id=wifi0'];
+  const on = answer && !d.args.some((a) => a.includes(',wifi=off'));  // a state without the card (machine.py) stays without a network
+  if (on) d.args = [...d.args.map((a, i) => (d.args[i - 1] === '-M' ? `${a.replace(',wifi=on', '')},wifi=on` : a)), '-netdev', 'user,id=wifi0'];
   const symbols = d.symbols && `/${d.at}/symbols.txt`;
   if (symbols) routes.set(symbols, d.symbols);
   if (process.env.SPIKE_KEEP) d.env.SPIKE_KEEP = process.env.SPIKE_KEEP;
   const bytes = [...d.files, path.join(build, 'qemu-system-arm.wasm')].reduce((sum, f) => sum + fs.statSync(f).size, d.stateSize ?? 0);
-  d.manifest = JSON.stringify({ ...d, relay: answer ? '/net' : undefined, bytes, identity: identity(d), goesOn: goesOn(d), home: d.state && hashOf(d.state), disks: Object.keys(disks), olds, symbols, devices, archive: through ? '/archive' : site });
+  d.manifest = JSON.stringify({ ...d, relay: on ? '/net' : undefined, bytes, identity: identity(d), goesOn: goesOn(d), home: d.state && hashOf(d.state), disks: Object.keys(disks), olds, symbols, devices, archive: through ? '/archive' : site });
   d.chips = Object.entries(d.paged).map(([f, size]) => ({ fd: fs.openSync(f), pages: size / d.device.nandPage }));
 }
 const [roundTrip, mbit, all] = (process.env.NET ?? '0:Infinity').split(':').map((s) => (s === 'all' ? true : Number(s)));

@@ -7,6 +7,7 @@ to know of the device, as RUN/device.json, which run-chrome.mjs hands it as the 
   buttons: volume and ringer where it has them, besides home and lock    body: what controls.mjs draws around the screen, or null
   tilt: the line of the agent's report with the interface's angle, or null    files: it-media and it-region were seen to work
   install: what legacystore.app is asked for, or null; symbols: symbols.py's list of this firmware, without which nothing can be checked
+1.x looks for its Wi-Fi card only as it boots: a state has one if RUN/wifi is there (run.sh, WIFI=on).
 usage: machine.py BASE RUN  (BASE: firmwarekit's output; RUN: the directory with the NAND and NOR the guest writes)"""
 import json, os, sys
 
@@ -26,7 +27,7 @@ if board == "n72ap":
             "bootrom": f"{roms}/bootrom_240_4", "nand": nand, "nor": f"{base}/nor.bin", "nor-rw": nor, "gid-blobs": blobs}
     more = ["-m", "128M"]
 elif board in ("n45ap", "m68ap"):
-    args = {"bootrom": f"{roms}/ipod1g/bootrom_s5l8900", "iboot": f"{base}/iBoot.bin", "nand": nand, "wifi": "on" if board == "m68ap" else "off",
+    args = {"bootrom": f"{roms}/ipod1g/bootrom_s5l8900", "iboot": f"{base}/iBoot.bin", "nand": nand, "wifi": "on" if os.path.exists(f"{run}/wifi") else "off",
             "gid-blobs": blobs}
     more = ["-drive", f"if=pflash,format=raw,file={nor}"]
 else:
