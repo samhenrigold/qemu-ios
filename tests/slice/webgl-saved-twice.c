@@ -1,13 +1,15 @@
 /* A program of a state that was saved in the page, restored and saved again still links, with its uniforms and attributes.
  * Apps delete their shaders right after a link, and so does the restore; the bridge then forgot their sources, where GL keeps
  * them as long as a program has them. The next restore had nothing to link, and the picture froze (5.1.1, kept iPods).
+ * And the program in use is the same one after a restore, which gives it another name.
  *
  * SLICE hw/arm/gles-host-snapshot.c.inc range typedef struct { GByteArray *b; } SnapW; | /* ---- per-context GL state
- * SLICE hw/arm/gles-host.c fn gles_glsl_table gles_uloc_table gles_uloc_map gles_uloc_guest
+ * SLICE hw/arm/gles-host.c fn gles_glsl_table gles_glsl_host gles_uloc_table gles_uloc_map gles_uloc_guest
  * SLICE:es2 hw/arm/gles-host-webgl-es2.c.inc range typedef struct { char *name; GLenum type; GLint size, at; | void es2_glVertexAttrib4fv(
  * SLICE:es2 hw/arm/gles-host-webgl-es2.c.inc fn variable_add
  * SLICE:snap hw/arm/gles-host-snapshot.c.inc fn snap_put_glsl snap_set_uniform
  * SLICE:snap hw/arm/gles-host-snapshot.c.inc range typedef struct { char *name; GLenum type; GLint at; bool valued; | /* All objects of the namespace current
+ * SLICE:current hw/arm/gles-host-snapshot.c.inc range         if (objects) snap_get_objects(&r); |         snap_restore_queries(h);
  * PKG glib-2.0
  * CFLAGS -DGL_SILENCE_DEPRECATION
  */
@@ -108,6 +110,16 @@ static GByteArray *saved(void)
     snap_put_glsl(&w);
     return w.b;
 }
+#define snap_get_objects(r) snap_get_glsl(r)
+#define snap_apply_gl(s) glUseProgram((s)->program)
+static void restore(SnapR r, GLuint was)
+{
+    struct { uint32_t program; } guest = { 11 }, *h = &guest;
+    struct { GLuint program; } s = { was };
+    bool objects = true;
+#include "current.h"
+    assert(!r.bad);
+}
 static void new_page(void)
 {
     es = g_malloc0(sizeof(*es));
@@ -141,14 +153,13 @@ int main(void)
 
     GByteArray *first = saved();
     for (int i = 0; i < 2; i++) {
-        SnapR r = { first->data, first->len, 0, false };
         new_page();
-        snap_get_glsl(&r);
+        restore((SnapR){ first->data, first->len, 0, false }, program);
         program = GPOINTER_TO_UINT(g_hash_table_lookup(gh.glsl, GUINT_TO_POINTER(11)));
         GLint linked = 0;
         GLfloat got[16];
         glGetProgramiv(program, GL_LINK_STATUS, &linked);
-        assert(!r.bad && linked && glGetAttribLocation(program, "place") == 2);
+        assert(es->program == program && linked && glGetAttribLocation(program, "place") == 2);
         glGetUniformfv(program, 4, got);
         assert(!memcmp(got, light, sizeof(light)));
         glGetUniformfv(program, 5, got);

@@ -1685,6 +1685,7 @@ static bool gles_snapshot_load(const uint8_t *p, size_t n)
         h->iosurface = false;
         if (!handle) qatomic_inc(&gles_live_contexts);
         if (objects) snap_get_objects(&r);
+        s.program = gles_glsl_host(h->program);     /* the saved one is the name it had then */
         snap_apply_gl(&s);
         snap_restore_queries(h);
     }
