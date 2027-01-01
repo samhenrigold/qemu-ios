@@ -2,7 +2,8 @@
 """The emulator's arguments for a prepared device, one a line, as LightTouchMac's BootRecipe has them; and what a page has
 to know of the device, as RUN/device.json, which run-chrome.mjs hands it as the manifest's `device`:
   screen: points, `scale` pixels a point, `turn` degrees to turn the picture by to see it upright
-  nandPage: bytes of a NAND page with its spare    cpu: the newest cpusubtype it runs, 6 armv6, 9 armv7    agent: contrib/it-agent answers    typing: its apps have it_typein
+  nandPage: bytes of a NAND page with its spare    cpu: the newest cpusubtype it runs, 6 armv6, 9 armv7    agent: contrib/it-agent answers    typing: the page's characters
+  reach its apps, through the ring of the iPod touch 2G's board alone (QC_POLL_INPUT)    name: as Apple calls it
   tilt: the line of the agent's report with the interface's angle, or null    files: it-media and it-region were seen to work
   install: what legacystore.app is asked for, or null; symbols: symbols.py's list of this firmware, without which nothing can be checked
 usage: machine.py BASE RUN  (BASE: firmwarekit's output; RUN: the directory with the NAND and NOR the guest writes)"""
@@ -33,6 +34,8 @@ else:
             "gid-blobs": None if kboot else blobs, "die-id": ":".join(identity["die-id"]), "wifi": "off"}
     if board in ("n88ap", "n90ap"):
         args["baseband"] = "on"
+NAMES = {"m68ap": "iPhone", "n45ap": "iPod touch", "n72ap": "iPod touch (2nd generation)", "n18ap": "iPod touch (3rd generation)",
+         "n88ap": "iPhone 3GS", "n90ap": "iPhone 4", "n81ap": "iPod touch (4th generation)", "k48ap": "iPad"}
 SHAPES = {"k48ap": (1024, 768, 1), "n81ap": (320, 480, 2), "n90ap": (320, 480, 2)}
 # shortcut: the iPad's turn is a guess until its Home has been seen in a page
 width, height, scale = SHAPES.get(board, (320, 480, 1))
@@ -41,10 +44,10 @@ armv6, agent = board in ("n45ap", "m68ap", "n72ap"), version >= (2, 0)
 geometry = json.load(open(f"{base}/nand/geometry.json"))
 symbols = os.path.expanduser(f"~/Developer/ltm-scratch.noindex/wasm/archive/symbols-{lock['build']}.txt")
 json.dump({
-    "id": f"{board}-{lock['build']}", "model": lock["product_type"], "os": lock["product_version"],
+    "id": f"{board}-{lock['build']}", "name": NAMES[board], "model": lock["product_type"], "os": lock["product_version"],
     "screen": {"width": width, "height": height, "scale": scale, "turn": 90 if board == "k48ap" else 0},
     "nandPage": geometry["page_bytes"] + geometry["spare_bytes"], "buttons": ["home", "lock"],
-    "cpu": 6 if armv6 else 9, "agent": agent, "typing": agent and armv6,
+    "cpu": 6 if armv6 else 9, "agent": agent, "typing": agent and board == "n72ap",
     "tilt": "uidegrees" if version == (3, 1, 3) else "interface" if (3, 2) <= version < (8, 0) else None,
     "files": f"{board}-{lock['build']}" == "n72ap-7E18",
     "install": {"device": lock["product_type"], "os": lock["product_version"], "families": [1, 2] if board == "k48ap" else [1],
