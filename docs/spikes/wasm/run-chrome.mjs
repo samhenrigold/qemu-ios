@@ -10,7 +10,7 @@
 // SERVE=PORT only serves the page there, for a browser of your own, until it is stopped (play.sh).
 // APPS=FILE lists apps beside the iPod, to be installed while it runs (IT_INSTALL: contrib/it-install's build), as JSON:
 //   [{ name, bundle, size, sha1, file, icon? }, or { name, copy } for legacystore.app's copy of that number]
-// SETS=DIR has what was recorded for apps, SHA1-OF-THE-EXECUTABLE.tbs and .jsonl (sets.mjs).
+// SETS=DIR has what was recorded for apps, SHA1-OF-THE-EXECUTABLE.tbs, .jsonl and .nand.json (sets.mjs).
 // ARCHIVE=ORIGIN lists all of legacystore.app's apps, from there or from a copy of the site. A copy at http: is asked through
 //   this server, as /archive/: a phone could not reach it. SYMBOLS=FILE: symbols.py's output, to check an app against.
 // MEM_EVERY=SECONDS logs the page process's memory footprint that often (WebKit: then each of page and GPU process).
@@ -61,10 +61,9 @@ const routes = new Map([
   ['/qemu-system-arm.wasm', path.join(build, 'qemu-system-arm.wasm')],
   ...[...files, ...(state ? [state] : []), ...(env.SPIKE_NAND ? [env.SPIKE_NAND] : []), ...(apps || []).flatMap((a) => [a.file, a.icon]).filter(Boolean)].map((f) => [`/f${f}`, f]),
 ]);
-// The NAND in the order of paged-file.mjs, as a site would serve it from one file; and only the pages of SPIKE_NAND.
+// The NAND in the order of paged-file.mjs, as a site would serve it from one file.
 // NET=MS:MBIT serves it as over a line with that round trip and speed.
 const chips = Object.entries(paged).map(([f, size]) => ({ fd: fs.openSync(f), pages: size / PAGE }));
-const ahead = env.SPIKE_NAND ? JSON.parse(fs.readFileSync(env.SPIKE_NAND)) : [];
 const [roundTrip, mbit] = (process.env.NET ?? '0:Infinity').split(':').map(Number);
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 let lineFree = 0;
@@ -76,10 +75,10 @@ function readPages(count, placeAt) {
   }
   return run;
 }
-async function sendPages(res, count, placeAt) {
+async function sendPages(res, first, count) {
   if (roundTrip) await wait(roundTrip);
   for (let i = 0; i < count && !res.destroyed; i += RUN) {
-    const run = readPages(Math.min(RUN, count - i), (at) => placeAt(i + at));
+    const run = readPages(Math.min(RUN, count - i), (at) => first + i + at);
     lineFree = Math.max(lineFree, performance.now()) + run.length * 8 / mbit / 1000;
     if (lineFree > performance.now()) await wait(lineFree - performance.now());
     res.write(run);
@@ -147,13 +146,9 @@ const server = http.createServer(async (req, res) => {
     const first = Math.floor(start / PAGE), count = Math.ceil(end / PAGE) - first;
     res.writeHead(206, { 'Content-Length': end - start, 'Content-Range': `${range[0].replace('=', ' ')}/${total}` });
     if (end - start < count * PAGE) return res.end(readPages(count, (i) => first + i).subarray(start - first * PAGE, end - first * PAGE));
-    return sendPages(res, count, (i) => first + i);
+    return sendPages(res, first, count);
   }
-  if (url === '/nand-ahead') {
-    res.writeHead(200, { 'Content-Length': ahead.length * PAGE });
-    return sendPages(res, ahead.length, (i) => ahead[i]);
-  }
-  const set = process.env.SETS && /^\/sets\/[0-9a-f]{40}\.(tbs|jsonl)$/.test(url) && path.join(process.env.SETS, path.basename(url));
+  const set = process.env.SETS && /^\/sets\/[0-9a-f]{40}\.(tbs|jsonl|nand\.json)$/.test(url) && path.join(process.env.SETS, path.basename(url));
   const file = set || routes.get(url);
   if (!file || !fs.existsSync(file)) return res.writeHead(404).end();
   const size = fs.statSync(file).size;

@@ -93,10 +93,11 @@ Sizes:
 7. Browser: `bench.py launch NAME -- node run-chrome.mjs build-wasm/qemu-system-arm.mjs` runs `page.html` in
    headless Chrome with the Node runner's command line. A server on 127.0.0.1 sends COOP and COEP and serves only
    the files the command line names. The page loads the state and boot files into MEMFS first. It fetches the NAND
-   as the guest reads it, 16 pages at a time with synchronous requests, and keeps writes in the tab.
+   as the guest reads it, with synchronous requests of 16 pages, twice as many each time it reads on, and keeps writes
+   in the tab.
 8. The NAND over a slow line: every run leaves the pages its guest read in `nand.json`. `SPIKE_NAND=FILE` fetches those
-   in the background from the start, and the run adds its own; give it two or three runs of a scene, for no two read
-   the same. `NET=50:20` serves the NAND with a 50 ms round trip at 20 Mbit/s.
+   in the background once the saved state is there, and the run adds its own; give it two or three runs of a scene, for no
+   two read the same. `NET=50:20` serves the NAND with a 50 ms round trip at 20 Mbit/s.
 
 ## The wasm TCG backend (qemu-wasm)
 
@@ -182,7 +183,9 @@ from.
   (`IT_TB_PRELOAD`), a set for each app beside it, and those of saved states. A page of code is found by its address and
   content, so a set is good for any device state. The page asks for `/sets/SHA1.tbs`, by the SHA-1 of the app's executable
   (`SETS=DIR`), and for `SHA1.jsonl`, its WebGL programs, and hands the blocks over once the app is installed: what is in memory is then compiled while the iPod has nothing
-  to do and the page is seen, before the app is opened. Files from before 2027 do not load, and the log says so.
+  to do and the page is seen, before the app is opened. `SHA1.nand.json` names the pages of the system that the app reads:
+  they are fetched while it is installed, those of Home's list (`SPIKE_NAND`, which play.sh passes) before that, and neither
+  while an app downloads. A list fits only the NAND it was recorded with. Files from before 2027 do not load, and the log says so.
 
 ## Sound
 

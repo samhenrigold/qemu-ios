@@ -25,6 +25,7 @@ for app; do
   fi
   [ -f "$BLOCKS" ] && export IT_TB_PRELOAD=$BLOCKS || unset IT_TB_PRELOAD
   [ -f "${BLOCKS%.tbs}.jsonl" ] && export IT_WEBGL_PROGRAMS=${BLOCKS%.tbs}.jsonl || unset IT_WEBGL_PROGRAMS
+  [ -f "${BLOCKS%.tbs}.nand.json" ] && export SPIKE_NAND=${BLOCKS%.tbs}.nand.json || unset SPIKE_NAND
   APPS=$LIST ARCHIVE=$SITE SYMBOLS=$W/archive/symbols.txt SERVE=$PORT FROM=$STATE SPIKE_CONT=1 SPIKE_LIVE=1 SPIKE_CANVAS=1 SPIKE_FRAMES=flip AUDIO=webaudio,timer-period=5000 \
     ./run.sh "play-$app" 0 -- node run-chrome.mjs "$BUILD/qemu-system-arm.mjs" -- -incoming "file:$W/run/$STATE/state.bin" > /dev/null &
   echo "$app  http://127.0.0.1:$PORT/"

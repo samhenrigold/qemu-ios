@@ -6,7 +6,7 @@ const START = 9000;  // from a launch to the app's first own screen
 const OWN = ['com.apple.Preferences', 'com.apple.mobilenotes', 'com.apple.mobilesafari', 'com.apple.mobileslideshow-Photos', 'com.apple.mobileipod-MediaPlayer'];
 const SPOTS = [[160, 240], [160, 330], [160, 414], [80, 240], [240, 240], [160, 150], [40, 440], [280, 40]];
 
-export async function record(guest, { apps, env }, log) {
+export async function record(guest, { apps, env }, log, nand) {
   const live = (op, x = 0, y = 0) => guest.M._spike_live(op.charCodeAt(0), op.charCodeAt(1) || 0, x, y);
   const tap = async (x, y) => {
     live('d', x, y);
@@ -35,7 +35,10 @@ export async function record(guest, { apps, env }, log) {
     await guest.install(stream, async () => (await fetch(`/f${encodeURI(app.file)}`)).blob(), tool);
     await wait(2000);
     for (const [from, to] of [[280, 40], [40, 280], [280, 40]]) await swipe(from, to);
-    if (env.IT_TB_PRELOAD) live('f');
+    if (env.IT_TB_PRELOAD) {
+      live('f');
+      nand.read.clear();
+    }
     await open();
     await wait(START);
     for (let i = 0, end = performance.now() + env.SPIKE_RECORD * 1000; performance.now() < end; i++) {
