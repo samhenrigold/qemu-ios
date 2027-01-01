@@ -4,7 +4,7 @@
 // The rest the page names, once. It is the iPod touch 2G's alone: the others' storage is not laid out like a disk.
 import { openDisk } from './disk.mjs';
 import { plist } from './ipa.mjs';
-import { findOld, forgetOld, stash, stashed } from './keep.mjs';
+import { digest, findOld, stash, stashed } from './keep.mjs';
 
 const MOST_FILE = 32 << 20, MOST_APP = 64 << 20, MOST_ALL = 256 << 20;  // bytes: larger ones are left out, the largest first
 const BLOCK = 4096, RUN = 16, HELD = 4096;  // pages that come together, and that are held
@@ -182,7 +182,8 @@ export async function readDisk(readBlocks, readBase, each, log) {
 
 // Once at the start of a page that has no kept iPod of its own, as { files, lost, old }: what there is to give back, by bundle, from
 // an older one or from an earlier visit that did not get to give it all back. LOST is what does not come over, null if there
-// was none, and OLD its slot, which stays until forgetOld(). False if the line to the server failed: then it has to stay too.
+// was none, and OLD its slot, which stays until forgetOld(). ASIDE is there if the
+// storage has no room for both: aside(still) puts those away afterwards of which still(bundle) says so. False if the line to the server failed: then it has to stay too.
 export async function bringBack({ identity, home, disks, olds, device }, blank, fetchPagesOf, log) {
   const old = await findOld(identity, blank, log);
   if (!old) return { files: await byBundle(), lost: null };
@@ -200,13 +201,18 @@ export async function bringBack({ identity, home, disks, olds, device }, blank, 
       for (const file of held) await put(file);
       lost = await readDisk(read(old.written), read(new Map()), (bundle, path, bytes) => before.has(bundle) || put({ bundle, path, bytes }), log);
     };
-    await stash(fill).catch(async (e) => {
-      if (e.line) throw e;
-      // shortcut: no room for both, then the old one goes before the visitor has seen what is lost; hold the files in memory if that happens
-      log(`page: what comes over: ${e.message}`);
-      await forgetOld(identity);
+    try {
       await stash(fill);
-    });
+    } catch (e) {
+      if (e.line) throw e;
+      log(`page: in memory until the old one is gone: ${e.message}`);
+      const held = [];
+      await fill(async ({ bundle, path, bytes }) => held.push({ bundle, path, size: bytes.length, sha256: await digest(bytes), read: async () => bytes }));
+      const aside = (still) => stash(async (put) => {
+        for (const { bundle, path, read } of held) if (still(bundle)) await put({ bundle, path, bytes: await read() });
+      });
+      return { files: Map.groupBy(held, ({ bundle }) => bundle), lost, old: old.name, aside };
+    }
     return { files: await byBundle(), lost, old: old.name };
   } catch (e) {
     log(`page: nothing read from the old one: ${e.message}`);

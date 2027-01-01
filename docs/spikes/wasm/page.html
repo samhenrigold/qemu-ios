@@ -427,12 +427,14 @@ if (man.env.SPIKE_LIVE) {  // the page is played by hand
   takeControls(M, man, log);
   connect(guest, M, man, log);
   let unseen = null;
-  const sayLost = async (is) => {
+  const sayLost = async ({ aside, ...is }) => {
     unseen = is;
     log(`page: says "${unseen.text}"`);
     await tell(unseen.text);
     await forgetOld(man.identity);
     unseen = null;
+    const files = await guest.stash;
+    await aside?.((bundle) => files.has(bundle) || guest.given.has(bundle));
   };
   const keep = () => keepIpod(guest, { M, FS, withOps, nand, blank: nand.erased, nor, identity: man.identity, home: man.home, unseen: () => unseen, kept, log, quiet: () => audio.silent });
   if (kept) {
@@ -444,10 +446,11 @@ if (man.env.SPIKE_LIVE) {  // the page is played by hand
   else if (keeps) {
     const back = bringBack(man, nand.erased, (id) => (place, count) => pagesFrom(`/${id}/nand`, place, count), log);
     guest.stash = back.then((b) => b.files ?? new Map());
-    back.then(async ({ lost, old }) => {
+    back.then(async ({ lost, old, aside }) => {
       if (lost === undefined) return;  // nothing takes the old one's place in this visit
       if (lost) {
-        sayLost({ text: lostText(kindOf(man.device), [...new Set([...lost, ...await guest.systemBack])]), old });
+        const said = sayLost({ text: lostText(kindOf(man.device), [...new Set([...lost, ...await guest.systemBack])]), old, aside }).catch((e) => log(`page: ${e.stack}`));
+        if (aside) await said;  // a save would stand for what is only in memory
       }
       keep();
     }).catch((e) => log(`page: ${e.stack}`));

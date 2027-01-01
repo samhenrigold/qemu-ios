@@ -7,7 +7,7 @@ import { COLLECT_EVERY_MS, collectGarbage } from './collect.mjs';
 import { kindOf, leaving } from './devices.mjs';
 
 const SLOTS = ['kept-0', 'kept-1', 'kept-2'];  // the third while one of another build stays, until the visitor knows what it had
-const STASH = 'kept-files';  // what apps had saved in a kept device of another build (rescue.mjs), until they have it back
+const STASH = ['kept-files', 'kept-files-1'];  // what apps had saved in a kept device of another build (rescue.mjs), until they have it back: the newest whole one
 const LOGS = { nand: ['kept-nand-0', 'kept-nand-1', 'kept-nand-2'], phys: ['kept-phys-0', 'kept-phys-1', 'kept-phys-2'] };
 const HEAD = 256 << 10, MOST_CHUNKS = 400;  // bytes of a description, and the chunks of a log it always has room for
 const STASH_HEAD = 2 << 20;  // the same for the apps' files, of which there can be thousands
@@ -26,7 +26,7 @@ async function files() {
   const root = await navigator.storage.getDirectory();
   return device.id === FIRST ? root : root.getDirectoryHandle(device.id, { create: true });
 }
-const digest = async (bytes) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
+export const digest = async (bytes) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
 
 async function describe(root, name, size = HEAD) {
   const file = await root.getFileHandle(name).then((h) => h.getFile(), () => null);
@@ -38,6 +38,8 @@ async function describe(root, name, size = HEAD) {
   }
 }
 const described = async (root) => (await Promise.all(SLOTS.map((name) => describe(root, name)))).filter(Boolean).sort((a, b) => b.at - a.at);
+
+const stashIn = async (root) => (await Promise.all(STASH.map((name) => describe(root, name, STASH_HEAD)))).filter(Boolean).sort((a, b) => b.at - a.at)[0];
 
 async function readPart(file, { at, size, sha256 }) {
   const bytes = new Uint8Array(await file.slice(at, at + size).arrayBuffer());
@@ -65,7 +67,7 @@ export async function findOld(identity, blank, log) {
 }
 // What is kept for apps: [{ bundle, path, size, read() }].
 export async function stashed() {
-  const about = await describe(await files(), STASH, STASH_HEAD);
+  const about = await stashIn(await files());
   return about ? about.parts.map(({ bundle, path, ...part }) => ({ bundle, path, size: part.size, sha256: part.sha256, read: () => readPart(about.file, part) })) : [];
 }
 
@@ -91,7 +93,7 @@ export async function findKept(identity, blank, log) {
 }
 
 export async function eraseKept(...names) {
-  if (!names.length) names = [...SLOTS, ...LOGS.nand, ...LOGS.phys, STASH];
+  if (!names.length) names = [...SLOTS, ...LOGS.nand, ...LOGS.phys, ...STASH];
   const root = await files();
   for (const name of names) {
     await root.removeEntry(name).catch((e) => {
@@ -199,13 +201,13 @@ class Save {
   }
 }
 // The files of apps, in the worker too: begin(), each, end(). A head that is written last, as with a Save.
-// shortcut: what was kept aside before is overwritten at once, a second file if pages get closed in that second
 class Stash extends Save {
   head = STASH_HEAD;
 
   async begin() {
-    this.about = { parts: [] };
-    this.slot = await this.open(STASH);
+    const before = await stashIn(await files());
+    this.about = { at: (before?.at ?? 0) + 1, parts: [] };
+    this.slot = await this.open(STASH.find((name) => name !== before?.name));
     this.slot.write(new Uint8Array(this.head), { at: 0 });
     this.at = this.head;
   }
@@ -217,17 +219,18 @@ class Stash extends Save {
   }
 
   end() {
+    this.slot.truncate(this.at);
     this.describe();
     return { stashed: this.about.parts.length };
   }
 }
 // BUNDLES have theirs back.
 async function unstash(bundles) {
-  const root = await files(), about = await describe(root, STASH, STASH_HEAD);
+  const root = await files(), about = await stashIn(root);
   const parts = about?.parts.filter(({ bundle }) => !bundles.includes(bundle)) ?? [];
-  if (!parts.length) return eraseKept(STASH);
-  const handle = await (await root.getFileHandle(STASH)).createSyncAccessHandle(), head = new Uint8Array(STASH_HEAD);
-  new TextEncoder().encodeInto(JSON.stringify({ parts }), head);
+  if (!parts.length) return eraseKept(...STASH);
+  const handle = await (await root.getFileHandle(about.name)).createSyncAccessHandle(), head = new Uint8Array(STASH_HEAD);
+  new TextEncoder().encodeInto(JSON.stringify({ at: about.at, parts }), head);
   handle.write(head, { at: 0 });
   handle.flush();
   handle.close();
@@ -319,6 +322,8 @@ export async function stash(fill) {
     await ask({ step: 'end' });
   } finally {
     worker.terminate();
+    const whole = await stashIn(await files());  // the one before, if there was no room for this one
+    await eraseKept(...STASH.filter((name) => name !== whole?.name)).catch(() => {});
   }
 }
 // Those of other builds than IDENTITY. A save may be going on beside it.
