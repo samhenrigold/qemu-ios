@@ -73,12 +73,13 @@ typedef struct TBPage {
     const uint8_t *data, *states;
     unsigned nstates;
     uint32_t done_at; /* the physical page + 1 its blocks were last translated for, or are to be */
+    uint32_t hot_at; /* and its hot ones, from hot_work */
     bool own; /* of the IT_TB_PRELOAD set */
 } TBPage;
 
 /* Blocks to translate when there is time: @p's, whose content is at the physical page @at. */
 typedef struct TBWork {
-    const TBPage *p;
+    TBPage *p;
     uint32_t at;
 } TBWork;
 
@@ -337,6 +338,12 @@ static void do_work(CPUState *cpu, GQueue *queue)
     uint64_t ram_page = qemu_ram_addr_from_host((void *)host) / PAGE;
     uint32_t slot = slot_of(ram_page);
 
+    if (queue == &hot_work) {
+        if (w->p->hot_at == w->at + 1) { /* look_up_page() put it in front */
+            return;
+        }
+        w->p->hot_at = w->at + 1;
+    }
     /* As in tb_trace_gen(): and then it has nothing to look up. */
     qatomic_set_mb(&looked_up[slot], ram_page << 32 | (page_of(w->p) + 1));
     hashes[slot] = page_hash(host);
@@ -414,6 +421,9 @@ bool tb_trace_idle(CPUState *cpu)
     do {
         if (hot_work.length) {
             do_work(cpu, &hot_work);
+            if (!hot_work.length) {
+                tcg_wasm_instantiate_tb(NULL);
+            }
         } else if (searched < ram_pages) {
             search(64);
         } else {
@@ -429,12 +439,29 @@ bool tb_trace_idle(CPUState *cpu)
     return more;
 }
 
+static int64_t preloaded_at;
+
 static void look_up_page(CPUState *cpu, TranslationBlock *tb, uint64_t hash, hwaddr pa)
 {
     int64_t t0 = get_clock();
 
     for (TBPage *p = g_hash_table_lookup(pages, &hash); p; p = p->next) {
-        if (page_of(p) == tb->pc / PAGE) {
+        if (page_of(p) != tb->pc / PAGE) {
+            continue;
+        }
+        if (hot_work.length && t0 - preloaded_at < NANOSECONDS_PER_SECOND) {
+            /*
+             * The machine has just come up with nothing translated, and the guest enters hundreds of pages at once: what
+             * it does not need yet would hold up its first touch. This page is the next one in an idle moment. Not for
+             * longer: an app that is opened then does need them.
+             */
+            if (ram_page_host(pa / PAGE)) {
+                TBWork *w = g_new(TBWork, 1);
+
+                *w = (TBWork){ .p = p, .at = pa / PAGE };
+                g_queue_push_head(&hot_work, w);
+            }
+        } else {
             translating = true;
             translate_page(cpu, p, true, tb);
             translating = false;
@@ -600,36 +627,41 @@ void tb_trace_save(void)
     }
 }
 
-static void preload_work(CPUState *cpu, run_on_cpu_data unused)
+/* @soon: only finds the pages, and tb_trace_idle() goes through them. */
+static void preload_work(CPUState *cpu, run_on_cpu_data soon)
 {
     int64_t t0 = get_clock();
+    bool now = !soon.host_int || icount_enabled(); /* an idle moment is the host's, and a run with -icount repeatable */
 
     init_tables();
     read_set("IT_TB_SET", false);
     read_set("IT_TB_PRELOAD", true);
     find_all_ram(cpu);
     search(UINT32_MAX);
-    while (hot_work.length) {
+    while (now && hot_work.length) {
         do_work(cpu, &hot_work);
     }
-    while (icount_enabled() && work.length) { /* an idle moment is the host's, and a run with -icount repeatable */
+    while (icount_enabled() && work.length) {
         do_work(cpu, &work);
     }
-    tcg_wasm_instantiate_tb(NULL);
-    stats.preload_ns = get_clock() - t0;
+    if (now) {
+        tcg_wasm_instantiate_tb(NULL);
+    }
+    preloaded_at = get_clock();
+    stats.preload_ns = preloaded_at - t0;
 }
 
 void tb_trace_preload(CPUState *cpu)
 {
     if (getenv("IT_TB_PRELOAD")) {
-        run_on_cpu(cpu, preload_work, RUN_ON_CPU_NULL);
+        run_on_cpu(cpu, preload_work, RUN_ON_CPU_HOST_INT(false));
     }
 }
 
 void tb_trace_preload_soon(CPUState *cpu)
 {
     if (getenv("IT_TB_PRELOAD")) {
-        async_run_on_cpu(cpu, preload_work, RUN_ON_CPU_NULL);
+        async_run_on_cpu(cpu, preload_work, RUN_ON_CPU_HOST_INT(true));
     }
 }
 

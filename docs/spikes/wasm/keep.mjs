@@ -3,6 +3,7 @@
 // to the end of two logs, the page's and its controller's (spike-keep.c), each time only what was written since. A
 // description is written last, and names all that belongs to it: what was cut short leaves the one before. It only fits the
 // build and the saved state that IDENTITY names.
+import { COLLECT_EVERY_MS, collectGarbage } from './collect.mjs';
 import { kindOf, leaving } from './devices.mjs';
 
 const SLOTS = ['kept-0', 'kept-1'];
@@ -176,6 +177,7 @@ if (globalThis.WorkerGlobalScope && globalThis.name === 'keep') {
     postMessage(save.error ? { error: save.error } : done);
   };
   onmessage = ({ data }) => { last = last.then(() => run(data)); };
+  setInterval(collectGarbage, COLLECT_EVERY_MS);
 }
 
 // One tab keeps the iPod: a second one starts without it, and leaves it alone. One that is loaded again may find the old

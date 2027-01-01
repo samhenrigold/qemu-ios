@@ -72,6 +72,7 @@ const routes = new Map([
   ['/archive.css', path.join(here, 'archive.css')],
   ['/devices.mjs', path.join(here, 'devices.mjs')],
   ['/watch.mjs', path.join(here, 'watch.mjs')],
+  ['/collect.mjs', path.join(here, 'collect.mjs')],
   ['/audio-worklet.mjs', path.join(here, 'audio-worklet.mjs')],
   ['/qemu-system-arm.js', path.join(build, 'qemu-system-arm.js')],
   ['/qemu-system-arm.wasm', path.join(build, 'qemu-system-arm.wasm')],

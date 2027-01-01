@@ -297,6 +297,14 @@ export function connect(guest, M, { env, device }, log) {
     if (takesFiles) take([...e.dataTransfer.files]);
   });
 
+  // Every app in the guest takes a new region in, and for up to a second a touch has to wait for that. Later than in ten
+  // seconds the wrong clock is worse.
+  let touched = performance.now();
+  for (const type of ['pointerdown', 'pointermove', 'pointerup']) canvas.addEventListener(type, () => { touched = performance.now(); });
+  const nobodyTouches = async () => {
+    for (const until = performance.now() + 10000; performance.now() < until && performance.now() - touched < 2000;) await new Promise((done) => setTimeout(done, 200));
+  };
+
   // The clock in the status bar is otherwise as it was until the guest's next full minute.
   const follow = async () => {
     await guest.agent(`settime ${Math.round(Date.now() / 1000)}`);
@@ -311,8 +319,9 @@ export function connect(guest, M, { env, device }, log) {
     if (device.typing && env.IT_TYPEIN) await guest.agent(`put ${TYPEIN} 755`, await file(env.IT_TYPEIN));
     const bundle = address().get('open');
     if (bundle && /^[\w.-]{1,255}$/.test(bundle)) await guest.agent(`launch ${bundle}`).catch(failed('open'));
-    hasClock = true;
     if (env.IT_REGION) await guest.agent(`put ${REGION} 755`, await file(env.IT_REGION)).then(() => { hasRegion = true; });
+    await nobodyTouches();
+    hasClock = true;
     await follow();
   };
 }

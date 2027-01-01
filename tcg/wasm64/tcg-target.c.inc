@@ -2388,7 +2388,7 @@ static void tcg_out_tb_start(TCGContext *s)
     h = (struct WasmTBHeader *)(s->code_ptr);
     s->code_ptr += sizeof(struct WasmTBHeader);
     h->counter = 0;
-    h->queued = false;
+    h->queued = h->hot = false;
     memset(h->links, 0, sizeof(h->links));
     h->func = 0;
     h->cells = NULL;

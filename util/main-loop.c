@@ -30,12 +30,18 @@
 #include "exec/icount.h"
 #include "system/replay.h"
 #include "qemu/main-loop.h"
+#include "qemu/collect.h"
 #include "qemu/doing.h"
 #include "qemu/aio.h"
 #include "block/thread-pool.h"
 #include "qemu/error-report.h"
 #include "qemu/queue.h"
+#include "qemu/rcu.h"
 #include "qom/object.h"
+
+#ifdef EMSCRIPTEN
+#include <emscripten.h>
+#endif
 
 #ifndef _WIN32
 #include <sys/wait.h>
@@ -161,6 +167,58 @@ static GArray *gpollfds;
 #ifdef EMSCRIPTEN
 int32_t doing_words[DOING_WORDS];
 __thread int doing_thread;
+
+/*
+ * JavaScriptCore counts the whole wasm memory in each thread's heap and collects
+ * once that has grown up to fourfold, by gigabytes of garbage: 5 MB a second of
+ * longjmp's exceptions and calls' BigInts. Memories no one touches count too and
+ * cost nothing, so a few bring the next collection on.
+ */
+EM_JS(void, collect_garbage, (void), {
+    try {
+        for (let i = 0; i < 16; i++) {
+            new WebAssembly.Memory({ "initial": 16384, "maximum": 16384 });
+        }
+    } catch (e) {
+        /* No room for one: the engine collects by itself when it is short. */
+    }
+});
+
+/* Not all threads at the same moment. */
+EM_JS(void, collect_garbage_by_timer, (int every_ms), {
+    setTimeout(() => setInterval(collect_garbage, every_ms), Math.random() * every_ms);
+});
+
+static bool rcu_asked;
+
+static void collect_on_rcu_thread(struct rcu_head *head)
+{
+    bql_unlock();
+    collect_garbage();
+    bql_lock();
+    qatomic_set(&rcu_asked, false);
+}
+
+/* This thread and RCU's are never in their event loops. */
+static void collect_now_and_then(void)
+{
+    static struct rcu_head head;
+    static int64_t last;
+    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+
+    if (!last) {
+        last = now;
+    }
+    if (now - last < COLLECT_EVERY_MS) {
+        return;
+    }
+    last = now;
+    doing(DOING_GC);
+    collect_garbage();
+    if (!qatomic_xchg(&rcu_asked, true)) {
+        call_rcu1(&head, collect_on_rcu_thread);
+    }
+}
 #endif
 
 int qemu_init_main_loop(Error **errp)
@@ -316,6 +374,7 @@ static int os_host_main_loop_wait(int64_t timeout)
     replay_mutex_unlock();
 
 #ifdef EMSCRIPTEN
+    collect_now_and_then();
     doing_set(DOING_MAIN_UNTIL, timeout < 0 ? -1 : (g_get_real_time() / 1000 + timeout / SCALE_MS) & INT32_MAX);
 #endif
     doing(DOING_SLEEP);
