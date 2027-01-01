@@ -290,6 +290,8 @@ bool ios_bb_submit_sms_pdu(IosBbCore *bb, const uint8_t *pdu, size_t len,
 #define IOS_BB_PDP_IP  "10.0.2.15"
 #define IOS_BB_PDP_DNS "10.0.2.3"
 bool ios_bb_data_input(IosBbCore *bb, const uint8_t *pkt, size_t len);
+/* Whether it can take one more: else the network keeps it, and the answers to commands still get through. */
+bool ios_bb_data_room(const IosBbCore *bb);
 
 /* H5 packet CRC as the Apple kext computes it (golden vector "123456789" -> 0xf689). */
 uint16_t ios_bb_h5_crc(const uint8_t *p, size_t n);
