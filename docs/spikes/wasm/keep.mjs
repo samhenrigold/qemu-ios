@@ -27,6 +27,9 @@ async function files() {
   const root = await navigator.storage.getDirectory();
   return device.id === FIRST ? root : root.getDirectoryHandle(device.id, { create: true });
 }
+// The .ipa of each installed app, by its bundle.
+const IPAS = 'ipas';
+export const ipaFiles = async () => (await files()).getDirectoryHandle(IPAS, { create: true });
 export const digest = async (bytes) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
 
 async function describe(root, name, size = HEAD) {
@@ -481,6 +484,7 @@ export function eraseButton(erase) {
     await erase();
     const apps = await caches.open('installed');
     for (const { url } of await apps.keys()) if (new URL(url).pathname.startsWith(appsPlace())) await apps.delete(url);
+    await (await files()).removeEntry(IPAS, { recursive: true }).catch(() => {});
     location.reload();
   };
   return button;

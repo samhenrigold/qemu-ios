@@ -251,6 +251,9 @@ archive`: all of legacystore.app beside the iPod (archive.mjs, archive.css), and
 - Some builds say that they run on 3.1 and need iOS 4 (Doodle Jump 3.6.1). In place of one, the newest build that asks for
   an older iOS is installed, and its row says which version that is.
 - Installed apps come back on the next visit, with what they saved (the next section).
+- An .ipa is received by a worker (receive.mjs), into the browser's private files (`ipas/BUNDLE`) where there are any, and unpacked
+  from there. With Talking Tom Cat, 52.5 MB, WebKit's process for the page went from 716 to 769 MB at most while it installed, and
+  before, with the .ipa in the page's memory, to 1206.
 
 ## Keeping the iPod between visits
 

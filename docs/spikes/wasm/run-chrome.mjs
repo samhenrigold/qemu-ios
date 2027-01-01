@@ -100,6 +100,8 @@ const routes = new Map([
   ['/controls.mjs', path.join(here, 'controls.mjs')],
   ['/carrier.mjs', path.join(here, 'carrier.mjs')],
   ['/ipa.mjs', path.join(here, 'ipa.mjs')],
+  ['/receive.mjs', path.join(here, 'receive.mjs')],
+  ['/sha1.mjs', path.join(here, 'sha1.mjs')],
   ['/network.mjs', path.join(here, 'network.mjs')],
   ['/services.mjs', path.join(here, 'services.mjs')],
   ['/warm-programs.mjs', path.join(here, 'warm-programs.mjs')],
