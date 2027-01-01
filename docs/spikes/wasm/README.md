@@ -319,8 +319,8 @@ put in the guest at the start: apps opened after that have it, SpringBoard keeps
 
 `WEB=any` for the server gives the guest a network, as `play.sh devices` does: Safari opens any address, and apps reach what they ask for.
 Without it the emulator has no network card, the page makes no network, and `/net` is not there. A device whose machine has wifi=off has none either way:
-the iPod touch 1G, the 3G, and an iPhone of a Home state from before its card.
-- The first iPhone's modem can carry the network too: with `-netdev user,id=cell0` Weather loads over EDGE. After that the phone had no service, once, so it is not on.
+the iPod touch 1G and the 3G. An iPhone of a Home state from before its card has EDGE.
+- The first iPhone also has EDGE, by its modem (cell0): one kept from before its Wi-Fi card has a network that way, and one with the card where Wi-Fi is off.
 - The emulator hands the guest's Ethernet frames to the page (net/web.c) and the page is the network (network.mjs): an address by DHCP,
   names, and the end of each connection to the proxy of the guest's PAC or to a port where a web server can be. The guest asks for
   an address by itself. The Home states of 3.1.3 and 4.2.1 need no change, nor do iPods that were kept while the network was off. 1.0 needs a

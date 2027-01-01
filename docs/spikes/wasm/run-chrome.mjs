@@ -134,11 +134,13 @@ for (const d of homes) {
   const machine = d.args.indexOf('-M') + 1, on = answer && !d.args[machine].includes(',wifi=off');  // a state without the card (machine.py) stays without a network
   if (on) d.args[machine] = `${d.args[machine].replace(',wifi=on', '')},wifi=on`;
   if (on) d.args.push('-netdev', 'user,id=wifi0');
+  const edge = answer && d.args[machine].startsWith('iPhone-2G');  // its modem's own line, which no saved state knows of
+  if (edge) d.args.push('-netdev', 'user,id=cell0');
   const symbols = d.symbols && `/${d.at}/symbols.txt`;
   if (symbols) routes.set(symbols, d.symbols);
   if (process.env.SPIKE_KEEP) d.env.SPIKE_KEEP = process.env.SPIKE_KEEP;
   const bytes = [...d.files, path.join(build, 'qemu-system-arm.wasm')].reduce((sum, f) => sum + fs.statSync(f).size, d.stateSize ?? 0);
-  d.manifest = JSON.stringify({ ...d, relay: on ? '/net' : undefined, bytes, identity: identity(d), goesOn: goesOn(d), home: d.state && hashOf(d.state), disks: Object.keys(disks), olds, symbols, devices, archive: through ? '/archive' : site });
+  d.manifest = JSON.stringify({ ...d, relay: on || edge ? '/net' : undefined, bytes, identity: identity(d), goesOn: goesOn(d), home: d.state && hashOf(d.state), disks: Object.keys(disks), olds, symbols, devices, archive: through ? '/archive' : site });
   d.chips = Object.entries(d.paged).map(([f, size]) => ({ fd: fs.openSync(f), pages: size / d.device.nandPage }));
 }
 const [roundTrip, mbit, all] = (process.env.NET ?? '0:Infinity').split(':').map((s) => (s === 'all' ? true : Number(s)));
