@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import test from 'node:test';
-import { appStream } from './ipa.mjs';
+import { appStream, facing, refusal } from './ipa.mjs';
 
 const zip = (code) => new Blob([execFileSync('python3', ['-c', `
 import io, struct, sys, zipfile
@@ -45,5 +45,42 @@ test('an entry longer or shorter than the directory says ends the stream', async
   for (const size of [99999, 100001]) {
     bytes.writeUInt32LE(size, bytes.lastIndexOf('PK\x01\x02') + 24);
     await assert.rejects(stream(new Blob([bytes])), /wrong size/);
+  }
+});
+
+const executable = `
+def macho(crypt=0, subtype=6, library='/usr/lib/libSystem.B.dylib', symbol='_OBJC_CLASS_$_NSObject', desc=0x100):
+    path = library.encode() + b'\\0' * (32 - len(library)); name = b'\\0' + symbol.encode() + b'\\0'
+    commands = struct.pack('<6I', 12, 56, 24, 0, 0, 0) + path + struct.pack('<5I', 0x21, 20, 0, 0, crypt)
+    at = 28 + len(commands) + 24
+    commands += struct.pack('<6I', 2, 24, at, 1, at + 12, len(name))
+    return struct.pack('<7I', 0xfeedface, 12, subtype, 2, 3, len(commands), 0) + commands + struct.pack('<IBBHI', 1, 1, 0, desc, 0) + name + b'\\0' * 4096`;
+const system = new Set(['/usr/lib/libSystem.B.dylib', '_OBJC_CLASS_$_NSObject']);
+for (const [options, reason] of [
+  ['', undefined],
+  ['crypt=1', 'Encrypted'],
+  ['subtype=9', 'Needs a newer device'],
+  [`library='/usr/lib/new.dylib'`, 'Needs a newer iOS'],
+  [`symbol='_OBJC_CLASS_$_New'`, 'Needs a newer iOS'],
+  [`symbol='_OBJC_CLASS_$_New', desc=0x140`, undefined],
+  [`symbol='_new_function'`, undefined],
+]) {
+  test(`an executable with ${options || 'nothing unusual'}: ${reason ?? 'starts'}`, async () => {
+    assert.equal(await refusal(zip(`${executable}\nz.writestr('Payload/A.app/A', macho(${options})); z.writestr('Payload/A.app/a.png', 'x' * 5000)`), system), reason);
+  });
+}
+
+test('which way up an app starts, from either kind of property list', async () => {
+  for (const format of ['XML', 'BINARY']) for (const [keys, turn] of [
+    [`UIInterfaceOrientation='UIInterfaceOrientationLandscapeRight'`, 90],
+    [`UIInterfaceOrientation='UIInterfaceOrientationLandscapeLeft', UISupportedInterfaceOrientations=['UIInterfaceOrientationPortrait']`, 270],
+    [`UISupportedInterfaceOrientations=['UIInterfaceOrientationLandscapeLeft', 'UIInterfaceOrientationLandscapeRight']`, 270],
+    [`UISupportedInterfaceOrientations=['UIInterfaceOrientationPortrait', 'UIInterfaceOrientationLandscapeRight']`, undefined],
+    [`UIInterfaceOrientation='UIInterfaceOrientationPortrait'`, undefined],
+    [`CFBundleName='\u00e9', CFBundleIconFiles=['a'] * 300`, undefined],
+  ]) {
+    const ipa = zip(`import plistlib
+z.writestr('Payload/A.app/Info.plist', plistlib.dumps(dict(CFBundleIdentifier='a.b', ${keys}), fmt=plistlib.FMT_${format}))`);
+    assert.deepEqual(await facing(ipa), { bundle: 'a.b', turn }, `${format} ${keys}`);
   }
 });

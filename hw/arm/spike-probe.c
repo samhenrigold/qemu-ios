@@ -44,6 +44,7 @@
 static QEMUTimer *probe_timer;
 static int64_t probe_start;
 static double probe_quit_at;
+static bool live_held;            /* the page is out of sight: only it lets the machine go on */
 
 static double probe_screen(const char *ppm)
 {
@@ -275,7 +276,6 @@ EMSCRIPTEN_KEEPALIVE bool spike_send(int op, double buffer, int length)
 }
 
 static int live_tells;
-static bool live_held;
 static int64_t live_tells_from;
 
 static void live_hold(bool hold)
@@ -455,7 +455,7 @@ static void probe_tick(void *opaque)
             icount_enabled() ? icount_get_raw() : (int64_t)-1,
             qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9, luma);
     /* A state saved paused (as the helper's Stop saves) loads paused: SPIKE_CONT runs it. */
-    if (getenv("SPIKE_CONT") && runstate_check(RUN_STATE_PAUSED)) {
+    if (getenv("SPIKE_CONT") && runstate_check(RUN_STATE_PAUSED) && !live_held) {
         if (!strstr(script_next ?: "", ":p")) {
             tb_trace_preload(first_cpu); /* before the guest runs, not at a time in the script */
         }

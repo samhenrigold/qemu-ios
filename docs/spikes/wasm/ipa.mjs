@@ -56,8 +56,7 @@ function thin(bytes) {
   return bytes;
 }
 
-// Yields { bytes }, and { total } first: at most that many bytes of files follow. The app's executable has { program: true }.
-export async function* appStream(ipa) {
+async function appFiles(ipa) {
   const files = [];
   let app;
   for (const e of await entries(ipa)) {
@@ -70,6 +69,109 @@ export async function* appStream(ipa) {
     files.push({ ...e, path: `${bundle}/${path}` });
   }
   if (!app) throw new Error('no app in it');
+  return { app, files };
+}
+
+// What stops an executable from starting on 3.1.3, or undefined. A function it lacks only stops it when it is called, and
+// linkers don't always mark those.
+// shortcut: a missing constant goes unnoticed, read the relocations if an app that does not open is ever due to one
+const NEEDED_AT_START = /^_OBJC_|^__NSConcrete/;
+function flaw(code, system) {
+  const view = new DataView(code.buffer, code.byteOffset, code.length), u32 = (at) => view.getUint32(at, true);
+  if (u32(0) !== 0xfeedface || (u32(8) & 0xffffff) > 6) return 'Needs a newer device';
+  const string = (at) => text.decode(code.subarray(at, code.indexOf(0, at)));
+  const libraries = [];
+  let symbols;
+  for (let i = 0, at = 28; i < u32(16); i++, at += u32(at + 4)) {
+    const command = u32(at);
+    if (command === 0x21 && u32(at + 16)) return 'Encrypted';
+    if (command === 2) symbols = at;
+    if ([0xc, 0x80000018, 0x8000001f].includes(command)) libraries.push({ path: string(at + u32(at + 8)), weak: command === 0x80000018 });
+    if (u32(at + 4) < 8) throw new Error('damaged executable');
+  }
+  if (!system) return;
+  const elsewhere = ({ path, weak }) => weak || path.startsWith('@');
+  if (libraries.some((l) => !elsewhere(l) && !system.has(l.path))) return 'Needs a newer iOS';
+  for (let i = 0; symbols && i < u32(symbols + 12); i++) {
+    const at = u32(symbols + 8) + 12 * i, kind = code[at + 4], use = view.getUint16(at + 6, true);
+    const imported = (kind & 0xef) === 1, weak = use & 0x40, library = libraries[(use >> 8) - 1];
+    if (!imported || weak || (library && elsewhere(library))) continue;
+    const name = string(u32(symbols + 16) + u32(at));
+    if (NEEDED_AT_START.test(name) && !system.has(name)) return 'Needs a newer iOS';
+  }
+}
+
+const MOST = 1 << 30;  // bytes unpacked: what the guest writes stays in the page's memory
+
+// Why an app is not worth installing, or undefined: appStream() repairs a missing execute bit and a misaligned armv6 slice.
+// system: a Set of the lines of symbols.py.
+export async function refusal(ipa, system) {
+  const { app, files } = await appFiles(ipa), flaws = [];
+  if (files.reduce((sum, f) => sum + f.size, 0) > MOST) return 'Too large';
+  for (const f of files) {
+    if (f.size < 4096 || f.path.indexOf('/', app.length + 1) > 0) continue;
+    const chunks = content(ipa, f), first = (await chunks.next()).value, magic = new DataView(first.buffer, first.byteOffset).getUint32(0);
+    if (magic !== 0xcafebabe && magic !== 0xcefaedfe) {
+      await chunks.return();
+      continue;
+    }
+    const whole = [first];
+    for await (const bytes of chunks) whole.push(bytes);
+    const code = thin(new Uint8Array(await new Blob(whole).arrayBuffer()));
+    if (new DataView(code.buffer, code.byteOffset).getUint32(12, true) !== 2 && code[0] === 0xce) continue;  // a library
+    flaws.push(flaw(code, system));
+  }
+  if (!flaws.length) throw new Error('no executable in it');
+  return flaws.every(Boolean) ? flaws[0] : undefined;
+}
+
+// The values of a property list's top level that are a string or a list of strings.
+export function plist(bytes) {
+  const words = {}, view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+  if (text.decode(bytes.subarray(0, 6)) !== 'bplist') {
+    const strings = (s) => [...s.matchAll(/<string>([^<]*)<\/string>/g)].map((m) => m[1]);
+    for (const [, key, one, list] of text.decode(bytes).matchAll(/<key>([^<]*)<\/key>\s*(?:(<string>[^<]*<\/string>)|<array>(.*?)<\/array>)/gs)) words[key] ??= one ? strings(one)[0] : strings(list);
+    return words;
+  }
+  const number = (at, size) => bytes.subarray(at, at + size).reduce((n, b) => n * 256 + b, 0), end = bytes.length - 32;
+  const offsetSize = bytes[end + 6], size = bytes[end + 7], top = number(end + 16, 8), offsets = number(end + 24, 8);
+  function read(index, deep = 0) {
+    let at = number(offsets + index * offsetSize, offsetSize), count = bytes[at] & 15;
+    const kind = bytes[at++] >> 4;
+    if (count === 15 && kind > 3) {
+      const wide = 1 << (bytes[at++] & 15);
+      count = number(at, wide);
+      at += wide;
+    }
+    if (at + count > bytes.length) throw new Error('damaged property list');
+    const inside = (from) => Array.from({ length: count }, (_, i) => read(number(at + (from + i) * size, size), deep + 1));
+    if (kind === 5) return text.decode(bytes.subarray(at, at + count));
+    if (kind === 6) return String.fromCharCode(...Array.from({ length: count }, (_, i) => view.getUint16(at + 2 * i)));
+    if (kind > 9 && count > (deep ? 16 : 1000)) return;  // not one an app needs, and each entry may be as large
+    if (kind === 10 && deep === 1) return inside(0).filter((v) => typeof v === 'string');
+    if (kind === 13 && !deep) {
+      const values = inside(count);
+      return Object.fromEntries(inside(0).map((key, i) => [key, values[i]]));
+    }
+  }
+  return read(top) ?? {};
+}
+
+// The app's bundle, and the degrees its picture is turned by from its loading picture on, where it says it runs on its side:
+// 90 with Home on the right, 270 with Home on the left.
+export function sideways({ CFBundleIdentifier: bundle, UIInterfaceOrientation: first, UISupportedInterfaceOrientations: all }) {
+  const turns = { UIInterfaceOrientationLandscapeRight: 90, UIInterfaceOrientationLandscapeLeft: 270 };
+  return { bundle, turn: turns[first] ?? (Array.isArray(all) && all.every((o) => turns[o]) ? turns[all[0]] : undefined) };
+}
+export async function facing(ipa) {
+  const { app, files } = await appFiles(ipa), info = files.find((f) => f.path === `${app}/Info.plist` && f.size < 1 << 20), parts = [];
+  for await (const bytes of content(ipa, info)) parts.push(bytes);
+  return sideways(plist(new Uint8Array(await new Blob(parts).arrayBuffer())));
+}
+
+// Yields { bytes }, and { total } first: at most that many bytes of files follow. The app's executable has { program: true }.
+export async function* appStream(ipa) {
+  const { app, files } = await appFiles(ipa);
   const total = files.reduce((sum, f) => sum + f.size, 0);
   yield { total, bytes: encode(`${total} ${app}\n`) };
   for (const f of files) {
