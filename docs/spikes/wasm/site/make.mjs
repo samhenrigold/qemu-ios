@@ -201,7 +201,6 @@ const left = [...html.matchAll(/(?:from|import\(|Worker\(|addModule\()\s*['"`](?
 if (left.length) throw new Error(`the page still asks for ${left}`);
 write('index.html', html);
 write('again.html', '<!doctype html><script>location.replace(`/${location.hash}`)</script>\n');
-write('robots.txt', 'User-agent: *\nDisallow: /\n');
 write('x/site.json', JSON.stringify(site));
 const FOR_EVER = '  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable';
 write('_headers', `/*
