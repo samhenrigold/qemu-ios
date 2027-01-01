@@ -65,7 +65,8 @@ static void isl29003dl_update_timer(ISL29003DLState *s)
         timer_del(s->timer);
         s->out_count = 0;
     } else if (!timer_pending(s->timer)) {
-        timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + isl29003dl_conversion_ns(s));
+        timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                            isl29003dl_conversion_ns(s) * (s->out_count == 16 ? s->steady : 1));
     }
 }
 
@@ -193,6 +194,7 @@ static void isl29003dl_finalize(Object *obj)
 static const Property isl29003dl_properties[] = {
     /* The n72 DT's external-scaling-resistor-ohm. */
     DEFINE_PROP_UINT32("rext", ISL29003DLState, rext, 499000),
+    DEFINE_PROP_UINT32("steady", ISL29003DLState, steady, 1),
 };
 
 static int isl29003dl_post_load(void *opaque, int version_id)
