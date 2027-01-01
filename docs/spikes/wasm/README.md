@@ -213,7 +213,19 @@ archive`: all of legacystore.app beside the iPod (archive.mjs, archive.css), and
   or needs a library, class or block runtime that 3.1.3 lacks.
 - Some builds say that they run on 3.1 and need iOS 4 (Doodle Jump 3.6.1). In place of one, the newest build that asks for
   an older iOS is installed, and its row says which version that is.
-- Installed apps come back on the next visit, without what they saved.
+- Installed apps come back on the next visit, with what they saved (the next section).
+
+## Keeping the iPod between visits
+
+keep.mjs (SPIKE_KEEP=1, as play.sh's archive and devices have it) keeps a device in the browser's private files when the page
+is hidden and when the visitor rests. It loads again in the build and the saved state it was made with, and in no other.
+- **A new build:** the apps come back by themselves, and rescue.mjs gives them what they had saved. It reads that from the
+  old device's disk: what the visitor's browser has of it, over the disk of the saved state the device came from.
+- **So a site has to keep every saved state's disk that it ever served, for good, and serve it at /ID/nand,** where ID is the
+  SHA-256 of its state.bin, which each save names as `home`. Without it nothing can be read, and what visitors' apps had
+  saved is lost. `DISKS=DIR` is that directory here (run-chrome.mjs): page-home-NAME with state.bin and nand. Before
+  `home` was in a save, there was `identity` alone, build and state together: for those DIR needs the build too, build-NAME.
+- Only the iPod touch 2G's storage can be read this way. The system's own apps (Notes, photos) are not given theirs yet.
 
 ## Loading the page again
 

@@ -213,7 +213,11 @@ export function showArchive(guest, { archive, symbols, env, device, devices }, l
       tool ??= await read(`/f${env.IT_INSTALL}`);
       // One that comes back makes way for what the visitor asks for, and starts again after it.
       const later = () => guest.playing() && !hurry, givesWay = () => hurry && opening !== app.bundle_id;
-      const turn = last.then(() => guest.install(stream, getApp, tool, before && later, before && givesWay));
+      const turn = last.then(async () => {
+        const said = await guest.install(stream, getApp, tool, before && later, before && givesWay);
+        const files = await guest.giveBack(app.bundle_id, tool).catch((e) => log(`page: ${app.name}'s files: ${e.message}`));
+        return files ? `${said}; ${files} files of its own given back` : said;
+      });
       last = turn.catch(() => {});
       const said = await turn;
       say(app, { text: 'Open', about: app.about });

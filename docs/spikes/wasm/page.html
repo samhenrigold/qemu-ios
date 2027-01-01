@@ -48,6 +48,7 @@ import { fitScreen, GLASS, takeControls } from './controls.mjs';
 import { fetchManifest, kindOf, nameOf } from './devices.mjs';
 import { COLLECT_EVERY_MS, collectGarbage } from './collect.mjs';
 import { connect } from './hooks.mjs';
+import { bringBack, byBundle } from './rescue.mjs';
 
 if (leaving) await new Promise(() => {});
 
@@ -155,12 +156,15 @@ function fetchRun(place, count) {
   fetches.ms += performance.now() - t;
   return bytes;
 }
-async function fetchPages(place, count) {
+const fetchPages = (place, count) => pagesFrom(NAND, place, count).then((pages) => {
+  fetches.ahead += count;
+  return pages;
+});
+async function pagesFrom(url, place, count) {
   const start = place * PAGE;
   // Not in the browser's cache: Chrome lets one request at a time at a cached address, and the guest's would wait too.
-  const reply = await fetch(NAND, { priority: 'low', cache: 'no-store', headers: { Range: `bytes=${start}-${start + count * PAGE - 1}` } });
+  const reply = await fetch(url, { priority: 'low', cache: 'no-store', headers: { Range: `bytes=${start}-${start + count * PAGE - 1}` } });
   if (reply.status !== 206) throw new Error(`the NAND: ${reply.status}`);
-  fetches.ahead += count;
   return new Uint8Array(await reply.arrayBuffer());
 }
 const nand = new Nand(chips.length, chips[0]?.[1], NAND_KEPT / PAGE, fetchRun, PAGE);
@@ -421,7 +425,16 @@ if (man.env.SPIKE_LIVE) {  // the page is played by hand
   new ResizeObserver(() => requestAnimationFrame(fitScreen)).observe(document.body);
   takeControls(M, man, log);
   connect(guest, M, man, log);
-  if (keeps) keepIpod(guest, { M, FS, withOps, nand, blank: nand.erased, nor, identity: man.identity, kept, log, quiet: () => audio.silent });
+  const keep = () => keepIpod(guest, { M, FS, withOps, nand, blank: nand.erased, nor, identity: man.identity, home: man.home, kept, log, quiet: () => audio.silent });
+  if (kept) {
+    guest.stash = byBundle();
+    keep();
+  }
+  else if (keeps) {
+    const back = bringBack(man, nand.erased, (id) => (place, count) => pagesFrom(`/${id}/nand`, place, count), log);
+    guest.stash = back.then((files) => files || new Map());
+    back.then((files) => files && keep());  // else nothing takes the old one's place in this visit
+  }
 }
 if (man.env.SPIKE_RECORD) import('./record.mjs').then(({ record }) => record(guest, man, log, nand));
 else if (man.apps) listApps(guest, man, log, collectGarbage);

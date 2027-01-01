@@ -134,17 +134,17 @@ export class Guest {
     for (const stream of open) await this.endStream(stream);
   }
 
-  // getApp(onProgress) downloads the .ipa: the installer is started first, for it is what fills the icon's bar. While
-  // later() says so, the guest gets no more of the app; once givesWay() does, its installer ends, and this throws GAVE_WAY.
-  async install(stream, getApp, tool, later, givesWay) {
+  // Runs the installer, which reads what feed(write) writes. While later() says so, the guest gets no more of it; once
+  // givesWay() does, its installer ends, and this throws GAVE_WAY.
+  async #pour(stream, args, tool, feed, later, givesWay) {
     if (!this.#hasTool) await this.agent(`put ${TOOL} 755`, tool);
     this.#hasTool = true;
     const answer = this.#answer('stream');
-    let outcome, shown = -1, blocks;
+    let outcome;
     this.#taken = 0;
     answer.then((said) => { outcome = said; });
     await this.send('n', null, stream);
-    await this.agent('spawn', new TextEncoder().encode(`${TOOL}\0${stream}\0`));
+    await this.agent('spawn', new TextEncoder().encode([TOOL, stream, ...args, ''].join('\0')));
     const piece = new Uint8Array(PIECE);
     let filled = 0, sent = 0;
     const flush = async () => {
@@ -155,25 +155,20 @@ export class Guest {
       sent += filled;
       filled = 0;
     };
-    try {
-      this.downloads++;
-      const ipa = await getApp((part) => {
-        const percent = Math.floor(part * 100), line = new TextEncoder().encode(`% ${percent}\n`);
-        if (percent === shown) return;
-        shown = percent;
-        sent += line.length;
-        this.send('b', line);
-      }).finally(() => { this.downloads--; });
-      await this.learnFacing(ipa);
-      for await (const { bytes, program } of appStream(ipa, this.cpu)) {
-        if (program) blocks = this.#recorded(bytes).catch(() => {});
-        for (let at = 0; at < bytes.length && !outcome;) {
-          const n = Math.min(PIECE - filled, bytes.length - at);
-          piece.set(bytes.subarray(at, at + n), filled);
-          at += n;
-          if ((filled += n) === PIECE) await flush();
-        }
+    const write = async (bytes) => {
+      for (let at = 0; at < bytes.length && !outcome;) {
+        const n = Math.min(PIECE - filled, bytes.length - at);
+        piece.set(bytes.subarray(at, at + n), filled);
+        at += n;
+        if ((filled += n) === PIECE) await flush();
       }
+    };
+    const now = (bytes) => {
+      sent += bytes.length;
+      this.send('b', bytes);
+    };
+    try {
+      await feed(write, now);
       await flush();
       await this.#until(() => outcome, later);
     } catch (e) {
@@ -182,9 +177,60 @@ export class Guest {
     }
     const { status, text } = outcome;
     if (status) throw new Error(`install: ${status} ${text}`);
+    return text;
+  }
+
+  // getApp(onProgress) downloads the .ipa: the installer is started first, for it is what fills the icon's bar.
+  async install(stream, getApp, tool, later, givesWay) {
+    let shown = -1, blocks;
+    const text = await this.#pour(stream, [], tool, async (write, now) => {
+      this.downloads++;
+      const ipa = await getApp((part) => {
+        const percent = Math.floor(part * 100);
+        if (percent === shown) return;
+        shown = percent;
+        now(new TextEncoder().encode(`% ${percent}\n`));
+      }).finally(() => { this.downloads--; });
+      await this.learnFacing(ipa);
+      for await (const { bytes, program } of appStream(ipa, this.cpu)) {
+        if (program) blocks = this.#recorded(bytes).catch(() => {});
+        await write(bytes);
+      }
+    }, later, givesWay);
     const set = await blocks;
     if (set) await this.send('t', set);  // now: the guest's memory is searched once for the app's code
     return `${text} blocks=${set ? set.length : 0}`;
+  }
+
+  // What an app had saved in an iPod of another build (rescue.mjs), by its bundle: a promise. And who has it back.
+  stash = Promise.resolve(new Map());
+  given = new Set();
+
+  // Right after its installation: not while it runs, for the files take the place of those it has open.
+  async giveBack(bundle, tool) {
+    const files = (await this.stash).get(bundle);
+    if (!files) return;
+    for (let i = 0; (await this.agent('frontmost')).startsWith(`${bundle}\n`); i++) {
+      if (i === 60) throw new Error('it is open');
+      await new Promise((done) => setTimeout(done, 1000));
+    }
+    const stream = this.newStream(), line = (text) => new TextEncoder().encode(`${text}\n`), size = files.reduce((sum, f) => sum + f.size, 0);
+    try {
+      await this.#pour(stream, [bundle], tool, async (write) => {
+        await write(line(`${size} files.app`));
+        for (const f of files) {
+          const bytes = await f.read();
+          await write(line(`${f.size} - files.app/${f.path}`));
+          await write(bytes);
+        }
+        await write(line('.'));
+      });
+      (await this.stash).delete(bundle);
+      this.given.add(bundle);
+    } finally {
+      this.streams.open.delete(stream);
+    }
+    return files.length;
   }
 }
 

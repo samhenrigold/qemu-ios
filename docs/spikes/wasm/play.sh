@@ -30,7 +30,7 @@ if [ "$1" = devices ]; then
     LIST+=${LIST:+,}$W/run/devices-$id.json
   done
   echo "http://127.0.0.1:$PORT/"
-  SPIKE_KEEP=1 DEVICES=$LIST ARCHIVE=${ARCHIVE:-https://legacystore.app} SETS=$W/sets/apps SERVE=$PORT exec node run-chrome.mjs "$BUILD/qemu-system-arm.mjs"
+  SPIKE_KEEP=1 DISKS=${DISKS-$W/keep-forever} DEVICES=$LIST ARCHIVE=${ARCHIVE:-https://legacystore.app} SETS=$W/sets/apps SERVE=$PORT exec node run-chrome.mjs "$BUILD/qemu-system-arm.mjs"
 fi
 for app; do
   # A state saved with the music decoders, at a better place to start, where there is one.
@@ -44,7 +44,7 @@ for app; do
     [ "$app" = install ] && LIST=${APPS:-$W/install/apps.json} || SITE=${ARCHIVE:-https://legacystore.app}
     T=${TOOLS:-$W/tools}  # built from contrib/it-install, it-region and it-media
     export IT_INSTALL=$T/it_install IT_REGION=$T/it_region IT_PHOTO=$T/itphoto IT_MEDIA=$T/itmedia SETS=$W/sets/apps
-    [ "$app" = archive ] && export SPIKE_KEEP=1   # the iPod is kept between visits (keep.mjs)
+    [ "$app" = archive ] && export SPIKE_KEEP=1 DISKS=${DISKS-$W/keep-forever}   # the iPod is kept between visits (keep.mjs)
   fi
   [ -f "$BLOCKS" ] && export IT_TB_PRELOAD=$BLOCKS || unset IT_TB_PRELOAD
   [ -f "${BLOCKS%.tbs}.jsonl" ] && export IT_WEBGL_PROGRAMS=${BLOCKS%.tbs}.jsonl || unset IT_WEBGL_PROGRAMS

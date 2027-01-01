@@ -65,6 +65,8 @@ const routes = new Map([
   ['/apps.mjs', path.join(here, 'apps.mjs')],
   ['/hooks.mjs', path.join(here, 'hooks.mjs')],
   ['/keep.mjs', path.join(here, 'keep.mjs')],
+  ['/rescue.mjs', path.join(here, 'rescue.mjs')],
+  ['/disk.mjs', path.join(here, 'disk.mjs')],
   ['/controls.mjs', path.join(here, 'controls.mjs')],
   ['/ipa.mjs', path.join(here, 'ipa.mjs')],
   ['/warm-programs.mjs', path.join(here, 'warm-programs.mjs')],
@@ -79,14 +81,27 @@ const routes = new Map([
   ...served.flatMap(({ files, state, env, apps }) => [...files, state, env.SPIKE_NAND, ...(apps || []).flatMap((a) => [a.file, a.icon])].filter(Boolean)).map((f) => [`/f${f}`, f]),
 ]);
 // What a kept device (keep.mjs) has to come from: this build and its saved state, by what is in them, so that a copy does.
-const identity = ({ state }) => [path.join(build, 'qemu-system-arm.wasm'), ...(state ? [state] : [])].reduce((hash, file) => hash.update(fs.readFileSync(file)), crypto.createHash('sha256')).digest('hex');
+const hashOf = (...files) => files.reduce((hash, file) => hash.update(fs.readFileSync(file)), crypto.createHash('sha256')).digest('hex');
+const identity = ({ state }) => hashOf(path.join(build, 'qemu-system-arm.wasm'), ...(state ? [state] : []));
+// DISKS=DIR has the saved states that were served before, page-home-NAME, and each one's first build, build-NAME: the page
+// reads what apps saved from a kept device of an older build (rescue.mjs), which has only what was written over its state's
+// disk. The states a save names by their contents; the first saves named only build and state together.
+const disks = {}, olds = {};
+for (const name of process.env.DISKS ? fs.readdirSync(process.env.DISKS) : []) {
+  const dir = path.join(process.env.DISKS, name), state = path.join(dir, 'state.bin'), made = path.join(process.env.DISKS, name.replace(/^page-home-/, 'build-'), 'qemu-system-arm.wasm');
+  if (!name.startsWith('page-home-') || !fs.existsSync(state)) continue;
+  const home = hashOf(state), nand = path.join(dir, 'nand'), chips = fs.readdirSync(nand).filter((f) => f.endsWith('.pages')).sort(), { page_bytes, spare_bytes } = JSON.parse(fs.readFileSync(path.join(nand, 'geometry.json')));
+  const nandPage = page_bytes + spare_bytes;
+  disks[home] = { device: { id: home, nandPage }, chips: chips.map((f) => ({ fd: fs.openSync(path.join(nand, f)), pages: fs.statSync(path.join(nand, f)).size / nandPage })) };
+  if (fs.existsSync(made)) olds[hashOf(made, state)] = home;
+}
 // The NAND in the order of paged-file.mjs, as a site would serve it from one file.
 // NET=MS:MBIT serves it as over a line with that round trip and speed.
 for (const d of served) {
   const symbols = d.symbols && `/${d.device.id}/symbols.txt`;
   if (symbols) routes.set(symbols, d.symbols);
   if (process.env.SPIKE_KEEP) d.env.SPIKE_KEEP = process.env.SPIKE_KEEP;
-  d.manifest = JSON.stringify({ ...d, identity: identity(d), symbols, devices, archive: through ? '/archive' : site });
+  d.manifest = JSON.stringify({ ...d, identity: identity(d), home: d.state && hashOf(d.state), disks: Object.keys(disks), olds, symbols, devices, archive: through ? '/archive' : site });
   d.chips = Object.entries(d.paged).map(([f, size]) => ({ fd: fs.openSync(f), pages: size / d.device.nandPage }));
 }
 const [roundTrip, mbit] = (process.env.NET ?? '0:Infinity').split(':').map(Number);
@@ -161,7 +176,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   const [, id, asked] = /^\/(?:([\w-]+)\/)?(manifest\.json|nand)$/.exec(url) ?? [];
-  const d = id ? served.find(({ device }) => device.id === id) : served[0];
+  const d = id ? served.find(({ device }) => device.id === id) ?? (asked === 'nand' && disks[id]) : served[0];
   if (asked && !d) return res.writeHead(404).end();
   if (asked === 'manifest.json') return res.end(d.manifest);
   if (url === '/alive' && !process.env.SERVE) {

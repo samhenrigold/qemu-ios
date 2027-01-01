@@ -7,8 +7,10 @@ import { COLLECT_EVERY_MS, collectGarbage } from './collect.mjs';
 import { kindOf, leaving } from './devices.mjs';
 
 const SLOTS = ['kept-0', 'kept-1'];
+const STASH = 'kept-files';  // what apps had saved in a kept device of another build (rescue.mjs), until they have it back
 const LOGS = { nand: ['kept-nand-0', 'kept-nand-1'], phys: ['kept-phys-0', 'kept-phys-1'] };
 const HEAD = 256 << 10, MOST_CHUNKS = 400;  // bytes of a description, and the chunks of a log it always has room for
+const STASH_HEAD = 2 << 20;  // the same for the apps' files, of which there can be thousands
 const SLACK = 16 << 20;  // bytes of a log that were written again since, before it is made anew
 const BLOCK = 4 << 20;  // bytes of a part handled at once, so that none needs its size in one piece more than once
 const RAM_PAGE = 4096, MAGIC = 0x6b656570;  // spike-keep.c's
@@ -26,10 +28,10 @@ async function files() {
 }
 const digest = async (bytes) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
 
-async function describe(root, name) {
+async function describe(root, name, size = HEAD) {
   const file = await root.getFileHandle(name).then((h) => h.getFile(), () => null);
   try {
-    const head = new Uint8Array(await file.slice(0, HEAD).arrayBuffer()), about = JSON.parse(new TextDecoder().decode(head.subarray(0, head.indexOf(0))));
+    const head = new Uint8Array(await file.slice(0, size).arrayBuffer()), about = JSON.parse(new TextDecoder().decode(head.subarray(0, head.indexOf(0))));
     return { ...about, name, file };
   } catch {
     return null;
@@ -41,6 +43,23 @@ async function readPart(file, { at, size, sha256 }) {
   const bytes = new Uint8Array(await file.slice(at, at + size).arrayBuffer());
   if (bytes.length !== size || await digest(bytes) !== sha256) throw new Error('not what was written');
   return bytes;
+}
+
+// The newest one of another build, as { identity, home, written }: what it wrote over the disk of its saved state.
+export async function findOld(identity, blank) {
+  const root = await files();
+  for (const about of await described(root)) {
+    if (about.identity === identity || !about.logs) continue;
+    const log = await (await root.getFileHandle(about.logs.nand.name)).getFile(), written = new Map();
+    for (const chunk of about.logs.nand.chunks) unpackPages(await readPart(log, chunk), blank, written);
+    return { identity: about.identity, home: about.home, written };
+  }
+  return null;
+}
+// What is kept for apps: [{ bundle, path, size, read() }].
+export async function stashed() {
+  const about = await describe(await files(), STASH, STASH_HEAD);
+  return about ? about.parts.map(({ bundle, path, ...part }) => ({ bundle, path, size: part.size, read: () => readPart(about.file, part) })) : [];
 }
 
 // The newest whole one, or null: { mem, dev, gl, nor, phys } in blocks, and the NAND's pages as a Map.
@@ -65,7 +84,7 @@ export async function findKept(identity, blank, log) {
 }
 
 export async function eraseKept(...names) {
-  if (!names.length) names = [...SLOTS, ...LOGS.nand, ...LOGS.phys];
+  if (!names.length) names = [...SLOTS, ...LOGS.nand, ...LOGS.phys, STASH];
   const root = await files();
   for (const name of names) {
     await root.removeEntry(name).catch((e) => {
@@ -93,15 +112,16 @@ export function unpackPages(bytes, blank, written) {
 
 // In the worker, which alone can have an access handle. One save: begin(), its blocks and the logs', end().
 class Save {
+  head = HEAD;
   logs = {};
   wrote = 0;
 
-  async begin({ identity, after, streams }) {
+  async begin({ identity, home, after, streams }) {
     this.begun = performance.now();
     this.root = await files();
     const [newest] = await described(this.root), goesOn = after && newest?.at === after && newest.identity === identity;
     if (after && !goesOn) throw new Error('not the save before');  // erased, or another build's
-    this.about = { identity, streams, at: (newest?.at ?? 0) + 1, parts: [], logs: {}, whole: goesOn ? newest.whole : undefined };
+    this.about = { identity, home, streams, at: (newest?.at ?? 0) + 1, parts: [], logs: {}, whole: goesOn ? newest.whole : undefined };
     this.slot = await this.open(SLOTS.find((name) => name !== newest?.name));
     this.slot.write(new Uint8Array(HEAD), { at: 0 });
     this.slot.flush();
@@ -116,7 +136,17 @@ class Save {
   }
 
   async open(name) {
+    this.root ??= await files();
     return (await this.root.getFileHandle(name, { create: true })).createSyncAccessHandle();
+  }
+
+  describe() {
+    const text = new TextEncoder().encode(JSON.stringify(this.about)), head = new Uint8Array(this.head);
+    if (text.length >= this.head) throw new Error('too many parts');
+    head.set(text);
+    this.slot.flush();
+    this.slot.write(head, { at: 0 });
+    this.slot.flush();
   }
 
   async put(handle, bytes, at) {
@@ -150,10 +180,7 @@ class Save {
     const logs = Object.values(this.logs), logged = logs.reduce((sum, l) => sum + l.size, 0), chunks = Math.max(...logs.map((l) => l.chunks.length));
     for (const { handle } of logs) handle.flush();
     this.about.whole ??= logged;
-    const head = new Uint8Array(HEAD), { written, read } = new TextEncoder().encodeInto(JSON.stringify(this.about), head);
-    if (written === HEAD || !read) throw new Error('too many parts');
-    this.slot.write(head, { at: 0 });
-    this.slot.flush();
+    this.describe();
     const wasteful = chunks >= MOST_CHUNKS || logged > 2 * Math.max(this.about.whole, live) + SLACK;
     return { at: wasteful ? undefined : this.about.at, chunks, logged, bytes: this.at, wrote: this.wrote, ms: performance.now() - this.begun };
   }
@@ -162,12 +189,46 @@ class Save {
     for (const handle of [this.slot, ...Object.values(this.logs).map((l) => l.handle)]) handle?.close();
   }
 }
+// The files of apps, in the worker too: begin(), each, end(). A head that is written last, as with a Save.
+class Stash extends Save {
+  head = STASH_HEAD;
+
+  async begin() {
+    this.about = { parts: [] };
+    this.slot = await this.open(STASH);
+    this.slot.write(new Uint8Array(this.head), { at: 0 });
+    this.at = this.head;
+  }
+
+  async file({ bundle, path, bytes }) {
+    const part = bytes.length ? await this.put(this.slot, bytes, this.at) : { at: this.at, size: 0, sha256: await digest(bytes) };
+    this.about.parts.push({ bundle, path, ...part });
+    this.at += part.size;
+  }
+
+  end() {
+    this.describe();
+    return { stashed: this.about.parts.length };
+  }
+}
+// BUNDLES have theirs back.
+async function unstash(bundles) {
+  const root = await files(), about = await describe(root, STASH, STASH_HEAD);
+  const parts = about?.parts.filter(({ bundle }) => !bundles.includes(bundle)) ?? [];
+  if (!parts.length) return eraseKept(STASH);
+  const handle = await (await root.getFileHandle(STASH)).createSyncAccessHandle(), head = new Uint8Array(STASH_HEAD);
+  new TextEncoder().encodeInto(JSON.stringify({ parts }), head);
+  handle.write(head, { at: 0 });
+  handle.flush();
+  handle.close();
+}
 if (globalThis.WorkerGlobalScope && globalThis.name === 'keep') {
   keepIn({ id: location.hash.slice(1) });
   let save, last = Promise.resolve();
   const run = async ({ step, ...data }) => {
     if (step === 'erase') return postMessage(await eraseKept().then(() => ({ erased: true }), (e) => ({ error: `${e}` })));
-    if (step === 'begin') save = new Save();
+    if (step === 'unstash') return unstash(data.bundles).catch(() => {});
+    if (step === 'begin') save = data.files ? new Stash() : new Save();
     let done;
     try {
       if (!save.error) done = await save[step](data);
@@ -233,12 +294,30 @@ export function readOps(blocks) {
   };
 }
 
+// Puts FILES, [{ bundle, path, bytes }], where stashed() finds them, and then forgets the device they came from.
+export async function stash(files) {
+  const worker = new Worker(`/keep.mjs#${device.id}`, { type: 'module', name: 'keep' });
+  try {
+    await new Promise((done, failed) => {
+      worker.onerror = () => failed(new Error('the worker'));
+      worker.onmessage = ({ data }) => (data.error ? failed(new Error(data.error)) : done());
+      worker.postMessage({ step: 'begin', files: true });
+      for (const f of files) worker.postMessage({ step: 'file', ...f });
+      worker.postMessage({ step: 'end' });
+    });
+  } finally {
+    worker.terminate();
+  }
+  await forgetOld();
+}
+export const forgetOld = () => eraseKept(...SLOTS, ...LOGS.nand, ...LOGS.phys);
+
 // save() asks the emulator, which stands still until onKept is done; the NAND's pages follow while it runs, for they are
 // never changed, only replaced.
-function keeper({ guest, onKept, M, FS, withOps, nand, blank, nor, identity, kept, log }) {
+function keeper({ guest, onKept, M, FS, withOps, nand, blank, nor, identity, home, kept, log }) {
   const worker = new Worker(`/keep.mjs#${device.id}`, { type: 'module', name: 'keep' }), tell = (message, ...given) => worker.postMessage(message, given);
   const waiting = [];
-  let after = kept?.at, busy = false, again = false, ended = false, sizes, files, pages;
+  let after = kept?.at, busy = false, again = false, ended = false, given = [], sizes, files, pages;
   const give = (step, name) => (bytes) => {
     sizes[name] = (sizes[name] ?? 0) + bytes.length;
     tell({ step, name, bytes }, bytes.buffer);
@@ -254,7 +333,8 @@ function keeper({ guest, onKept, M, FS, withOps, nand, blank, nor, identity, kep
       withOps(`/keep.${name}`, 0, ops);
       return ops;
     });
-    tell({ step: 'begin', identity, after, streams: { last: guest.streams.last, open: [...guest.streams.open] } });
+    given = [...guest.given];
+    tell({ step: 'begin', identity, home, after, streams: { last: guest.streams.last, open: [...guest.streams.open] } });
   };
   const more = () => {
     if (!pages.length) return tell({ step: 'end', live: nand.written.size * blank.length });
@@ -270,6 +350,10 @@ function keeper({ guest, onKept, M, FS, withOps, nand, blank, nor, identity, kep
     else log(`page: kept ${(data.bytes / 1e6).toFixed(1)} MB in ${data.ms.toFixed(0)} ms, the NAND's logs are ${(data.logged / 1e6).toFixed(1)} MB in ${data.chunks}`);
     if (again || retry) save();
     else if (data.wrote) onKept(data.wrote);
+    if (data.wrote && given.length) {
+      tell({ step: 'unstash', bundles: given });
+      for (const bundle of given) guest.given.delete(bundle);
+    }
     if (!busy) for (const done of waiting.splice(0)) done();
   };
   // COUNT pages of memory as spike-keep.c lists them AT; 0: the emulator could not.
