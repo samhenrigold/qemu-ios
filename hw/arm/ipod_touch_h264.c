@@ -713,7 +713,8 @@ enum { H264_WEB_PICTURES = 4 }; /* a guest that never waits for one gets errors 
 
 /* One decoder for the page. Every picture starts with a key frame, so a damaged one leaves nothing behind, and one whose
  * decoder the browser took away meanwhile is asked of another. WebKit hands out full range and stretches what is not, Chrome
- * keeps what the stream says: whichever the frame has is what the next stream claims, and the values stay as they are. */
+ * keeps what the stream says: whichever the frame has is what the next stream claims, and the values stay as they are.
+ * What is late may still come, when the picture's memory is no longer ours: such a try (`turn`) touches nothing of it. */
 EM_JS(void, h264_web_page, (double picture, double stream, double ends, int count, double pixels, int width, int height, int range, int cabac), {
   const web = Module.h264 ||= { queue: Promise.resolve(), supported: {}, fullRange: false };
   const codec = cabac ? 'avc1.4D4033' : 'avc1.42C033';
@@ -724,7 +725,10 @@ EM_JS(void, h264_web_page, (double picture, double stream, double ends, int coun
     web.frame?.close();
     web.decoder = web.frame = null;
   };
-  const decode = async () => {
+  const decode = async (turn) => {
+    if (!(codec in web.supported)) web.supported[codec] = !!globalThis.VideoDecoder && (await VideoDecoder.isConfigSupported(config)).supported;
+    if (web.turn !== turn) throw new Error('late');
+    if (!web.supported[codec]) return null;
     if (web.codec !== codec || web.decoder?.state !== 'configured') {
       close();
       web.decoder = new VideoDecoder({ output: (frame) => { web.frame?.close(); web.frame = frame; }, error: () => {} });
@@ -738,6 +742,7 @@ EM_JS(void, h264_web_page, (double picture, double stream, double ends, int coun
       from = to;
     }
     await web.decoder.flush();
+    if (web.turn !== turn) throw new Error('late');
     const { frame } = web, luma = width * height;
     web.frame = null;
     try {
@@ -746,11 +751,11 @@ EM_JS(void, h264_web_page, (double picture, double stream, double ends, int coun
         web.fullRange = !web.fullRange;
         throw new Error('range');
       }
-      const size = frame.allocationSize(), out = HEAPU8.subarray(pixels, pixels + luma * 3 / 2);
+      const out = new Uint8Array(luma * 3 / 2);
       if (frame.format === 'NV12') {
         await frame.copyTo(out, { layout: [{ offset: 0, stride: width }, { offset: luma, stride: width }] });
       } else if (frame.format === 'I420') {
-        const planes = new Uint8Array(size);
+        const planes = new Uint8Array(frame.allocationSize());
         const [y, u, v] = await frame.copyTo(planes);
         for (let row = 0; row < height; row++) out.set(planes.subarray(y.offset + row * y.stride, y.offset + row * y.stride + width), row * width);
         for (let row = 0, to = luma; row < height / 2; row++) {
@@ -760,18 +765,19 @@ EM_JS(void, h264_web_page, (double picture, double stream, double ends, int coun
           }
         }
       } else throw new Error(`format ${frame.format}`);
+      return out;
     } finally {
       frame?.close();
     }
   };
   web.queue = web.queue.then(async () => {
-    if (!(codec in web.supported)) web.supported[codec] = !!globalThis.VideoDecoder && (await VideoDecoder.isConfigSupported(config).catch(() => 0)).supported;
-    if (!web.supported[codec]) return 0;
     for (let tries = 0; tries < 3; tries++) {
       try {
-        await Promise.race([decode(), late(2000)]);
-        return 1;
+        const out = await Promise.race([decode(web.turn = {}), late(2000)]);
+        if (out) HEAPU8.set(out, pixels);
+        return out ? 1 : 0;
       } catch {
+        web.turn = null;
         close();
       }
     }
