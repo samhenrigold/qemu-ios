@@ -84,6 +84,7 @@ fs.rmSync(made, { recursive: true });
 const shot = served[0].env.SPIKE_SHOT, here = import.meta.dirname, build = path.dirname(path.resolve(modPath));
 const routes = new Map([
   ['/', path.join(here, 'page.html')],
+  ['/licenses', path.join(here, 'licenses.html')],
   ['/paged-file.mjs', path.join(here, 'paged-file.mjs')],
   ['/record.mjs', path.join(here, 'record.mjs')],
   ['/sets.mjs', path.join(here, 'sets.mjs')],
