@@ -19,8 +19,21 @@ const asThere = (headers, by) => headers.filter(([name]) => !HOP.test(name))
 
 // reach(href, { method, headers, body, signal }) asks a server, and follows nothing: ask.mjs has Node's, site/worker.mjs a Worker's.
 // It promises { status, headers: [[name, value], ...], body }, unpacked, or fails with an error that has Node's code.
+// pass(head, body) promises the two as one stream, and ends it at MOST bytes of body if it can.
 // hosts: { NAME: ORIGIN } are names of this server's own, for tests.
-export const relay = ({ reach, hosts = {} }) => async (request) => {
+function counted(head, body) {
+  let size = 0;
+  const { readable, writable } = new TransformStream({
+    start: (out) => out.enqueue(head),
+    transform(part, out) {
+      if ((size += part.length) > MOST) out.error(new Error('Too large'));
+      else out.enqueue(part);
+    },
+  });
+  body.pipeTo(writable).catch(() => {});
+  return readable;
+}
+export const relay = ({ reach, pass = counted, hosts = {} }) => async (request) => {
   const say = (status, text) => new Response(text, { status, headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' } });
   if (request.method !== 'POST') return say(405, 'POST only');
   if (request.headers.get('sec-fetch-site') !== 'same-origin' || request.headers.get('sec-fetch-dest') !== 'empty') return say(403, 'For this site only');
@@ -67,15 +80,11 @@ export const relay = ({ reach, hosts = {} }) => async (request) => {
   if (!reply) return say(502, failed ?? 'answer');
 
   const headers = reply.headers.filter(([name]) => name === 'content-length' || (!HOP.test(name) && !/^(strict-transport-security|alt-svc)$/.test(name)));
-  let size = 0;
-  const { readable, writable } = new TransformStream({
-    start: (out) => out.enqueue(new TextEncoder().encode(`${JSON.stringify({ status: reply.status, headers, by })}\n`)),
-    transform(part, out) {
-      if ((size += part.length) > MOST) out.error(new Error('Too large'));
-      else out.enqueue(part);
-    },
-  });
-  reply.body.pipeTo(writable).catch(() => {});
+  if (Number(headers.find(([name]) => name === 'content-length')?.[1]) > MOST) {
+    await reply.body?.cancel();
+    return say(502, 'answer');
+  }
+  const head = new TextEncoder().encode(`${JSON.stringify({ status: reply.status, headers, by })}\n`);
   // As a page it would be one of this site's, with this site's rights.
-  return new Response(readable, { headers: { 'Content-Type': 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox", 'Cache-Control': 'no-store' } });
+  return new Response(pass(head, reply.body), { headers: { 'Content-Type': 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox", 'Cache-Control': 'no-store' } });
 };

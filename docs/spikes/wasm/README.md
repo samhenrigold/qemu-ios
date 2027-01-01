@@ -356,10 +356,25 @@ the iPod touch 1G, the 3G, and an iPhone of a Home state from before its card.
   Google's private format. tile.openstreetmap.org's tiles may be used from the visitor's browser, with its Referer, the credit always in view
   and only for what is on screen (operations.osmfoundation.org/policies/tiles).
 - WebP and AVIF pictures become PNG or JPEG in the visitor's browser (network.mjs, older()). Moving ones stand still.
-- On Cloudflare Workers relay.mjs would need another ask(). This one uses node:http and node:https for: the guest's fields and no others, for DuckDuckGo
-  took a request with those fetch() adds for a program's; the codes of a failed connection, by which http: is tried after https: and the guest is told
-  why; 10 s for a connection; connections that stay open; and node:zlib. The rest is Request, Response and streams. And from there
-  nothing on the visitor's own network can be reached.
+- relay.mjs has nothing of Node in it: ask.mjs is how Node reaches a server, and site/worker.mjs how a Cloudflare Worker does.
+
+## A site on Cloudflare
+
+`site/` is the page as a Worker beside legacystore.app, at live.legacystore.app. `site/make.sh BUILD` makes its files into `site/made`, a link to where
+there is room. `site/upload.sh --remote` puts the large ones into the bucket legacystore-live, and `npx wrangler deploy` in `site/` publishes the rest.
+- What is small and asked for by everybody is a static file, which costs nothing: the page in a folder named for its version, manifests, pictures, recorded
+  blocks, and the indexes. All else is packed piece by piece and lies one after the other in a few packs of up to 200 MB in the
+  bucket, each named by what is in it: a pack is never changed. The Worker finds a piece by the index and passes it on as it is.
+- **Keep `site/made`, and never delete a pack of a Home state.** A kept iPod is what it wrote over its Home state's storage. So each
+  version of the site has the indexes of all Home states there ever were (`made/homes`).
+- The manifests name no path of the computer they were made on, and make.mjs stops if its user's name is in anything it gives out.
+- A page that is published (`globalThis.published`) sends no log; it goes to the browser's console.
+- Apps come by legacystore.app/ipa/ID, which refuses what the site refuses, from archive.org, and pass through the Worker without being kept.
+- `/net` has one limit, 1,200 questions a minute for each address, counted in each of Cloudflare's places by itself.
+- Against Node's relay a Worker's has less: fetch() names the site to every server it asks (`CF-Worker`, `CF-Ray`, `CDN-Loop`), the order of the
+  guest's fields is lost, servers at Cloudflare see a request of a program of Cloudflare's, and why a server could not be reached is
+  known only by the numbers of Cloudflare's own pages. In wrangler dev not even that: everything that fails is "not answering".
+- To try it here: `site/upload.sh --local`, then `npx wrangler dev --persist-to made/dev` in `site/`.
 
 ## A kept iPod and a new build
 
