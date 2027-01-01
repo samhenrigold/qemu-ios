@@ -109,6 +109,8 @@ export const answers = (pages) => async (request, signal) => {
     if (app === 'weather') return weather(new TextDecoder().decode(request.body), signal);
     if (app === 'finance') return listed('');  // no quotes: refused, 1.0's Stocks would go on asking
   }
-  if (pathname === '/glm/mmap') fail(501, 'Not Implemented');  // Maps: not decided yet
+  if (hostname === 'iphone-wu.apple.com' && pathname === '/glm/mmap') {  // 1.0's Maps, which asked Google by way of Apple: later ones ask it themselves
+    return pages({ ...request, url: 'http://www.google.com/glm/mmap', headers: request.headers.filter(([name]) => !/^host$/i.test(name)) }, signal);
+  }
   return pages(request, signal);
 };

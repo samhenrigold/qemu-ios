@@ -58,3 +58,9 @@ test('a search goes where it is answered, and nothing else of Google does', asyn
   }
   for (const url of ['http://www.google.com/', 'http://www.google.com/search?tbm=isch&q=a', 'http://www.google.com/searchbyimage?q=a', 'http://scholar.google.com/search?q=a', 'http://www.google.com.evil.test/search?q=a']) assert.equal(await (await get(url)).text(), 'there');
 });
+
+test('the first iPhone\'s Maps asks Google where it is now, with what it asked', async () => {
+  let asked;
+  await answers(async (request) => { asked = request; return new Response('tiles'); })({ method: 'POST', url: 'http://iphone-wu.apple.com/glm/mmap', headers: [['Host', 'iphone-wu.apple.com'], ['Content-Type', 'application/binary']], body: new Uint8Array([1, 2]) });
+  assert.deepEqual(asked, { method: 'POST', url: 'http://www.google.com/glm/mmap', headers: [['Content-Type', 'application/binary']], body: new Uint8Array([1, 2]) });
+});

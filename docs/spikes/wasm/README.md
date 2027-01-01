@@ -344,10 +344,18 @@ the iPod touch 1G, the 3G, and an iPhone of a Home state from before its card.
   taken (ipod_touch_sdio.c, update_irq()), and of a burst of 45 segments the guest keeps the first few, so no more than 10 are on their way.
 - Google tells browsers this old to update, and answers no search (2027-01-01). So a search from Safari's field or Google's front page is led to
   DuckDuckGo's plain page, elsewhere() in services.mjs: a few lines to take out. The Mac app has nothing for it. The rest of google.com is untouched.
-- YouTube, the App Store and iTunes can't connect, Stocks has no chart, and Maps stays an empty grid. For YouTube and Stocks the Mac app has nothing either.
+- YouTube, the App Store and iTunes can't connect, and Stocks has no chart. For YouTube and Stocks the Mac app has nothing either.
   4.2.1's Weather says "Network unavailable" over the cities it found, as it also asks for the place it is in by https:.
-- Maps: tiles that a page may use are tile.openstreetmap.org's (operations.osmfoundation.org/policies/tiles: from the visitor's browser, with its
-  Referer, its credit always in view, only what is on screen, no promise), or OpenFreeMap's vectors, to be drawn.
+- Maps' own requests go on to Google, as in the Mac app, 1.0's to the address that later ones use; Google still answers all three (2027-01-01).
+  Nothing of it is stored. Whoever publishes this decides whether that may be: the service is undocumented and meant for Google's own apps, it can end any
+  day, and Google's terms for its maps forbid to rehost or cache them (cloud.google.com/maps-platform/terms, 3.2.3). Another source needs a translator for
+  Google's private format. tile.openstreetmap.org's tiles may be used from the visitor's browser, with its Referer, the credit always in view
+  and only for what is on screen (operations.osmfoundation.org/policies/tiles).
+- WebP and AVIF pictures become PNG or JPEG in the visitor's browser (network.mjs, older()). Moving ones stand still.
+- On Cloudflare Workers relay.mjs would need another ask(). This one uses node:http and node:https for: the guest's fields and no others, for DuckDuckGo
+  took a request with those fetch() adds for a program's; the codes of a failed connection, by which http: is tried after https: and the guest is told
+  why; 10 s for a connection; connections that stay open; and node:zlib. The rest is Request, Response and streams. And from there
+  nothing on the visitor's own network can be reached.
 
 ## A kept iPod and a new build
 

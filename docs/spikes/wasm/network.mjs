@@ -384,6 +384,22 @@ async function firstLine(stream) {
   return [new TextDecoder().decode(got.subarray(0, end)), rest];
 }
 
+// Pictures of a kind that came after the guest, which the visitor's browser knows: as PNG where they are see-through, else as JPEG.
+// Moving ones stand still. The guest shows no PNG of more than MOST_PIXELS. Nothing if the browser can't read one either.
+const NEWER = /^image\/(webp|avif)\b/i, MOST_PIXELS = 2 << 20;
+async function older(bytes, type) {
+  const picture = await createImageBitmap(new Blob([bytes], { type })).catch(() => null);
+  if (!picture) return null;
+  const scale = Math.min(1, Math.sqrt(MOST_PIXELS / (picture.width * picture.height))), width = Math.max(1, Math.floor(picture.width * scale)), height = Math.max(1, Math.floor(picture.height * scale));
+  const canvas = new OffscreenCanvas(width, height), context = canvas.getContext('2d', { willReadFrequently: true });
+  context.drawImage(picture, 0, 0, width, height);
+  picture.close();
+  const { data } = context.getImageData(0, 0, width, height);
+  let clear = false;
+  for (let i = 3; i < data.length && !clear; i += 4) clear = data[i] < 255;
+  return canvas.convertToBlob({ type: clear ? 'image/png' : 'image/jpeg', quality: 0.85 });
+}
+
 // The site's relay (relay.mjs), which reaches the servers that this page's own fetch may not.
 export function byWayOf(relay) {
   const ways = new Map(), MOST_WAYS = 1000;
@@ -395,6 +411,11 @@ export function byWayOf(relay) {
     const [line, rest] = await firstLine(reply.body), said = JSON.parse(line), type = said.headers.find(([name]) => name === 'content-type')?.[1];
     if (ways.size >= MOST_WAYS) ways.clear();
     ways.set(host, said.by);
+    if (NEWER.test(type) && said.status === 200 && method !== 'HEAD') {
+      const bytes = await new Response(rest).bytes(), picture = await older(bytes, type).catch(() => null);
+      const kept = said.headers.filter(([name]) => !/^content-(type|length)$/.test(name)).map(asHere), as = picture ?? new Blob([bytes], { type });
+      return { status: 200, headers: [...kept, ['content-type', as.type], ['content-length', `${as.size}`]], body: as.stream() };
+    }
     const text = TEXT.test(type), shown = said.headers.filter(([name]) => !text || name !== 'content-length').map(asHere);
     return { status: said.status, headers: shown, body: text ? rest.pipeThrough(withoutTls()) : rest };
   };
