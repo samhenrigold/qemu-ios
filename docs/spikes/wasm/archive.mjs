@@ -179,11 +179,13 @@ export function showArchive(guest, { archive, symbols, env, device, devices }, l
   async function install(asked, before) {
     if (asked.size > MOST) return say(asked, { text: 'Install', about: 'Too large', disabled: true });
     let app = asked, reason, got;
-    const stream = guest.newStream(), begun = performance.now(), seconds = () => ((performance.now() - begun) / 1000).toFixed(1);
+    const begun = performance.now(), seconds = () => ((performance.now() - begun) / 1000).toFixed(1);
     const first = ![...states.values()].some(({ text, waiting }) => text === 'Open' && !waiting);
     busy++;
     if (!before) hurry++;
     say(app, { text: 'Waiting', busy: true });
+    await guest.arrival.promise;
+    const stream = guest.newStream();
     const placed = guest.agent(`dlicon add ${stream}`).then(() => first && !before && guest.showIcon()).catch(complain);
     const getApp = async (onProgress) => {
       if (before) return before;
@@ -342,7 +344,7 @@ export function showArchive(guest, { archive, symbols, env, device, devices }, l
   new ResizeObserver(show).observe(list);
   start();
   listGenres().catch(complain);
-  guest.systemBack = guest.stash.then(async (files) => {
+  guest.systemBack = guest.arrival.promise.then(() => guest.stash).then(async (files) => {
     const failed = [];
     for (const [bundle, [what]] of SYSTEM) {
       if (!files.has(bundle)) continue;
@@ -366,7 +368,7 @@ export function layOut({ name }, side) {
   device.id = 'device';
   glass.id = 'glass';
   device.append(inner);
-  inner.append(glass, ...['home', 'hooks', 'more', 'devices', 'menu'].map((id) => document.getElementById(id)));
+  inner.append(glass, ...['home', 'hooks', 'more', 'devices', 'menu'].map((id) => document.getElementById(id)).filter(Boolean));
   const screen = document.getElementById('screen');
   screen.role = 'img';
   screen.ariaLabel = name;
@@ -405,7 +407,7 @@ export function layOut({ name }, side) {
 
   grabber.onclick = () => settle(!up);
   input.onfocus = () => settle(true);
-  document.getElementById('typed').addEventListener('focus', () => settle(false));
+  addEventListener('focusin', ({ target }) => { if (target.id === 'typed') settle(false); });
   header.addEventListener('pointerdown', (e) => {
     if (e.isPrimary && getComputedStyle(grabber).display !== 'none') drag = { from: sheet, y: e.clientY, last: e.clientY, down: false };
   });
