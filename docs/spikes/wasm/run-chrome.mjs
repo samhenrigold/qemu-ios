@@ -15,6 +15,7 @@
 //   this server, as /archive/: a phone could not reach it. SYMBOLS=FILE: symbols.py's output, to check an app against.
 // MEM_EVERY=SECONDS logs the page process's memory footprint that often (WebKit: then each of page and GPU process).
 import { execFile, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -40,8 +41,8 @@ for (const p of new Set([...args, ...Object.values(env)].flatMap((a) => a.split(
 }
 const apps = process.env.APPS && JSON.parse(fs.readFileSync(process.env.APPS));
 const site = process.env.ARCHIVE, through = site?.startsWith('http:'), symbols = process.env.SYMBOLS && '/symbols.txt';
-// What a kept iPod (keep.mjs) has to come from: this build and this saved state.
-const identity = [path.join(path.dirname(path.resolve(modPath)), 'qemu-system-arm.wasm'), ...(state ? [state] : [])].map((f) => fs.statSync(f)).map((s) => `${s.size}-${Math.round(s.mtimeMs)}`).join('-');
+// What a kept iPod (keep.mjs) has to come from: this build and this saved state, by what is in them, so that a copy does.
+const identity = [path.join(path.dirname(path.resolve(modPath)), 'qemu-system-arm.wasm'), ...(state ? [state] : [])].reduce((hash, file) => hash.update(fs.readFileSync(file)), crypto.createHash('sha256')).digest('hex');
 const manifest = JSON.stringify({ identity, archive: through ? '/archive' : site, symbols, apps, args, env, files, paged, state, stateSize: state && fs.statSync(state).size, dirs: [...dirs] });
 const here = import.meta.dirname, build = path.dirname(path.resolve(modPath));
 const routes = new Map([
