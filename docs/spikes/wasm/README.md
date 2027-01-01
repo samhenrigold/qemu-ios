@@ -276,8 +276,7 @@ Another device is a new page, through /again. `#open=BUNDLE` and `#q=SEARCH` go 
 - A device without an App Store (1.0, 1.1.4) has no list. A search goes on with what only another device here runs, and its
   button switches there.
 - What a device lacks is not offered: typing, files, volume, shake.
-- The choice is beside the three dots, or beside Home where there's no drawn body: there with its kind and version only, and
-  not while the Keyboard has that place.
+- The choice is at the left of the bar, with the kind and version of the one shown.
 - Until the iPod is there, its place has a dimmed picture that takes no touches: `/ID/home.png`, which a site makes from the
   screen.ppm beside the saved state, or for a kept device the last one it showed, from its save. The bar over it follows
   the bytes of all that is needed to start (the manifest's `bytes`).

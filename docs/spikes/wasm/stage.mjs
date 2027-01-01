@@ -18,13 +18,14 @@ const choose = (change) => {
   fitScreen();
 };
 
-// The device around its picture, in the picture's points, and where in it the picture's middle is. The first is
-// ipod-frame.png, 737 x 1318, where the picture's 480 points are 905 high; archive.css draws the others.
+// The device around its picture, in the picture's points, and where in it the picture's middle is. In ipod-frame.png,
+// 737 x 1318, the picture's 480 points are 905 high. iphone-frame.png is the Mac app's (Board.swift), and has one pixel for
+// each point. archive.css draws the first iPod touch.
 const POINT = 905 / 480;
 const BODIES = {
   'ipod-touch': { width: 737 / POINT, height: 1318 / POINT, x: 372 / POINT, y: 659.5 / POINT },
   'ipod-touch-1': { width: 395, height: 706, x: 197.5, y: 353 },
-  iphone: { width: 379, height: 727, x: 191, y: 369 },
+  iphone: { width: 383, height: 729, x: 193, y: 370 },
 };
 const AROUND = [20, 12], HOME = 66;  // px beside and above the iPod, and for a Home button of its own
 const NEARLY = 0.9;  // so much of the most it could be is large enough, where that makes it sharp

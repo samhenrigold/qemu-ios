@@ -78,67 +78,45 @@ html { overflow: hidden; overscroll-behavior: none; }
   #rotate { display: inline-flex; }
 }
 
-/* The frame: a picture for the iPod touch from 2008 on, and drawn for the others. --pixel is one of the iPod's points, and the
-   other lengths are in those, from its outer edge. */
-[data-body=ipod-touch] #shell { background: url(/ipod-frame.png) 0 0 / 100% 100%; }
-[data-body=ipod-touch] #shell button::before { display: none; }
-[data-body=ipod-touch] #shell .home { left: 41.75%; top: 86.5%; width: 16.5%; aspect-ratio: 1; border-radius: 50%; }
-[data-body=ipod-touch] #shell .home:active { background: rgb(0 0 0 / .32); box-shadow: inset 0 2px 8px rgb(0 0 0 / .85); }
-[data-body=ipod-touch] #shell .sleep { left: 16%; top: -2%; width: 22%; height: 6%; }
-[data-body=ipod-touch] #shell .volume-up { left: -6%; top: 17%; width: 12%; height: 11%; }
-[data-body=ipod-touch] #shell .volume-down { left: -6%; top: 28.5%; width: 12%; height: 11%; }
-[data-body=ipod-touch-1] #shell {
-  --rim: 15; --round: 54; --home: 60; --foot: 32; --sleep: 60; --face: #141617; --edge: linear-gradient(115deg, #5c6165, #2b2c2f);
-  box-shadow: 0 0 0 var(--pixel) #0b0b0b;
-}
-[data-body=iphone] #shell {
-  --rim: 4; --round: 56; --home: 70; --foot: 33; --sleep: 255; --volume: 130; --edge: linear-gradient(#a9adb0 80%, #17181a 80%);
-  box-shadow: inset 0 0 0 calc(3 * var(--pixel)) #15171b, inset 0 0 0 calc(12 * var(--pixel)) #7d8084, inset 0 0 0 calc(19 * var(--pixel)) #f2f1ef, 0 0 0 var(--pixel) #0b0b0b;
-}
+/* The frame: a picture, and drawn for the first iPod touch. --pixel is one of the iPod's points, and the other lengths of the
+   drawn one are in those, from its outer edge. Its buttons are easier to hit than they are large. */
 #shell {
   position: absolute; left: 50%; top: 50%; translate: -50% -50%; rotate: var(--turn); box-sizing: border-box;
-  width: calc(var(--width) * var(--pixel)); height: calc(var(--height) * var(--pixel)); border-radius: calc(var(--round, 57) * var(--pixel));
+  width: calc(var(--width) * var(--pixel)); height: calc(var(--height) * var(--pixel)); background: 0 0 / 100% 100%;
 }
 body:not(.with-body) #shell { display: none; }
-body:not([data-body=ipod-touch]) #shell {
-  border: calc(var(--rim) * var(--pixel)) solid transparent;
-  background: linear-gradient(var(--face, #050505), var(--face, #050505)) padding-box, var(--edge) border-box;
-}
-[data-body=iphone] #shell::before {
-  content: ''; position: absolute; left: calc(153 * var(--pixel)); top: calc(70 * var(--pixel)); width: calc(68 * var(--pixel)); height: calc(10 * var(--pixel));
-  box-sizing: border-box; border: var(--pixel) solid #4a4d52; border-radius: calc(5 * var(--pixel)); background: #17181b;
-}
 #shell button { position: absolute; padding: 0; border: 0; background: none; touch-action: none; }
-#shell button:focus-visible { outline: 3px solid #6cb4ff; outline-offset: 2px; }
-body:not([data-body=ipod-touch]) #shell .home {
-  left: calc((var(--x) - var(--rim) - var(--home) / 2) * var(--pixel)); bottom: calc((var(--foot) - var(--rim)) * var(--pixel));
-  width: calc(var(--home) * var(--pixel)); height: calc(var(--home) * var(--pixel));
-  border-radius: 50%; background: linear-gradient(#060606, #3f4447); box-shadow: 0 0 0 1px #1b1d1f;
+#shell button:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
+#shell .home { left: 41.75%; top: 86.5%; width: 16.5%; aspect-ratio: 1; border-radius: 50%; }
+#shell .home:active { background: rgb(0 0 0 / .32); box-shadow: inset 0 2px 8px rgb(0 0 0 / .85); }
+#shell .sleep { left: 16%; top: -2%; width: 22%; height: 6%; }
+#shell :is(.ringer, .volume-up, .volume-down) { left: -6%; width: 12%; height: 11%; }
+#shell .volume-up { top: 17%; }
+#shell .volume-down { top: 28.5%; }
+[data-body=ipod-touch] #shell { background-image: url(/ipod-frame.png); }
+[data-body=iphone] #shell {
+  background-image: url(/iphone-frame.png);
+  &::before { content: ''; position: absolute; left: 7.3%; top: 17.2%; width: 85.9%; height: 67.2%; background: #000; }  /* a little more than the screen */
+  .home { left: 41.25%; top: 85.7%; width: 18.3%; }
+  .sleep { left: 64%; }
+  .volume-up, .volume-down { height: 9.5%; }
+  .volume-down { top: 27.5%; }
+  .ringer { top: 9.3%; height: 6.6%; }
+  /* Its orange mark, when it is silent. */
+  .ringer[aria-pressed=true]::before { content: ''; position: absolute; inset: 42% auto 20% 53%; width: 4%; border-radius: 1px; background: #e8731c; }
 }
-/* Its glass mirrors the light below an arc under the square. */
-[data-body=iphone] #shell .home:not(:active) {
-  background: radial-gradient(circle at 50% calc(-71.5 * var(--pixel)), #000 calc(122.5 * var(--pixel)), #454545 calc(123.5 * var(--pixel)), #535252 calc(141.5 * var(--pixel)));
+[data-body=ipod-touch-1] #shell {
+  border: calc(15 * var(--pixel)) solid transparent; border-radius: calc(54 * var(--pixel));
+  background: linear-gradient(#141617, #141617) padding-box, linear-gradient(115deg, #5c6165, #2b2c2f) border-box; box-shadow: 0 0 0 var(--pixel) #0b0b0b;
+  .home {
+    left: calc(152.5 * var(--pixel)); top: auto; bottom: calc(17 * var(--pixel)); width: calc(60 * var(--pixel)); background: linear-gradient(#060606, #3f4447); box-shadow: 0 0 0 1px #1b1d1f;
+  }
+  .home:active { background: linear-gradient(#000, #24282a); }
+  .home::after { content: ''; position: absolute; inset: 31%; border: calc(1.5 * var(--pixel)) solid #a3a6a8; border-radius: calc(6 * var(--pixel)); }
+  .sleep { left: calc(45 * var(--pixel)); top: calc(-21 * var(--pixel)); width: calc(61 * var(--pixel)); height: calc(30 * var(--pixel)); }
+  .sleep::before { content: ''; position: absolute; inset: calc(2 * var(--pixel)) 0 calc(24 * var(--pixel)); background: #5d6266; border-radius: calc(2 * var(--pixel)); }
+  .sleep:active::before { background: #8b9196; }
 }
-body:not([data-body=ipod-touch]) #shell .home::after {
-  content: ''; position: absolute; inset: 31%; border: calc(1.5 * var(--pixel)) solid #a3a6a8; border-radius: calc(6 * var(--pixel));
-}
-body:not([data-body=ipod-touch]) #shell .home:active { background: linear-gradient(#000, #24282a); }
-/* Easier to hit than they are large. */
-#shell :is(.sleep, .volume-up, .volume-down, .ringer)::before { content: ''; position: absolute; background: #5d6266; border-radius: calc(2 * var(--pixel)); }
-#shell :is(.sleep, .volume-up, .volume-down):active::before { background: #8b9196; }
-#shell .sleep {
-  left: calc((var(--sleep) - var(--rim)) * var(--pixel)); top: calc((-6 - var(--rim)) * var(--pixel)); width: calc(61 * var(--pixel)); height: calc(30 * var(--pixel));
-}
-#shell .sleep::before { inset: calc(2 * var(--pixel)) 0 calc(24 * var(--pixel)); }
-#shell :is(.volume-up, .volume-down, .ringer) {
-  left: calc((-6 - var(--rim)) * var(--pixel)); top: calc((var(--volume) + var(--down, 0) - var(--rim)) * var(--pixel)); width: calc(30 * var(--pixel)); height: calc(50 * var(--pixel));
-}
-#shell .volume-down { --down: 75; }
-#shell .ringer { --down: -57; height: calc(36 * var(--pixel)); }
-#shell :is(.volume-up, .volume-down, .ringer)::before { inset: 0 calc(24 * var(--pixel)) 0 calc(2 * var(--pixel)); }
-/* Towards the back, and with its orange mark, when it is silent. */
-#shell .ringer::before { bottom: 45%; }
-#shell .ringer[aria-pressed=true]::before { inset-block: 45% 0; background: #e8731c; }
 
 #menu {
   margin: 0; padding: .375rem; box-sizing: border-box; min-width: 13.5rem; border: 1px solid rgb(255 255 255 / .14); border-radius: 1rem; overflow: auto; background: var(--raised); color: var(--text); box-shadow: 0 12px 40px rgb(0 0 0 / .5);
