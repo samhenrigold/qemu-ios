@@ -110,9 +110,9 @@ static int lcd_vsync_divisor(void)
 /* True while refresh_timer_tick is driving a frame out; see lcd_refresh(). */
 static bool lcd_in_vsync_present;
 
-#ifdef __EMSCRIPTEN__
 /* The last frame went from the GPU to the page (gles_scanout_present), past the console's surface. */
 bool lcd_console_behind;
+#ifdef __EMSCRIPTEN__
 /* The committed frame (lcd_commit) is the GPU's copy, and `front` is behind. */
 static bool lcd_front_on_gpu;
 #endif
