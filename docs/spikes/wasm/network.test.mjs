@@ -256,3 +256,71 @@ test('a page links by http: only, wherever its bytes are cut', async (t) => {
     assert.equal(reply.slice(reply.indexOf('\r\n\r\n') + 4), seen);
   }
 });
+
+test('a place that is asked too much is left alone for as long as it says', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  let asked = 0;
+  const answer = relay({ places: [hosts({ 'a.test': '' })], fetch: async () => { asked++; return new Response('busy', { status: 429, headers: { 'Retry-After': '30' } }); } });
+  const states = [];
+  for (const wait of [0, 29000, 2000]) {
+    t.mock.timers.tick(wait);
+    const reply = await answer(from('http://a.test/'));
+    states.push(reply.headers.get('x-net-status') ?? reply.status);
+  }
+  assert.deepEqual([states, asked], [['429', 429, '429'], 2]);
+});
+
+// Thousands of connections from one guest, by hand: seconds pass by tick().
+test('a guest that wants too much gets its share, and nothing of it stays', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const sent = [], acks = new Map(), held = { bodies: 0, most: 0, open: 0 };
+  let room = true;
+  const huge = async (request, signal) => {
+    held.most = Math.max(held.most, ++held.open);
+    signal.addEventListener('abort', () => held.open--);
+    return new Response(new ReadableStream({ pull(c) { held.bodies += 65536; c.enqueue(new Uint8Array(65536)); } }, { highWaterMark: 0 }));
+  };
+  const network = new Network((frame) => room && Boolean(sent.push(frame)), huge, () => {});
+  const put = (port, flags, text = '', at = 1, ack = acks.get(port) ?? 0) => {
+    const frame = Buffer.alloc(54 + text.length);
+    frame.set([8, 0, 0x45, 0, 0, 40 + text.length], 12);
+    frame.writeUInt16BE(40 + text.length, 16);
+    frame.set([6], 23); frame.set([10, 0, 2, 15, 10, 0, 2, 100], 26);
+    frame.writeUInt16BE(port, 34); frame.writeUInt16BE(80, 36); frame.writeUInt32BE(at, 38); frame.writeUInt32BE(ack, 42);
+    frame.set([0x50, flags, 0xff, 0xff], 46); frame.set(bytes(text), 54);
+    network.onPacket(new Uint8Array(frame));
+  };
+  const opened = () => sent.splice(0).filter((f) => {
+    const p = Buffer.from(f);
+    if (f[47] !== (SYN | ACK)) return false;
+    acks.set(p.readUInt16BE(36), (p.readUInt32BE(38) + 1) >>> 0);
+    return true;
+  }).length;
+  const seconds = (n) => t.mock.timers.tick(n * 1000);
+
+  for (let port = 1; port <= 5000; port++) put(port, SYN);
+  assert.equal(opened(), 48);
+  for (let port = 1; port <= 48; port++) put(port, ACK, 'GET / HTT', 2);  // and no more
+  seconds(14);
+  put(6000, SYN);
+  assert.equal(opened(), 0);
+  seconds(2);
+  opened();
+  for (let port = 1; port <= 48; port++) put(port, SYN);
+  assert.equal(opened(), 48);
+
+  for (let port = 1; port <= 48; port++) put(port, ACK, 'GET /huge HTTP/1.0\r\n\r\n', 2);  // and never reads
+  await later(50);
+  assert.equal(held.most, 6);
+  assert(held.bodies <= 6 * 4 * 65536, `${held.bodies}`);
+  for (let i = 0; i < 48 && network; i++) { seconds(13); await later(2); }
+  assert.equal(held.open, 0);
+  assert(held.bodies <= 48 * 4 * 65536, `${held.bodies}`);
+
+  room = false;  // the emulator takes nothing
+  sent.length = 0;
+  for (let i = 0; i < 20000; i++) put(i % 60000 + 1, ACK, 'x');
+  room = true;
+  await later(20);
+  assert(sent.length <= 4096 && sent.length > 0, `${sent.length}`);
+});

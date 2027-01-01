@@ -5,10 +5,12 @@
 const GUEST = [10, 0, 2, 15], ROUTER = [10, 0, 2, 2], NAMES = [10, 0, 2, 3], PROXY = [10, 0, 2, 100], EVERYONE = [255, 255, 255, 255];
 const MAC = [0x52, 0x55, 10, 0, 2, 2];
 const PORTS = [80, 3128];
-const MOST_CONNECTIONS = 48, MOST_ASKED = 64 << 10;
-const MOST_BODY = 16 << 20, MOST_UNSENT = 128 << 10;   // bytes, of one reply
+const MOST_CONNECTIONS = 48, MOST_NEW = 100;   // at once, and in a second
+const MOST_REPLIES = 6;                        // at once: a browser may hold all of a reply that the guest doesn't read
+const MOST_ASKED = 64 << 10, MOST_BODY = 16 << 20, MOST_UNSENT = 128 << 10;   // bytes, of one connection
+const MOST_FRAMES = 4096;                      // that wait for the emulator; the rest is lost, and sent again
 const SEGMENT = 1460, WINDOW = 0xffff;
-const TICK_MS = 1000, TRIES = 10, IDLE_TICKS = 90;
+const TICK_MS = 1000, TRIES = 10, ASKING_TICKS = 15, MOST_TICKS = 120;
 const FIN = 1, SYN = 2, RST = 4, PSH = 8, ACK = 16;
 const latin1 = (bytes) => bytes.reduce((text, byte) => text + String.fromCharCode(byte), ''), encode = (text) => Uint8Array.from(text, (c) => c.charCodeAt(0));
 const same = (a, b) => b.every((byte, i) => a[i] === byte);
@@ -28,6 +30,7 @@ class Connection {
   #window = WINDOW;
   #tries = 0;
   #idle = 0;
+  #age = 0;
   #waiting = [];
   #said = '';
   #start = -1;
@@ -127,8 +130,8 @@ class Connection {
   }
 
   tick() {
-    if (++this.#idle > IDLE_TICKS) return this.reset();
-    if (!this.#queue.length || this.#idle < 2) return;
+    if (++this.#age > (this.#asked ? MOST_TICKS : ASKING_TICKS)) return this.reset();
+    if (!this.#queue.length || ++this.#idle < 2) return;
     if (++this.#tries > TRIES) return this.reset();
     this.#away = 0;
     this.#pump();
@@ -153,6 +156,9 @@ export class Network {
   #connections = new Map();
   #guestMac = EVERYONE;
   #ticking;
+  #new = 0;
+  #replies = 0;
+  #turns = [];
 
   // send(frame) is false while the emulator has no room.
   constructor(send, answer, log) {
@@ -178,7 +184,7 @@ export class Network {
       frame.set(part, at);
       at += part.length;
     }
-    this.#waiting.push(frame);
+    if (this.#waiting.length < MOST_FRAMES) this.#waiting.push(frame);
     if (this.#waiting.length === 1) this.#flush();
   }
   #flush() {
@@ -259,10 +265,11 @@ export class Network {
     let connection = this.#connections.get(key);
     if (!connection) {
       if (flags & RST) return;
-      if (!(flags & SYN) || flags & ACK || !PORTS.includes(port) || this.#connections.size >= MOST_CONNECTIONS) {
+      if (!(flags & SYN) || flags & ACK || !PORTS.includes(port) || this.#connections.size >= MOST_CONNECTIONS || this.#new >= MOST_NEW) {
         send(flags & ACK ? acked : 0, at + data.length + (flags & (SYN | FIN) ? 1 : 0), flags & ACK ? RST : RST | ACK);
         return;
       }
+      this.#new++;
       connection = new Connection(send, this.#serve, (at + 1) >>> 0);
       this.#connections.set(key, connection);
       connection.gone.signal.addEventListener('abort', () => this.#connections.delete(key));
@@ -272,6 +279,7 @@ export class Network {
     connection.take(at, acked, flags, view.getUint16(14), data);
   }
   #tick() {
+    this.#new = 0;
     if (globalThis.document?.hidden) return;  // the machine rests too (hooks.mjs)
     for (const connection of this.#connections.values()) connection.tick();
     if (this.#connections.size) return;
@@ -282,13 +290,17 @@ export class Network {
   #serve = async (connection, head, body) => {
     const { signal } = connection.gone, began = performance.now();
     const start = (status, text, headers) => encode(`HTTP/1.0 ${status} ${text}\r\n${headers.map(([name, value]) => `${name}: ${value}\r\n`).join('')}Connection: close\r\n\r\n`);
-    let request, size = 0, status;
+    let request, size = 0, status, hasTurn, reader;
     try {
       request = readRequest(head, body);
+      if (this.#replies >= MOST_REPLIES) await new Promise((done) => this.#turns.push(done));
+      else this.#replies++;
+      hasTurn = true;
+      signal.throwIfAborted();
       const reply = await this.answer(request, signal);
       ({ status } = reply);
       await connection.write(start(status, 'OK', [...reply.headers]));
-      const reader = request.method !== 'HEAD' ? reply.body?.getReader() : null;
+      reader = request.method !== 'HEAD' ? reply.body?.getReader() : null;
       for (let part; reader && !(part = await reader.read()).done;) {
         size += part.value.length;
         if (size > MOST_BODY) throw new Error('too long');
@@ -301,6 +313,9 @@ export class Network {
       status = e.status ?? 502;
       await connection.write(start(status, 'Error', [['Content-Type', 'text/plain']])).then(() => connection.end(), () => {});
     } finally {
+      reader?.cancel().catch(() => {});
+      if (hasTurn && !this.#turns.length) this.#replies--;
+      if (hasTurn) this.#turns.shift()?.();
       this.log(`page: network: ${request ? `${request.method} ${request.url}` : 'not served'}: ${status}, ${size} bytes in ${(performance.now() - began).toFixed(0)} ms`);
     }
   };
