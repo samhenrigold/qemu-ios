@@ -276,6 +276,10 @@ three reloads, and as much a minute later. iOS ends a page at 2 GB. So that load
 Cross-Origin-Opener-Policy: each way is then another browsing context group, for which WebKit takes a new process, and the
 old one ends. A site has to serve such a page too, without that header. It keeps the address's fragment.
 
+Where iOS ends the page's process, Safari loads the page again and says so. If that one ends too before it has been there for
+30 s, Safari gives up: "Webpage Crashed" (SafariServices of iOS 27.2.1, read, not tried). So nothing that may have ended the
+page begins again by itself: an app is among those that come back only once it is installed.
+
 ## Devices
 
 `play.sh BUILD devices` serves every prepared device from one port, with machine.py's description of each. devices.mjs has the
