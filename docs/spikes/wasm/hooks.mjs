@@ -112,15 +112,16 @@ export function connect(guest, M, { env }, log) {
   });
   typed.addEventListener('compositionend', keep);
   typed.addEventListener('keydown', (e) => e.stopPropagation());
-  // A computer has keys for both. On a phone they take the place of the button for files.
+  // A computer has keys for both.
+  const menu = document.getElementById('menu');
   const keyboard = add(box, 'button', { id: 'keyboard', textContent: 'Keyboard', hidden: true, onclick: () => typed.focus() });
-  const paste = add(box, 'button', { id: 'paste', textContent: 'Paste', hidden: true });
+  const paste = add(menu, 'button', { id: 'paste', textContent: 'Paste', hidden: true });
   const elsewhere = (element) => element !== typed && element?.matches?.('input, textarea, select');  // the page's own fields
   let wanted = false;
   const wantText = (wants) => {
     wanted = Boolean(wants);
     keyboard.hidden = paste.hidden = !wanted || !coarse.matches;
-    media.hidden = !takesFiles || !keyboard.hidden;
+    media.hidden = !takesFiles;
     if (!wants) typed.blur();
     else if (!coarse.matches && !elsewhere(document.activeElement)) typed.focus({ preventScroll: true });
   };
@@ -269,7 +270,7 @@ export function connect(guest, M, { env }, log) {
   Object.assign(picker, { type: 'file', multiple: true, accept: 'image/*,audio/*' });
   picker.onchange = () => take([...picker.files]).then(() => { picker.value = ''; });
   let takesFiles = false;  // once the guest answers
-  const media = add(box, 'button', { id: 'files', textContent: 'Add Files', hidden: true, onclick: () => picker.click() });
+  const media = add(menu, 'button', { id: 'files', textContent: 'Add Files', hidden: true, onclick: () => picker.click() });
   canvas.addEventListener('dragover', (e) => e.preventDefault());
   canvas.addEventListener('drop', (e) => {
     e.preventDefault();

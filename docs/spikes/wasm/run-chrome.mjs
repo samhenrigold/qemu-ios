@@ -46,6 +46,7 @@ const routes = new Map([
   ['/paged-file.mjs', path.join(here, 'paged-file.mjs')],
   ['/apps.mjs', path.join(here, 'apps.mjs')],
   ['/hooks.mjs', path.join(here, 'hooks.mjs')],
+  ['/controls.mjs', path.join(here, 'controls.mjs')],
   ['/ipa.mjs', path.join(here, 'ipa.mjs')],
   ['/archive.mjs', path.join(here, 'archive.mjs')],
   ['/archive.css', path.join(here, 'archive.css')],

@@ -7,9 +7,10 @@
  * machine that loaded paused. SPIKE_EVERY_MS sets the tick (default 1000).
  * SPIKE_SCRIPT="MS:OP[:X:Y];..." injects input at guest-clock offsets from the
  * first tick that finds the machine running, so that with -icount every build
- * does the same guest work: d/m/u touch down/move/up at X,Y (320x480), hd/hu
- * Home down/up, ld/lu the sleep button, a tilt to X degrees of roll and Y of
- * pitch, s write the screen to SPIKE_SHOT-MS.ppm, q quit, p translate the IT_TB_PRELOAD set
+ * does the same guest work: d/m/u touch down/move/up at X,Y (320x480), and with
+ * a digit after it that finger's (d1: the second), hd/hu Home down/up, ld/lu the
+ * sleep button, +d/+u and -d/-u the volume buttons, j shake, a tilt to X degrees
+ * of roll and Y of pitch, s write the screen to SPIKE_SHOT-MS.ppm, q quit, p translate the IT_TB_PRELOAD set
  * (accel/tcg/tb-trace.c; without a p it is done before the machine runs).
  * Each prints a "spike-mark" line and a "spike-stat" line of translation
  * counters. SPIKE_SHIFT=N makes the scripted part run at 1000/2^N MIPS on the guest's clock
@@ -33,6 +34,8 @@
 #include "qapi/qapi-commands-misc.h"
 #include "hw/arm/spike-probe.h"
 #include "hw/arm/ipod-agent.h"
+#include "hw/arm/ipod_touch_buttons.h"
+#include "hw/arm/ipod_touch_multitouch.h"
 #include "hw/arm/guest-services/gles.h"
 #include "qemu/bitops.h"
 #ifdef __EMSCRIPTEN__
@@ -215,6 +218,19 @@ static void probe_input(const char *op, int x, int y)
         g_autofree char *roll = g_strdup_printf("%d", x), *pitch = g_strdup_printf("%d", y);
         object_property_parse(qdev_get_machine(), "accel-roll", roll, &error_fatal);
         object_property_parse(qdev_get_machine(), "accel-pitch", pitch, &error_fatal);
+    } else if (op[0] == '+' || op[0] == '-') {
+        ipod_touch_press_button(op[0] == '+' ? IPOD_TOUCH_BUTTON_VOLUP : IPOD_TOUCH_BUTTON_VOLDOWN, op[1] == 'd');
+    } else if (op[0] == 'j') {
+        object_property_set_bool(qdev_get_machine(), "accel-shake", true, &error_fatal);
+    } else if (op[1] > '0' && op[1] < '0' + MT_MAX_FINGERS) {
+        int finger = op[1] - '0';
+
+        /* its place before what happened to it, or the digitizer drops the press */
+        qemu_input_queue_mtt_abs(NULL, INPUT_AXIS_X, x, 0, 320, finger, finger);
+        qemu_input_queue_mtt_abs(NULL, INPUT_AXIS_Y, y, 0, 480, finger, finger);
+        qemu_input_queue_mtt(NULL, op[0] == 'd' ? INPUT_MULTI_TOUCH_TYPE_BEGIN : op[0] == 'm' ?
+                             INPUT_MULTI_TOUCH_TYPE_UPDATE : INPUT_MULTI_TOUCH_TYPE_END, finger, finger);
+        qemu_input_event_sync();
     } else {
         qemu_input_queue_abs(NULL, INPUT_AXIS_X, x, 0, 320);
         qemu_input_queue_abs(NULL, INPUT_AXIS_Y, y, 0, 480);
@@ -395,7 +411,7 @@ static void script_step(void *opaque)
         char op[4];
         int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
-        if (sscanf(script_next, "%d:%3[a-z]%n:%d:%d%n", &ms, op, &n, &x, &y, &n) < 2) {
+        if (sscanf(script_next, "%d:%3[a-z0-9+-]%n:%d:%d%n", &ms, op, &n, &x, &y, &n) < 2) {
             fprintf(stderr, "spike: bad SPIKE_SCRIPT at '%s'\n", script_next);
             exit(2);
         }
