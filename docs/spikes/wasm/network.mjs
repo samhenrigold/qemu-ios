@@ -24,6 +24,14 @@ function checksum(...parts) {
   return ~sum & 0xffff;
 }
 
+// The largest segment a guest's SYN asks for (option 2): over EDGE the first iPhone takes less than over Wi-Fi.
+function largest(options) {
+  for (let at = 0; options[at]; at += options[at] === 1 ? 1 : Math.max(2, options[at + 1] ?? 2)) {
+    if (options[at] === 2 && at + 3 < options.length) return Math.min(SEGMENT, Math.max(200, options[at + 2] << 8 | options[at + 3]));
+  }
+  return SEGMENT;
+}
+
 class Connection {
   // Of ours: the sequence number after all that is queued, what is queued as segments, and how many of them are on their way.
   #end = Math.floor(Math.random() * 2 ** 32);
@@ -42,8 +50,8 @@ class Connection {
   #closed = { here: false, there: false };
   gone = new AbortController();
 
-  constructor(send, serve, next) {
-    Object.assign(this, { send, serve, next });
+  constructor(send, serve, next, segment) {
+    Object.assign(this, { send, serve, next, segment });
     this.#add(SYN);
   }
 
@@ -69,11 +77,11 @@ class Connection {
     return this.#queue[this.#away]?.at ?? this.#end;
   }
   get unsent() {
-    return this.#queue.length * SEGMENT;
+    return this.#queue.length * this.segment;
   }
   async write(bytes) {
     this.gone.signal.throwIfAborted();
-    for (let at = 0; at < bytes.length; at += SEGMENT) this.#add(PSH, bytes.slice(at, at + SEGMENT));
+    for (let at = 0; at < bytes.length; at += this.segment) this.#add(PSH, bytes.slice(at, at + this.segment));
     while (this.unsent > MOST_UNSENT && !this.gone.signal.aborted) await new Promise((done) => this.#waiting.push(done));
     this.gone.signal.throwIfAborted();
   }
@@ -289,7 +297,7 @@ export class Network {
         return;
       }
       this.#new++;
-      connection = new Connection(send, this.#serve, (at + 1) >>> 0);
+      connection = new Connection(send, this.#serve, (at + 1) >>> 0, largest(packet.subarray(20, (packet[12] >> 4) * 4)));
       this.#connections.set(key, connection);
       connection.gone.signal.addEventListener('abort', () => this.#connections.delete(key));
       this.#ticking ??= setInterval(() => this.#tick(), TICK_MS);
