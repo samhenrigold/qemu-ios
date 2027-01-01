@@ -1,4 +1,5 @@
 #include "qemu/osdep.h"
+#include "qemu/doing.h"
 #include "hw/arm/machines-qom.h"
 #include "hw/arm/it_iboot.h"
 #include "qapi/error.h"
@@ -2861,6 +2862,7 @@ static void ipod_touch_machine_init(MachineState *machine)
     clock_set_hz(nms->sysclk, 12000000ULL);
 
     nms->cpu = cpu;
+    doing_set(DOING_POWER, (uintptr_t)&nms->cpu->power_state);
     nms->nsas = nsas;
 
     // setup VICs

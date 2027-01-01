@@ -19,6 +19,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/doing.h"
 #include "tcg/tcg.h"
 #include "tcg/tcg-ldst.h"
 #include "tcg/helper-info.h"
@@ -1549,6 +1550,7 @@ static void instantiate_waiting(void)
     static GArray *helpers;
     struct WasmModule *m = &modules[modules_next++ % MODULES];
     double t0 = emscripten_get_now();
+    Doing before = doing(DOING_MODULE);
 
     if (!wasm) {
         wasm = g_byte_array_new();
@@ -1586,6 +1588,7 @@ static void instantiate_waiting(void)
     wasm_stats.module_bytes += wasm->len;
     wasm_stats.instantiated += m->num;
     wasm_stats.instantiate_ms += emscripten_get_now() - t0;
+    doing(before);
 }
 
 static void enter_vcpu_loop(void *cpu)
@@ -1752,13 +1755,16 @@ void tcg_wasm_idle(void)
     runs = all_runs;
     wasm_stats.collections++;
     bql_unlock();
+    doing(DOING_GC);
     collect_garbage();
+    doing(DOING_RUN);
     bql_lock();
 }
 
 uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
 {
     sync_instances();
+    doing_set(DOING_RUNS, doing_words[DOING_RUNS] + 1);
     ctx.tb_ptr = (void *)v_tb_ptr;
     while (true) {
         struct WasmTBHeader *header = ctx.tb_ptr;

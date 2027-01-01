@@ -272,6 +272,16 @@ function collectGarbage() {
 }
 setInterval(collectGarbage, 30000);
 
+// A worker that says in the log when the guest has stopped though it should run, and if it did on the last visit.
+function watchGuest(M) {
+  const memory = M.HEAPU8.buffer, at = M._spike_doing() >> 2, words = new Int32Array(memory), PAGE = 12;  // doing.h
+  const watcher = new Worker('/watch.mjs', { type: 'module' });
+  watcher.onmessage = ({ data }) => log(`page: ${data}`);
+  watcher.postMessage({ memory, at });
+  let beats = 0;
+  setInterval(() => Atomics.store(words, at + PAGE, document.visibilityState === 'visible' ? beats++ & 0xffff : -1), 500);
+}
+
 // A phone whose screen goes off stops the page with it. When and how long the page stood still goes to the log.
 const stayAwake = () => navigator.wakeLock?.request('screen').then(() => log(`page: screen kept on ${since()}`), (e) => log(`page: screen may go off: ${e}`));
 addEventListener('pointerdown', stayAwake);  // Safari grants it only for a touch
@@ -408,6 +418,7 @@ const M = await factory({
 });
 ready = true;
 log(`page: module ready ${since()}`);
+watchGuest(M);
 collectGarbage();
 guest.M = M;
 if (man.env.SPIKE_LIVE) {
