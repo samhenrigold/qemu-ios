@@ -5,8 +5,8 @@
 #   QEMU-COMMAND: e.g. build-native/qemu-system-arm, or "node --stack-size=... build-wasm/qemu-system-arm.js"
 # env: KEEP=1 reuses $RUN's NAND clone and NOR, FROM=<run> clones another run's instead of the base's
 # (to resume its saved state) and the device's BASE with it, BASE is a base firmwarekit prepared (default: the app's
-# built-in n72ap-7E18.itbase, unpacked), AUDIO is the audio backend (none),
-# WIFI=on gives a device of 1.x its Wi-Fi card, for a cold boot: a state keeps it, and runs from that state have it too.
+# built-in n72ap-7E18.itbase, unpacked), AUDIO is the audio backend (none), PACKAGE a guest package for a 1.0 that boots
+# (agent-1x.sh).
 set -euo pipefail
 NAME=$1 SECS=$2; shift 3
 CMD=(); while [ $# -gt 0 ] && [ "$1" != "--" ]; do CMD+=("$1"); shift; done; [ $# -gt 0 ] && shift
@@ -15,10 +15,9 @@ RUN=$HOME/Developer/ltm-scratch.noindex/wasm/run/$NAME
 if [ -z "${KEEP:-}" ]; then
   chmod -R u+w "$RUN" 2>/dev/null || true; rm -rf "$RUN"; mkdir -p "$RUN"
   NOR=$BASE/nor.bin NAND=$BASE/nand
-  if [ -n "${FROM:-}" ]; then NOR=$(dirname "$RUN")/$FROM/nor-rw.bin NAND=$(dirname "$RUN")/$FROM/nand; fi
+  if [ -n "${FROM:-}" ]; then NOR=$(dirname "$RUN")/$FROM/nor-rw.bin NAND=$(dirname "$RUN")/$FROM/nand; cp "$(dirname "$RUN")/$FROM/device.json" "$RUN/made.json" 2>/dev/null || true; fi
   cp -c "$NOR" "$RUN/nor-rw.bin"; cp -cR "$NAND" "$RUN/nand"; chflags -R nouchg "$RUN"; chmod -R u+w "$RUN"
   echo "$BASE" > "$RUN/base"
-  if [ "${WIFI:-}" = on ] || [ -e "$(dirname "$RUN")/${FROM:-$NAME}/wifi" ]; then touch "$RUN/wifi"; fi
 fi
 BOARD=(); while IFS= read -r line; do BOARD+=("$line"); done < <(python3 "$(dirname "$0")/machine.py" "$BASE" "$RUN")
 START=$(python3 -c 'import time;print(time.time())')

@@ -6,8 +6,8 @@ to know of the device, as RUN/device.json, which run-chrome.mjs hands it as the 
   reach its apps, through the ring of the iPod touch 2G's board alone (QC_POLL_INPUT)    name: as Apple calls it
   buttons: volume and ringer where it has them, besides home and lock    body: what controls.mjs draws around the screen, or null
   tilt: the line of the agent's report with the interface's angle, or null    files: it-media and it-region were seen to work
-  install: what legacystore.app is asked for, or null; symbols: symbols.py's list of this firmware, without which nothing can be checked
-1.x looks for its Wi-Fi card only as it boots: a state has one if RUN/wifi is there (run.sh, WIFI=on).
+  wifi, package: for the first iPhone, whether the machine has the card, and whether the agent is in its system (agent-1x.sh). A saved
+  state keeps what it was made with, which RUN/made.json has, its own device.json    install: what legacystore.app is asked for, or null; symbols: symbols.py's list of this firmware, without which nothing can be checked
 usage: machine.py BASE RUN  (BASE: firmwarekit's output; RUN: the directory with the NAND and NOR the guest writes)"""
 import json, os, sys
 
@@ -18,6 +18,9 @@ identity = json.load(open(f"{base}/identity.json"))
 board, options = lock["board"], dict(lock.get("machine") or {})
 blobs = f"{base}/gid-blobs.bin" if os.path.exists(f"{base}/gid-blobs.bin") else None
 nand, nor = f"{run}/nand", f"{run}/nor-rw.bin"
+made = json.load(open(f"{run}/made.json")) if os.path.exists(f"{run}/made.json") else None
+package = os.environ.get("PACKAGE") if made is None else None
+wifi = board == "m68ap" and (made is None or made.get("wifi", False))
 MACHINES = {"n45ap": "iPod-Touch-1G", "m68ap": "iPhone-2G", "n72ap": "iPod-Touch", "n18ap": "n18", "n88ap": "n88",
             "k48ap": "ipad1", "n81ap": "iPod-Touch-4G", "n90ap": "iPhone-4"}
 more = []
@@ -27,8 +30,8 @@ if board == "n72ap":
             "bootrom": f"{roms}/bootrom_240_4", "nand": nand, "nor": f"{base}/nor.bin", "nor-rw": nor, "gid-blobs": blobs}
     more = ["-m", "128M"]
 elif board in ("n45ap", "m68ap"):
-    args = {"bootrom": f"{roms}/ipod1g/bootrom_s5l8900", "iboot": f"{base}/iBoot.bin", "nand": nand, "wifi": "on" if os.path.exists(f"{run}/wifi") else "off",
-            "gid-blobs": blobs}
+    args = {"bootrom": f"{roms}/ipod1g/bootrom_s5l8900", "iboot": f"{base}/iBoot.bin", "nand": nand, "wifi": "on" if wifi else "off",
+            "gid-blobs": blobs, "guest-package": package}
     more = ["-drive", f"if=pflash,format=raw,file={nor}"]
 else:
     kboot = lock.get("boot_strategy") in (None, "kboot")
@@ -51,7 +54,7 @@ json.dump({
     "screen": {"width": width, "height": height, "scale": scale, "turn": 90 if board == "k48ap" else 0},
     "nandPage": geometry["page_bytes"] + geometry["spare_bytes"], "body": BODIES.get(board),
     "buttons": ["home", "lock"] + ["volume"] * (board != "n45ap") + ["ringer"] * (board in ("m68ap", "n88ap", "n90ap")),
-    "cpu": 6 if armv6 else 9, "agent": agent, "typing": agent and board == "n72ap",
+    "cpu": 6 if armv6 else 9, "wifi": wifi, "package": bool(package) if made is None else made.get("package", False), "agent": agent, "typing": agent and board == "n72ap",
     "tilt": "uidegrees" if version == (3, 1, 3) else "interface" if (3, 2) <= version < (8, 0) else None,
     "files": f"{board}-{lock['build']}" in ("n72ap-7E18", "n72ap-8C148"),
     "install": {"device": lock["product_type"], "os": lock["product_version"], "families": [1, 2] if board == "k48ap" else [1],
