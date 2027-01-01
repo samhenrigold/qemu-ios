@@ -3,7 +3,7 @@
  * them as long as a program has them. The next restore had nothing to link, and the picture froze (5.1.1, kept iPods).
  * And the program in use is the same one after a restore, which gives it another name.
  *
- * SLICE hw/arm/gles-host-snapshot.c.inc range typedef struct { GByteArray *b; } SnapW; | /* ---- per-context GL state
+ * SLICE hw/arm/gles-host-snapshot.c.inc range typedef struct { GByteArray *b; FILE *out; } SnapW; | /* ---- per-context GL state
  * SLICE hw/arm/gles-host.c fn gles_glsl_table gles_glsl_host gles_uloc_table gles_uloc_map gles_uloc_guest
  * SLICE:es2 hw/arm/gles-host-webgl-es2.c.inc range typedef struct { char *name; GLenum type; GLint size, at; | void es2_glVertexAttrib4fv(
  * SLICE:es2 hw/arm/gles-host-webgl-es2.c.inc fn variable_add

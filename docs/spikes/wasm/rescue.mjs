@@ -10,12 +10,12 @@ const MOST_FILE = 32 << 20, MOST_APP = 64 << 20, MOST_ALL = 256 << 20;  // bytes
 const BLOCK = 4096, RUN = 16, HELD = 4096;  // pages that come together, and that are held
 const OWN = ['Documents', 'Library/Preferences'];
 export const PHOTOS = 'com.apple.mobileslideshow';
-// The apps of the system that get theirs, before they first open: it_install.c has the same. [words, folder, what, its place there]
+// The apps of the system that get theirs, before they first open: it_install.c has the same. [words, [folder, what, its place there], ...]
 export const SYSTEM = new Map([
-  ['com.apple.mobilenotes', ['notes', 'Library/Notes', /./, 'Notes/']],
-  ['com.apple.mobilesafari', ['bookmarks', 'Library/Safari', /^Bookmarks\.plist$/, '']],
-  ['com.apple.mobiletimer', ['alarms and clocks', 'Library/Preferences', /^com\.apple\.mobiletimer\.plist$/, '']],
-  ['com.apple.weather', ['cities', 'Library/Preferences', /^com\.apple\.weather\.plist$/, '']],
+  ['com.apple.mobilenotes', ['notes', ['Library/Notes', /./, 'Notes/']]],
+  ['com.apple.mobilesafari', ['bookmarks', ['Library/Safari', /^Bookmarks\.plist$/, ''], ['Library/Preferences', /^com\.apple\.mobilesafari\.plist$/, '']]],
+  ['com.apple.mobiletimer', ['alarms and clocks', ['Library/Preferences', /^com\.apple\.mobiletimer\.plist$/, '']]],
+  ['com.apple.weather', ['cities', ['Library/Preferences', /^com\.apple\.weather\.plist$/, '']]],
 ]);
 const USER = ['private/var/mobile', 'mobile'];
 const NOT_YET = [
@@ -129,11 +129,15 @@ export async function readDisk(readBlocks, readBase, each, log) {
     return found;
   }
 
-  for (const [bundle, [what, path, is, at]] of SYSTEM) {
+  for (const [bundle, [what, ...places]] of SYSTEM) {
     await part(what, async () => {
-      if (!(await added(path, is)).length) return;
-      const found = [...await filesIn(now, path)].filter(([name]) => is.test(name));
-      await take(bundle, found.map(([name, file]) => [at + name, file]), what);
+      const found = [];
+      let isNew = false;
+      for (const [path, is, at] of places) {
+        isNew ||= (await added(path, is)).length > 0;
+        for (const [name, file] of await filesIn(now, path)) if (is.test(name)) found.push([at + name, file]);
+      }
+      if (isNew) await take(bundle, found, what);
     });
   }
   let containers = [];
@@ -168,7 +172,8 @@ export async function readDisk(readBlocks, readBase, each, log) {
     });
   }
   await part('the rest', async () => {
-    const rest = (await added('Library', /^(?!Caches\/|Logs\/|Notes\/)/)).map(([name]) => name);
+    const taken = (name) => [...SYSTEM.values()].some(([, ...places]) => places.some(([path, is]) => `Library/${name}`.startsWith(`${path}/`) && is.test(name.slice(path.length - 7))));
+    const rest = (await added('Library', /^(?!Caches\/|Logs\/)/)).map(([name]) => name).filter((name) => !taken(name));
     log(`page: not taken from the old one's Library: ${rest.slice(0, 40).join(', ')}`);
   });
   lost.delete('the rest');

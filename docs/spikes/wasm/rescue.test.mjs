@@ -69,6 +69,7 @@ shutil.copy(sys.argv[1], sys.argv[1] + '.copy'); shutil.copy(sys.argv[1] + '-jou
     save('Library/Notes/notes.db', 'the notes');
     save('Library/Preferences/com.apple.weather.plist', 'cities');
     save('Library/Safari/Bookmarks.plist', 'bookmarks');
+    save('Library/Preferences/com.apple.mobilesafari.plist', 'deleted ones');
     save('Library/Preferences/com.apple.springboard.plist', 'written by itself');
     save('Media/DCIM/100APPLE/IMG_0002.JPG', 'a new one');
     save('Media/DCIM/100APPLE/.MISC/Info.plist', 'x');
@@ -102,7 +103,8 @@ shutil.copy(sys.argv[1], sys.argv[1] + '.copy'); shutil.copy(sys.argv[1] + '-jou
   const { got, said, lost } = await read();
   assert.deepEqual(Object.keys(got).sort(), ['com.a.game', NOTES, 'com.apple.mobilesafari', PHOTOS, 'com.apple.weather', 'com.b.broken']);
   assert.deepEqual(got[NOTES], { 'Notes/notes.db': Buffer.from('the notes') });
-  assert.deepEqual(got['com.apple.mobilesafari'], { 'Bookmarks.plist': Buffer.from('bookmarks') });
+  assert.deepEqual(got['com.apple.mobilesafari'], { 'Bookmarks.plist': Buffer.from('bookmarks'), 'com.apple.mobilesafari.plist': Buffer.from('deleted ones') });
+  assert.match(said.at(-1), /Library: AddressBook\/AddressBook.sqlitedb, Preferences\/com.apple.springboard.plist$/);
   assert.deepEqual(got['com.apple.weather'], { 'com.apple.weather.plist': Buffer.from('cities') });
   assert.deepEqual(got[PHOTOS], { '100APPLE/IMG_0002.JPG': Buffer.from('a new one') });
   assert.equal(lostText('iPod', lost), 'Your iPod was updated. Settings and the Home screen start over. Files of The Game and contacts could not be brought over.');

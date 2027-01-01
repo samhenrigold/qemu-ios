@@ -1,7 +1,7 @@
 /*
  * it_install STREAM BUNDLE: gives an installed app its own files back, Documents and Library/Preferences, as the stream's
  * NAME.app. They take the place of those it has once all of them are there. An app of the
- * system gets the one file or folder in which it keeps what the user made, and only where there is none.
+ * system gets what it keeps of the user's, and only where there is none.
  * it_install STREAM: installs an app the host sends, while the device runs. The agent (../it-agent) spawns it as root; it goes
  * on by itself, so the agent stays free and its 60 s limit does not count, and reads the app's files from the host's
  * stream (QC_AG_STREAM_READ) straight into a directory of its own: nothing is unpacked or stored twice in the guest.
@@ -91,13 +91,19 @@ static int give_back(const char *from, const char *bundle)
 {
     static const char *const own[][3] = {
         { "com.apple.mobilenotes", "Notes", "." },
+        { "com.apple.mobilesafari", "com.apple.mobilesafari.plist", "Preferences" },  /* which of its own bookmarks were deleted */
         { "com.apple.mobilesafari", "Bookmarks.plist", "Safari" },
         { "com.apple.mobiletimer", "com.apple.mobiletimer.plist", "Preferences" },
         { "com.apple.weather", "com.apple.weather.plist", "Preferences" },
     };
+    int known = 0;
     for (unsigned i = 0; i < sizeof(own) / sizeof(*own); i++) {
-        if (!strcmp(bundle, own[i][0])) return give_new(from, own[i][1], "/private/var/mobile/Library", own[i][2]);
+        if (strcmp(bundle, own[i][0])) continue;
+        int status = give_new(from, own[i][1], "/private/var/mobile/Library", own[i][2]);
+        if (status && status != -ENOENT) return status;
+        known = 1;
     }
+    if (known) return 0;
     void *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", 2);
     void *mi = dlopen("/System/Library/PrivateFrameworks/MobileInstallation.framework/MobileInstallation", 2);
     void *(*string)(void *, const char *, unsigned) = cf ? dlsym(cf, "CFStringCreateWithCString") : 0;
