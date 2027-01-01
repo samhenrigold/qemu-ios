@@ -422,6 +422,19 @@ are saved under their old identity from then on, and the next visit finds the sa
   alone. A save that is damaged goes, and the next iPod starts from the new state, as after Erase.
 - Lists of an old state's NAND pages are only Home's: what was recorded for apps in the new one lies elsewhere.
 
+## Open points: files, songs and apps (2027-01-01)
+
+- Talking Tom Cat 2.0 (com.outfit7.talkingtom, 136782) installs on 4.2.1 and drops back to Home when it is opened. Nobody has
+  looked into it: read its crash report first (Download in the menu). It is built for 4.1 and listens to the microphone, which
+  the page doesn't have. On 3.1.3 version 1.7 opens.
+- Tap Tap Revenge 3 on 4.2.1, kept and loaded again in the first seconds of a song, had a black background in 2 of 10 runs,
+  both in WebKit with the page hidden while the song loaded. The song went on. Eight tries did not bring it back, but
+  six were kept before the song began and two well into it. Whether it is older than engine 0 on AMC 2.0 (ipod_touch_amc.c) is not known.
+- Not begun: a browser for the iPod's files, videos into it, contacts as .vcf, and recordings (the last needs an encoder).
+- Songs: covers are not passed on, and an MP3 with only an ID3v1 tag goes by its file's name.
+- This part has no run on a real iPhone: photos, songs, notes and crash reports in and out (there through the share sheet), a
+  song in an app on 4.2.1, the next copy after a damaged one, and the memory that the lists of NAND pages take.
+
 ## Recommendation
 
 **No-go for building on TCI.** About 22 guest MIPS (4% of the device, 25x slower than native) is a demo, not an
