@@ -141,6 +141,7 @@ static void amc1_start(S5L8900AMCState *s)
     amc1_put(AMC1_OUT_ALAC + 0xa, 0);
     s->running = s->fresh = true;
     s->kicked = false;
+    s->regs[AMC1_HALT / 4] = 0;     /* the reset ends a halt: a sound cut short leaves the DSP halted */
 }
 
 #ifdef IT_HAVE_AVCODEC

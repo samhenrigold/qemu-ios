@@ -185,6 +185,7 @@ int main(void)
     /* One channel of Apple Lossless: three samples, as they are. */
     const uint8_t alac[] = { 0, 0, 0x12, 0, 0, 0, 6, 9, 0xa5, 0xed, 0xae, 0xff, 0xff, 0xc0 };
     memcpy(dram, alac, sizeof(alac));
+    s.regs[AMC1_HALT / 4] = 1;      /* as a ringtone's end leaves it */
     amc1_start(&s);
     const uint16_t params[] = { 3, 2, 0, 0, 0, 16, 40, 14, 10 };
     for (unsigned i = 0; i < ARRAY_SIZE(params); i++) amc1_put(AMC1_PARAMS_ALAC + i * 2, params[i]);
