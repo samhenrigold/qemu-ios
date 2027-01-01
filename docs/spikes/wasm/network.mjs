@@ -10,6 +10,7 @@ const MOST_REPLIES = 6;                        // at once: a browser may hold al
 const MOST_ASKED = 64 << 10, MOST_BODY = 16 << 20, MOST_UNSENT = 128 << 10;   // bytes, of one connection
 const MOST_FRAMES = 4096;                      // that wait for the emulator; the rest is lost, and sent again
 const SEGMENT = 1460, WINDOW = 0xffff;
+const MOST_AWAY = 10;                          // segments: of a longer burst the guest drops what comes after the first few
 const TICK_MS = 200, SECOND = 5;               // and its ticks
 const ASKING = 15, STUCK = 20, MOST_SECONDS = 120;   // seconds for a request, without an answer from the guest, and for all
 const FIN = 1, SYN = 2, RST = 4, PSH = 8, ACK = 16;
@@ -56,7 +57,7 @@ class Connection {
     this.send(at, this.next, flags | ACK, data);
   }
   #pump() {
-    while (this.#away < this.#queue.length) {
+    while (this.#away < Math.min(this.#queue.length, MOST_AWAY)) {
       const segment = this.#queue[this.#away], ahead = (segment.end - this.#queue[0].at) >>> 0;
       if (ahead > this.#window && (this.#away || !this.#idle)) return;  // tick() tries a window that stays closed
       this.#emit(segment);
@@ -143,8 +144,7 @@ class Connection {
     this.#said = '';
   }
 
-  // The guest now and then misses that frames have come, until the next one does (ipod_touch_sdio.c): so what has no answer is
-  // sent again soon, and then ever more seldom.
+  // What has no answer is sent again soon, and then ever more seldom.
   tick() {
     if (++this.#age > (this.#asked ? MOST_SECONDS : ASKING) * SECOND) return this.reset();
     if (!this.#queue.length) return;
