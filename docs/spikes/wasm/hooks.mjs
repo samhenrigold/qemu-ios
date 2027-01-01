@@ -215,7 +215,7 @@ export function connect(guest, M, { env }, log) {
     }
     await guest.agent(`chown 501 501 ${at}.file`);
     if (plist) await guest.agent(`put ${at}.plist 644`, utf8.encode(plist));
-    log(`page: ${tool}: ${(await run(at, ...(plist ? [`${at}.plist`] : []), id, `${at}.file`)).trim()}`);
+    log(`page: ${tool}: ${(await run(at, ...(plist ? [`${at}.plist`] : []), id, `${at}.file`)).trim().split('\n').at(-1)}`);
   };
   const photo = async (picture) => {
     const bitmap = await createImageBitmap(picture), scale = Math.min(1, PHOTO_MOST / Math.max(bitmap.width, bitmap.height));
