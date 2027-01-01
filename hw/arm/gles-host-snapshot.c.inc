@@ -1059,8 +1059,36 @@ static void snap_set_uniform(GLint loc, GLenum type, const GLfloat *v)
     }
 }
 
+/* A program's uniforms, or only the way past them. */
+static void snap_get_uniforms(SnapR *r, uint32_t guest, GLuint pr, bool linked, bool set)
+{
+    uint32_t nuni = sr32(r), len;
+
+    for (uint32_t k = 0; k < nuni && !r->bad; k++) {
+        const uint8_t *nm = srbytes(r, &len);
+        if (!nm) break;
+        g_autofree char *name = g_strndup((const char *)nm, len);
+        GLenum type = sr32(r);
+        GLint old_loc = (GLint)sr32(r);
+        const uint8_t *val = srbytes(r, &len);
+        if (!set) continue;
+        GLint loc = linked ? glGetUniformLocation(pr, name) : -1;
+        if (loc >= 0 && val && len == 16 * sizeof(GLfloat)) {
+            snap_set_uniform(loc, type, (const GLfloat *)val);
+        }
+        if (loc != old_loc && old_loc >= 0) {
+            /* The guest keeps the location it was given. */
+            g_hash_table_insert(gles_uloc_map(guest, true), GINT_TO_POINTER(old_loc + 1),
+                                GINT_TO_POINTER(loc + 1));
+        }
+    }
+}
+
 static void snap_get_glsl(SnapR *r)
 {
+    /* All are linked before the first is asked about, which waits for it: a browser links them at the same time. */
+    typedef struct { uint32_t guest; GLuint pr; bool linked; SnapR uniforms; } Later;
+    g_autoptr(GArray) later = g_array_new(false, false, sizeof(Later));
     uint32_t *next;
     GHashTable **t = gles_glsl_table(&next);
     uint32_t n;
@@ -1113,29 +1141,20 @@ static void snap_get_glsl(SnapR *r)
 #else
             gles_link_program(pr);
 #endif
-            gles_fetch_link(pr);
         }
         for (uint32_t k = 0; k < MIN(nsh, 16); k++) glDeleteShader(shs[k]);  /* freed with the program */
         g_hash_table_insert(*t, GUINT_TO_POINTER(guest), GUINT_TO_POINTER(pr));
-        uint32_t nuni = sr32(r);
-        if (linked) glUseProgram(pr);
-        for (uint32_t k = 0; k < nuni && !r->bad; k++) {
-            const uint8_t *nm = srbytes(r, &len);
-            if (!nm) break;
-            g_autofree char *name = g_strndup((const char *)nm, len);
-            GLenum type = sr32(r);
-            GLint old_loc = (GLint)sr32(r);
-            const uint8_t *val = srbytes(r, &len);
-            GLint loc = linked ? glGetUniformLocation(pr, name) : -1;
-            if (loc >= 0 && val && len == 16 * sizeof(GLfloat)) {
-                snap_set_uniform(loc, type, (const GLfloat *)val);
-            }
-            if (loc != old_loc && old_loc >= 0) {
-                /* The guest keeps the location it was given. */
-                g_hash_table_insert(gles_uloc_map(guest, true), GINT_TO_POINTER(old_loc + 1),
-                                    GINT_TO_POINTER(loc + 1));
-            }
+        Later l = { guest, pr, linked, *r };
+        g_array_append_val(later, l);
+        snap_get_uniforms(r, guest, pr, linked, false);
+    }
+    for (guint i = 0; i < later->len; i++) {
+        Later *l = &g_array_index(later, Later, i);
+        if (l->linked) {
+            gles_fetch_link(l->pr);
+            glUseProgram(l->pr);
         }
+        snap_get_uniforms(&l->uniforms, l->guest, l->pr, l->linked, true);
     }
 }
 

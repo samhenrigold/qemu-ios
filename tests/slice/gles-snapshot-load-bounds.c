@@ -11,7 +11,7 @@
  * SLICE include/hw/arm/guest-services/gles.h define GLES_SURFACE_
  * SLICE:surface hw/arm/gles-host.c range uint32_t base, stride, width, height, format, uv, uvstride; | #define GLES_SURFACE_SNAP_BYTES
  * SLICE hw/arm/gles-host.c fn gles_surface_bpp gles_glsl_table gles_uloc_table gles_uloc_map
- * SLICE hw/arm/gles-host-snapshot.c.inc fn snap_surface_ok snap_get_glsl
+ * SLICE hw/arm/gles-host-snapshot.c.inc fn snap_surface_ok snap_get_uniforms snap_get_glsl
  * PKG glib-2.0
  */
 #include <assert.h>
@@ -33,6 +33,7 @@ static struct { GLESGroup *group; GHashTable *glsl, *uloc; uint32_t glsl_next; }
 
 /* GL, as far as the load calls it: every string it is handed must be one. */
 static GLuint names;
+static unsigned linked_now, linked_when_asked;
 static GLuint glCreateShader(GLenum type) { (void)type; return ++names; }
 static GLuint glCreateProgram(void) { return ++names; }
 static void glShaderSource(GLuint sh, int count, const GLchar *const *s, const GLint *len)
@@ -45,8 +46,8 @@ static void glAttachShader(GLuint pr, GLuint sh) { (void)pr; (void)sh; }
 static void glDeleteShader(GLuint sh) { assert(sh <= names); }
 static void glBindAttribLocation(GLuint pr, GLuint loc, const GLchar *name) { (void)pr; (void)loc; assert(name); }
 static void glUseProgram(GLuint pr) { (void)pr; }
-static GLint glGetUniformLocation(GLuint pr, const GLchar *name) { (void)pr; assert(name); return 0; }
-static void gles_link_program(GLuint pr) { (void)pr; }
+static GLint glGetUniformLocation(GLuint pr, const GLchar *name) { (void)pr; assert(name); linked_when_asked = linked_now; return 0; }
+static void gles_link_program(GLuint pr) { (void)pr; linked_now++; }
 static void gles_fetch_link(GLuint pr) { (void)pr; }
 static void snap_set_uniform(GLint loc, GLenum type, const GLfloat *v) { (void)loc; (void)type; (void)v; }
 
@@ -88,5 +89,12 @@ int main(void)
     TRUNCATED(1, 1, 6, 1, 1, 0x8B31, 100);
     TRUNCATED(1, 1, 7, 1, 0, 0, 1, 100);
     TRUNCATED(1, 1, 8, 1, 0, 1, 0, 1, 100);
+
+    /* Every program is linked before the first is asked about: asking waits for it, and a browser links them together. */
+    const uint32_t two[] = { 1, 2, 7, 1, 0, 1, 0, 1, 4, 0x75, 0x1406, 0, 64, [13 + 16] = 8, 1, 0, 1, 0, 0 };
+    SnapR r = { (const uint8_t *)two, sizeof(two), 0, false };
+    linked_now = 0;
+    snap_get_glsl(&r);
+    assert(!r.bad && linked_when_asked == 2);
     return 0;
 }
