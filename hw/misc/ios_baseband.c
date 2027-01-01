@@ -468,8 +468,12 @@ INT_PROP(answer_delay_ms, "answer-delay-ms", answer_delay_ms)
     }                                                                       \
     static void iosbb_set_##name(Object *obj, bool value, Error **errp)     \
     {                                                                       \
-        IOS_BASEBAND(obj)->bb.field = value;                                \
-        ios_bb_changed(&IOS_BASEBAND(obj)->bb);                             \
+        IosBasebandState *s = IOS_BASEBAND(obj);                            \
+                                                                            \
+        s->bb.now_ms = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);               \
+        s->bb.field = value;                                                \
+        ios_bb_changed(&s->bb);                                             \
+        iosbb_arm(s, s->bb.now_ms + IOS_BB_LATENCY_MS);                     \
     }
 
 BOOL_PROP(registered, registered)

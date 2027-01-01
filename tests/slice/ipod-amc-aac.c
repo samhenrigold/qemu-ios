@@ -166,7 +166,7 @@ int main(void) {
     assert(!amc_decode_dma(&s, AMC_BUF_BASE));
     const uint8_t silence[] = {0x20,0x68,0,1,0xa0,0,0x0e};
     memcpy(dram+0x1000,silence,sizeof(silence));
-    stw_le_p(aperture+0x2ff00,7);
+    stw_le_p(aperture+0x2ff00,0xc17);  /* 2.x sets its 7 in what the start left there: 0xc12 */
     stw_le_p(aperture+0x2ff06,4);
     word(0,0); word(4,sizeof(silence)<<16); word(8,0x08001000);
     assert(amc_decode_dma(&s,0x08000001));
@@ -260,7 +260,7 @@ int main(void) {
     uint8_t mp3[417] = {0xff,0xfb,0x90,0x64};
     s.regs[0x940/4]=0x84004600; s.regs[0x960/4]=0xc6005c00;
     s.regs[0x964/4]=0x8544602f;
-    stw_le_p(aperture+0x2ff00,1);
+    stw_le_p(aperture+0x2ff00,0xc13);
     memcpy(dram+0x1000,mp3,sizeof(mp3)); word(4,sizeof(mp3)<<16);
     assert(amc_decode_dma(&s,0x08000001));
     amc_decode_drain(&s); d=s.decoder;
@@ -275,7 +275,7 @@ int main(void) {
     const uint8_t alac[] = {0,0,0x12,0,0,0,6,9,0xa5,0xed,0xae,0xff,0xff,0xc0};
     s.regs[0x940/4]=0x84007e00; s.regs[0x944/4]=0x85808240;
     s.regs[0x960/4]=0xc6008800; s.regs[0x964/4]=0x84d49848;
-    stw_le_p(aperture+0x2ff00,0x1f); stw_le_p(aperture+0x2ff04,16);
+    stw_le_p(aperture+0x2ff00,0xc1f); stw_le_p(aperture+0x2ff04,16);
     stw_le_p(aperture+0x2ff06,40); stw_le_p(aperture+0x2ff08,14);
     stw_le_p(aperture+0x2ff0a,10);
     memcpy(dram+0x1000,alac,sizeof(alac)); word(4,sizeof(alac)<<16);
@@ -294,7 +294,7 @@ int main(void) {
     assert(amc_decode_dma(&s,0x08000001)); amc_decode_drain(&s);
     amc_decode_publish(&s);
     assert(d->slot == 0 && lduw_le_p(header+0x100) == 1234);
-    assert(lduw_le_p(aperture+0x2ff00) == 0x1f);
+    assert(lduw_le_p(aperture+0x2ff00) == 0xc1f);
     amc_decoder_close(&s);
     /* Original HE-AAC silence fixture: LC core plus SBR FIL data. */
     const uint8_t heaac[] = {0x21,0,3,0x40,0x68,0x1b,0x77,0xdb,0,0x84,
@@ -303,6 +303,8 @@ int main(void) {
     s.regs[0x964/4]=0x84fc8241; s.regs[0x968/4]=0xc600c043;
     s.regs[0x96c/4]=0x8464e464; s.regs[0x970/4]=0xbf212e73;
     s.regs[0x974/4]=0xc013f7fb;
+    assert(amc_program(&s) == AMC_HEAAC);
+    s.regs[0x944/4]=0xbe00b640; s.regs[0x970/4]=0xbd212e73;     /* 2.2.1's */
     stw_le_p(aperture+0x2ff04,0); stw_le_p(aperture+0x2ff06,22050);
     stw_le_p(aperture+0x2ff08,0); stw_le_p(aperture+0x2ff0a,0);
     memcpy(dram+0x1000,heaac,sizeof(heaac)); word(4,sizeof(heaac)<<16);

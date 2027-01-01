@@ -21,7 +21,7 @@ base64 body in QOM's `agent-request` string. `agent-result` returns
 `id status\n<base64 body>`. `agent-cancel` accepts an id. `agent-status` is
 absent/alive/stale.
 
-`ping` answers `it_agent v7\nops <space-separated op list>\n` (v6 the same ops, its token not kept (Who may call); v5 also without the state report below,
+`ping` answers `it_agent v8\nops <space-separated op list>\n` (v7 without `signal` and `preference`; v6 the same ops as v7, its token not kept (Who may call); v5 also without the state report below,
 v4 also without `statusbarget`, v3 also without `cadebug` and `statusbar`, v2 also without `putpart`); a v1 agent answers only `it_agent v1\n` and returns -ENOSYS (-78) for
 every op it lacks, so a host detects capabilities from the ping reply. Statuses are 0, a child's exit status,
 or a negative errno.
@@ -63,6 +63,8 @@ for the next SpringBoard and is answered as though nothing happened.
 |---|---|---|---|---|
 | ping | | | version + op list | |
 | spawn | | argv as NUL-terminated strings, argv[0] absolute | child's stdout+stderr, status = exit status (128+signal) | no shell; stdin is empty. v2 |
+| signal | `number name` | | | kill(2) for the process whose command name that is; -ESRCH if there is none. For the daemons of 9.x and 10.x, which ship no launchctl. v8 |
+| preference | `domain key` | a property list: `[value]`, or `[]` to remove the key | `1` if that changed it, else `0` | mobile's domain through cfprefsd, which from 8.0 holds every domain and writes its file whole; -ENOSYS before 8.0, where the host writes the file. v8 |
 | sync | | | | sync(2). v2 |
 | put | `path mode` (octal, last word) | file bytes | | mkstemp beside path, fchmod, fsync, rename (atomic); root-owned |
 | putpart | `offset final mode path` | file bytes from offset | | a put over one request: chunks append to `path.it-agent-part` in order (offset 0 starts it, else it must equal the part's size, or -EINVAL); `final` 1 fchmods, fsyncs and renames it over path (atomic). Any failure discards the part. v3 |
@@ -84,7 +86,7 @@ for the next SpringBoard and is answered as though nothing happened.
 | exec | shell command | stdin | stdout+stderr | **deprecated**: needs `/bin/sh`, which a no-shell image lacks; kept only for old hosts |
 
 `kill` (v1) is gone: it shelled out to `killall`. Restart a daemon or SpringBoard
-with `spawn /bin/launchctl stop <label>` (KeepAlive relaunches it). Upgrade the
+with `spawn /bin/launchctl stop <label>` (KeepAlive relaunches it), or `signal` from 9.x on. Upgrade the
 agent itself with `put /usr/local/bin/it_agent 755` then `spawn /bin/launchctl
 stop com.qemu.it-agent`: the reply is -ECONNRESET and the new binary claims the
 channel about 11 s later.

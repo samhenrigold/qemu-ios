@@ -6,9 +6,12 @@
  *
  * The DSP isn't run: libavcodec decodes behind the program's own contract, which is in the engine's memory (offsets
  * from the aperture, halfwords):
- *   parameters  0x2a000 (MP3, AAC), 0x28078 (ALAC): word 0 says which fields follow
- *   output      0xf200: +8, +0xa each buffer's owner (1 the DSP, 0 the driver), +0xc, +0xe its samples, +0x10, +0x12
- *               where it is, in halfwords; ALAC 0x287f2 with the one buffer at 0xf000
+ *   parameters  0x2a000 (MP3, AAC, HE-AAC), 0x28078 (ALAC): word 0 says which fields follow
+ *   output      0xf200: +2 the buffers, +4 each one's size in samples, +8, +0xa its owner (1 the DSP, 0 the driver),
+ *               +0xc, +0xe its samples, +0x10, +0x12 where it is, in halfwords; HE-AAC 0x2bfec, with buffers from
+ *               0xf000; ALAC 0x287f2, with the one buffer at 0xf000
+ * 3.x's driver (AppleAMC-144, 7E18 c0715cd8) compares the program's buffers with its own table as the program starts,
+ * and gives up on a difference: no parameters, no sound.
  * The input is one stream of frames with no lengths, which run on from one DMA into the next.
  */
 #include "qemu/osdep.h"
@@ -27,6 +30,7 @@
 #define AMC1_APERTURE   0x22000000
 #define AMC1_KICK       0x004       /* the driver's doorbell */
 #define AMC1_RUN        0x340       /* 0 holds the DSP, 1 lets the program go */
+#define AMC1_HALT       0x400       /* 1 stops the DSP where it is, while the driver saves or restores it */
 #define AMC1_CONTEXT    0x410       /* the DSP's registers, put back after the driver cut its power */
 #define AMC1_INT_CLEAR  0xb04
 #define AMC1_INT_ENABLE 0xb0c
@@ -46,23 +50,31 @@
 
 #define AMC1_PARAMS      0x2a000
 #define AMC1_PARAMS_ALAC 0x28078
+#define AMC1_PARAMS_PAD  0x0002     /* word 0 of an update that gives only word 2 */
 #define AMC1_ERROR       0x2a012
 #define AMC1_ERROR_ALAC  0x2808a
 #define AMC1_OUT         0xf200
+#define AMC1_OUT_HEAAC   0x2bfec
 #define AMC1_OUT_ALAC    0x287f2
-#define AMC1_PCM         0x20       /* the first buffer, in halfwords from AMC1_OUT */
-#define AMC1_PCM_STRIDE  0x900      /* one MP3 frame, the largest of the two programs' */
-#define AMC1_PCM_ALAC    0xf000
+#define AMC1_PCM         0xa        /* the first buffer, in halfwords from AMC1_OUT: right after the block */
+#define AMC1_PCM_SAMPLES_MP3 0x900
+#define AMC1_PCM_SAMPLES_AAC 0x800
+#define AMC1_PCM_SAMPLES_HEAAC 0x1000
+#define AMC1_PCM_ALAC    0xf000     /* and HE-AAC's first */
 #define AMC1_PCM_SAMPLES_ALAC 0x2000
+
+#define AMC1_CODE        0x1c004    /* a word of the program that is AMC1_CODE_MP3 in the MP3 program alone */
+#define AMC1_CODE_MP3    0x2268
 
 #define AMC1_FRAME_MAX  0x800       /* more than any MP3 or AAC frame */
 #define AMC1_FRAME_MAX_ALAC 0x6100
+#define AMC1_DMA_PIECE  0x200
 #define AMC1_DELAY_NS   (200 * SCALE_US)
 
 #define TYPE_S5L8900_AMC "s5l8900.amc"
 OBJECT_DECLARE_SIMPLE_TYPE(S5L8900AMCState, S5L8900_AMC)
 
-typedef enum { AMC1_NONE, AMC1_MP3, AMC1_AAC, AMC1_ALAC } AMC1Codec;
+typedef enum { AMC1_NONE, AMC1_MP3, AMC1_AAC, AMC1_ALAC, AMC1_HEAAC } AMC1Codec;
 
 struct S5L8900AMCState {
     SysBusDevice parent_obj;
@@ -73,6 +85,7 @@ struct S5L8900AMCState {
     uint32_t pending, mask;
     bool running, kicked, fresh, dma_active, dma_done;
     uint32_t slot;
+    uint32_t kind;          /* AMC1Codec, from the stream's first parameters: an update names only what it changes */
     uint32_t fifo_len;
     uint8_t fifo[AMC1_FRAME_MAX_ALAC + 0x40000];
 #ifdef IT_HAVE_AVCODEC
@@ -101,6 +114,17 @@ static void amc1_put(uint32_t at, uint16_t value)
     address_space_stw_le(&address_space_memory, AMC1_APERTURE + at, value, MEMTXATTRS_UNSPECIFIED, NULL);
 }
 
+static void amc1_put_buffers(uint32_t out, unsigned first, unsigned samples)
+{
+    amc1_put(out + 0x2, 2);
+    amc1_put(out + 0x4, samples);
+    for (unsigned i = 0; i < 2; i++) {
+        amc1_put(out + 0x8 + i * 2, 1);
+        amc1_put(out + 0xc + i * 2, 0);
+        amc1_put(out + 0x10 + i * 2, first + i * samples);
+    }
+}
+
 /* The program has started: its buffers are its own, and no stream is described yet. */
 static void amc1_start(S5L8900AMCState *s)
 {
@@ -108,16 +132,16 @@ static void amc1_start(S5L8900AMCState *s)
     amc1_put(AMC1_PARAMS_ALAC, 0);
     amc1_put(AMC1_ERROR, 0);
     amc1_put(AMC1_ERROR_ALAC, 0);
-    for (unsigned i = 0; i < 2; i++) {
-        amc1_put(AMC1_OUT + 0x8 + i * 2, 1);
-        amc1_put(AMC1_OUT + 0xc + i * 2, 0);
-        amc1_put(AMC1_OUT + 0x10 + i * 2, AMC1_PCM + i * AMC1_PCM_STRIDE);
-    }
+    amc1_put_buffers(AMC1_OUT, AMC1_PCM,
+                     amc1_get(AMC1_CODE) == AMC1_CODE_MP3 ? AMC1_PCM_SAMPLES_MP3 : AMC1_PCM_SAMPLES_AAC);
+    amc1_put_buffers(AMC1_OUT_HEAAC, 0, AMC1_PCM_SAMPLES_HEAAC);
+    amc1_put(AMC1_OUT_ALAC + 0x2, 1);
+    amc1_put(AMC1_OUT_ALAC + 0x4, AMC1_PCM_SAMPLES_ALAC);
     amc1_put(AMC1_OUT_ALAC + 0x8, 1);
     amc1_put(AMC1_OUT_ALAC + 0xa, 0);
     s->running = s->fresh = true;
     s->kicked = false;
-    s->slot = 0;
+    s->regs[AMC1_HALT / 4] = 0;     /* the reset ends a halt: a sound cut short leaves the DSP halted */
 }
 
 #ifdef IT_HAVE_AVCODEC
@@ -133,20 +157,21 @@ static AMC1Codec amc1_codec(void)
     if (amc1_get(AMC1_PARAMS_ALAC)) return AMC1_ALAC;
     switch (amc1_get(AMC1_PARAMS)) {
     case 0x1b: return AMC1_AAC;
+    case 0x7f: return AMC1_HEAAC;
     case 0x03: return AMC1_MP3;
     default: return AMC1_NONE;      /* 0x23 is ACELP, an Audible book */
     }
 }
 
-static AVCodecContext *amc1_open(AMC1Codec kind)
+static AVCodecContext *amc1_open(S5L8900AMCState *s, AMC1Codec kind)
 {
     const AVCodec *codec = avcodec_find_decoder(kind == AMC1_MP3 ? AV_CODEC_ID_MP3 :
-                                                kind == AMC1_AAC ? AV_CODEC_ID_AAC : AV_CODEC_ID_ALAC);
+                                                kind == AMC1_ALAC ? AV_CODEC_ID_ALAC : AV_CODEC_ID_AAC);
     AVCodecContext *c = codec ? avcodec_alloc_context3(codec) : NULL;
     if (!c) return NULL;
     c->log_level_offset = AV_LOG_DEBUG - AV_LOG_ERROR;      /* a probe's failures are its answers */
     if (kind != AMC1_MP3) {
-        c->extradata_size = kind == AMC1_AAC ? 5 : 36;
+        c->extradata_size = kind == AMC1_AAC ? 5 : kind == AMC1_HEAAC ? 7 : 36;
         c->extradata = av_mallocz(c->extradata_size + AV_INPUT_BUFFER_PADDING_SIZE);
         if (!c->extradata) {
             avcodec_free_context(&c);
@@ -160,6 +185,21 @@ static AVCodecContext *amc1_open(AMC1Codec kind)
         c->extradata[1] = rate << 7 | 1 << 3;
         c->extradata[2] = 0x56;
         c->extradata[3] = 0xe5;
+    } else if (kind == AMC1_HEAAC) {
+        /* The core's rate in Hz; SBR doubles it. No parametric stereo: the driver takes the core's channels. */
+        static const unsigned rates[] = { 96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025,
+                                          8000, 7350 };
+        unsigned hertz = amc1_get(AMC1_PARAMS + 6) << 16 | amc1_get(AMC1_PARAMS + 8), core = 0, doubled = 0;
+        for (unsigned i = 0; i < ARRAY_SIZE(rates); i++) {
+            if (rates[i] == hertz) core = i;
+            if (rates[i] == hertz * 2) doubled = i;
+        }
+        c->extradata[0] = 2 << 3 | core >> 1;
+        c->extradata[1] = core << 7 | 1 << 3;
+        c->extradata[2] = 0x56;
+        c->extradata[3] = 0xe5;
+        c->extradata[4] = 0x80 | doubled << 3 | 0x548 >> 8;
+        c->extradata[5] = 0x548 & 0xff;
     } else if (kind == AMC1_ALAC) {
         uint8_t *cookie = c->extradata;
         stl_be_p(cookie, 36);
@@ -169,7 +209,7 @@ static AVCodecContext *amc1_open(AMC1Codec kind)
         cookie[18] = amc1_get(AMC1_PARAMS_ALAC + 12);
         cookie[19] = amc1_get(AMC1_PARAMS_ALAC + 16);
         cookie[20] = amc1_get(AMC1_PARAMS_ALAC + 14);
-        cookie[21] = 2;
+        cookie[21] = (s->fifo[0] >> 5 & 1) + 1;     /* the first element is one channel or a pair */
         stl_be_p(cookie + 32, 44100);       /* the program isn't told, and doesn't use it */
     }
     if (avcodec_open2(c, codec, NULL) < 0) avcodec_free_context(&c);
@@ -268,41 +308,74 @@ static unsigned amc1_store(S5L8900AMCState *s, uint32_t at, unsigned capacity)
     return count;
 }
 
-/* Takes the DMA in once the stream runs low, and gives one frame, no more until the driver has seen it. */
-static void amc1_pump(S5L8900AMCState *s)
+/*
+ * The stream's next piece from the DMA, or the DMA's completion once all of it is in and the decoder wants more: not
+ * before the buffer's frames are out, as 3.x takes the end of a song's last buffer for the end of the song.
+ */
+static bool amc1_feed(S5L8900AMCState *s)
 {
-    if (!s->running || !s->kicked) return;
-    if (s->fresh) {
-        s->fresh = false;
-        s->fifo_len = 0;
-        amc1_close(s);
-    }
-    AMC1Codec kind = amc1_codec();
-    if (kind == AMC1_NONE) return;
-    if (s->dma_active && s->fifo_len < (kind == AMC1_ALAC ? AMC1_FRAME_MAX_ALAC : AMC1_FRAME_MAX)) {
-        uint32_t src = s->regs[AMC1_DMA_SRC / 4], bytes = MIN(s->regs[AMC1_DMA_WORDS / 4], 0x10000) * 4;
-        if (src >= 0x08000000 && src < 0x10000000 && bytes <= 0x10000000 - src &&
-            !address_space_read(&address_space_memory, src, MEMTXATTRS_UNSPECIFIED, s->fifo + s->fifo_len, bytes)) {
-            s->fifo_len += bytes;
-        }
-        s->regs[AMC1_DMA_AT / 4] = src + bytes;
+    uint32_t at = s->regs[AMC1_DMA_AT / 4];
+    uint32_t end = s->regs[AMC1_DMA_SRC / 4] + MIN(s->regs[AMC1_DMA_WORDS / 4], 0x10000) * 4;
+    if (!s->dma_active) return false;
+    if (at >= end) {
         s->dma_active = false;
         s->dma_done = true;
+        return false;
     }
-    uint32_t out = kind == AMC1_ALAC ? AMC1_OUT_ALAC : AMC1_OUT, slot = kind == AMC1_ALAC ? 0 : s->slot;
+    unsigned bytes = MIN(MIN(end - at, AMC1_DMA_PIECE), sizeof(s->fifo) - s->fifo_len);
+    if (at >= 0x08000000 && at < 0x10000000 && bytes <= 0x10000000 - at &&
+        !address_space_read(&address_space_memory, at, MEMTXATTRS_UNSPECIFIED, s->fifo + s->fifo_len, bytes)) {
+        s->fifo_len += bytes;
+    }
+    s->regs[AMC1_DMA_AT / 4] = at + bytes;
+    return true;
+}
+
+/* Gives one frame, and no more until the driver has seen it. */
+static void amc1_pump(S5L8900AMCState *s)
+{
+    if (!s->running || !s->kicked || (s->regs[AMC1_HALT / 4] & 1)) return;
+    if (s->fresh) {
+        s->fresh = false;
+        s->fifo_len = s->slot = 0;
+        s->kind = AMC1_NONE;
+        amc1_close(s);
+    }
+    if (s->kind == AMC1_NONE) s->kind = amc1_codec();
+    AMC1Codec kind = s->kind;
+    if (kind == AMC1_NONE) return;
+    /* 3.x pads each buffer to a word, and after its last frame says by how many bytes (7E18 c07151f8, c0713810). */
+    uint32_t params = kind == AMC1_ALAC ? AMC1_PARAMS_ALAC : AMC1_PARAMS;
+    if (amc1_get(params) == AMC1_PARAMS_PAD) {
+        unsigned pad = amc1_get(params + 4);
+        while (s->fifo_len < pad && amc1_feed(s)) {
+        }
+        amc1_drop(s, MIN(pad, s->fifo_len));
+        amc1_put(params, 0);
+    }
+    uint32_t out = kind == AMC1_ALAC ? AMC1_OUT_ALAC : kind == AMC1_HEAAC ? AMC1_OUT_HEAAC : AMC1_OUT;
+    uint32_t slot = kind == AMC1_ALAC ? 0 : s->slot;
     if (!(s->pending & AMC1_FRAME) && amc1_get(out + 8 + slot * 2)) {
-        if (!s->codec) {
-            s->codec = amc1_open(kind);
-            s->probe = kind == AMC1_MP3 ? NULL : amc1_open(kind);
+        if (!s->codec && (s->fifo_len || amc1_feed(s))) {
+            s->codec = amc1_open(s, kind);
+            s->probe = kind == AMC1_MP3 ? NULL : amc1_open(s, kind);
             s->frame = av_frame_alloc();
         }
-        unsigned length = s->codec && s->frame && (s->probe || kind == AMC1_MP3) ? amc1_frame_length(s, kind) : 0;
+        unsigned length = 0;
+        if (s->codec && s->frame && (s->probe || kind == AMC1_MP3)) {
+            while (!(length = amc1_frame_length(s, kind)) && amc1_feed(s)) {
+            }
+        }
         if (length) {
-            uint32_t at = kind == AMC1_ALAC ? AMC1_PCM_ALAC : AMC1_OUT + amc1_get(out + 0x10 + slot * 2) * 2;
-            unsigned capacity = kind == AMC1_ALAC ? AMC1_PCM_SAMPLES_ALAC : AMC1_PCM_STRIDE;
+            unsigned capacity = kind == AMC1_ALAC ? AMC1_PCM_SAMPLES_ALAC :
+                                kind == AMC1_HEAAC ? AMC1_PCM_SAMPLES_HEAAC :
+                                kind == AMC1_MP3 ? AMC1_PCM_SAMPLES_MP3 : AMC1_PCM_SAMPLES_AAC;
+            uint32_t at = kind == AMC1_ALAC ? AMC1_PCM_ALAC :
+                          kind == AMC1_HEAAC ? AMC1_PCM_ALAC + slot * capacity * 2 :
+                          AMC1_OUT + amc1_get(out + 0x10 + slot * 2) * 2;
             unsigned count = amc1_decode(s, s->codec, length) ? amc1_store(s, at, capacity) : 0;
             if (!count) {       /* a bad frame is a silent one: the driver counts them to know the end */
-                count = kind == AMC1_ALAC ? capacity : 2048;
+                count = kind == AMC1_MP3 ? 2048 : capacity;
                 address_space_set(&address_space_memory, AMC1_APERTURE + at, 0, count * 2, MEMTXATTRS_UNSPECIFIED);
             }
             amc1_drop(s, length);
@@ -360,8 +433,11 @@ static void amc1_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
             s->pending = 0;
         }
         break;
+    case AMC1_HALT:
+        amc1_wake(s);
+        break;
     case AMC1_CONTEXT:
-        s->fresh = false;       /* the same stream goes on */
+        s->fresh = false;       /* the same stream goes on, in the buffer after the last one: the player counts them */
         break;
     case AMC1_INT_CLEAR:
         s->pending &= ~value;
@@ -394,7 +470,7 @@ static void amc1_reset(DeviceState *dev)
 {
     S5L8900AMCState *s = S5L8900_AMC(dev);
     memset(s->regs, 0, sizeof(s->regs));
-    s->pending = s->mask = s->slot = s->fifo_len = 0;
+    s->pending = s->mask = s->slot = s->kind = s->fifo_len = 0;
     s->running = s->kicked = s->fresh = s->dma_active = s->dma_done = false;
     timer_del(s->timer);
     amc1_close(s);
@@ -420,7 +496,7 @@ static void amc1_finalize(Object *obj)
 static int amc1_post_load(void *opaque, int version_id)
 {
     S5L8900AMCState *s = opaque;
-    if (s->fifo_len > sizeof(s->fifo) || s->slot > 1) return -EINVAL;
+    if (s->fifo_len > sizeof(s->fifo) || s->slot > 1 || s->kind > AMC1_HEAAC) return -EINVAL;
     amc1_close(s);      /* reopened at the next frame, which starts from silence */
     amc1_update_irq(s);
     return 0;
@@ -428,7 +504,7 @@ static int amc1_post_load(void *opaque, int version_id)
 
 static const VMStateDescription amc1_vmstate = {
     .name = TYPE_S5L8900_AMC,
-    .version_id = 1,
+    .version_id = 2,
     .minimum_version_id = 1,
     .post_load = amc1_post_load,
     .fields = (const VMStateField[]) {
@@ -442,6 +518,7 @@ static const VMStateDescription amc1_vmstate = {
         VMSTATE_BOOL(dma_active, S5L8900AMCState),
         VMSTATE_BOOL(dma_done, S5L8900AMCState),
         VMSTATE_UINT32(slot, S5L8900AMCState),
+        VMSTATE_UINT32_V(kind, S5L8900AMCState, 2),
         VMSTATE_UINT32(fifo_len, S5L8900AMCState),
         VMSTATE_UINT8_ARRAY(fifo, S5L8900AMCState, AMC1_FRAME_MAX_ALAC + 0x40000),
         VMSTATE_END_OF_LIST()
