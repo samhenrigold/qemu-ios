@@ -2582,8 +2582,7 @@ static void *webgl_main(void *opaque)
     opened = webgl_open(PANEL_W, PANEL_H);
     up = opened ? 1 : -1;
     has_pvrtc = opened & 2 && !getenv("IT_GLES_DECODE_PVRTC");     /* =1: decode it here all the same */
-    if (up > 0) fprintf(stderr, "[webgl] PVRTC %s
-", has_pvrtc ? "passed on" : "decoded");
+    if (up > 0) fprintf(stderr, "[webgl] PVRTC %s\n", has_pvrtc ? "passed on" : "decoded");
     if (up > 0) webgl_setup();
     qemu_mutex_lock(&done_lock);
     webgl_state = up;
