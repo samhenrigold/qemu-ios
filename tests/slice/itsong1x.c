@@ -5,7 +5,7 @@
 
 /* The chunks from AT to STOP fill it exactly; how many mhit and mhip there are. */
 static void walk(const uint8_t *p, size_t at, size_t stop, int *songs, int *items)
-{
+{   /* and a track says how many strings it has */
     while (at < stop) {
         uint32_t header = get32(p + at + 4), total = get32(p + at + 8);
         int list = !memcmp(p + at, "mhlt", 4) || !memcmp(p + at, "mhlp", 4);
@@ -13,6 +13,11 @@ static void walk(const uint8_t *p, size_t at, size_t stop, int *songs, int *item
         *songs += !memcmp(p + at, "mhit", 4), *items += !memcmp(p + at, "mhip", 4);
         if (list) { at += header; continue; }
         assert(total >= header && at + total <= stop);
+        if (!memcmp(p + at, "mhit", 4)) {
+            uint32_t strings = 0;
+            for (size_t m = at + header; m < at + total; m += get32(p + m + 8)) strings++;
+            assert(strings == get32(p + at + 0x0c));
+        }
         if (memcmp(p + at, "mhod", 4)) walk(p, at + header, at + total, songs, items);
         at += total;
     }
@@ -27,7 +32,7 @@ static int has(const uint8_t *p, size_t n, const void *what, size_t size)
 
 int main(void)
 {
-    struct song s = { "A\xc3\xa9\xf0\x9f\x8e\xb5\xff", ":iTunes_Control:Music:F00:LT1.mp3", "MPEG audio file", "MP3 ", 1000, 2000, 3, 0x1122334455667788 };
+    struct song s = { "A\xc3\xa9\xf0\x9f\x8e\xb5\xff", ":iTunes_Control:Music:F00:LT1.mp3", "MPEG audio file", "MP3 ", "Artist", NULL, 1000, 2000, 3, 0x1122334455667788 };
     size_t one, two, n;
     uint8_t *first = with_song(NULL, 0, &s, &one), *second, *none;
     int songs = 0, items = 0;
@@ -36,7 +41,7 @@ int main(void)
     assert(songs == 1 && items == 2);   /* in the list, and in both playlists */
     assert(has(first, one, "A\0\xe9\0\x3c\xd8\xb5\xdf\xfd\xff", 10) == 1);
 
-    s.title = "B", s.location = ":iTunes_Control:Music:F00:LT2.mp3", s.id = 9;
+    s.album = "Album", s.title = "B", s.location = ":iTunes_Control:Music:F00:LT2.mp3", s.id = 9;
     second = with_song(first, one, &s, &two), songs = items = 0;
     assert(second);
     walk(second, 0, two, &songs, &items);

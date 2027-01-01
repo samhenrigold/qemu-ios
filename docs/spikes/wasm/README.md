@@ -98,6 +98,8 @@ Sizes:
    The first iPhone's has the agent and its Wi-Fi card: PACKAGE=DIR (agent-1x.sh DIR) for run.sh, and "WiFi: Joined" in
    serial.log before it is saved. Save with a build without slirp, for the page can't load the state of one with it. Then
    `first-places.mjs RUN/nand RUN/places.bin`: play.sh goes by that file, and Download needs it.
+   Every Home state needs its own `.nand.json` beside its blocks, recorded while the system's apps and a keyboard are opened: over
+   a line of 50 ms and 20 Mbit/s the first keyboard in Safari took 4.2.1 more than 6 s without it and 1 s with it, and 1.0 2.5 and 0.7 s.
    The Home states of 4.2.1 and 5.1.1 have a SpringBoard of their own (long-start.py). iOS ends an app that is not up 20 s
    after its tap. In the page Minecraft PE takes 11 s on an idle M4 Max and 32 to 42 s on a busy one; there it has 120 s. Home gets out
    of a hung app meanwhile, and iOS's limits for leaving and closing are as they were: a hung app that is left still ends.

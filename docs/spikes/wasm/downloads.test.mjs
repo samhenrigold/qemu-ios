@@ -62,10 +62,10 @@ test('each song of both kinds of library has its title and its file', (t) => {
   const made = path.join(work, 'library'), source = path.join(import.meta.dirname, '../../../contrib/it-media/itsong1x.h');
   fs.writeFileSync(`${made}.c`, `#include "${source}"
 #include <stdio.h>
-int main(void) { struct song s = { "First \u00e9", ":iTunes_Control:Music:F00:LT1.m4a", "AAC audio file", "M4A ", 1, 2, 3, 4 }; size_t n, m;
+int main(void) { struct song s = { "First \u00e9", ":iTunes_Control:Music:F00:LT1.m4a", "AAC audio file", "M4A ", "Someone", NULL, 1, 2, 3, 4 }; size_t n, m;
   uint8_t *a = with_song(NULL, 0, &s, &n), *b; s.title = "Second"; s.location = ":iTunes_Control:Music:F00:LT2.mp3"; b = with_song(a, n, &s, &m); fwrite(b, 1, m, stdout); return 0; }`);
   execFileSync('cc', ['-o', made, `${made}.c`]);
   const library = new Uint8Array(execFileSync(made));
-  assert.deepEqual(songsInBinary(library), [{ title: 'First é', artist: '', place: 'iTunes_Control/Music/F00/LT1.m4a' }, { title: 'Second', artist: '', place: 'iTunes_Control/Music/F00/LT2.mp3' }]);
+  assert.deepEqual(songsInBinary(library), [{ title: 'First é', artist: 'Someone', place: 'iTunes_Control/Music/F00/LT1.m4a' }, { title: 'Second', artist: 'Someone', place: 'iTunes_Control/Music/F00/LT2.mp3' }]);
   assert.throws(() => songsInBinary(library.subarray(0, 900)));
 });

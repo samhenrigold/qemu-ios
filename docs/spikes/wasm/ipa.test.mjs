@@ -21,7 +21,8 @@ z.writestr('Payload/A.app/', ''); z.writestr('iTunesArtwork', 'art')
 z.writestr('Payload/A.app/A', b'\\xca\\xfe\\xba\\xbe' + struct.pack('>I', 2) + slices + b'armvARMV6')
 z.writestr('Payload/A.app/thin', b'\\xce\\xfa\\xed\\xfe')
 z.writestr(zipfile.ZipInfo('Payload/A.app/dir/stored'), 'x' * 5); z.writestr('Payload/A.app/none', '')
-link = zipfile.ZipInfo('Payload/A.app/CodeResources'); link.create_system = 3; link.external_attr = 0o120777 << 16; z.writestr(link, '/etc/passwd')`);
+link = zipfile.ZipInfo('Payload/A.app/CodeResources'); link.create_system = 3; link.external_attr = 0o120777 << 16; z.writestr(link, '/etc/passwd')
+z.writestr('Payload/A.app/Resources', b'\\0' * 7)`);
   assert.match(await stream(ipa, 9), /^66 A\.app\n4 x A\.app\/A\narmv4 x/);
   assert.equal(await stream(ipa), '66 A.app\n5 x A.app/A\nARMV64 x A.app/thin\n\xce\xfa\xed\xfe5 - A.app/dir/stored\nxxxxx0 - A.app/none\n.\n');
 });
@@ -50,16 +51,17 @@ test('an entry longer or shorter than the directory says ends the stream', async
 });
 
 const executable = `
-def macho(crypt=0, subtype=6, library='/usr/lib/libSystem.B.dylib', symbol='_OBJC_CLASS_$_NSObject', desc=0x100):
+def macho(crypt=0, subtype=6, library='/usr/lib/libSystem.B.dylib', symbol='_OBJC_CLASS_$_NSObject', desc=0x100, missing=0):
     path = library.encode() + b'\\0' * (32 - len(library)); name = b'\\0' + symbol.encode() + b'\\0'
     commands = struct.pack('<6I', 12, 56, 24, 0, 0, 0) + path + struct.pack('<5I', 0x21, 20, 0, 0, crypt)
-    at = 28 + len(commands) + 24
-    commands += struct.pack('<6I', 2, 24, at, 1, at + 12, len(name))
-    return struct.pack('<7I', 0xfeedface, 12, subtype, 2, 3, len(commands), 0) + commands + struct.pack('<IBBHI', 1, 1, 0, desc, 0) + name + b'\\0' * 4096`;
+    at = 28 + len(commands) + 56 + 24
+    commands += struct.pack('<2I16s8I', 1, 56, b'__TEXT', 0, 1 << 20, 0, at + 12 + len(name) + 4096 + missing, 5, 5, 0, 0) + struct.pack('<6I', 2, 24, at, 1, at + 12, len(name))
+    return struct.pack('<7I', 0xfeedface, 12, subtype, 2, 4, len(commands), 0) + commands + struct.pack('<IBBHI', 1, 1, 0, desc, 0) + name + b'\\0' * 4096`;
 const system = new Set(['/usr/lib/libSystem.B.dylib', '_OBJC_CLASS_$_NSObject']);
 for (const [options, reason, cpu] of [
   ['', undefined],
   ['crypt=1', 'Encrypted'],
+  ['missing=1', 'Damaged'],
   ['subtype=9', 'Needs a newer device'],
   ['subtype=9', undefined, 9],
   ['subtype=11', 'Needs a newer device', 9],
