@@ -543,6 +543,18 @@ static void variable_add(GArray *a, const char *name, GLenum type, GLint size, G
     if (value) v.value = g_malloc0(size * sizeof(*v.value));
     g_array_append_val(a, v);
 }
+/* As the fixed function's shaders with IT_WEBGL_SALT; in the last function there is, before its end. */
+static char *glsl_salted(char *text, bool fragment)
+{
+    const char *end = salt ? strrchr(text, '}') : NULL;
+    char *out;
+
+    if (!end) return text;
+    out = g_strdup_printf("%.*sif (%s.x == -%d.0) %s;\n%s", (int)(end - text), text,
+                          fragment ? "gl_FragCoord" : "gl_Position", salt, fragment ? "discard" : "gl_Position = vec4(0)", end);
+    g_free(text);
+    return out;
+}
 static void run_link(CLink *c)
 {
     double t0 = emscripten_get_now();
@@ -555,7 +567,7 @@ static void run_link(CLink *c)
     if (*name) glDeleteProgram(*name);
     *name = glCreateProgram();
     for (int i = 0; i < 2; i++) {
-        g_autofree char *source = glsl_saved(c->source[i], i), *text = newer ? glsl_300(source, i) : g_strdup(source);
+        g_autofree char *source = glsl_saved(c->source[i], i), *text = glsl_salted(newer ? glsl_300(source, i) : g_strdup(source), i);
         const char *p = text;
         GLuint shader = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
         glShaderSource(shader, 1, &p, NULL);

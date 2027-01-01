@@ -2689,6 +2689,8 @@ void webgl_reset_report(void)
 {
     uint64_t presents = stats.presents;
 
+    fprintf(stderr, "webgl before the script: programs=%" PRIu64 " compile_ms=%.1f read_wait_ms=%.1f\n", stats.programs,
+            stats.compile_ms, stats.read_wait_ms);
     memset(&stats, 0, sizeof(stats));
     stats.presents = presents;
 }
