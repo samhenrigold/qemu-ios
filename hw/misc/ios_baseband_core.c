@@ -1085,26 +1085,45 @@ static void scts_from_ms(int64_t now_ms, uint8_t out[7])
 /*
  * NITZ, as a network sends it on registration: +CTZV: <tz>,"yy/MM/dd,hh:mm:ss", tz the host's offset
  * from UTC in quarter hours (DST included), the time UTC. 1.0's CommCenter (0x2a6e0) reads tz as
- * field 0 (x15 minutes) and the time as field 1 at offsets 0,3,6,9,12,15, then points /var/db/localtime
- * at Etc/GMT<offset>: the only way 1.x learns a zone (its lockdownd has no TimeZone).
+ * field 0 (x15 minutes) and the time as field 1 at offsets 0,3,6,9,12,15, sets the clock by it, and points
+ * /var/db/localtime at Etc/GMT<offset>: the only way 1.x learns a zone (its lockdownd has no TimeZone).
+ *
+ * There is no Etc/GMT for a zone with part of an hour (India, Newfoundland): the phone showed UTC. Such a network says
+ * the whole hour before, and is ahead by the rest, in texts too: what the phone shows is right.
  */
-static void nitz_report(IosBbCore *bb)
+static int64_t network_ms(const IosBbCore *bb, long *quarters)
 {
-    time_t secs = (bb->now_ms + bb->wall_offset_ms) / 1000;
-    struct tm utc, local;
+    int64_t ms = bb->now_ms + bb->wall_offset_ms;
+    time_t secs = ms / 1000;
+    struct tm local;
 
-    if (!bb->nitz || !bb->ctzr_on || !bb->ch[bb->ctzr_ch].open) {
-        return;
+    *quarters = 0;
+    if (!bb->nitz) {
+        return ms;
     }
-    gmtime_r(&secs, &utc);
     localtime_r(&secs, &local);
 #ifdef _WIN32
     long gmtoff = -_timezone + (local.tm_isdst > 0 ? 3600 : 0);
 #else
     long gmtoff = local.tm_gmtoff;
 #endif
+    long rest = ((gmtoff % 3600) + 3600) % 3600;
+    *quarters = (gmtoff - rest) / 900;
+    return ms + rest * 1000;
+}
+
+static void nitz_report(IosBbCore *bb)
+{
+    long quarters;
+    time_t secs = network_ms(bb, &quarters) / 1000;
+    struct tm utc;
+
+    if (!bb->nitz || !bb->ctzr_on || !bb->ch[bb->ctzr_ch].open) {
+        return;
+    }
+    gmtime_r(&secs, &utc);
     chan_printf(bb, bb->ctzr_ch, "\r\n+CTZV: %ld,\"%02d/%02d/%02d,%02d:%02d:%02d\"\r\n",
-                gmtoff / 900, utc.tm_year % 100, utc.tm_mon + 1, utc.tm_mday,
+                quarters, utc.tm_year % 100, utc.tm_mon + 1, utc.tm_mday,
                 utc.tm_hour, utc.tm_min, utc.tm_sec);
 }
 
@@ -1145,7 +1164,7 @@ static unsigned sms_build_deliver(IosBbCore *bb, const char *number, const char 
     n += digits_to_semi(number, oct + n, sizeof(oct) - n);
     oct[n++] = 0x00;                             /* PID */
     oct[n++] = ucs2 ? 0x08 : 0x00;               /* DCS */
-    scts_from_ms(bb->now_ms + bb->wall_offset_ms, oct + n);
+    scts_from_ms(network_ms(bb, &(long){ 0 }), oct + n);
     n += 7;
 
     if (ucs2) {
@@ -1821,6 +1840,16 @@ static void reg_tick(IosBbCore *bb)
         emit_xciev(bb);
         bb->reg_step = 0;
     }
+}
+
+bool ios_bb_network_time(IosBbCore *bb, int64_t wall_ms)
+{
+    bb->wall_offset_ms = wall_ms - bb->now_ms;
+    if (!bb->nitz || !bb->ctzr_on || !bb->ch[bb->ctzr_ch].open || reg_stat(bb) != 1) {
+        return false;
+    }
+    nitz_report(bb);
+    return true;
 }
 
 void ios_bb_operator_changed(IosBbCore *bb)
