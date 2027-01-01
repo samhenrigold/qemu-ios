@@ -22,6 +22,7 @@
 #include <emscripten/proxying.h>
 #include <emscripten/threading.h>
 #include "qemu/main-loop.h"
+#include "qemu/timer.h"
 #endif
 #if defined(IT_HAVE_AVCODEC) || defined(H264_WEB)
 #define H264_DECODER
@@ -46,7 +47,8 @@ typedef struct IPodH264State {
 #ifdef H264_WEB
     struct H264WebPicture *decoding; /* its interrupt is still to come, and 0x1000 reads 1 */
     unsigned web_pictures;           /* in the page's hands, given up by the guest or not */
-    bool more_slices;                /* of the picture, still to be started */
+    bool more_slices;                /* the guest has its interrupt, and the picture is not decoded yet */
+    QEMUTimer *more_late;
 #endif
 #ifdef H264_DECODER
     bool partial;
@@ -94,6 +96,7 @@ static void h264_decoder_close(IPodH264State *s)
     h264_host_decoder_close(s);
 #ifdef H264_WEB
     s->decoding = NULL;
+    s->more_slices = false;
 #endif
 #ifdef H264_DECODER
     s->partial = false;
@@ -703,6 +706,7 @@ typedef struct H264WebPicture {
     IPodH264State *s;
     uint32_t y, uv, reference[2];
     unsigned width, height, count, range;
+    bool told;                  /* the guest has its interrupt already (h264_more_slices) */
     int result;                 /* 1 decoded, 0 no decoder for this, -1 damaged */
     GByteArray *stream;
     uint32_t ends[17];          /* of the references, each a picture, and then this one */
@@ -821,6 +825,8 @@ static void h264_web_send(void *opaque)
                   p->width, p->height, p->range);
 }
 
+static void h264_start(IPodH264State *s);
+
 static void h264_web_finish(void *opaque)
 {
     H264WebPicture *p = opaque;
@@ -842,7 +848,13 @@ static void h264_web_finish(void *opaque)
                 address_space_read(&address_space_memory, p->reference[1], MEMTXATTRS_UNSPECIFIED, p->pixels + bytes, bytes / 2);
             }
         }
-        h264_done(s, ok && h264_store_picture(p->y, p->uv, p->pixels, bytes));
+        ok = ok && h264_store_picture(p->y, p->uv, p->pixels, bytes);
+        if (!p->told) {
+            h264_done(s, ok);
+        } else {
+            s->more_slices = false;
+            if (s->regs[0x1000 / 4]) h264_start(s);     /* the next picture waited for this one */
+        }
     }
     g_byte_array_unref(p->stream);
     g_free(p->pixels);
@@ -866,20 +878,23 @@ static void h264_web_nal(H264WebPicture *p, const GByteArray *nal)
 }
 
 /* The collected slices as one picture, behind the references they want. */
-static bool h264_web_submit(IPodH264State *s)
+static bool h264_web_submit(IPodH264State *s, bool told)
 {
     g_autoptr(GPtrArray) slices = g_ptr_array_new_with_free_func((GDestroyNotify)g_byte_array_unref);
     g_autoptr(GByteArray) sps = NULL, pps = NULL;
     unsigned references = s->partial_reference_count;
     H264WebPicture *p;
 
+    /* By its first slice: the registers can be the next picture's already. */
+    unsigned mw = s->partial_key[2] & 255, mh = s->partial_key[2] >> 8 & 255;
+    const H264SoftwareSlice *first = s->partial_slices->pdata[0];
     /* shortcut: no CABAC (Main profile), which the iPod does not promise and no app of ours has: both engines decode
      * the whole stream as its first picture, and the references are CAVLC. Write their I_PCM in CABAC if it is wanted. */
-    if (s->regs[0x1020 / 4]) {
+    if (first->regs[0x20 / 4]) {
         warn_report_once("H264: no Main profile in the browser");
         return false;
     }
-    if (s->web_pictures == H264_WEB_PICTURES || !h264_size_ok(s)) return false;
+    if (s->web_pictures == H264_WEB_PICTURES || !mw || mw > 128 || !mh || mh > 128) return false;
     s->frame_num_bits = 0;
     for (unsigned i = 0; i < s->partial_slices->len; i++) {
         g_autoptr(GByteArray) slice_sps = NULL, slice_pps = NULL;
@@ -893,7 +908,7 @@ static bool h264_web_submit(IPodH264State *s)
     }
     p = g_new0(H264WebPicture, 1);
     *p = (H264WebPicture){ .s = s, .y = s->partial_key[0], .uv = s->partial_key[1],
-                           .width = s->regs[0x1030 / 4] * 16, .height = s->regs[0x1034 / 4] * 16,
+                           .width = mw * 16, .height = mh * 16, .told = told,
                            .stream = g_byte_array_new() };
     p->pixels = g_malloc(p->width * p->height * 3 / 2);
     p->range = (4 + sps->len) * 8 - ctz32(sps->data[sps->len - 1]) - 9;
@@ -922,7 +937,9 @@ static bool h264_web_submit(IPodH264State *s)
 
 /* The browser does not say when a picture is complete, and FFmpeg does. Its slices lie behind each other in the guest's
  * memory as in the file, each after its length. Should they not, every slice is taken for the last and the picture
- * decoded again with each: right, only slower. */
+ * decoded again with each: right, only slower. What lies there by chance can look like a slice as well: then the
+ * picture is decoded when the next one starts, before it, or after H264_WEB_LATE_MS. */
+enum { H264_WEB_LATE_MS = 20 };
 static bool h264_more_slices(IPodH264State *s)
 {
     uint64_t at = ((uint64_t)(s->regs[0x1200 / 4] & 0x3fffff) << 10) + (s->regs[0x1810 / 4] & 0x7fffff);
@@ -932,11 +949,16 @@ static bool h264_more_slices(IPodH264State *s)
     if (at + sizeof(next) > 0x10000000 ||
         address_space_read(&address_space_memory, at, MEMTXATTRS_UNSPECIFIED, next, sizeof(next))) return false;
     uint32_t length = ldl_be_p(next), bits = ldl_be_p(next + 5);
-    if (length < 2 || length > 4 * 1024 * 1024 || ((next[4] ^ s->regs[0x1628 / 4]) & 0x9f)) return false;
+    if (length < 2 || length > 4 * 1024 * 1024 || ((next[4] ^ s->regs[0x1628 / 4]) & 0xff)) return false;
     zeros = bits ? clz32(bits) : 32;
     if (zeros > 14) return false;
     unsigned start = (bits >> (31 - 2 * zeros)) - 1;
     return start > first && start < width * s->regs[0x1034 / 4];
+}
+static void h264_more_late(void *opaque)
+{
+    IPodH264State *s = opaque;
+    if (s->more_slices && !s->decoding && !h264_web_submit(s, true)) s->more_slices = false;
 }
 #endif
 
@@ -948,13 +970,28 @@ static bool h264_decode(IPodH264State *s)
     s->decoding = NULL;
     s->partial = h264_collect_slice(s);
     s->more_slices = s->partial && h264_more_slices(s);
-    if (s->partial && (s->more_slices || h264_web_submit(s))) return true;
+    if (s->more_slices) timer_mod(s->more_late, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + H264_WEB_LATE_MS);
+    if (s->partial && (s->more_slices || h264_web_submit(s, false))) return true;
     h264_decoder_close(s);
     return false;
 #else
     warn_report_once("H264: built without libavcodec; the iPod touch 2G decodes no video");
     return false;
 #endif
+}
+
+static void h264_start(IPodH264State *s)
+{
+#ifdef H264_WEB
+    if (s->more_slices && !s->regs[0x1038 / 4] && !s->regs[0x103c / 4]) {   /* another picture: this one waits */
+        if (s->decoding || h264_web_submit(s, true)) return;
+    }
+#endif
+    bool ok = h264_decode(s);
+#ifdef H264_WEB
+    if (s->decoding) return;
+#endif
+    h264_done(s, ok);
 }
 
 static uint64_t h264_read(void *opaque, hwaddr addr, unsigned size)
@@ -995,11 +1032,7 @@ static void h264_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
     } else if (addr == 0x10c0 && value == 0) {
         h264_set_irq(s, false);
     } else if (addr == 0x1000 && value == 1) {
-        bool ok = h264_decode(s);
-#ifdef H264_WEB
-        if (s->decoding) return;
-#endif
-        h264_done(s, ok);
+        h264_start(s);
     } else if (addr == 0x1600 && (value & 0x801) == 0x801) {
         h264_nal(s);
     } else if (addr == 0x1078 && (value == 1 || value == 3)) {
@@ -1047,6 +1080,9 @@ static void h264_init(Object *obj)
 {
     IPodH264State *s = (IPodH264State *)obj;
     s->rbsp = g_byte_array_new();
+#ifdef H264_WEB
+    s->more_late = timer_new_ms(QEMU_CLOCK_VIRTUAL, h264_more_late, s);
+#endif
     memory_region_init_io(&s->iomem, obj, &h264_ops, s, "h264", 0x4000);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->iomem);
     sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq);
@@ -1055,6 +1091,9 @@ static void h264_init(Object *obj)
 static void h264_finalize(Object *obj)
 {
     h264_decoder_close((IPodH264State *)obj);
+#ifdef H264_WEB
+    timer_free(((IPodH264State *)obj)->more_late);
+#endif
     g_byte_array_unref(((IPodH264State *)obj)->rbsp);
 }
 
@@ -1146,9 +1185,6 @@ static int h264_pre_load(void *opaque)
 {
     IPodH264State *s = opaque;
     h264_decoder_close(s);
-#ifdef H264_WEB
-    s->more_slices = false;
-#endif
 #ifdef H264_DECODER
     s->partial_start = 0;
     s->partial_reference_count = 0;
@@ -1175,7 +1211,10 @@ static int h264_post_load(void *opaque, int version_id)
     h264_host_decoder_close(s);
     h264_set_irq(s, s->irq_level);
 #ifdef H264_WEB
-    if (s->regs[0x1000 / 4] && !(s->partial && h264_web_submit(s))) h264_done(s, false);
+    if (s->more_slices && !s->partial) return -EINVAL;
+    if (s->more_slices) timer_mod(s->more_late, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + H264_WEB_LATE_MS);
+    if (s->regs[0x1000 / 4] && s->more_slices) h264_start(s);
+    else if (s->regs[0x1000 / 4] && !(s->partial && h264_web_submit(s, false))) h264_done(s, false);
 #endif
     return 0;
 }
