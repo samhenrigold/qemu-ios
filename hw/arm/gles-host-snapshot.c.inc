@@ -1619,6 +1619,7 @@ static bool gles_snapshot_load(const uint8_t *p, size_t n)
         if (objects) snap_get_objects(&r);
         s.program = gles_glsl_host(h->program);     /* the saved one is the name it had then */
         snap_apply_gl(&s);
+        gles_es2_fetch_use(s.program);
         snap_restore_queries(h);
     }
     gh_current = &gh_legacy;
