@@ -26,7 +26,7 @@ if board == "n72ap":
             "bootrom": f"{roms}/bootrom_240_4", "nand": nand, "nor": f"{base}/nor.bin", "nor-rw": nor, "gid-blobs": blobs}
     more = ["-m", "128M"]
 elif board in ("n45ap", "m68ap"):
-    args = {"bootrom": f"{roms}/ipod1g/bootrom_s5l8900", "iboot": f"{base}/iBoot.bin", "nand": nand, "wifi": "off",
+    args = {"bootrom": f"{roms}/ipod1g/bootrom_s5l8900", "iboot": f"{base}/iBoot.bin", "nand": nand, "wifi": "on" if board == "m68ap" else "off",
             "gid-blobs": blobs}
     more = ["-drive", f"if=pflash,format=raw,file={nor}"]
 else:
