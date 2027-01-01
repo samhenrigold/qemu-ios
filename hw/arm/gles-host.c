@@ -74,6 +74,14 @@
 #define TARGET_OS_IPHONE 0
 #endif
 
+/* A texture's level as a hash table's key. Four bits up, a name from GLES_PRIVATE_NAME (bit 30) on would lose that bit and
+ * be a guest's: its deletion took the guest's texture out of the next saved state. Those go to the end of 32 bits. */
+static gpointer gles_level_key(uint32_t name, unsigned level)
+{
+    uint32_t key = name >> 30 ? (name & 0x3fffffff) + 0x0f000000 : name;
+    return GUINT_TO_POINTER(key << 4 | level);
+}
+
 #if TARGET_OS_IPHONE || defined(GLES_HOST_ANGLE)
 #define GLES_HOST_EAGL 1
 #endif
@@ -458,7 +466,7 @@ typedef struct {
     uint32_t width, height, format;
 } GLESPVRTCLevel;
 
-/* A PVRTC level as the guest sent it, in `packed` by gles_packed_key: what a saved state keeps of it, an eighth or a
+/* A PVRTC level as the guest sent it, in `packed` by gles_level_key: what a saved state keeps of it, an eighth or a
  * sixteenth of its pixels, and what is decoded again where the host's GL has to have those. */
 typedef struct {
     uint32_t width, height, format, size;
@@ -4708,14 +4716,9 @@ static void gles_texture_begin(void)
 
 static void gles_surface_forget(GLenum target);
 
-static gpointer gles_packed_key(uint32_t name, unsigned level)
-{
-    return (gpointer)(uintptr_t)((uint64_t)name << 4 | level);
-}
-
 static GLESPacked *gles_packed_level(uint32_t name, unsigned level)
 {
-    return gh.packed && level < 13 ? g_hash_table_lookup(gh.packed, gles_packed_key(name, level)) : NULL;
+    return gh.packed && level < 13 ? g_hash_table_lookup(gh.packed, gles_level_key(name, level)) : NULL;
 }
 
 /* Level `level` of the bound 2D texture is these blocks from now on, or with none something else. */
@@ -4727,13 +4730,13 @@ static void gles_packed_set(unsigned level, uint32_t format, uint32_t w, uint32_
     if (!gh.packed || level >= 13) return;
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &name);
     if (!data || !name) {
-        g_hash_table_remove(gh.packed, gles_packed_key(name, level));
+        g_hash_table_remove(gh.packed, gles_level_key(name, level));
         return;
     }
     p = g_malloc(sizeof(*p) + size);
     *p = (GLESPacked){ w, h, format, size };
     memcpy(p->data, data, size);
-    g_hash_table_replace(gh.packed, gles_packed_key(name, level), p);
+    g_hash_table_replace(gh.packed, gles_level_key(name, level), p);
 }
 
 static int64_t gles_texture_end(uint32_t target, uint32_t level,
@@ -7937,7 +7940,7 @@ static bool gles_fbo_color_size(uint32_t guest_fbo, GLint *w, GLint *h)
                                                  GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL_EXT, &level);
 #ifdef GLES_HOST_ANGLE
         GLESAngleTexMeta *m = angle_current
-            ? g_hash_table_lookup(angle_current->tex_meta, GUINT_TO_POINTER(((GLuint)name << 4) | (unsigned)level))
+            ? g_hash_table_lookup(angle_current->tex_meta, gles_level_key(name, level))
             : NULL;
         if (m) {
             *w = m->w;
@@ -9233,7 +9236,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
             }
         }
         for (unsigned i = 0; gh.packed && i < n; i++) {
-            for (unsigned level = 0; level < 13; level++) g_hash_table_remove(gh.packed, gles_packed_key(ids[i], level));
+            for (unsigned level = 0; level < 13; level++) g_hash_table_remove(gh.packed, gles_level_key(ids[i], level));
         }
         gles_charge_forget_textures(ids, n);
         glDeleteTextures(n, ids);

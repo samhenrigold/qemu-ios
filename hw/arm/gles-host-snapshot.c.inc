@@ -716,7 +716,7 @@ static void snap_put_textures(SnapW *w)
             GLint wd = 0, ht = 0, ifmt = 0;
 #ifdef GLES_HOST_ANGLE
             GLESAngleTexMeta *meta = angle_current
-                ? g_hash_table_lookup(angle_current->tex_meta, GUINT_TO_POINTER((name << 4) | (unsigned)lvl))
+                ? g_hash_table_lookup(angle_current->tex_meta, gles_level_key(name, lvl))
                 : NULL;
             if (!meta || meta->w <= 0 || meta->h <= 0) break;
             wd = meta->w;
