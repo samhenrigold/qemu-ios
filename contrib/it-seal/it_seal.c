@@ -3,11 +3,13 @@
  *
  * A store fresh from ipad1_nand.py has no YAFTL context ("CXT is not valid .
  * Performing full NAND R/O restore", ~13 s on every boot). The FTL writes one
- * when the kernel halts cleanly, but the stock power-off (SpringBoard's slider)
- * never completes on ipad1 because it waits on Bluetooth. So `ipad1_rootfs.py
- * bake --seal` installs this job for the one sealing boot (imgtools/ipad1_seal.py):
- * it lets the boot settle, deletes itself, and halts through reboot(2), which
- * syncs, unmounts and closes the FTL. docs/research/userland-boot.md.
+ * when the kernel halts cleanly. So FirmwareKit installs this job for the one
+ * sealing boot: it lets the boot settle, deletes itself, and asks launchd to halt,
+ * as SpringBoard's power-off slider does (docs/research/userland-boot.md). Not
+ * reboot(2): the kernel then SIGTERMs launchd first, whose own shutdown ends in
+ * reboot(RB_AUTOBOOT), and on iPhone OS 3 the second call skips the sync and the
+ * unmount the first is still waiting to do. Which one won was a race: a configd
+ * slow to exit holds the first up to 30 s, launchd gives up on it after 20.
  * 7.x keeps its root read-only, so the job cannot delete itself there; a marker
  * on the data volume makes the seal happen once all the same, and every later boot's
  * run ends at once. It ends through _exit: the entry is main itself, with no crt1 to
@@ -19,7 +21,7 @@ extern unsigned int sleep(unsigned int);
 extern int unlink(const char *);
 extern int open(const char *, int, ...);
 extern void sync(void);
-extern int reboot(int);
+extern int reboot2(int, const char *);
 extern long write(int, const void *, unsigned long);
 extern void _exit(int);
 
@@ -39,6 +41,5 @@ int main(void)
     unlink("/usr/local/bin/it_seal");
     sync();
     write(2, msg, sizeof(msg) - 1);
-    reboot(RB_HALT);
-    _exit(1);
+    _exit(reboot2(RB_HALT, 0) != 0);
 }

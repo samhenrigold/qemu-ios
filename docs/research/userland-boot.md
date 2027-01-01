@@ -81,10 +81,10 @@ tests/ipad1/boot-smoke.py --checkpoint-out FILES/userland/checkpoint-lock   # ev
 
 **Seal.** A store fresh from `ipad1_nand.py` has no YAFTL context, so every boot logs `CXT is not
 valid . Performing full NAND R/O restore` and rescans the NAND for about 13 s. The FTL writes a context
-when the kernel halts cleanly. The stock power-off (the "slide to power off" slider) never finishes on
-this machine, because it waits on Bluetooth. So `bake --seal` adds `it_seal`, a one-shot launchd job:
-40 s into the sealing boot it deletes its own plist and binary, syncs and calls `reboot(RB_HALT)`, and
-QEMU exits on the PMU power-off write. `ipad1_seal.py` runs that boot in place, then boots the store again
+when the kernel halts cleanly. So `bake --seal` adds `it_seal`, a one-shot launchd job:
+40 s into the sealing boot it deletes its own plist and binary, syncs and asks launchd to halt
+(`reboot2(RB_HALT)`, as the power-off slider does; the raw `reboot(RB_HALT)` it used to call raced launchd's
+own `reboot(RB_AUTOBOOT)`, see `it_seal.c`), and QEMU exits on the PMU power-off write. `ipad1_seal.py` runs that boot in place, then boots the store again
 with a throwaway overlay and requires `FTL_Open` with no rescan. Sealed golden-pristine (2026-09-27):
 `FTL_Open` at 2 s, launchd at 2.4 s, lit lock screen at 12.3 s (it was 32 s). The seal is lost as soon
 as a store is killed rather than halted, which is why golden stays read-only and everything boots it
