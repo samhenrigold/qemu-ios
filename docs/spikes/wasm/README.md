@@ -90,6 +90,9 @@ Sizes:
 6. State: `save-home.py NAME build-native/qemu-system-arm` boots natively, waits for the lock screen, slides to
    unlock over QMP `input-send-event`, then runs `stop` and `migrate file:`. The resulting state loads in the wasm
    build under Node and in Chrome. The device set must match: no FFmpeg and no GLES bridge on both sides.
+   A state that a page downloads is a third smaller with its free memory zeroed: save-app.py with `put:it_empty:755:/var/tmp/it_empty
+   run:/var/tmp/it_empty:48:2` last (it_empty.c, built as contrib/it-install is). Keep the old state: what visitors saved
+   is on its NAND.
 7. Browser: `bench.py launch NAME -- node run-chrome.mjs build-wasm/qemu-system-arm.mjs` runs `page.html` in
    headless Chrome with the Node runner's command line. A server on 127.0.0.1 sends COOP and COEP and serves only
    the files the command line names. The page loads the state and boot files into MEMFS first. It fetches the NAND
