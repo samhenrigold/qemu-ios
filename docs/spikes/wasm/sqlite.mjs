@@ -12,13 +12,13 @@ export function rowsOf(db, name) {
     return (page - 1) * size;
   };
   const varint = (at) => {
-    let value = 0;
+    let value = 0n;
     for (let i = 0; i < 9; i++) {
       const byte = view.getUint8(at++);
-      value = value * 128 + (byte & 127);
+      value = i < 8 ? value << 7n | BigInt(byte & 127) : value << 8n | BigInt(byte);
       if (byte < 128) break;
     }
-    return [value, at];
+    return [Number(BigInt.asIntN(64, value)), at];
   };
   // What does not fit beside the other cells is in a chain of pages.
   function content(at, length) {
@@ -38,7 +38,7 @@ export function rowsOf(db, name) {
   const WIDTHS = [0, 1, 2, 3, 4, 6, 8, 8, 0, 0, 0, 0];
   function columns(bytes) {
     const inside = new DataView(bytes.buffer, bytes.byteOffset, bytes.length), all = [];
-    const number = (at, width) => (width ? inside.getInt8(at) * 256 ** (width - 1) + bytes.subarray(at + 1, at + width).reduce((n, b) => n * 256 + b, 0) : 0);
+    const number = (at, width) => (width === 8 ? Number(inside.getBigInt64(at)) : width ? inside.getInt8(at) * 256 ** (width - 1) + bytes.subarray(at + 1, at + width).reduce((n, b) => n * 256 + b, 0) : 0);
     const part = (at) => {
       let value = 0, byte = 128;
       for (let i = 0; i < 9 && byte > 127; i++) value = value * 128 + ((byte = inside.getUint8(at++)) & 127);
