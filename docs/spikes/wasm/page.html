@@ -39,7 +39,8 @@ import { COLLECT_EVERY_MS, collectGarbage } from './collect.mjs';
 import { offerDownloads } from './downloads.mjs';
 import { connect } from './hooks.mjs';
 import { connectCarrier } from './carrier.mjs';
-import { bringBack, byBundle, lostText, tell } from './rescue.mjs';
+import { firstVolume } from './first-disk.mjs';
+import { blockReader, bringBack, byBundle, lostText, tell, volume } from './rescue.mjs';
 import { byWayOf, Network } from './network.mjs';
 import { answers } from './services.mjs';
 import { fitScreen, layOut } from './stage.mjs';
@@ -492,7 +493,10 @@ if (man.env.SPIKE_LIVE) {
   guest.facing = kept?.facing;
   guest.wakes = Boolean(kept);
   connect(guest, M, man, log);
-  if (man.device.id.startsWith('n72ap')) offerDownloads(guest, nand, runsOf(man.at), PAGE, log);  // the others' disks are laid out in other ways
+  const pages = runsOf(man.at), places = man.env.IT_PLACES;
+  // The others' disks are laid out in other ways.
+  if (man.device.id.startsWith('n72ap')) offerDownloads(guest, nand, (written) => volume(blockReader(written, pages, PAGE)), log);
+  else if (places) offerDownloads(guest, nand, async (written) => firstVolume(written, pages, new Uint32Array(await (await fetch(`/f${places}`)).arrayBuffer())), log);
   connectCarrier(guest);
   let unseen = null;
   const sayLost = async ({ aside, ...is }) => {
