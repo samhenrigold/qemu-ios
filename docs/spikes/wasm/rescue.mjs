@@ -252,7 +252,7 @@ export function lostText(name, lost) {
 export function tell(text) {
   const said = Object.assign(document.createElement('p'), { className: 'said', role: 'status', textContent: text }), ok = Object.assign(document.createElement('button'), { type: 'button', textContent: 'OK' });
   said.append(ok);
-  (document.querySelector('#archive header') ?? document.body).append(said);
+  document.getElementById('device').append(said);
   return new Promise((done) => {
     ok.onclick = () => {
       said.remove();
