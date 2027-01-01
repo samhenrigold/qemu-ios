@@ -30,6 +30,7 @@
 <ul id="apps" hidden></ul>
 <script type="module">
 import { drainOps, fetchListed, fetchRun, Nand, PIECE, RUN } from './paged-file.mjs';
+import { fetchRead, readLate } from './paged-file.mjs';
 import { claimKept, eraseButton, eraseKept, findKept, forgetOld, isThere, keepIn, keepIpod, keptIdentity, keptPicture, readOps } from './keep.mjs';
 import { Guest, listApps } from './apps.mjs';
 import { showArchive } from './archive.mjs';
@@ -239,7 +240,26 @@ guest.onProgram = async (name) => {
   if (!await fetchAhead(name, lineTaken)) await (common ??= fetchAhead('common', lineTaken));
   appLists--;
 };
-if (man.env.SPIKE_NAND) fetchAhead('home', () => lineTaken() || appLists > 0);
+const homeAhead = man.env.SPIKE_NAND && fetchAhead('home', () => lineTaken() || appLists > 0);
+
+// An iPod that was kept has its apps, but not what they read from the disk: it was waited for again on each visit. So the
+// list for apps comes for it too, and what its last visits read that was on no list, by the disk it came with.
+const LATE = `late ${man.home}`;
+const readBefore = () => { try { return JSON.parse(localStorage[LATE] ?? '[]'); } catch { return []; } };
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden || !keeps || !nand.late.size) return;
+  try { localStorage[LATE] = JSON.stringify(readLate(readBefore(), nand.late, nand.pages)); } catch {}  // full, or not allowed
+});
+async function readAgain() {
+  await homeAhead;
+  await (common ??= fetchAhead('common', lineTaken));
+  const places = readLate(readBefore(), [], nand.pages), got = await fetchRead(nand, places, async (n) => {
+    const reply = await fetch(`/${man.at}/nand/${n}`, { priority: 'low' }), file = new Uint8Array(await reply.arrayBuffer());
+    if (!reply.ok || file.length !== 1 + RUN * PAGE) throw new Error(`piece ${n}: ${reply.status}`);
+    return file.subarray(1);
+  }, lineTaken);
+  log(`page: ${got} NAND pages of earlier visits fetched ahead ${since()}`);
+}
 
 // What the page shows, as a PPM.
 function shownPicture() {
@@ -414,7 +434,10 @@ if (keeps) {
     location.reload();
     await new Promise(() => {});
   }
-  if (kept) nand.written = kept.nand;
+  if (kept) {
+    nand.written = kept.nand;
+    readAgain().catch((e) => log(`page: what was read before: ${e.message}`));
+  }
   log(`page: ${kept ? 'a kept iPod' : 'no kept iPod'}, looked and checked in ${(performance.now() - begun).toFixed(0)} ms`);
   navigator.storage.persist().then((yes) => log(`page: storage persists: ${yes}`), () => {});
 }
