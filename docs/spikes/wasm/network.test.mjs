@@ -369,7 +369,7 @@ test('a guest that wants too much gets its share, and nothing of it stays', asyn
   await later(50);
   assert.equal(held.most, 6);
   assert(held.bodies <= 6 * 4 * 65536, `${held.bodies}`);
-  for (let i = 0; i < 48 && network; i++) { seconds(13); await later(2); }
+  for (let i = 0; i < 48 && network; i++) { seconds(21); await later(2); }
   assert.equal(held.open, 0);
   assert(held.bodies <= 48 * 4 * 65536, `${held.bodies}`);
 

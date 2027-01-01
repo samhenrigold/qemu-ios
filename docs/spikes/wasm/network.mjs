@@ -10,7 +10,8 @@ const MOST_REPLIES = 6;                        // at once: a browser may hold al
 const MOST_ASKED = 64 << 10, MOST_BODY = 16 << 20, MOST_UNSENT = 128 << 10;   // bytes, of one connection
 const MOST_FRAMES = 4096;                      // that wait for the emulator; the rest is lost, and sent again
 const SEGMENT = 1460, WINDOW = 0xffff;
-const TICK_MS = 1000, TRIES = 10, ASKING_TICKS = 15, MOST_TICKS = 120;
+const TICK_MS = 200, SECOND = 5;               // and its ticks
+const ASKING = 15, STUCK = 20, MOST_SECONDS = 120;   // seconds for a request, without an answer from the guest, and for all
 const FIN = 1, SYN = 2, RST = 4, PSH = 8, ACK = 16;
 const latin1 = (bytes) => bytes.reduce((text, byte) => text + String.fromCharCode(byte), ''), encode = (text) => Uint8Array.from(text, (c) => c.charCodeAt(0));
 const same = (a, b) => b.every((byte, i) => a[i] === byte);
@@ -28,7 +29,7 @@ class Connection {
   #queue = [];
   #away = 0;
   #window = WINDOW;
-  #tries = 0;
+  #stuck = 0;
   #again = 0;
   #idle = 0;
   #age = 0;
@@ -57,7 +58,7 @@ class Connection {
   #pump() {
     while (this.#away < this.#queue.length) {
       const segment = this.#queue[this.#away], ahead = (segment.end - this.#queue[0].at) >>> 0;
-      if (ahead > this.#window && (this.#away || !this.#tries)) return;  // tick() tries a window that stays closed
+      if (ahead > this.#window && (this.#away || !this.#idle)) return;  // tick() tries a window that stays closed
       this.#emit(segment);
       this.#away++;
     }
@@ -106,12 +107,12 @@ class Connection {
       while (this.#away && ((acked - this.#queue[0].end) | 0) >= 0) {
         this.#queue.shift();
         this.#away--;
-        this.#tries = 0;
+        this.#stuck = 0;
       }
       const first = this.#queue[0], part = first ? (acked - first.at) >>> 0 : 0;
       if (this.#away && part && part < first.data.length) {  // it had no room for the rest
         this.#queue[0] = { ...first, at: acked, data: first.data.subarray(part) };
-        this.#away = this.#tries = 0;
+        this.#away = this.#stuck = 0;
       }
       if (this.unsent <= MOST_UNSENT) this.#wake();
     }
@@ -142,10 +143,13 @@ class Connection {
     this.#said = '';
   }
 
+  // The guest now and then misses that frames have come, until the next one does (ipod_touch_sdio.c): so what has no answer is
+  // sent again soon, and then ever more seldom.
   tick() {
-    if (++this.#age > (this.#asked ? MOST_TICKS : ASKING_TICKS)) return this.reset();
-    if (!this.#queue.length || ++this.#idle < 2) return;
-    if (++this.#tries > TRIES) return this.reset();
+    if (++this.#age > (this.#asked ? MOST_SECONDS : ASKING) * SECOND) return this.reset();
+    if (!this.#queue.length) return;
+    if (++this.#stuck > STUCK * SECOND) return this.reset();
+    if (++this.#idle < 2 || this.#idle & (this.#idle - 1)) return;
     this.#away = 0;
     this.#pump();
   }
@@ -170,6 +174,7 @@ export class Network {
   #guestMac = EVERYONE;
   #ticking;
   #new = 0;
+  #ticks = 0;
   #replies = 0;
   #turns = [];
 
@@ -292,7 +297,7 @@ export class Network {
     connection.take(at, acked, flags, view.getUint16(14), data);
   }
   #tick() {
-    this.#new = 0;
+    if (!(this.#ticks++ % SECOND)) this.#new = 0;
     if (globalThis.document?.hidden) return;  // the machine rests too (hooks.mjs)
     for (const connection of this.#connections.values()) connection.tick();
     if (this.#connections.size) return;
