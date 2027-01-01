@@ -11,7 +11,8 @@
  * SLICE include/hw/arm/guest-services/gles.h define GLES_SURFACE_
  * SLICE:surface hw/arm/gles-host.c range uint32_t base, stride, width, height, format, uv, uvstride; | #define GLES_SURFACE_SNAP_BYTES
  * SLICE hw/arm/gles-host.c fn gles_surface_bpp gles_glsl_table gles_uloc_table gles_uloc_map
- * SLICE hw/arm/gles-host-snapshot.c.inc fn snap_surface_ok snap_get_uniforms snap_get_glsl
+ * SLICE hw/arm/gles-host-snapshot.c.inc fn snap_surface_ok
+ * SLICE hw/arm/gles-host-snapshot.c.inc range typedef struct { char *name; GLenum type; GLint at; bool valued; | /* All objects of the namespace current
  * PKG glib-2.0
  */
 #include <assert.h>

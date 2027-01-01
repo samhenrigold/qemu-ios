@@ -6,7 +6,8 @@
  * SLICE hw/arm/gles-host.c fn gles_glsl_table gles_uloc_table gles_uloc_map gles_uloc_guest
  * SLICE:es2 hw/arm/gles-host-webgl-es2.c.inc range typedef struct { char *name; GLenum type; GLint size, at; | void es2_glVertexAttrib4fv(
  * SLICE:es2 hw/arm/gles-host-webgl-es2.c.inc fn variable_add
- * SLICE:snap hw/arm/gles-host-snapshot.c.inc fn snap_put_glsl snap_set_uniform snap_get_uniforms snap_get_glsl
+ * SLICE:snap hw/arm/gles-host-snapshot.c.inc fn snap_put_glsl snap_set_uniform
+ * SLICE:snap hw/arm/gles-host-snapshot.c.inc range typedef struct { char *name; GLenum type; GLint at; bool valued; | /* All objects of the namespace current
  * PKG glib-2.0
  * CFLAGS -DGL_SILENCE_DEPRECATION
  */
