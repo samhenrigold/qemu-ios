@@ -23,6 +23,7 @@ if [ "$1" = devices ]; then
     STATE=$id-home; [ -d "$W/run/$STATE"2 ] && STATE+=2  # the newer one
     BLOCKS=$W/boards/sets/$STATE.tbs SYMBOLS= FILES= SETS=$W/boards/sets/$id
     [ "$id" = n72ap-7E18 ] && STATE=page-home2 BLOCKS=$W/sets/page-home2.tbs SYMBOLS=$W/archive/symbols.txt FILES=1 SETS=$W/sets/apps
+    [ "$id" = n72ap-8C148 ] && FILES=1
     if [ "$home" != "$id" ]; then  # its blocks are the same, but not where its apps lie
       STATE=${home#*=} BLOCKS=${BLOCKS/home2/home} SETS= NAME+=-before
     fi

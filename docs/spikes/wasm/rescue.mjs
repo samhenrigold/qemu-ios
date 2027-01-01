@@ -10,7 +10,7 @@ import { RUN } from './paged-file.mjs';
 const MOST_FILE = 32 << 20, MOST_APP = 64 << 20, MOST_ALL = 256 << 20;  // bytes: larger ones are left out, the largest first
 const BLOCK = 4096, HELD = 4096;  // pages that are held
 const OWN = ['Documents', 'Library/Preferences'];
-export const PHOTOS = 'com.apple.mobileslideshow';
+export const PHOTOS = 'com.apple.mobileslideshow', PHOTO = /^\d{3}APPLE\/[^./][^/]*\.(jpe?g|png)$/i;  // below Media/DCIM
 // The apps of the system that get theirs, before they first open: it_install.c has the same. [words, [folder, what, its place there], ...]
 export const SYSTEM = new Map([
   ['com.apple.mobilenotes', ['notes', ['Library/Notes', /./, 'Notes/']]],
@@ -50,7 +50,7 @@ export function blockReader(written, fetchPages, bytes) {
 }
 
 // The volume with the user's files, and their folder: the disk's table of partitions is in its block 2, and says where each begins.
-async function volume(readBlocks) {
+export async function volume(readBlocks) {
   const table = new DataView((await readBlocks(2, 1)).buffer);
   for (let at = 0; at < 8 * 128; at += 128) {
     const first = Number(table.getBigUint64(at + 32, true)), last = Number(table.getBigUint64(at + 40, true));
@@ -64,6 +64,17 @@ async function volume(readBlocks) {
   throw new Error('no user on that disk');
 }
 
+export const filesIn = async ({ disk, at }, path) => {
+  const folder = await at(path), found = new Map();
+  if (folder?.folder) for await (const [name, file] of disk.below(folder)) found.set(name, file);
+  return found;
+};
+// An app's Info.plist, from the folder NAME.app.
+export async function infoOf(disk, app) {
+  const info = (await disk.list(app.id)).find((e) => e.name === 'Info.plist');
+  return info ? plist(await whole(info, 1 << 20)) : {};
+}
+
 async function whole(file, most) {
   if (file.size > most) throw new Error(`${file.size} bytes`);
   const bytes = new Uint8Array(file.size);
@@ -74,8 +85,8 @@ async function whole(file, most) {
   }
   return bytes;
 }
-// Whether the guest's installer takes it (contrib/it-install/install-stream.h).
-const fits = (path) => !/[\x00-\x1f\x7f]/.test(path) && path.split('/').every((p) => p && p !== '.' && p !== '..') && new TextEncoder().encode(path).length < 900;
+// A path that leads nowhere else, here and in the guest's installer (contrib/it-install/install-stream.h).
+export const fits = (path) => !/[\x00-\x1f\x7f]/.test(path) && path.split('/').every((p) => p && p !== '.' && p !== '..') && new TextEncoder().encode(path).length < 900;
 
 // Whether one of an SQLite database's TABLES has a row. True too for a file that is not as it should be.
 export function hasRows(db, tables) {
@@ -168,11 +179,6 @@ export async function readDisk(readBlocks, readBase, each, log) {
       log(`page: ${e.what ?? what}: ${e.message}`);
     }
   };
-  const filesIn = async ({ disk, at }, path) => {
-    const folder = await at(path), found = new Map();
-    if (folder?.folder) for await (const [name, file] of disk.below(folder)) found.set(name, file);
-    return found;
-  };
   async function added(path, is = /./) {
     const before = await filesIn(base, path), found = [];
     for (const [name, file] of await filesIn(now, path)) if (is.test(name) && !await same(file, before.get(name))) found.push([name, file]);
@@ -200,7 +206,7 @@ export async function readDisk(readBlocks, readBase, each, log) {
       const app = (await now.disk.list(container.id)).find((e) => e.folder && e.name.endsWith('.app'));
       if (!app) return;
       const what = `files of ${app.name.slice(0, -4)}`;
-      const info = (await now.disk.list(app.id)).find((e) => e.name === 'Info.plist'), bundle = info && plist(await whole(info, 1 << 20)).CFBundleIdentifier;
+      const { CFBundleIdentifier: bundle } = await infoOf(now.disk, app);
       if (!/^[\w.-]{1,200}$/.test(bundle ?? '') || bundle === PHOTOS || SYSTEM.has(bundle)) throw Object.assign(new Error('its bundle identifier'), { what });
       const found = [];
       for (const own of OWN) {
@@ -212,7 +218,7 @@ export async function readDisk(readBlocks, readBase, each, log) {
     });
   }
   await part('photos', async () => {
-    const found = (await added('Media/DCIM', /^\d{3}APPLE\/[^./][^/]*$/)).filter(([name]) => !/\.THM$/i.test(name)), is = ([name]) => /\.(jpe?g|png)$/i.test(name);
+    const found = (await added('Media/DCIM', /^\d{3}APPLE\/[^./][^/]*$/)).filter(([name]) => !/\.THM$/i.test(name)), is = ([name]) => PHOTO.test(name);
     if (!found.every(is)) lost.add('videos');
     if (found.some(is)) await take(PHOTOS, found.filter(is), 'photos');
   });
