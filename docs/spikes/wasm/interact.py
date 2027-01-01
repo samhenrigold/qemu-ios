@@ -201,7 +201,7 @@ CASES_COLD = {"calculator": lambda: presses(DIGITS + DIGITS[:4]),
 # contrib/it-gltest's scene, saved while the job sleeps before it draws; gl200 has 200 more draws a frame.
 CASES["gl0"] = CASES["gl200"] = lambda: (segment("job start", lambda: (ev("m", 1, 1), wait(18000))),
                                          segment("animation", lambda: (ev("m", 1, 1), wait(10000))))
-ARCHIVED = {"cube", "doodle", "ibeer", "taptap"}
+ARCHIVED = {"cube", "doodle", "ibeer", "taptap", "asphalt", "realracing", "gta", "pvz"}
 if long and app in ARCHIVED:
     for _ in range(int(os.environ.get("ROUNDS", "6"))):
         CASES[app]()
