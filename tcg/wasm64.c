@@ -1712,7 +1712,9 @@ bool tcg_wasm_leave_thread(void (*loop)(void *), CPUState *cpu)
     visit_due = false;
     vcpu_loop = loop;
     bql_unlock();
+    Doing before = doing(DOING_GC);
     collect_garbage();
+    doing(before);
     emscripten_set_timeout(enter_vcpu_loop, 0, cpu);
     return true;
 }
