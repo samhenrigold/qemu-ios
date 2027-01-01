@@ -43,7 +43,7 @@ width, height, scale = SHAPES.get(board, (320, 480, 1))
 version = tuple(map(int, lock["product_version"].split(".")))
 armv6, agent = board in ("n45ap", "m68ap", "n72ap"), version >= (2, 0)
 geometry = json.load(open(f"{base}/nand/geometry.json"))
-symbols = os.path.expanduser(f"~/Developer/ltm-scratch.noindex/wasm/archive/symbols-{lock['build']}.txt")
+symbols = os.path.expanduser(f"~/Developer/ltm-scratch.noindex/wasm/boards/devices/symbols-{lock['build']}.txt")
 json.dump({
     "id": f"{board}-{lock['build']}", "name": NAMES[board], "model": lock["product_type"], "os": lock["product_version"],
     "screen": {"width": width, "height": height, "scale": scale, "turn": 90 if board == "k48ap" else 0},
