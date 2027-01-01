@@ -2,6 +2,8 @@
 // description and then the memory, the devices, the GL bridge's pictures and the NOR of one moment. What the NAND held goes
 // to the end of two logs, the page's and its controller's (spike-keep.c), each time only what was written since. A description is written last, and names all that belongs to it: what was
 // cut short leaves the one before. It only fits the build and the saved state that IDENTITY names.
+import { COLLECT_EVERY_MS, collectGarbage } from './collect.mjs';
+
 const SLOTS = ['kept-0', 'kept-1'];
 const LOGS = { nand: ['kept-nand-0', 'kept-nand-1'], phys: ['kept-phys-0', 'kept-phys-1'] };
 const HEAD = 256 << 10, MOST_CHUNKS = 400;  // bytes of a description, and the chunks of a log it always has room for
@@ -162,6 +164,7 @@ if (globalThis.WorkerGlobalScope && globalThis.name === 'keep') {
     postMessage(save.error ? { error: save.error } : done);
   };
   onmessage = ({ data }) => { last = last.then(() => run(data)); };
+  setInterval(collectGarbage, COLLECT_EVERY_MS);
 }
 
 // One tab keeps the iPod: a second one starts without it, and leaves it alone. One that is loaded again may find the old
