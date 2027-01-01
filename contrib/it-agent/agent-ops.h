@@ -279,8 +279,8 @@ static void agent_dispatch(unsigned size)
     } else if (!strcmp(op, "statusbarget")) {
         status = agent_statusbarget(args);
     } else if (!strcmp(op, "halt")) {
-        extern int reboot2(int, const char *);
-        if (reboot2(8, 0)) status = -errno;
+        int (*reboot2)(int, const char *) = dlsym((void *)-2, "reboot2");   /* RTLD_DEFAULT; 1.0 has none, and dyld would refuse the agent */
+        status = !reboot2 ? -ENOSYS : reboot2(8, 0) ? -errno : status;
     } else if (!strcmp(op, "chown")) {
         char *end;
         errno = 0;
