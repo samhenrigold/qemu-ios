@@ -6,7 +6,8 @@
 // state, by which the Worker finds a piece.
 // Keep OUT. A visitor's iPod is what it wrote over its Home state's storage, so a Home state that was online once stays there for good:
 // what OUT/homes has is not made again, and goes along with every later version. OLDER=DEVICE.json,... describes those that no new
-// visitor gets any more (run-chrome.mjs), each at /AT/manifest.json for who kept an iPod of it.
+// visitor gets any more (run-chrome.mjs), each at /AT/manifest.json for who kept an iPod of it. OUT/emulators has those that were online
+// (upload.sh), by whose sha256 iPods were kept: each has to be this one or beside it (the README, "A kept iPod and a new build").
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -117,13 +118,16 @@ async function makeHome(d, at) {
 }
 
 for (const dir of [assets, packs, homes]) fs.mkdirSync(dir, { recursive: true });
-for (const old of fs.readdirSync(assets)) if (old !== 'x') fs.rmSync(path.join(assets, old), { recursive: true });
 const files = new Packs(), build = path.join(out, 'build');
 // The page's own copy of the build, without the paths in it, and the older ones whose kept devices it takes.
 fs.rmSync(build, { recursive: true, force: true });
 fs.mkdirSync(build);
 for (const name of fs.readdirSync(buildDir).filter((f) => /\.(js|wasm)$/.test(f))) fs.writeFileSync(path.join(build, name), anonymous(fs.readFileSync(path.join(buildDir, name)), name));
-const { identity, goesOn } = keepsOf(build), wasm = fs.readFileSync(path.join(build, 'qemu-system-arm.wasm')), site = { files: {}, lists: {}, homes: {} };
+const { identity, goesOn, savesAs, reads } = keepsOf(build), emulators = path.join(out, 'emulators');
+for (const was of fs.existsSync(emulators) ? fs.readFileSync(emulators, 'utf8').split('\n').filter(Boolean) : []) {
+  if (!reads.includes(was)) throw new Error(`The emulator ${was} was online: who kept an iPod with it would start over. Put its wasm beside the build as takes-NAME.wasm`);
+}
+const wasm = fs.readFileSync(path.join(build, 'qemu-system-arm.wasm')), site = { files: {}, lists: {}, homes: {} };
 
 // What is fetched whole: /f/NAME/FILE, by what is in it.
 async function addFile(bytes, name) {
@@ -140,6 +144,8 @@ for (const f of fs.readdirSync(homes)) {
   const { at, device } = JSON.parse(fs.readFileSync(path.join(homes, f)));
   if (!all.some((d) => d.at === at)) throw new Error(`${device}'s Home state ${at} was online: who kept an iPod of it would lose it. Name it in BEFORE`);
 }
+// Only now, so that what is there stays as it was if one is missing.
+for (const old of fs.readdirSync(assets)) if (old !== 'x') fs.rmSync(path.join(assets, old), { recursive: true });
 for (const d of all) if (!fs.existsSync(path.join(homes, `${d.at}.json`))) await makeHome(d, d.at);
 for (const f of fs.readdirSync(homes)) {
   const { at, device, ...home } = JSON.parse(fs.readFileSync(path.join(homes, f)));
@@ -227,6 +233,7 @@ ${FOR_EVER}
 /x/*.txt
 ${FOR_EVER}
 `);
+fs.writeFileSync(path.join(out, 'emulator'), `${savesAs}\n`);
 const size = (dir) => fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).reduce((sum, f) => sum + fs.statSync(path.join(f.parentPath, f.name)).size, 0);
 const needed = new Set([...site.packs, ...Object.values(site.homes).flatMap((h) => h.packs)]);
 for (const old of fs.readdirSync(packs)) if (!needed.has(old)) fs.rmSync(path.join(packs, old));
