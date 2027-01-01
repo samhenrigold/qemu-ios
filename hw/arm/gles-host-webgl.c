@@ -10,6 +10,7 @@
  * Copyright (c) 2026 the qemu-ios contributors.
  */
 #include "qemu/osdep.h"
+#include "qemu/collect.h"
 #include "qemu/doing.h"
 #include "qemu/thread.h"
 #include "qemu/units.h"
@@ -2589,6 +2590,7 @@ static void *webgl_main(void *opaque)
     qemu_cond_broadcast(&done_cond);
     qemu_mutex_unlock(&done_lock);
     doing(DOING_SLEEP);
+    collect_garbage_by_timer(COLLECT_EVERY_MS);
     if (up > 0) emscripten_exit_with_live_runtime();
     return NULL;
 }

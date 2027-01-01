@@ -19,6 +19,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/collect.h"
 #include "qemu/doing.h"
 #include "tcg/tcg.h"
 #include "tcg/tcg-ldst.h"
@@ -97,22 +98,6 @@ EM_JS_PRE(void, dump_module, (const void *wasm, int size, const char *path),
 {
     require("fs").writeFileSync(UTF8ToString(DEC_PTR(path)),
                                 HEAPU8.slice(DEC_PTR(wasm), DEC_PTR(wasm) + size));
-});
-
-/*
- * JavaScriptCore counts the whole wasm memory in each thread's heap and collects
- * once that has grown up to fourfold, by gigabytes of garbage: 5 MB a second of
- * longjmp's exceptions and calls' BigInts. Memories no one touches count too and
- * cost nothing, so a few bring the next collection on.
- */
-EM_JS(void, collect_garbage, (void), {
-    try {
-        for (let i = 0; i < 16; i++) {
-            new WebAssembly.Memory({ "initial": 16384, "maximum": 16384 });
-        }
-    } catch (e) {
-        /* No room for one: the engine collects by itself when it is short. */
-    }
 });
 
 static void tci_args_l(uint32_t insn, const void *tb_ptr, void **l0)

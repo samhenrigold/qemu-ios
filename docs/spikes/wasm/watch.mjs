@@ -1,3 +1,5 @@
+import { COLLECT_EVERY_MS, collectGarbage } from './collect.mjs';
+
 // Says once where the machine stands when the guest has not run for 5 s though it should: what the vCPU, the main loop and
 // the graphics thread were doing (include/qemu/doing.h, whose numbers these are), or that the page's own thread stopped.
 // A worker, as the page's thread may be what hangs. WebKit sends a worker's requests through that thread too, so what it
@@ -46,6 +48,7 @@ globalThis.onmessage = async ({ data: { memory, at } }) => {
     postMessage(`the last visit ended with: ${new TextDecoder().decode(old)}`);
   }
   const look = watcher(i32, at, text);
+  setInterval(collectGarbage, COLLECT_EVERY_MS);
   setInterval(() => {
     const report = look();
     if (!report) return;
