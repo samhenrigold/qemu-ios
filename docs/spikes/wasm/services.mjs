@@ -94,7 +94,7 @@ async function weather(body, signal) {
 // Google answers no search of a browser this old any more (tried 2027-01-01): Safari's field and Google's front page lead to
 // DuckDuckGo's plain page instead. To undo it, take this function out and the line that calls it.
 function elsewhere({ hostname, pathname, searchParams }) {
-  const words = /^(www\.)?google(\.com?)?(\.\w\w)?$/.test(hostname) && /^(\/m)?\/search$/.test(pathname) && !searchParams.has('tbm') && searchParams.get('q');
+  const words = /^((www|search)\.)?google(\.com?)?(\.\w\w)?$/.test(hostname) && /^(\/m)?\/search$/.test(pathname) && !searchParams.has('tbm') && searchParams.get('q');
   return words && new Response(null, { status: 302, headers: { Location: `http://lite.duckduckgo.com/lite/?${new URLSearchParams({ q: words })}` } });
 }
 
@@ -109,6 +109,8 @@ export const answers = (pages) => async (request, signal) => {
     if (app === 'weather') return weather(new TextDecoder().decode(request.body), signal);
     if (app === 'finance') return listed('');  // no quotes: refused, 1.0's Stocks would go on asking
   }
-  if (pathname === '/glm/mmap') fail(501, 'Not Implemented');  // Maps: not decided yet
+  if (hostname === 'iphone-wu.apple.com' && pathname === '/glm/mmap') {  // 1.0's Maps, which asked Google by way of Apple: later ones ask it themselves
+    return pages({ ...request, url: 'http://www.google.com/glm/mmap', headers: request.headers.filter(([name]) => !/^host$/i.test(name)) }, signal);
+  }
   return pages(request, signal);
 };

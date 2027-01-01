@@ -297,6 +297,24 @@ test('what was packed comes unpacked, from a real server', async (t) => {
   assert.doesNotMatch(reply, /content-(encoding|length)/i);
 });
 
+test('a picture the guest does not know comes as one it does, and as it is where the browser cannot read it', async (t) => {
+  const ask = joined(t, async () => new Response('webp', { headers: { 'Content-Type': 'image/webp', 'Content-Length': '4', ETag: '"1"' } })), put = (name, value) => { globalThis[name] = value; t.after(() => { delete globalThis[name]; }); };
+  let alpha = 255, size;
+  put('createImageBitmap', async () => ({ width: 4000, height: 2000, close() {} }));
+  put('OffscreenCanvas', class {
+    constructor(...of) { size = of; }
+    getContext = () => ({ drawImage() {}, getImageData: () => ({ data: [0, 0, 0, 255, 0, 0, 0, alpha] }) });
+    convertToBlob = async ({ type }) => new Blob([type], { type });
+  });
+  const get = () => ask('GET http://plain.test/a.webp HTTP/1.1\r\n\r\n');
+  assert.match(await get(), /\r\netag: "1"\r\ncontent-type: image\/jpeg\r\ncontent-length: 10\r\n.*\r\n\r\nimage\/jpeg$/s);
+  assert(size[0] * size[1] <= 2 << 20 && Math.abs(size[0] / size[1] - 2) < 0.01);
+  alpha = 0;
+  assert.equal(body(await get()), 'image/png');
+  globalThis.createImageBitmap = async () => { throw new Error(); };
+  assert.match(await get(), /content-type: image\/webp\r\n.*\r\n\r\nwebp$/s);
+});
+
 test('a server that cannot be reached is said so, in words', async (t) => {
   for (const [code, words] of [['ENOTFOUND', 'found'], ['ETIMEDOUT', 'answering'], ['CERT_HAS_EXPIRED', 'certificate']]) {
     assert.match(await joined(t, async () => { throw refused(code); })('GET http://gone.test/ HTTP/1.1\r\n\r\n'), new RegExp(`^HTTP/1.0 502 .*The server.*${words}`, 's'));

@@ -102,7 +102,7 @@ const routes = new Map([
   ['/warm-programs.mjs', path.join(here, 'warm-programs.mjs')],
   ['/archive.mjs', path.join(here, 'archive.mjs')],
   ['/archive.css', path.join(here, 'archive.css')],
-  ...['stage.mjs', 'sheet.mjs', 'sheet-physics.mjs', 'ipod-frame.png'].map((f) => [`/${f}`, path.join(here, f)]),
+  ...['stage.mjs', 'sheet.mjs', 'sheet-physics.mjs', 'ipod-frame.png', 'iphone-frame.png'].map((f) => [`/${f}`, path.join(here, f)]),
   ['/devices.mjs', path.join(here, 'devices.mjs')],
   ['/watch.mjs', path.join(here, 'watch.mjs')],
   ['/collect.mjs', path.join(here, 'collect.mjs')],
