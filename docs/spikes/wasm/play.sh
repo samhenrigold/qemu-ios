@@ -1,6 +1,6 @@
 #!/bin/bash
 # Serves saved apps for playing by hand in a browser on this Mac: play.sh BUILD [APP...], then open the addresses it
-# prints. The mouse touches, H is Home, the arrow keys tilt; sound starts at the first click. Ctrl-C stops it.
+# prints. README.md, Controls, has its keys; sound starts at the first click. Ctrl-C stops it.
 # The app "install" is an iPod at Home beside a list of apps to install in it: APPS, and IT_INSTALL (run-chrome.mjs).
 # "archive" is the same with all of legacystore.app beside it, from ARCHIVE (run-chrome.mjs); it needs symbols.py's output.
 # What the guest writes stays in the tab: a reload starts again from the saved state.

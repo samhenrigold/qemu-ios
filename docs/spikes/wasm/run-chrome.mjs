@@ -13,7 +13,8 @@
 //   [{ name, bundle, size, sha1, file, icon? }, or { name, copy } for legacystore.app's copy of that number]
 // SETS=DIR has what was recorded for apps, SHA1-OF-THE-EXECUTABLE.tbs and .jsonl (sets.mjs).
 // ARCHIVE=ORIGIN lists all of legacystore.app's apps, from there or from a copy of the site. A copy at http: is asked through
-//   this server, as /archive/: a phone could not reach it. SYMBOLS=FILE: symbols.py's output, to check an app against.
+//   this server, as /archive/: a phone could not reach it. SYMBOLS=FILE: symbols.py's output, to check an app against
+//   (default: the device's install.symbols).
 // MEM_EVERY=SECONDS logs the page process's memory footprint that often (WebKit: then each of page and GPU process).
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -40,8 +41,9 @@ for (const p of new Set([...args, ...Object.values(env)].flatMap((a) => a.split(
   }
 }
 const apps = process.env.APPS && JSON.parse(fs.readFileSync(process.env.APPS));
-const site = process.env.ARCHIVE, through = site?.startsWith('http:'), symbols = process.env.SYMBOLS && '/symbols.txt';
 const device = JSON.parse(fs.readFileSync(process.env.DEVICE)), PAGE = device.nandPage;
+const site = process.env.ARCHIVE, through = site?.startsWith('http:'),
+  symbolsFile = process.env.SYMBOLS ?? device.install?.symbols, symbols = symbolsFile && '/symbols.txt';
 const manifest = JSON.stringify({ device, archive: through ? '/archive' : site, symbols, apps, args, env, files, paged, state, stateSize: state && fs.statSync(state).size, dirs: [...dirs] });
 const here = import.meta.dirname, build = path.dirname(path.resolve(modPath));
 const routes = new Map([
@@ -51,11 +53,12 @@ const routes = new Map([
   ['/sets.mjs', path.join(here, 'sets.mjs')],
   ['/apps.mjs', path.join(here, 'apps.mjs')],
   ['/hooks.mjs', path.join(here, 'hooks.mjs')],
+  ['/controls.mjs', path.join(here, 'controls.mjs')],
   ['/ipa.mjs', path.join(here, 'ipa.mjs')],
   ['/warm-programs.mjs', path.join(here, 'warm-programs.mjs')],
   ['/archive.mjs', path.join(here, 'archive.mjs')],
   ['/archive.css', path.join(here, 'archive.css')],
-  ...(symbols ? [[symbols, process.env.SYMBOLS]] : []),
+  ...(symbols ? [[symbols, symbolsFile]] : []),
   ['/watch.mjs', path.join(here, 'watch.mjs')],
   ['/audio-worklet.mjs', path.join(here, 'audio-worklet.mjs')],
   ['/qemu-system-arm.js', path.join(build, 'qemu-system-arm.js')],
@@ -111,10 +114,17 @@ async function askSite(req, res) {
   }
 }
 
+let ended;  // the page's exit code, once it goes by itself
 const server = http.createServer(async (req, res) => {
   if (req.url === '/again') return res.writeHead(200, { 'Content-Type': 'text/html' }).end('<script>location.replace(`/${location.hash}`)</script>');
+  // Out of the page's browsing context group and into another: Safari takes a new process each way and ends the first.
+  if (req.url === '/leave') return res.writeHead(200, { 'Content-Type': 'text/html' }).end('<script>location.replace("/left")</script>');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+  if (req.url === '/left') {
+    if (!process.env.SERVE) setTimeout(stop, 500, ended);
+    return res.writeHead(200, { 'Content-Type': 'text/html' }).end();
+  }
   if (through && req.method === 'GET' && req.url.startsWith('/archive/')) return askSite(req, res);
   const url = decodeURIComponent(req.url);
   if (req.method === 'POST') {
@@ -124,12 +134,15 @@ const server = http.createServer(async (req, res) => {
     if (url === '/log') process.stderr.write(body);
     if (url.startsWith('/save/')) fs.writeFileSync(path.join(path.dirname(env.SPIKE_SHOT), path.basename(url)), body);
     if (url === '/shot') fs.writeFileSync(env.SPIKE_SHOT.replace(/\.ppm$/, '') + '.png', body);
-    if (url === '/done' && !process.env.SERVE) stop(Number(body));
+    if (url === '/done' && !process.env.SERVE) {
+      ended = Number(body);
+      setTimeout(stop, 5000, ended).unref();  // a page that failed stays
+    }
     return;
   }
   if (url === '/manifest.json') return res.end(manifest);
   if (url === '/alive' && !process.env.SERVE) {
-    res.on('close', () => stop(1, 'the page died'));
+    res.on('close', () => ended ?? stop(1, 'the page died'));
     return res.writeHead(200).flushHeaders();
   }
   const range = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? '');

@@ -3,6 +3,7 @@
  * - The interrupt of a picture's last slice comes once the picture is in guest memory; an earlier slice's at once.
  * - A damaged picture leaves the one before it and an interrupt; without a decoder the guest gets the engine's error.
  * - A reset while the page decodes drops the picture; a guest that starts pictures without end gets errors.
+ * - A picture whose next slice was announced by chance and never comes is decoded all the same, before the next one.
  * - A state saved while the page decodes sends the same picture again when loaded.
  *
  * SLICE hw/arm/ipod_touch_h264.c range typedef struct IPodH264State | static const MemoryRegionOps
@@ -67,7 +68,7 @@ static void qemu_irq_lower(int irq) {}
 #define EM_JS(type, name, params, ...) static type name params
 static struct { double picture; uint8_t *pixels; GByteArray *stream; } page[8];
 static int asked;
-EM_JS(void, h264_web_page, (double picture, double stream, double ends, int count, double pixels, int width, int height, int range, int cabac), {})
+EM_JS(void, h264_web_page, (double picture, double stream, double ends, int count, double pixels, int width, int height, int range), {})
 {
     uint8_t *sps = (uint8_t *)(uintptr_t)stream;
     assert(width == 32 && height == 32);
@@ -84,6 +85,10 @@ EM_JS(void, h264_web_page, (double picture, double stream, double ends, int coun
 #define emscripten_main_runtime_thread_id() 0
 #define emscripten_proxy_async(queue, thread, fn, arg) fn(arg)
 #define qemu_get_aio_context() 0
+typedef struct { int64_t due; } QEMUTimer;
+enum { QEMU_CLOCK_VIRTUAL };
+static int64_t qemu_clock_get_ms(int clock) { return 0; }
+static void timer_mod(QEMUTimer *t, int64_t due) { t->due = due; }
 #define aio_bh_schedule_oneshot(context, fn, arg) fn(arg)
 #include "slice.h"
 
@@ -127,6 +132,8 @@ int main(void)
 
     ram = calloc(1, TOP - RAM);
     s->rbsp = g_byte_array_new();
+    s->more_late = g_new0(QEMUTimer, 1);
+    loaded->more_late = g_new0(QEMUTimer, 1);
 
     fresh();
     slice(s, 0, true);
@@ -178,6 +185,41 @@ int main(void)
     answer(1, 1);
     assert(raised == 1 && seen == 77 && loaded->regs[0x1074 / 4] == 1);
     answer(0, 1);
+
+    fresh();
+    slice(s, 0, true);
+    slice(s, 0, false);                         /* another picture, and the second slice never came */
+    assert(raised == 1 && asked == 1 && s->regs[0x1000 / 4] == 1);
+    answer(0, 1);
+    assert(raised == 1 && ram[0x10000] == 77 && asked == 2);
+    ram[0x10000] = 0;
+    answer(1, 1);
+    assert(raised == 2 && seen == 77 && !s->regs[0x1000 / 4]);
+
+    fresh();
+    slice(s, 0, true);
+    h264_more_late(s);                          /* nothing at all came */
+    assert(asked == 1);
+    answer(0, 1);
+    assert(raised == 1 && ram[0x10000] == 77 && !s->more_slices);
+
+    fresh();
+    slice(s, 0, true);
+    h264_more_late(s);
+    slice(s, 2, false);                         /* it came late: the whole picture once more */
+    answer(0, 1);
+    assert(raised == 1 && ram[0x10000] == 1 && asked == 2);
+    answer(1, 1);
+    assert(raised == 2 && seen == 77);
+
+    fresh();
+    slice(s, 0, true);
+    h264_write(s, 0x1004, 0x7ff, 4);
+    h264_more_late(s);
+    slice(s, 0, false);
+    assert(asked == 1);
+    answer(0, 1);
+    assert(raised == 2 && seen == 77);
 
     /* no length, a length without end, and the end of memory */
     s->regs[0x1200 / 4] = (TOP - 1024) >> 10;

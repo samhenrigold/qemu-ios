@@ -4,6 +4,7 @@ to know of the device, as RUN/device.json, which run-chrome.mjs hands it as the 
   screen: points, `scale` pixels a point, `turn` degrees to turn the picture by to see it upright
   nandPage: bytes of a NAND page with its spare    cpu: the newest cpusubtype it runs, 6 armv6, 9 armv7    agent: contrib/it-agent answers    typing: the page's characters
   reach its apps, through the ring of the iPod touch 2G's board alone (QC_POLL_INPUT)    name: as Apple calls it
+  body: what controls.mjs draws around the screen, or null: it has the iPod touch of the 2nd and 3rd generation
   tilt: the line of the agent's report with the interface's angle, or null    files: it-media and it-region were seen to work
   install: what legacystore.app is asked for, or null; symbols: symbols.py's list of this firmware, without which nothing can be checked
 usage: machine.py BASE RUN  (BASE: firmwarekit's output; RUN: the directory with the NAND and NOR the guest writes)"""
@@ -42,11 +43,11 @@ width, height, scale = SHAPES.get(board, (320, 480, 1))
 version = tuple(map(int, lock["product_version"].split(".")))
 armv6, agent = board in ("n45ap", "m68ap", "n72ap"), version >= (2, 0)
 geometry = json.load(open(f"{base}/nand/geometry.json"))
-symbols = os.path.expanduser(f"~/Developer/ltm-scratch.noindex/wasm/archive/symbols-{lock['build']}.txt")
+symbols = os.path.expanduser(f"~/Developer/ltm-scratch.noindex/wasm/boards/devices/symbols-{lock['build']}.txt")
 json.dump({
     "id": f"{board}-{lock['build']}", "name": NAMES[board], "model": lock["product_type"], "os": lock["product_version"],
     "screen": {"width": width, "height": height, "scale": scale, "turn": 90 if board == "k48ap" else 0},
-    "nandPage": geometry["page_bytes"] + geometry["spare_bytes"], "buttons": ["home", "lock"],
+    "nandPage": geometry["page_bytes"] + geometry["spare_bytes"], "buttons": ["home", "lock"], "body": "ipod-touch" if board in ("n72ap", "n18ap") else None,
     "cpu": 6 if armv6 else 9, "agent": agent, "typing": agent and board == "n72ap",
     "tilt": "uidegrees" if version == (3, 1, 3) else "interface" if (3, 2) <= version < (8, 0) else None,
     "files": f"{board}-{lock['build']}" == "n72ap-7E18",

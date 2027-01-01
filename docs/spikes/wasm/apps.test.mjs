@@ -71,4 +71,8 @@ out = io.BytesIO(); z = zipfile.ZipFile(out, 'w'); z.writestr('Payload/A.app/x',
   assert.equal(over, false);
   playing = false;
   assert.match((await later).message, /installer is gone/);
+  // And gets no more of its app once it has made way, so that the next one's installer can read.
+  ops.length = 0;
+  await assert.rejects(guest.install(guest.newStream(), async () => ipa, new Uint8Array(4), () => false, () => true), /made way/);
+  assert.deepEqual([ops.some(([op]) => op === 'b'), ops.at(-1)], [false, ['n', 0]]);
 });

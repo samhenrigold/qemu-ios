@@ -13,6 +13,8 @@ bool tb_trace_idle(CPUState *cpu);
 void tb_trace_rest(bool rest);
 /* Before @cpu runs: compiles what the IT_TB_PRELOAD set says will run often. */
 void tb_trace_preload(CPUState *cpu);
+/* The same for one that runs, which stops for it a moment later. */
+void tb_trace_preload_soon(CPUState *cpu);
 /* Copies @data, a set: an app's, before it first runs. */
 void tb_trace_add(CPUState *cpu, const void *data, size_t len);
 /* The recording starts here. */

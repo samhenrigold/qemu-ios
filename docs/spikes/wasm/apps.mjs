@@ -14,6 +14,8 @@ const pause = () => new Promise((done) => setTimeout(done, 10));
 
 const hex = (bytes) => Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('');
 
+export const GAVE_WAY = new Error('made way for another install');
+
 export class Guest {
   stalled = 6000;  // pauses without a byte read or an outcome, after which the installer counts as gone
   #asked = new Map();
@@ -112,8 +114,8 @@ export class Guest {
   }
 
   // getApp(onProgress) downloads the .ipa: the installer is started first, for it is what fills the icon's bar. While
-  // later() says so, the guest gets no more of the app.
-  async install(stream, getApp, tool, later) {
+  // later() says so, the guest gets no more of the app; once givesWay() does, its installer ends, and this throws GAVE_WAY.
+  async install(stream, getApp, tool, later, givesWay) {
     if (!this.#hasTool) await this.agent(`put ${TOOL} 755`, tool);
     this.#hasTool = true;
     const answer = this.#answer('stream');
@@ -126,7 +128,8 @@ export class Guest {
     let filled = 0, sent = 0;
     const flush = async () => {
       while (!outcome && later?.()) await pause();
-      await this.#until(() => outcome || sent + filled - this.#taken <= (later ? AHEAD_LATER : AHEAD), later);
+      await this.#until(() => outcome || givesWay?.() || sent + filled - this.#taken <= (later ? AHEAD_LATER : AHEAD), later);
+      if (!outcome && givesWay?.()) throw GAVE_WAY;
       if (!outcome) await this.send('b', piece.subarray(0, filled));
       sent += filled;
       filled = 0;
