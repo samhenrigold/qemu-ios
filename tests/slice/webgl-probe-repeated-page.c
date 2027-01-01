@@ -33,6 +33,8 @@ static int surface_stride(DisplaySurface *s) { return 32; }
 static int surface_width(DisplaySurface *s) { return 8; }
 static int surface_height(DisplaySurface *s) { return 8; }
 static bool lcd_console_behind;
+static void *first_cpu;
+static void tb_trace_preload_soon(void *cpu) { abort(); }
 static uint32_t presents;
 static unsigned stale;
 static uint32_t webgl_presents(void) { return presents; }

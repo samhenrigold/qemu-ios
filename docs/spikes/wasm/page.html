@@ -54,7 +54,7 @@ const since = () => `${(performance.now() / 1000).toFixed(2)} s after navigation
 const finish = async (code) => {
   await sending;
   await fetch('/done', { method: 'POST', body: `${code}` });
-  location.replace('about:blank');  // a page left open in Safari keeps its memory
+  location.replace('/leave');  // at about:blank, Safari keeps this page's process and its memory
 };
 
 // A page that can't go on says so where the screen was, and stops the emulator's threads, which would go on without it.
@@ -232,12 +232,29 @@ function drawnTimes() {
 // From audio/webaudio.c, once: the ring in the emulator's memory that the worklet plays. The browser keeps the context
 // suspended until the user touches the page, and the guest does not wait for that.
 const audio = { blocks: [], samples: [] };
-const AUDIO_LEAD_MS = 25, AUDIO_MOST_MS = 70;
+const AUDIO_LEAD_MS = 25, AUDIO_MOST_MS = 70, SILENT_S = 5;
+let onSound = () => {};
 async function onAudio(memory, at, frames, rate) {
   const lead = Math.round((man.env.SPIKE_AUDIO_LEAD ?? AUDIO_LEAD_MS) * rate / 1000);
   const most = lead + Math.round((AUDIO_MOST_MS - AUDIO_LEAD_MS) * rate / 1000);
   const context = new AudioContext({ sampleRate: rate, latencyHint: 'interactive' });
-  for (const gesture of ['pointerdown', 'pointerup', 'keydown']) addEventListener(gesture, () => context.resume());
+  // Playing silence keeps three threads busy, a sixth of what the page takes at rest. Starting again takes some 10 ms,
+  // less than `lead`.
+  let silent = 0, resting = false, heard;
+  setInterval(() => {
+    const sounds = Atomics.load(new Int32Array(memory, at + 8 + 4 * frames, 1), 0);
+    silent = sounds === heard ? silent + 1 : 0;
+    heard = sounds;
+    if (silent < SILENT_S || context.state !== 'running') return;
+    resting = true;
+    context.suspend();
+  }, 1000);
+  onSound = () => {
+    silent = 0;
+    if (resting) context.resume();
+    resting = false;
+  };
+  for (const gesture of ['pointerdown', 'pointerup', 'keydown']) addEventListener(gesture, () => resting || context.resume());
   context.onstatechange = () => log(`page: audio ${context.state} ${since()}, base latency ${(context.baseLatency * 1000).toFixed(1)} ms`);
   await context.audioWorklet.addModule('/audio-worklet.mjs');
   const report = 'SPIKE_AUDIO' in man.env;
@@ -385,6 +402,7 @@ const M = await factory({
   onFrame,
   onPicture,
   onAudio,
+  onSound: () => onSound(),
   onAgent: guest.onAgent,
   onTaken: guest.onTaken,
   preRun: [(M) => {

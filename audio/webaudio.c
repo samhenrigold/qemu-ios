@@ -11,6 +11,7 @@
 #include "qemu/osdep.h"
 #include <emscripten.h>
 #include "qemu/atomic.h"
+#include "qemu/cutils.h"
 #include "qemu/module.h"
 #include "qemu/audio.h"
 #include "qom/object.h"
@@ -30,13 +31,26 @@ static struct {
     uint32_t written;               /* frames, ever */
     uint32_t playing;               /* the guest's stream is on */
     int16_t frames[WEB_RING_FRAMES][2];
+    uint32_t sounds;                /* writes that were not silence, ever: a guest keeps its stream on after a sound */
 } web_ring;
+
+static uint32_t web_quiet;         /* frames of silence since the last sound, up to a second of them */
 
 static size_t web_write(HWVoiceOut *hw, void *buf, size_t len)
 {
     const int16_t (*in)[2] = buf;
     uint32_t written = web_ring.written, n = len / sizeof(*in);
 
+    if (!buffer_is_zero(buf, len)) {
+        /* The page's audio may be asleep by now. */
+        if (web_quiet >= hw->info.freq) {
+            MAIN_THREAD_ASYNC_EM_ASM({ Module.onSound?.(); });
+        }
+        web_quiet = 0;
+        qatomic_set(&web_ring.sounds, web_ring.sounds + 1);
+    } else {
+        web_quiet = MIN(web_quiet + n, hw->info.freq);
+    }
     for (uint32_t i = 0; i < n; i++) {
         memcpy(web_ring.frames[(written + i) % WEB_RING_FRAMES], in[i], sizeof(*in));
     }
@@ -63,6 +77,7 @@ static void web_fini_out(HWVoiceOut *hw)
 static void web_enable_out(HWVoiceOut *hw, bool enable)
 {
     qatomic_set(&web_ring.playing, enable);
+    web_quiet = hw->info.freq;      /* it may have ended without any */
 }
 
 static void audio_webaudio_class_init(ObjectClass *klass, const void *data)

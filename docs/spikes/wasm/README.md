@@ -189,7 +189,8 @@ from.
 `-audio webaudio,timer-period=5000` (run.sh: `AUDIO=`) plays through the page. audio/webaudio.c overwrites a ring in shared
 memory and never waits; audio-worklet.mjs stays 25 ms behind the newest frame, starts a stream again after it ran dry,
 and jumps ahead when more than 70 ms has gathered. The browser starts the page's audio at the first tap or key; what the
-guest played before that is not caught up on. The audio context runs at the guest's 44.1 kHz, so nothing resamples it here.
+guest played before that is not caught up on. After 5 s without a sound the context is suspended, and the
+guest's next sound resumes it. The audio context runs at the guest's 44.1 kHz, so nothing resamples it here.
 - Compressed sound: deps.sh builds FFmpeg 9.0.1's AAC, MP3 and ALAC decoders alone, LGPL 2.1 or later as configured. A
   release has to carry COPYING.LGPLv2.1 and contrib/ffmpeg/alac-several-frames.patch. No encoder (voice memos), no H.264.
 - States: this build loads states saved without FFmpeg, and its own load in a build without FFmpeg until a compressed

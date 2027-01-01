@@ -626,6 +626,13 @@ void tb_trace_preload(CPUState *cpu)
     }
 }
 
+void tb_trace_preload_soon(CPUState *cpu)
+{
+    if (getenv("IT_TB_PRELOAD")) {
+        async_run_on_cpu(cpu, preload_work, RUN_ON_CPU_NULL);
+    }
+}
+
 typedef struct NewSet {
     size_t len;
     uint8_t data[];
