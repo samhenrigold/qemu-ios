@@ -10,6 +10,7 @@
  * SLICE:photo-head contrib/it-media/itphoto.c range /* A bounded native | #define ROOT
  * SLICE:photo contrib/it-media/itphoto.c range typedef void *ID; | __attribute__((naked))
  * SLICE:photo-main contrib/it-media/itphoto.c range int main(int argc, char **argv) { | void *objc = dlopen
+ * SLICE:stage contrib/it-media/stage.h file
  * SLICE:sql contrib/it-media/itmedia.c range const char *sql = ml3 | ;
  * CFLAGS -lsqlite3
  */
@@ -71,7 +72,7 @@ static size_t drain(int fd, char *buf)
     return got;
 }
 /* Run itphoto photo in a child (it leaves through _exit); its exit status, stdout and stderr. */
-static int run_helper(void)
+static int run_helper_with(char *file)
 {
     int o[2], e[2];
     assert(!pipe(o) && !pipe(e));
@@ -80,8 +81,8 @@ static int run_helper(void)
     assert(pid >= 0);
     if (!pid) {
         dup2(o[1], 1); dup2(e[1], 2);
-        char *argv[] = {"itphoto", "photo", NULL};
-        exit(itphoto_main(2, argv));
+        char *argv[] = {"itphoto", "photo", file, NULL};
+        exit(itphoto_main(file ? 3 : 2, argv));
     }
     close(o[1]); close(e[1]);
     drain(o[0], out); drain(e[0], err);
@@ -89,6 +90,7 @@ static int run_helper(void)
     assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status));
     return WEXITSTATUS(status);
 }
+static int run_helper(void) { return run_helper_with(NULL); }
 static void assert_refused(const char *content, size_t len)
 {
     char now[512];
@@ -105,6 +107,13 @@ static void photo_receipts(void)
     setup();
     assert(run_helper() == 0 && !strcmp(out, "ready-to-save\n"));
     assert(!exists(RECEIPT) && exists(IMAGE));
+
+    /* A file put elsewhere is staged, making what directories it needs. */
+    setup();
+    assert(!rename(IMAGE, "elsewhere") && !system("rm -rf Media/LightTouch"));
+    assert(run_helper_with("elsewhere") == 0 && !strcmp(out, "ready-to-save\n"));
+    assert(exists(IMAGE) && !exists("elsewhere"));
+    assert(run_helper_with("elsewhere") != 0 && strstr(err, "cannot stage"));
 
     /* Completed and legacy receipts remove redundant staging. */
     setup();

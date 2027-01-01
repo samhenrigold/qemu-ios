@@ -497,7 +497,7 @@ int main(int argc, char **argv) {
     ID props = item_properties(input,&filename,&artwork,&year);
     char folder[160], path[512];
     snprintf(folder,sizeof(folder),"LightTouch/%s",argv[2]);
-    if (argc == 4 && !getenv("ITMEDIA_CREATED")) stage(argv[3],argv[2],filename);
+    if (argc == 4 && !getenv("ITMEDIA_CREATED")) stage(argv[3],MEDIA "LightTouch",argv[2],filename);
     regular_path(MEDIA "LightTouch",1);
     snprintf(path,sizeof(path),MEDIA "%s",folder);
     regular_path(path,1);

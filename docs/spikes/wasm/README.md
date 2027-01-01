@@ -205,14 +205,18 @@ archive`: all of legacystore.app beside the iPod (archive.mjs, archive.css), and
 WebKit keeps the emulator's memory when its page is loaded again in the same tab: on a Mac 655, 960, 1343 and 1744 MB over
 three reloads, and as much a minute later. iOS ends a page at 2 GB. So that load goes through /again, which has no
 Cross-Origin-Opener-Policy: each way is then another browsing context group, for which WebKit takes a new process, and the
-old one ends. A site has to serve such a page too, without that header.
+old one ends. A site has to serve such a page too, without that header. It keeps the address's fragment.
+
 ## Hooks
 
 hooks.mjs connects what is neither picture, sound, touch nor tilt. It needs IT_TYPEIN (contrib/it-agent's it_typein.dylib,
-put in the guest at the start: apps opened after that have it, SpringBoard keeps the state's).
+put in the guest at the start: apps opened after that have it, SpringBoard keeps the state's), IT_REGION
+(contrib/it-region), IT_PHOTO and IT_MEDIA (contrib/it-media).
 - Typing goes to the guest while one of its fields has the focus. A computer needs nothing for it; a phone shows its
   keyboard only for a tap, so it gets a button.
 - A copy in the guest reaches the page after the clipboard worker is up, 40 s after the guest booted.
+- `#open=com.apple.mobilesafari` in the address opens an app. R turns the iPod on a computer.
+- Out of sight, the page holds the machine. A test can define document.hidden and dispatch visibilitychange.
 
 ## Recommendation
 
