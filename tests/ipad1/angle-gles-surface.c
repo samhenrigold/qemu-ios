@@ -63,8 +63,14 @@ static ram_addr_t memory_region_get_ram_addr(MemoryRegion *mr) { return 0; }
 static void *qemu_map_ram_ptr(void *block, ram_addr_t at) { return ram + at; }
 static bool physical_memory_get_dirty_flag(ram_addr_t at, unsigned client)
 { return memcmp(ram + at, seen + at, TARGET_PAGE_SIZE) != 0; }
+#define DIRTY_MEMORY_CODE 1
 #define DIRTY_CLIENTS_ALL 0xff
-static void physical_memory_set_dirty_range(ram_addr_t at, ram_addr_t len, uint8_t mask) {}
+#define DIRTY_CLIENTS_NOCODE 0xfd
+/* every page holds translated code, and the bytes it was dropped for are counted */
+static size_t code_dropped;
+static uint8_t physical_memory_range_includes_clean(ram_addr_t at, ram_addr_t len, uint8_t mask) { return mask & (1 << DIRTY_MEMORY_CODE); }
+static void tb_invalidate_phys_range(CPUState *cpu, ram_addr_t start, ram_addr_t last) { code_dropped += last - start + 1; }
+static void physical_memory_set_dirty_range(ram_addr_t at, ram_addr_t len, uint8_t mask) { assert(!(mask & (1 << DIRTY_MEMORY_CODE))); }
 static void physical_memory_clear_dirty_pages(const ram_addr_t *pages, unsigned n, unsigned client)
 {
     for (unsigned i = 0; i < n; i++) {

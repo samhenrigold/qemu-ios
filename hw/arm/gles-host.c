@@ -19,6 +19,7 @@
 #include "accel/tcg/probe.h"
 #include "accel/tcg/cpu-mmu-index.h"
 #include "exec/tlb-flags.h"
+#include "exec/translation-block.h"
 #include "system/ram_addr.h"
 #include "system/ramblock.h"
 #include "system/ramlist.h"
@@ -5022,6 +5023,16 @@ static int64_t gles_sync_surface_1(CPUState *cpu)
     return 0;
 }
 
+/* A write through a host pointer, as a device's: code translated from these bytes goes, or the next program in the page
+ * would run what was there before. */
+static void gles_ram_written(ram_addr_t ram, unsigned len)
+{
+    if (physical_memory_range_includes_clean(ram, len, 1 << DIRTY_MEMORY_CODE)) {
+        tb_invalidate_phys_range(NULL, ram, ram + len - 1);
+    }
+    physical_memory_set_dirty_range(ram, len, DIRTY_CLIENTS_NOCODE);
+}
+
 /* Texture `texture`'s pixels into its surface's guest memory. */
 static int gles_surface_writeback(CPUState *cpu, GLuint texture, GLESSurface *s)
 {
@@ -5102,7 +5113,7 @@ static int gles_surface_writeback(CPUState *cpu, GLuint texture, GLESSurface *s)
                     WITH_RCU_READ_LOCK_GUARD() {
                         memcpy(qemu_map_ram_ptr(NULL, ram + in), src + (size_t)row * s->width + done, n);
                     }
-                    physical_memory_set_dirty_range(ram + in, n, DIRTY_CLIENTS_ALL);
+                    gles_ram_written(ram + in, n);
                     done += n;
                 }
             }
@@ -5166,7 +5177,7 @@ static int gles_surface_writeback(CPUState *cpu, GLuint texture, GLESSurface *s)
             WITH_RCU_READ_LOCK_GUARD() {
                 memcpy(qemu_map_ram_ptr(NULL, ram), src + done, n);
             }
-            physical_memory_set_dirty_range(ram, n, DIRTY_CLIENTS_ALL);
+            gles_ram_written(ram, n);
             done += n;
         }
     }
