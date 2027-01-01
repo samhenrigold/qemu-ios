@@ -2,7 +2,7 @@
  * and what comes next starts it again, in time with the sound.
  *
  * SLICE hw/arm/ipod_touch_i2s.c define IT_I2S_IDLE_TICKS
- * SLICE hw/arm/ipod_touch_i2s.c fn it_i2s_pace_cb it_i2s_push
+ * SLICE hw/arm/ipod_touch_i2s.c fn it_i2s_pace_cb it_i2s_pace_again it_i2s_push
  */
 #include <assert.h>
 #include <stdbool.h>

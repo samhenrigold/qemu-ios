@@ -63,6 +63,9 @@ static void web_fini_out(HWVoiceOut *hw)
 static void web_enable_out(HWVoiceOut *hw, bool enable)
 {
     qatomic_set(&web_ring.playing, enable);
+    if (enable) {
+        MAIN_THREAD_ASYNC_EM_ASM({ Module.onSound?.(); });
+    }
 }
 
 static void audio_webaudio_class_init(ObjectClass *klass, const void *data)

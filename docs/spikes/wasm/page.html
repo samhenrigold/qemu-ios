@@ -232,12 +232,27 @@ function drawnTimes() {
 // From audio/webaudio.c, once: the ring in the emulator's memory that the worklet plays. The browser keeps the context
 // suspended until the user touches the page, and the guest does not wait for that.
 const audio = { blocks: [], samples: [] };
-const AUDIO_LEAD_MS = 25, AUDIO_MOST_MS = 70;
+const AUDIO_LEAD_MS = 25, AUDIO_MOST_MS = 70, SILENT_S = 5;
+let onSound = () => {};
 async function onAudio(memory, at, frames, rate) {
   const lead = Math.round((man.env.SPIKE_AUDIO_LEAD ?? AUDIO_LEAD_MS) * rate / 1000);
   const most = lead + Math.round((AUDIO_MOST_MS - AUDIO_LEAD_MS) * rate / 1000);
   const context = new AudioContext({ sampleRate: rate, latencyHint: 'interactive' });
-  for (const gesture of ['pointerdown', 'pointerup', 'keydown']) addEventListener(gesture, () => context.resume());
+  // Playing silence keeps three threads busy, a sixth of what the page takes at rest. Starting again takes some 10 ms,
+  // less than `lead`.
+  let silent = 0, resting = false;
+  setInterval(() => {
+    silent = Atomics.load(new Int32Array(memory, at, 2), 1) ? 0 : silent + 1;
+    if (silent < SILENT_S || context.state !== 'running') return;
+    resting = true;
+    context.suspend();
+  }, 1000);
+  onSound = () => {
+    silent = 0;
+    if (resting) context.resume();
+    resting = false;
+  };
+  for (const gesture of ['pointerdown', 'pointerup', 'keydown']) addEventListener(gesture, () => resting || context.resume());
   context.onstatechange = () => log(`page: audio ${context.state} ${since()}, base latency ${(context.baseLatency * 1000).toFixed(1)} ms`);
   await context.audioWorklet.addModule('/audio-worklet.mjs');
   const report = 'SPIKE_AUDIO' in man.env;
@@ -384,6 +399,7 @@ const M = await factory({
   onFrame,
   onPicture,
   onAudio,
+  onSound: () => onSound(),
   onAgent: guest.onAgent,
   onTaken: guest.onTaken,
   preRun: [(M) => {
