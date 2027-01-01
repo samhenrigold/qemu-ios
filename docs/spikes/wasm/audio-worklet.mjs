@@ -1,3 +1,5 @@
+import { collectGarbage } from './collect.mjs';
+
 // Plays the ring that audio/webaudio.c fills: two 32-bit words, the frames written so far and whether the guest's stream
 // is on, then 16-bit stereo frames. A stream starts once `lead` frames wait. A stream that runs dry is a dropout, and
 // waits for `lead` frames again. One that has gathered more than `most`, after a stall or before the user gesture that
@@ -45,6 +47,7 @@ registerProcessor('ring', class extends AudioWorkletProcessor {
   constructor({ processorOptions }) {
     super();
     this.ring = new Ring(processorOptions);
+    this.port.onmessage = collectGarbage;
     this.report = processorOptions.report && { blocks: [], samples: [] };
   }
 

@@ -647,6 +647,69 @@ static bool fmss_script_erase(IPodTouchFMSSState *s, unsigned select, uint32_t r
 #define FMSS_KEPT_NONE UINT32_MAX
 static GHashTable *fmss_unkept;
 static GTree *fmss_apart;
+
+/* In the browser every page programmed is in the page's memory already: in the image, where its logical block lives. Here
+ * it only needs to be known where, for as long as that page of the image has nothing newer; then it goes to phys_pages. */
+typedef struct FMSSAtHome {
+    uint32_t home;          /* fmss_block_key */
+    uint8_t spare[0xc];     /* the guest's, which the image has not */
+} FMSSAtHome;
+static GHashTable *fmss_at_home;    /* by the address it was programmed to */
+static GHashTable *fmss_lodgers;    /* that address, by home */
+
+static void fmss_at_home_none(void)
+{
+    if (fmss_at_home) {
+        g_hash_table_destroy(fmss_at_home);
+        g_hash_table_destroy(fmss_lodgers);
+    }
+    fmss_at_home = g_hash_table_new_full(NULL, NULL, NULL, g_free);
+    fmss_lodgers = g_hash_table_new(NULL, NULL);
+}
+
+static void fmss_leave_home(gpointer key)
+{
+    FMSSAtHome *at = fmss_at_home ? g_hash_table_lookup(fmss_at_home, key) : NULL;
+
+    if (at) {
+        gpointer home = GUINT_TO_POINTER(at->home);
+        if (g_hash_table_lookup(fmss_lodgers, home) == key) {   /* not one that a kept iPod's records named first */
+            g_hash_table_remove(fmss_lodgers, home);
+        }
+        g_hash_table_remove(fmss_at_home, key);
+    }
+}
+
+static void fmss_stay_home(IPodTouchFMSSState *s, gpointer key, FMSSAtHome at)
+{
+    if (!fmss_at_home) {
+        fmss_at_home_none();
+    }
+    fmss_leave_home(key);
+    g_tree_remove(s->phys_pages, key);
+    g_hash_table_insert(fmss_at_home, key, g_memdup2(&at, sizeof(at)));
+    g_hash_table_insert(fmss_lodgers, GUINT_TO_POINTER(at.home), key);
+    if (fmss_unkept) g_hash_table_add(fmss_unkept, key);
+}
+
+static bool fmss_read_home(IPodTouchFMSSState *s, gpointer key, uint8_t *data, uint8_t *spare)
+{
+    const FMSSAtHome *at = fmss_at_home ? g_hash_table_lookup(fmss_at_home, key) : NULL;
+    uint8_t record[NAND_BYTES_PER_PAGE + NAND_BYTES_PER_SPARE];
+    int result;
+
+    if (!at) {
+        return false;
+    }
+    result = nand_image_read(s->image, at->home >> 24, at->home & 0xffffff, record);
+    if (result < 0) {
+        return fmss_io_error(s->nand_path, -result);
+    }
+    memcpy(data, record, NAND_BYTES_PER_PAGE);
+    memset(spare, 0, NAND_BYTES_PER_SPARE);
+    memcpy(spare, at->spare, sizeof(at->spare));
+    return true;
+}
 #endif
 
 /* Record a page programmed at its physical address, so it reads back there. */
@@ -657,6 +720,9 @@ static void fmss_remember_physical(IPodTouchFMSSState *s, uint32_t cs,
     uint8_t *slot = g_malloc(NAND_BYTES_PER_PAGE + NAND_BYTES_PER_SPARE);
     memcpy(slot, data, NAND_BYTES_PER_PAGE);
     memcpy(slot + NAND_BYTES_PER_PAGE, spare, NAND_BYTES_PER_SPARE);
+#ifdef __EMSCRIPTEN__
+    fmss_leave_home(fmss_block_key(cs, page_nr));
+#endif
     g_tree_replace(s->phys_pages, fmss_block_key(cs, page_nr), slot);
 #ifdef __EMSCRIPTEN__
     if (fmss_unkept) g_hash_table_add(fmss_unkept, fmss_block_key(cs, page_nr));
@@ -670,6 +736,11 @@ static bool fmss_recall_physical(IPodTouchFMSSState *s, uint32_t cs,
         return false;
     }
 
+#ifdef __EMSCRIPTEN__
+    if (fmss_read_home(s, fmss_block_key(cs, page_nr), data, spare)) {
+        return true;
+    }
+#endif
     const uint8_t *slot = g_tree_lookup(s->phys_pages,
                                               fmss_block_key(cs, page_nr));
     if (!slot) {
@@ -679,6 +750,19 @@ static bool fmss_recall_physical(IPodTouchFMSSState *s, uint32_t cs,
     memcpy(spare, slot + NAND_BYTES_PER_PAGE, NAND_BYTES_PER_SPARE);
     return true;
 }
+
+#ifdef __EMSCRIPTEN__
+/* The image's page at HOME is about to be written: the one that lives there goes to phys_pages. */
+static void fmss_move_out(IPodTouchFMSSState *s, gpointer home)
+{
+    uint8_t data[NAND_BYTES_PER_PAGE], spare[NAND_BYTES_PER_SPARE];
+    gpointer key;
+
+    if (fmss_lodgers && g_hash_table_lookup_extended(fmss_lodgers, home, NULL, &key) && fmss_read_home(s, key, data, spare)) {
+        fmss_remember_physical(s, GPOINTER_TO_UINT(key) >> 24, GPOINTER_TO_UINT(key) & 0xffffff, data, spare);
+    }
+}
+#endif
 
 static void fmss_load_page_inner(IPodTouchFMSSState *s, uint32_t cs,
                                  uint32_t page_nr, uint8_t *data,
@@ -1587,6 +1671,19 @@ static void write_nand_pages(IPodTouchFMSSState *s)
             ((uint32_t *)s->page_spare_buffer)[2] = 0x00FF00FF;
         }
 
+#ifdef __EMSCRIPTEN__
+        if (s->image && !fmss_physical()) {
+            FMSSAtHome at = { GPOINTER_TO_UINT(fmss_block_key(cs, page_nr)) };
+            memcpy(at.spare, physical_spare, sizeof(at.spare));
+            fmss_leave_home(fmss_block_key(physical_cs, physical_page));
+            fmss_move_out(s, fmss_block_key(cs, page_nr));
+            if (!fmss_store_page(s, cs, page_nr, s->page_buffer, s->page_spare_buffer)) {
+                return;
+            }
+            fmss_stay_home(s, fmss_block_key(physical_cs, physical_page), at);
+            continue;
+        }
+#endif
         if (!fmss_store_page(s, cs, page_nr, s->page_buffer,
                              s->page_spare_buffer)) {
             return;
@@ -1910,6 +2007,7 @@ static void ipod_touch_fmss_reset(DeviceState *dev)
             g_hash_table_remove_all(fmss_unkept);
             g_hash_table_add(fmss_unkept, GUINT_TO_POINTER(FMSS_KEPT_NONE));
         }
+        fmss_at_home_none();
 #endif
         g_tree_remove_all(s->phys_pages);
     }
@@ -1977,6 +2075,14 @@ static const VMStateDescription vmstate_fmss_marker = {
 static int fmss_pre_save(void *opaque)
 {
     fmss_quiesce(opaque);       /* the stop drained it already: the state saved is the transfer's end */
+#ifdef __EMSCRIPTEN__
+    if (fmss_lodgers && !fmss_apart) {      /* a saved state has every page's bytes */
+        g_autoptr(GList) homes = g_hash_table_get_keys(fmss_lodgers);
+        for (GList *home = homes; home; home = home->next) {
+            fmss_move_out(opaque, home->data);
+        }
+    }
+#endif
     return 0;
 }
 
@@ -1985,6 +2091,9 @@ static int fmss_pre_load(void *opaque)
     IPodTouchFMSSState *s = opaque;
     g_tree_remove_all(s->phys_pages);
     g_tree_remove_all(s->erased_blocks);
+#ifdef __EMSCRIPTEN__
+    fmss_at_home_none();
+#endif
     if (s->overlay_pages) {
         g_hash_table_remove_all(s->overlay_pages);
     }
@@ -2079,14 +2188,19 @@ static const VMStateDescription vmstate_ipod_touch_fmss = {
 };
 
 #ifdef __EMSCRIPTEN__
-static bool fmss_keep_record(FILE *out, uint32_t key, const void *bytes)
-{
-    return fwrite(&key, 4, 1, out) == 1 && (!bytes || fwrite(bytes, sizeof(FMSSPhysicalPage), 1, out) == 1);
-}
+#define FMSS_KEPT_HOME 0x80000000u      /* a record of an FMSSAtHome, not of the bytes */
 
 static gboolean fmss_keep_page(gpointer key, gpointer value, gpointer out)
 {
-    return !fmss_keep_record(out, GPOINTER_TO_UINT(key), value);
+    uint32_t k = GPOINTER_TO_UINT(key);
+    return fwrite(&k, 4, 1, out) != 1 || fwrite(value, sizeof(FMSSPhysicalPage), 1, out) != 1;
+}
+
+static void fmss_keep_home(gpointer key, gpointer value, gpointer out)
+{
+    uint32_t k = GPOINTER_TO_UINT(key) | FMSS_KEPT_HOME;
+    fwrite(&k, 4, 1, out);
+    fwrite(value, sizeof(FMSSAtHome), 1, out);
 }
 
 void ipod_fmss_keep_apart(IPodTouchFMSSState *s, bool apart)
@@ -2097,6 +2211,7 @@ void ipod_fmss_keep_apart(IPodTouchFMSSState *s, bool apart)
     } else {
         g_tree_destroy(s->phys_pages);
         s->phys_pages = fmss_apart;
+        fmss_apart = NULL;
     }
 }
 
@@ -2110,12 +2225,21 @@ void ipod_fmss_keep_to(IPodTouchFMSSState *s, FILE *out, bool all)
         all = true;
     }
     if (all || g_hash_table_contains(fmss_unkept, GUINT_TO_POINTER(FMSS_KEPT_NONE))) {
-        fmss_keep_record(out, FMSS_KEPT_NONE, NULL);
+        uint32_t none = FMSS_KEPT_NONE;
+        fwrite(&none, 4, 1, out);
         g_tree_foreach(s->phys_pages, fmss_keep_page, out);
+        if (fmss_at_home) {
+            g_hash_table_foreach(fmss_at_home, fmss_keep_home, out);
+        }
     } else {
         g_hash_table_iter_init(&it, fmss_unkept);
         while (g_hash_table_iter_next(&it, &key, NULL)) {
-            fmss_keep_record(out, GPOINTER_TO_UINT(key), g_tree_lookup(s->phys_pages, key));
+            gpointer at = fmss_at_home ? g_hash_table_lookup(fmss_at_home, key) : NULL;
+            if (at) {
+                fmss_keep_home(key, at, out);
+            } else {
+                fmss_keep_page(key, g_tree_lookup(s->phys_pages, key), out);
+            }
         }
     }
     g_hash_table_remove_all(fmss_unkept);
@@ -2129,10 +2253,22 @@ bool ipod_fmss_keep_from(IPodTouchFMSSState *s, FILE *in)
     while (!invalid && fread(&key, 4, 1, in) == 1) {
         if (key == FMSS_KEPT_NONE) {
             g_tree_remove_all(s->phys_pages);
+            fmss_at_home_none();
+            continue;
+        }
+        if (key & FMSS_KEPT_HOME) {
+            FMSSAtHome at;
+            key &= ~FMSS_KEPT_HOME;
+            invalid = fread(&at, sizeof(at), 1, in) != 1 || fmss_invalid_page(GUINT_TO_POINTER(key), NULL, &invalid) ||
+                      fmss_invalid_page(GUINT_TO_POINTER(at.home), NULL, &invalid);
+            if (!invalid) {
+                fmss_stay_home(s, GUINT_TO_POINTER(key), at);
+            }
             continue;
         }
         FMSSPhysicalPage *page = g_new(FMSSPhysicalPage, 1);
         invalid = fread(page, sizeof(*page), 1, in) != 1 || fmss_invalid_page(GUINT_TO_POINTER(key), page, &invalid);
+        fmss_leave_home(GUINT_TO_POINTER(key));
         g_tree_replace(s->phys_pages, GUINT_TO_POINTER(key), page);
     }
     fmss_unkept = g_hash_table_new(NULL, NULL);

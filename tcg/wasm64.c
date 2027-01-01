@@ -19,6 +19,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/collect.h"
 #include "qemu/doing.h"
 #include "tcg/tcg.h"
 #include "tcg/tcg-ldst.h"
@@ -97,22 +98,6 @@ EM_JS_PRE(void, dump_module, (const void *wasm, int size, const char *path),
 {
     require("fs").writeFileSync(UTF8ToString(DEC_PTR(path)),
                                 HEAPU8.slice(DEC_PTR(wasm), DEC_PTR(wasm) + size));
-});
-
-/*
- * JavaScriptCore counts the whole wasm memory in each thread's heap and collects
- * once that has grown up to fourfold, by gigabytes of garbage: 5 MB a second of
- * longjmp's exceptions and calls' BigInts. Memories no one touches count too and
- * cost nothing, so a few bring the next collection on.
- */
-EM_JS(void, collect_garbage, (void), {
-    try {
-        for (let i = 0; i < 16; i++) {
-            new WebAssembly.Memory({ "initial": 16384, "maximum": 16384 });
-        }
-    } catch (e) {
-        /* No room for one: the engine collects by itself when it is short. */
-    }
 });
 
 static void tci_args_l(uint32_t insn, const void *tb_ptr, void **l0)
@@ -803,10 +788,11 @@ static __thread bool jit_thread;
 static int BATCH = 64; /* IT_WASM_BATCH */
 static int BATCH_AHEAD = BATCH_MAX; /* IT_WASM_BATCH_AHEAD */
 static int MODULES = 512; /* IT_WASM_MODULES */
+static int BLOCKS = 48 * 1024; /* IT_WASM_BLOCKS: in all modules together */
 
 /*
- * A ring: a new module takes the oldest one's place. TBs reach each other
- * through what go_on() reads from the header and leaves in two places that are
+ * Once they are full, make_room() drops those that were not used since it last
+ * came by. TBs reach each other through what go_on() reads from the header and leaves in two places that are
  * close together, where the TBs are not: a cell for each goto_tb, here, and the
  * jump cache. Both hold a header's func and entry, or 0.
  */
@@ -815,8 +801,8 @@ static struct WasmModule {
     struct WasmTBHeader *tbs[BATCH_MAX];
     uint32_t exits[BATCH_MAX];
     int num;
+    bool used;
 } modules[MODULES_MAX];
-static unsigned modules_next;
 static uintptr_t table_base;
 
 static struct WasmTBHeader *waiting[BATCH_MAX];
@@ -829,12 +815,15 @@ static uintptr_t module_table_base(const struct WasmModule *m)
 }
 
 static int modules_dropped; /* since the last visit to the event loop */
+static int modules_live, blocks_live;
 
 static void drop_module(struct WasmModule *m)
 {
     if (m->num) {
         clear_table(module_table_base(m), m->num);
         wasm_stats.evicted += m->num;
+        blocks_live -= m->num;
+        modules_live--;
         m->num = 0;
         modules_dropped++;
     }
@@ -927,6 +916,11 @@ static uint64_t leave(uint64_t exit)
     return 0;
 }
 
+static struct WasmModule *module_of(const struct WasmTBHeader *h)
+{
+    return &modules[(h->func - table_base) / BATCH_MAX];
+}
+
 static uint64_t *code_of(const struct WasmTBHeader *h)
 {
     QEMU_BUILD_BUG_ON(offsetof(struct WasmTBHeader, entry) !=
@@ -996,6 +990,7 @@ static uint64_t go_on(uint64_t from)
         ctx.tb_ptr = h;
         return leave(WASM_EXIT_TO_TB);
     }
+    module_of(h)->used = true;
     return *code_of(h);
 }
 
@@ -1607,11 +1602,54 @@ static void warm_module(const struct WasmModule *m)
 
 static uint64_t (*run)(uint64_t code); /* out_run()'s function, once there is a module */
 
+static bool full(int modules_more, int blocks_more)
+{
+    return modules_live + modules_more > MODULES || blocks_live + blocks_more > BLOCKS;
+}
+
+/*
+ * A place for a module of @num TBs. Were the oldest to go, those compiled first,
+ * which are the hottest, would be compiled again at once, and others for them. A
+ * sixteenth goes at a time, as every link and the jump cache have to be filled
+ * again after it; that is also what tells which modules are in use. Their TBs
+ * start anew and come back only if they still run often.
+ */
+static struct WasmModule *make_room(int num)
+{
+    static unsigned hand;
+    bool dropped = false;
+    struct WasmModule *m;
+
+    while (dropped ? full(MAX(MODULES / 16, 1), num + BLOCKS / 16) : full(1, num)) {
+        m = &modules[hand++ % MODULES];
+        if (m->used || !m->num) {
+            m->used = false;
+            continue;
+        }
+        for (int i = 0; i < m->num; i++) {
+            m->tbs[i]->func = 0;
+            m->tbs[i]->cells = NULL;
+            m->tbs[i]->counter = 0;
+        }
+        drop_module(m);
+        dropped = true;
+    }
+    if (dropped) {
+        for (int i = 0; i < MODULES; i++) {
+            memset(modules[i].cells, 0, sizeof(modules[i].cells));
+        }
+        tcg_flush_jmp_cache(current_cpu);
+    }
+    for (m = modules; m->num; m++) {
+    }
+    return m;
+}
+
 static void instantiate_waiting(void)
 {
     static GByteArray *wasm;
     static GArray *helpers;
-    struct WasmModule *m = &modules[modules_next++ % MODULES];
+    struct WasmModule *m = make_room(waiting_num);
     double t0 = emscripten_get_now();
     Doing before = doing(DOING_MODULE);
 
@@ -1619,18 +1657,6 @@ static void instantiate_waiting(void)
         wasm = g_byte_array_new();
         helpers = g_array_new(false, false, sizeof(uintptr_t));
     }
-    for (int i = 0; i < m->num; i++) {
-        m->tbs[i]->func = 0;
-        m->tbs[i]->cells = NULL;
-        m->tbs[i]->counter = INSTANTIATE_NUM;
-    }
-    if (m->num) { /* wherever its functions are noted, they are not any more */
-        for (int i = 0; i < MODULES; i++) {
-            memset(modules[i].cells, 0, sizeof(modules[i].cells));
-        }
-        tcg_flush_jmp_cache(current_cpu);
-    }
-    drop_module(m);
     g_byte_array_set_size(wasm, 0);
     g_array_set_size(helpers, 0);
     if (!run) { /* not sooner: the first TB says where its PC is */
@@ -1656,6 +1682,8 @@ static void instantiate_waiting(void)
         waiting[i]->queued = false;
     }
     m->num = waiting_num;
+    blocks_live += m->num;
+    modules_live++;
     waiting_num = 0;
     warm_module(m);
     wasm_stats.modules++;
@@ -1715,7 +1743,10 @@ static void init_wasm(void)
         BATCH_AHEAD = MIN(atoi(getenv("IT_WASM_BATCH_AHEAD")), BATCH_MAX);
     }
     if (getenv("IT_WASM_MODULES")) {
-        MODULES = MIN(atoi(getenv("IT_WASM_MODULES")), MODULES_MAX);
+        MODULES = MIN(MAX(atoi(getenv("IT_WASM_MODULES")), 1), MODULES_MAX);
+    }
+    if (getenv("IT_WASM_BLOCKS")) {
+        BLOCKS = MAX(atoi(getenv("IT_WASM_BLOCKS")), 2 * BATCH_MAX);
     }
     if (jit_thread) {
         table_base = reserve_table(MODULES * BATCH_MAX + 1);
@@ -1744,7 +1775,7 @@ static void sync_instances(void)
 
 static void wait_for_module(struct WasmTBHeader *header, int batch)
 {
-    header->queued = true;
+    header->queued = header->hot = true;
     header->counter = 0;
     waiting[waiting_num++] = header;
     if (waiting_num >= batch) {
@@ -1769,7 +1800,7 @@ void tcg_wasm_instantiate_tb(const void *tc_ptr)
         if (waiting_num) {
             instantiate_waiting();
         }
-    } else if (!header->func && !header->queued && modules_next < MODULES) {
+    } else if (!header->func && !header->queued && !full(1, waiting_num + 1)) {
         wait_for_module(header, BATCH_AHEAD);
     }
 }
@@ -1779,7 +1810,7 @@ bool tcg_wasm_tb_is_hot(const void *tc_ptr)
 {
     const struct WasmTBHeader *header = tc_ptr;
 
-    return header->func || header->queued || header->counter >= INSTANTIATE_NUM;
+    return header->hot || header->counter >= INSTANTIATE_NUM;
 }
 
 void tcg_wasm_report(void);
@@ -1867,6 +1898,7 @@ uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *v_tb_ptr)
             /* Runs this TB and those it reaches that are instantiated too. */
             insns = &wasm_stats.insns_wasm;
             wasm_stats.runs_wasm++;
+            module_of(header)->used = true;
             res = run(*code_of(header));
         } else {
             wasm_stats.runs_tci++;
