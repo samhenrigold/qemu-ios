@@ -69,6 +69,12 @@ export async function stashed() {
   return about ? about.parts.map(({ bundle, path, ...part }) => ({ bundle, path, size: part.size, sha256: part.sha256, read: () => readPart(about.file, part) })) : [];
 }
 
+// What the newest one showed, and how it was turned.
+export async function keptPicture(identity) {
+  const about = (await described(await files())).find((a) => a.identity === identity), part = about?.parts.find(({ name }) => name === 'picture');
+  return part && { picture: new Blob([await readPart(about.file, part)], { type: 'image/png' }), facing: about.facing };
+}
+
 // The newest whole one, or null: { mem, dev, gl, nor, phys } in blocks, and the NAND's pages as a Map.
 export async function findKept(identity, blank, log) {
   const root = await files();
@@ -176,6 +182,13 @@ class Save {
     const log = this.logs[name], chunk = await this.put(log.handle, bytes, log.size);
     log.chunks.push(chunk);
     log.size += chunk.size;
+  }
+
+  async picture({ picture }) {
+    const canvas = new OffscreenCanvas(picture.width, picture.height);
+    canvas.getContext('bitmaprenderer').transferFromImageBitmap(picture);
+    const file = await canvas.convertToBlob().catch(() => null);  // a save without it is whole
+    if (file) await this.block({ name: 'picture', bytes: new Uint8Array(await file.arrayBuffer()) });
   }
 
   fail() {
@@ -384,6 +397,13 @@ function keeper({ guest, onKept, M, FS, withOps, nand, blank, nor, identity, hom
       for (let i = 0; i < count; i++) memory.write(null, M.HEAPU8, list[3 * i + 2], RAM_PAGE);
       memory.end();
       give('block', 'nor')(FS.readFile(nor));
+      const screen = document.getElementById('screen');
+      if (!screen.inert) {
+        const still = new OffscreenCanvas(screen.width, screen.height);
+        still.getContext('2d').drawImage(screen, 0, 0);
+        const picture = still.transferToImageBitmap();
+        tell({ step: 'picture', picture }, picture);
+      }
     } else {
       tell({ step: 'fail' });
     }

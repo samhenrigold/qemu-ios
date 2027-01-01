@@ -144,9 +144,10 @@ export class Swings {
   }
 }
 
-export function takeControls(M, { device, devices }, log) {
+// Until the screen shows what the iPod draws, it is inert, and nothing of this reaches the guest.
+export function takeControls(guest, { device, devices }, log) {
   const canvas = document.getElementById('screen'), fingers = new Fingers();
-  const send = (op, x = 0, y = 0) => M._spike_live(op.charCodeAt(0), op.charCodeAt(1) || 0, Math.round(x), Math.round(y));
+  const send = (op, x = 0, y = 0) => canvas.inert || guest.M._spike_live(op.charCodeAt(0), op.charCodeAt(1) || 0, Math.round(x), Math.round(y));
   const at = (e) => [e.offsetX * GLASS.width / canvas.clientWidth, e.offsetY * GLASS.height / canvas.clientHeight];
   const finger = (phase, id, x, y) => {
     const n = phase === 'd' ? fingers.press(id) : phase === 'u' ? fingers.release(id) : fingers.of(id);
@@ -244,9 +245,10 @@ export function takeControls(M, { device, devices }, log) {
   // In g, as the phone's own sensor has them: x to the right, y up, z out of the glass.
   let felt = '';
   const feel = (...g) => {
+    if (canvas.inert) return;
     const [x, y, z] = g.map((along) => clamp(Math.round(along * 64), -128, 127));
     if (felt === (felt = `${[x, y, z]}`)) return;  // a phone that lies still tells it 60 times a second
-    M._spike_live(119, z & 255, x, y);
+    guest.M._spike_live(119, z & 255, x, y);
   };
   // Back and forth across gravity, then held as before. A phone's shake becomes this too: of a hand's own pushes, looked at
   // ten times a second, 3.1.3 takes few. So the strong ones wait until it is clear what they are.
@@ -368,7 +370,7 @@ function followMotion(feel, log) {
     return;
   }
   // Safari asks only from a finished tap: touchend or click, and not pointerup.
-  const ask = (e) => !e.target.closest?.('#archive') && DeviceMotionEvent.requestPermission().then((answer) => {
+  const ask = (e) => !e.target.closest?.('#archive') && !document.getElementById('screen').inert && DeviceMotionEvent.requestPermission().then((answer) => {
     log(`page: motion ${answer}`);
     for (const type of ['touchend', 'click']) removeEventListener(type, ask, true);
     if (answer === 'granted') addEventListener('devicemotion', follow);

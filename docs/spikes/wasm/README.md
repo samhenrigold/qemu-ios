@@ -247,6 +247,9 @@ Another device is a new page, through /again. `#open=BUNDLE` and `#q=SEARCH` go 
 - What a device lacks is not offered: typing, files, volume, shake.
 - The choice is beside the three dots, or beside Home where there's no drawn body: there with its kind and version only, and
   not while the Keyboard has that place.
+- Until the iPod is there, its place has a dimmed picture that takes no touches: `/ID/home.png`, which a site makes from the
+  screen.ppm beside the saved state, or for a kept device the last one it showed, from its save. The bar over it follows
+  the bytes of all that is needed to start (the manifest's `bytes`).
 - To add one: a saved state NAME-home as save-home.py makes it, its board in machine.py, and a body in controls.mjs (BODIES)
   and archive.css, or none.
 

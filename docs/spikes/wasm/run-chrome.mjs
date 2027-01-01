@@ -21,7 +21,7 @@
 // NET=MS:MBIT serves the NAND as over a line with that round trip and speed, NET=MS:MBIT:all everything.
 // PACK=DIR serves what is fetched whole, and the saved state in its pieces, in brotli as a site would; DIR keeps the packed.
 // MEM_EVERY=SECONDS logs the page process's memory footprint that often (WebKit: then each of page and GPU process).
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -60,6 +60,15 @@ if (process.env.DESCRIBE) {
 const site = process.env.ARCHIVE, through = site?.startsWith('http:');
 const served = process.env.DEVICES ? process.env.DEVICES.split(',').map((f) => JSON.parse(fs.readFileSync(f))) : [describe()];
 const devices = served.map(({ device: { id, name, os, install } }) => ({ id, name, os, install: install && { device: install.device, os: install.os } }));
+// What each showed when its state was saved (save-home.py), which the page has until the iPod is there.
+const pictures = new Map(), made = fs.mkdtempSync(path.join(os.tmpdir(), 'wasmspike-home.'));
+for (const { device: { id }, state } of served) {
+  const ppm = state && path.join(path.dirname(state), 'screen.ppm'), png = path.join(made, `${id}.png`);
+  if (!ppm || !fs.existsSync(ppm)) continue;
+  execFileSync('sips', ['-s', 'format', 'png', ppm, '--out', png], { stdio: 'ignore' });
+  pictures.set(id, fs.readFileSync(png));
+}
+fs.rmSync(made, { recursive: true });
 const shot = served[0].env.SPIKE_SHOT, here = import.meta.dirname, build = path.dirname(path.resolve(modPath));
 const routes = new Map([
   ['/', path.join(here, 'page.html')],
@@ -104,7 +113,8 @@ for (const d of served) {
   const symbols = d.symbols && `/${d.device.id}/symbols.txt`;
   if (symbols) routes.set(symbols, d.symbols);
   if (process.env.SPIKE_KEEP) d.env.SPIKE_KEEP = process.env.SPIKE_KEEP;
-  d.manifest = JSON.stringify({ ...d, identity: identity(d), home: d.state && hashOf(d.state), disks: Object.keys(disks), olds, symbols, devices, archive: through ? '/archive' : site });
+  const bytes = [...d.files, path.join(build, 'qemu-system-arm.wasm')].reduce((sum, f) => sum + fs.statSync(f).size, d.stateSize ?? 0);
+  d.manifest = JSON.stringify({ ...d, bytes, identity: identity(d), home: d.state && hashOf(d.state), disks: Object.keys(disks), olds, symbols, devices, archive: through ? '/archive' : site });
   d.chips = Object.entries(d.paged).map(([f, size]) => ({ fd: fs.openSync(f), pages: size / d.device.nandPage }));
 }
 const [roundTrip, mbit, all] = (process.env.NET ?? '0:Infinity').split(':').map((s) => (s === 'all' ? true : Number(s)));
@@ -182,10 +192,15 @@ const server = http.createServer(async (req, res) => {
     }
     return;
   }
-  const [, id, asked] = /^\/(?:([\w-]+)\/)?(manifest\.json|nand)$/.exec(url) ?? [];
+  const [, id, asked] = /^\/(?:([\w-]+)\/)?(manifest\.json|home\.png|nand)$/.exec(url) ?? [];
   const d = id ? served.find(({ device }) => device.id === id) ?? (asked === 'nand' && disks[id]) : served[0];
   if (asked && !d) return res.writeHead(404).end();
   if (asked === 'manifest.json') return res.end(d.manifest);
+  if (asked === 'home.png') {
+    const picture = pictures.get(d.device.id);
+    res.writeHead(picture ? 200 : 404, { 'Content-Type': 'image/png' });
+    return all ? sendSlowly(res, picture ?? Buffer.alloc(0)) : res.end(picture);
+  }
   if (url === '/alive' && !process.env.SERVE) {
     res.on('close', () => ended ?? stop(1, 'the page died'));
     return res.writeHead(200).flushHeaders();
