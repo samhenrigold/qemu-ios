@@ -350,7 +350,7 @@ static bool live_hidden;
 
 static void live_agent(LiveInput *e, IPodAgent *agent)
 {
-    IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(qdev_get_machine());
+    Object *machine = qdev_get_machine(), *ipod2 = object_dynamic_cast(machine, TYPE_IPOD_TOUCH_MACHINE);
 
     if (e->op[0] == 'r') {
         int error = ipod_agent_submit(agent, (char *)e->data);
@@ -371,9 +371,11 @@ static void live_agent(LiveInput *e, IPodAgent *agent)
     } else if (e->op[0] == 'g') {
         live_tells = e->x;
     } else if (e->op[0] == 'k') {
-        ipod_touch_kbd_enqueue(nms, e->x);
+        if (ipod2) {            /* shortcut: no other machine has its ring of typed characters, see QC_POLL_INPUT */
+            ipod_touch_kbd_enqueue(IPOD_TOUCH_MACHINE(ipod2), e->x);
+        }
     } else if (e->op[0] == 'v') {
-        guest_pb_set(&nms->pb, (char *)e->data);
+        object_property_set_str(machine, "pasteboard", (char *)e->data, &error_warn);
         g_free(e->data);
     } else if (e->op[0] == 'z') {
         live_hold(e->x);

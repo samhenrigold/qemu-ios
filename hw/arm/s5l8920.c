@@ -647,7 +647,10 @@ static void s5l8920_qemu_call(CPUARMState *env, const ARMCPRegInfo *ri, uint64_t
     case QC_UI_READ:
     case QC_UI_WRITE:
     case QC_UI_DONE:
-    case QC_AG_UI_ROUTE: {
+    case QC_AG_UI_ROUTE:
+    case QC_AG_STREAM_READ:
+    case QC_AG_STREAM_DONE:
+    case QC_UI_LINK: {
         uint64_t candidate = 0;
         if (q.call_number == QC_AG_HELLO || q.call_number == QC_AG_UI_ROUTE) {
             qemu_guest_getrandom_nofail(&candidate, sizeof(candidate));
@@ -1597,6 +1600,7 @@ static void s5l8920_instance_init(Object *obj)
     /* -M ...,rtc-epoch=N: the PMU clock reads N (Unix seconds) at power-on and runs on; 0 is the host's */
     object_property_add_uint64_ptr(obj, "rtc-epoch", &s->rtc_epoch, OBJ_PROP_FLAG_READWRITE);
     object_property_add_str(obj, "agent-request", NULL, s5l8920_set_agent_request);
+    object_property_add_str(obj, "agent-stream", NULL, ipod_agent_set_stream);
     object_property_add_str(obj, "agent-cancel", NULL, s5l8920_cancel_agent_request);
     object_property_add_str(obj, "agent-result", s5l8920_get_agent_result, NULL);
     object_property_add_str(obj, "agent-status", s5l8920_get_agent_status, NULL);

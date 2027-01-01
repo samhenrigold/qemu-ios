@@ -500,7 +500,10 @@ static void ipad1_qemu_call(CPUARMState *env, const ARMCPRegInfo *ri,
     case QC_UI_READ:
     case QC_UI_WRITE:
     case QC_UI_DONE:
-    case QC_AG_UI_ROUTE: {
+    case QC_AG_UI_ROUTE:
+    case QC_AG_STREAM_READ:
+    case QC_AG_STREAM_DONE:
+    case QC_UI_LINK: {
         uint64_t candidate = 0;
         if (q.call_number == QC_AG_HELLO || q.call_number == QC_AG_UI_ROUTE) {
             qemu_guest_getrandom_nofail(&candidate, sizeof(candidate));
@@ -2449,6 +2452,7 @@ static void ipad1_instance_init(Object *obj)
     IPAD1_MACHINE(obj)->agent = ipod_agent_new();
     ipod_agent_publish(IPAD1_MACHINE(obj)->agent);
     object_property_add_str(obj, "agent-request", NULL, ipad1_set_agent_request);
+    object_property_add_str(obj, "agent-stream", NULL, ipod_agent_set_stream);
     object_property_add_str(obj, "agent-cancel", NULL, ipad1_cancel_agent_request);
     object_property_add_str(obj, "agent-result", ipad1_get_agent_result, NULL);
     object_property_add_str(obj, "agent-status", ipad1_get_agent_status, NULL);

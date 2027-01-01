@@ -1675,22 +1675,6 @@ static void ipod_touch_cancel_agent_request(Object *obj, const char *value, Erro
     ipod_agent_cancel(IPOD_TOUCH_MACHINE(obj)->agent, value);
 }
 
-/* A file for `it_install 1` to read (ipod_agent_stream): what the page hands over in pieces. */
-static void ipod_touch_set_agent_stream(Object *obj, const char *value, Error **errp)
-{
-    char *data;
-    gsize len;
-    g_autoptr(GError) err = NULL;
-
-    if (!g_file_get_contents(value, &data, &len, &err)) {
-        error_setg(errp, "%s", err->message);
-        return;
-    }
-    g_autoptr(GBytes) bytes = g_bytes_new_take(data, len);
-    ipod_agent_stream_open(IPOD_TOUCH_MACHINE(obj)->agent, 1);
-    ipod_agent_stream(IPOD_TOUCH_MACHINE(obj)->agent, bytes);
-}
-
 static char *ipod_touch_get_agent_result(Object *obj, Error **errp)
 {
     return ipod_agent_take_result(IPOD_TOUCH_MACHINE(obj)->agent);
@@ -1757,7 +1741,7 @@ static void ipod_touch_instance_init(Object *obj)
     object_property_add_uint64_ptr(obj, "rtc-epoch", &IPOD_TOUCH_MACHINE(obj)->rtc_epoch, OBJ_PROP_FLAG_READWRITE);
     ipod_agent_publish(IPOD_TOUCH_MACHINE(obj)->agent);
     object_property_add_str(obj, "agent-request", NULL, ipod_touch_set_agent_request);
-    object_property_add_str(obj, "agent-stream", NULL, ipod_touch_set_agent_stream);
+    object_property_add_str(obj, "agent-stream", NULL, ipod_agent_set_stream);
     object_property_add_str(obj, "agent-cancel", NULL, ipod_touch_cancel_agent_request);
     object_property_add_str(obj, "agent-result", ipod_touch_get_agent_result, NULL);
     object_property_add_str(obj, "agent-status", ipod_touch_get_agent_status, NULL);
