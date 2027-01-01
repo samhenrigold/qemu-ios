@@ -18,8 +18,7 @@ QEMU_BUILD_BUG_ON(MT_FRAME_PREFIX_LEN + sizeof(MTFrameHeader) +
 QEMU_BUILD_BUG_ON(MT_FRAME_PREFIX_LEN + sizeof(MTFrameHeader) +
                   MT_MAX_FINGERS * (sizeof(FingerData) + 2) + 2 > MT_FRAME_ALLOC);
 
-static MTFrame *mt_build_frame(IPodTouchMultitouchState *s,
-                               MTFingerState *fingers, uint32_t *out_len);
+static MTFrame *mt_held_frame(IPodTouchMultitouchState *s, uint32_t *out_len);
 
 /*
  * The largest data_len the HBPP data header can encode, given that its two
@@ -314,7 +313,7 @@ static void mt_n1_read(IPodTouchMultitouchState *s)
             s->next_frame_len = 0;
             ipod_touch_multitouch_frame_taken(s);
         } else {
-            s->n1_frame = (uint8_t *) mt_build_frame(s, NULL, &len);
+            s->n1_frame = (uint8_t *) mt_held_frame(s, &len);
         }
         s->n1_frame_len = len - sizeof(MTFrameLengthPacket);
     }
@@ -504,10 +503,9 @@ static uint32_t ipod_touch_multitouch_transfer(SSIPeripheral *dev, uint32_t valu
              * data_len: 8 forced empty frames produced 614 of them, and the
              * fix produced 0 from 15.
              *
-             * Do NOT assert on the UI under this flag. A no-fingers report is a
-             * finger LIFT, so dropping frames mid-gesture legitimately cancels
-             * drags -- slide-to-unlock fails in both arms of that A/B and tells
-             * you nothing. Assert on the byte stream, which is what broke.
+             * Do NOT assert on the UI under this flag: a dropped frame may be
+             * the one that starts or ends a contact. Assert on the byte stream,
+             * which is what broke.
              */
             {
                 static int every = -1;
@@ -537,11 +535,10 @@ static uint32_t ipod_touch_multitouch_transfer(SSIPeripheral *dev, uint32_t valu
                  * fast as the touch timer produces frames, so a large fraction
                  * of its reads landed on one of these, and the finger's frame
                  * sequence never survived contact. Give it a well-formed report
-                 * with no fingers instead, which is what the real controller
-                 * returns when it is polled and has nothing new.
+                 * of what it knows already: the fingers it was told are down.
                  */
                 uint32_t len;
-                s->out_buffer = (uint8_t *) mt_build_frame(s, NULL, &len);
+                s->out_buffer = (uint8_t *) mt_held_frame(s, &len);
                 s->buf_size = len;
             }
             mt_stamp_frame_cmd((MTFrame *) s->out_buffer, value);
@@ -958,6 +955,31 @@ static MTFrame *mt_build_frame(IPodTouchMultitouchState *s,
 
     *out_len = MT_FRAME_PREFIX_LEN + data_len;
     assert(*out_len <= MT_FRAME_ALLOC);
+    return frame;
+}
+
+/*
+ * The answer to a read with nothing new. The guest gets there with fingers down: a second finger that lands before the
+ * first one's START is read raises ATN twice for one frame. A report without fingers would lift them all, and a pinch
+ * ended before it began. So it says again what the guest was last told, a lift still owed included.
+ */
+static MTFrame *mt_held_frame(IPodTouchMultitouchState *s, uint32_t *out_len)
+{
+    MTFingerState held[MT_MAX_FINGERS];
+    uint64_t last = s->last_frame_timestamp;
+    MTFrame *frame;
+
+    memcpy(held, s->fingers, sizeof(held));
+    for (int i = 0; i < MT_MAX_FINGERS; i++) {
+        MTFingerState *f = &held[i];
+        bool told = f->started && (f->phase == MT_FINGER_DOWN || f->phase == MT_FINGER_LIFTED);
+
+        f->phase = told ? MT_FINGER_DOWN : MT_FINGER_FREE;
+        f->x = f->prev_x;
+        f->y = f->prev_y;
+    }
+    frame = mt_build_frame(s, held, out_len);
+    s->last_frame_timestamp = last;     /* the next frame's speed is since the finger moved */
     return frame;
 }
 

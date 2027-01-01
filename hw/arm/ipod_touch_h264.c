@@ -22,6 +22,7 @@
 #include <emscripten/proxying.h>
 #include <emscripten/threading.h>
 #include "qemu/main-loop.h"
+#include "qemu/timer.h"
 #endif
 #if defined(IT_HAVE_AVCODEC) || defined(H264_WEB)
 #define H264_DECODER
@@ -46,7 +47,8 @@ typedef struct IPodH264State {
 #ifdef H264_WEB
     struct H264WebPicture *decoding; /* its interrupt is still to come, and 0x1000 reads 1 */
     unsigned web_pictures;           /* in the page's hands, given up by the guest or not */
-    bool more_slices;                /* of the picture, still to be started */
+    bool more_slices;                /* the guest has its interrupt, and the picture is not decoded yet */
+    QEMUTimer *more_late;
 #endif
 #ifdef H264_DECODER
     bool partial;
@@ -94,6 +96,7 @@ static void h264_decoder_close(IPodH264State *s)
     h264_host_decoder_close(s);
 #ifdef H264_WEB
     s->decoding = NULL;
+    s->more_slices = false;
 #endif
 #ifdef H264_DECODER
     s->partial = false;
@@ -703,7 +706,8 @@ typedef struct H264WebPicture {
     IPodH264State *s;
     uint32_t y, uv, reference[2];
     unsigned width, height, count, range;
-    int cabac, result;          /* result: 1 decoded, 0 no decoder for this, -1 damaged */
+    bool told;                  /* the guest has its interrupt already (h264_more_slices) */
+    int result;                 /* 1 decoded, 0 no decoder for this, -1 damaged */
     GByteArray *stream;
     uint32_t ends[17];          /* of the references, each a picture, and then this one */
     uint8_t *pixels;
@@ -711,72 +715,106 @@ typedef struct H264WebPicture {
 
 enum { H264_WEB_PICTURES = 4 }; /* a guest that never waits for one gets errors beyond this */
 
-/* One decoder for the page. Every picture starts with a key frame, so a damaged one leaves nothing behind, and one whose
- * decoder the browser took away meanwhile is asked of another. WebKit hands out full range and stretches what is not, Chrome
- * keeps what the stream says: whichever the frame has is what the next stream claims, and the values stay as they are. */
-EM_JS(void, h264_web_page, (double picture, double stream, double ends, int count, double pixels, int width, int height, int range, int cabac), {
-  const web = Module.h264 ||= { queue: Promise.resolve(), supported: {}, fullRange: false };
-  const codec = cabac ? 'avc1.4D4033' : 'avc1.42C033';
-  const config = { codec, optimizeForLatency: true };
-  const late = (ms) => new Promise((_, no) => setTimeout(() => no(new Error('late')), ms));
-  const close = () => {
-    if (web.decoder && web.decoder.state !== 'closed') web.decoder.close();
-    web.frame?.close();
-    web.decoder = web.frame = null;
-  };
-  const decode = async () => {
-    if (web.codec !== codec || web.decoder?.state !== 'configured') {
-      close();
-      web.decoder = new VideoDecoder({ output: (frame) => { web.frame?.close(); web.frame = frame; }, error: () => {} });
-      web.decoder.configure(config);
-      web.codec = codec;
-    }
-    for (let i = 0, from = stream; i < count; i++) {
-      const to = stream + HEAPU32[ends / 4 + i], data = HEAPU8.slice(from, to);
-      if (!i && !web.fullRange) data[range >> 3] &= ~(0x80 >> (range & 7));
-      web.decoder.decode(new EncodedVideoChunk({ type: i ? 'delta' : 'key', timestamp: i, data }));
-      from = to;
-    }
-    await web.decoder.flush();
-    const { frame } = web, luma = width * height;
-    web.frame = null;
-    try {
-      if (frame?.timestamp !== count - 1 || frame.visibleRect.width !== width || frame.visibleRect.height !== height) throw new Error('no picture');
-      if (frame.colorSpace.fullRange !== web.fullRange) {
-        web.fullRange = !web.fullRange;
-        throw new Error('range');
-      }
-      const size = frame.allocationSize(), out = HEAPU8.subarray(pixels, pixels + luma * 3 / 2);
-      if (frame.format === 'NV12') {
-        await frame.copyTo(out, { layout: [{ offset: 0, stride: width }, { offset: luma, stride: width }] });
-      } else if (frame.format === 'I420') {
-        const planes = new Uint8Array(size);
-        const [y, u, v] = await frame.copyTo(planes);
-        for (let row = 0; row < height; row++) out.set(planes.subarray(y.offset + row * y.stride, y.offset + row * y.stride + width), row * width);
-        for (let row = 0, to = luma; row < height / 2; row++) {
-          for (let x = 0; x < width / 2; x++) {
-            out[to++] = planes[u.offset + row * u.stride + x];
-            out[to++] = planes[v.offset + row * v.stride + x];
-          }
-        }
-      } else throw new Error(`format ${frame.format}`);
-    } finally {
+/* One decoder, in a worker of its own: a picture leaves half a megabyte of garbage, and WebKit, which counts the whole
+ * emulator into the heap of each thread that has its memory, let that grow by hundreds of megabytes before it
+ * collected. Every picture starts with a key frame, so a damaged one leaves nothing behind, and one whose decoder the
+ * browser took away meanwhile is asked of another. WebKit hands out full range and stretches what is not, Chrome keeps
+ * what the stream says: whichever the frame has is what the next stream claims, and the values stay as they are. */
+EM_JS(void, h264_web_page, (double picture, double stream, double ends, int count, double pixels, int width, int height, int range), {
+  const worker = () => {
+    const config = { codec: 'avc1.42C033', optimizeForLatency: true };
+    let queue = Promise.resolve(), fullRange = false, supported, decoder, frame, turn, spare;
+    const late = (ms) => new Promise((_, no) => setTimeout(() => no(new Error('late')), ms));
+    const close = () => {
+      if (decoder && decoder.state !== 'closed') decoder.close();
       frame?.close();
-    }
-  };
-  web.queue = web.queue.then(async () => {
-    if (!(codec in web.supported)) web.supported[codec] = !!globalThis.VideoDecoder && (await VideoDecoder.isConfigSupported(config).catch(() => 0)).supported;
-    if (!web.supported[codec]) return 0;
-    for (let tries = 0; tries < 3; tries++) {
-      try {
-        await Promise.race([decode(), late(2000)]);
-        return 1;
-      } catch {
+      decoder = frame = turn = null;
+    };
+    const decode = async ({ chunks, width, height, range }, mine) => {
+      supported ||= globalThis.VideoDecoder ? await VideoDecoder.isConfigSupported(config) : { supported: false };
+      if (!supported.supported) return null;
+      if (turn !== mine) throw new Error('late');
+      if (decoder?.state !== 'configured') {
         close();
+        turn = mine;
+        decoder = new VideoDecoder({ output: (next) => { frame?.close(); frame = next; }, error: () => {} });
+        decoder.configure(config);
       }
-    }
-    return -1;
-  }).then((result) => _h264_web_done(picture, result));
+      const flag = 0x80 >> (range & 7), luma = width * height;
+      if (fullRange) chunks[0][range >> 3] |= flag;
+      else chunks[0][range >> 3] &= ~flag;
+      chunks.forEach((data, i) => decoder.decode(new EncodedVideoChunk({ type: i ? 'delta' : 'key', timestamp: i, data })));
+      await decoder.flush();
+      if (turn !== mine) throw new Error('late');
+      const got = frame;
+      frame = null;
+      try {
+        if (got?.timestamp !== chunks.length - 1 || got.visibleRect.width !== width || got.visibleRect.height !== height) throw new Error('no picture');
+        if (got.colorSpace.fullRange !== fullRange) {
+          fullRange = !fullRange;
+          throw new Error('range');
+        }
+        const out = spare?.length === luma * 3 / 2 ? spare : new Uint8Array(luma * 3 / 2);
+        spare = null;
+        if (got.format === 'NV12') {
+          await got.copyTo(out, { layout: [{ offset: 0, stride: width }, { offset: luma, stride: width }] });
+        } else if (got.format === 'I420') {
+          const planes = new Uint8Array(got.allocationSize());
+          const [y, u, v] = await got.copyTo(planes);
+          for (let row = 0; row < height; row++) out.set(planes.subarray(y.offset + row * y.stride, y.offset + row * y.stride + width), row * width);
+          for (let row = 0, to = luma; row < height / 2; row++) {
+            for (let x = 0; x < width / 2; x++) {
+              out[to++] = planes[u.offset + row * u.stride + x];
+              out[to++] = planes[v.offset + row * v.stride + x];
+            }
+          }
+        } else throw new Error(`format ${got.format}`);
+        return out;
+      } finally {
+        got?.close();
+      }
+    };
+    const answer = async (asked) => {
+      for (let tries = 0; tries < 3; tries++) {
+        try {
+          const out = await Promise.race([decode(asked, turn = {}), late(2000)]);
+          return postMessage({ picture: asked.picture, result: out ? 1 : 0, out }, out ? [out.buffer] : []);
+        } catch {
+          close();
+        }
+      }
+      postMessage({ picture: asked.picture, result: -1 });
+    };
+    onmessage = ({ data }) => {
+      if (data.spare) spare = data.spare;
+      else queue = queue.then(() => answer(data));
+    };
+  };
+
+  const web = Module.h264 ||= { asked: new Map() };
+  const done = (picture, result) => {
+    web.asked.delete(picture);
+    _h264_web_done(picture, result);
+  };
+  if (!web.worker) {
+    web.worker = new Worker(URL.createObjectURL(new Blob([`(${worker})()`], { type: 'text/javascript' })));
+    web.worker.onmessage = ({ data: { picture, result, out } }) => {
+      if (!web.asked.has(picture)) return;
+      if (out) {
+        HEAPU8.set(out, web.asked.get(picture));
+        web.worker.postMessage({ spare: out }, [out.buffer]);
+      }
+      done(picture, result);
+    };
+    web.worker.onerror = () => {
+      web.failed = true;
+      for (const picture of [...web.asked.keys()]) done(picture, 0);
+    };
+  }
+  web.asked.set(picture, pixels);
+  if (web.failed) return done(picture, 0);
+  const chunks = Array.from({ length: count }, (_, i) => HEAPU8.slice(i ? stream + HEAPU32[ends / 4 + i - 1] : stream, stream + HEAPU32[ends / 4 + i]));
+  web.worker.postMessage({ picture, chunks, width, height, range }, chunks.map(({ buffer }) => buffer));
 });
 
 static void h264_web_send(void *opaque)
@@ -784,8 +822,10 @@ static void h264_web_send(void *opaque)
     H264WebPicture *p = opaque;
 
     h264_web_page((uintptr_t)p, (uintptr_t)p->stream->data, (uintptr_t)p->ends, p->count, (uintptr_t)p->pixels,
-                  p->width, p->height, p->range, p->cabac);
+                  p->width, p->height, p->range);
 }
+
+static void h264_start(IPodH264State *s);
 
 static void h264_web_finish(void *opaque)
 {
@@ -808,7 +848,13 @@ static void h264_web_finish(void *opaque)
                 address_space_read(&address_space_memory, p->reference[1], MEMTXATTRS_UNSPECIFIED, p->pixels + bytes, bytes / 2);
             }
         }
-        h264_done(s, ok && h264_store_picture(p->y, p->uv, p->pixels, bytes));
+        ok = ok && h264_store_picture(p->y, p->uv, p->pixels, bytes);
+        if (!p->told) {
+            h264_done(s, ok);
+        } else {
+            s->more_slices = false;
+            if (s->regs[0x1000 / 4]) h264_start(s);     /* the next picture waited for this one */
+        }
     }
     g_byte_array_unref(p->stream);
     g_free(p->pixels);
@@ -832,14 +878,23 @@ static void h264_web_nal(H264WebPicture *p, const GByteArray *nal)
 }
 
 /* The collected slices as one picture, behind the references they want. */
-static bool h264_web_submit(IPodH264State *s)
+static bool h264_web_submit(IPodH264State *s, bool told)
 {
     g_autoptr(GPtrArray) slices = g_ptr_array_new_with_free_func((GDestroyNotify)g_byte_array_unref);
     g_autoptr(GByteArray) sps = NULL, pps = NULL;
     unsigned references = s->partial_reference_count;
     H264WebPicture *p;
 
-    if (s->web_pictures == H264_WEB_PICTURES || !h264_size_ok(s)) return false;
+    /* By its first slice: the registers can be the next picture's already. */
+    unsigned mw = s->partial_key[2] & 255, mh = s->partial_key[2] >> 8 & 255;
+    const H264SoftwareSlice *first = s->partial_slices->pdata[0];
+    /* shortcut: no CABAC (Main profile), which the iPod does not promise and no app of ours has: both engines decode
+     * the whole stream as its first picture, and the references are CAVLC. Write their I_PCM in CABAC if it is wanted. */
+    if (first->regs[0x20 / 4]) {
+        warn_report_once("H264: no Main profile in the browser");
+        return false;
+    }
+    if (s->web_pictures == H264_WEB_PICTURES || !mw || mw > 128 || !mh || mh > 128) return false;
     s->frame_num_bits = 0;
     for (unsigned i = 0; i < s->partial_slices->len; i++) {
         g_autoptr(GByteArray) slice_sps = NULL, slice_pps = NULL;
@@ -852,17 +907,13 @@ static bool h264_web_submit(IPodH264State *s)
         }
     }
     p = g_new0(H264WebPicture, 1);
-    *p = (H264WebPicture){ .s = s, .y = s->partial_key[0], .uv = s->partial_key[1], .cabac = s->regs[0x1020 / 4],
-                           .width = s->regs[0x1030 / 4] * 16, .height = s->regs[0x1034 / 4] * 16,
+    *p = (H264WebPicture){ .s = s, .y = s->partial_key[0], .uv = s->partial_key[1],
+                           .width = mw * 16, .height = mh * 16, .told = told,
                            .stream = g_byte_array_new() };
     p->pixels = g_malloc(p->width * p->height * 3 / 2);
     p->range = (4 + sps->len) * 8 - ctz32(sps->data[sps->len - 1]) - 9;
     h264_web_nal(p, sps);
     h264_web_nal(p, pps);
-    if (p->cabac) {
-        g_autoptr(GByteArray) seed_pps = h264_pps(0, false, false, false, 1);
-        h264_web_nal(p, seed_pps);
-    }
     for (unsigned i = 0; i < references; i++) {
         uint32_t *at = s->partial_references[references - 1 - i];
         g_autoptr(GByteArray) reference = h264_reference_pixels(s, at[0], at[1], i);
@@ -886,7 +937,9 @@ static bool h264_web_submit(IPodH264State *s)
 
 /* The browser does not say when a picture is complete, and FFmpeg does. Its slices lie behind each other in the guest's
  * memory as in the file, each after its length. Should they not, every slice is taken for the last and the picture
- * decoded again with each: right, only slower. */
+ * decoded again with each: right, only slower. What lies there by chance can look like a slice as well: then the
+ * picture is decoded when the next one starts, before it, or after H264_WEB_LATE_MS. */
+enum { H264_WEB_LATE_MS = 20 };
 static bool h264_more_slices(IPodH264State *s)
 {
     uint64_t at = ((uint64_t)(s->regs[0x1200 / 4] & 0x3fffff) << 10) + (s->regs[0x1810 / 4] & 0x7fffff);
@@ -896,11 +949,16 @@ static bool h264_more_slices(IPodH264State *s)
     if (at + sizeof(next) > 0x10000000 ||
         address_space_read(&address_space_memory, at, MEMTXATTRS_UNSPECIFIED, next, sizeof(next))) return false;
     uint32_t length = ldl_be_p(next), bits = ldl_be_p(next + 5);
-    if (length < 2 || length > 4 * 1024 * 1024 || ((next[4] ^ s->regs[0x1628 / 4]) & 0x9f)) return false;
+    if (length < 2 || length > 4 * 1024 * 1024 || ((next[4] ^ s->regs[0x1628 / 4]) & 0xff)) return false;
     zeros = bits ? clz32(bits) : 32;
     if (zeros > 14) return false;
     unsigned start = (bits >> (31 - 2 * zeros)) - 1;
     return start > first && start < width * s->regs[0x1034 / 4];
+}
+static void h264_more_late(void *opaque)
+{
+    IPodH264State *s = opaque;
+    if (s->more_slices && !s->decoding && !h264_web_submit(s, true)) s->more_slices = false;
 }
 #endif
 
@@ -912,13 +970,28 @@ static bool h264_decode(IPodH264State *s)
     s->decoding = NULL;
     s->partial = h264_collect_slice(s);
     s->more_slices = s->partial && h264_more_slices(s);
-    if (s->partial && (s->more_slices || h264_web_submit(s))) return true;
+    if (s->more_slices) timer_mod(s->more_late, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + H264_WEB_LATE_MS);
+    if (s->partial && (s->more_slices || h264_web_submit(s, false))) return true;
     h264_decoder_close(s);
     return false;
 #else
     warn_report_once("H264: built without libavcodec; the iPod touch 2G decodes no video");
     return false;
 #endif
+}
+
+static void h264_start(IPodH264State *s)
+{
+#ifdef H264_WEB
+    if (s->more_slices && !s->regs[0x1038 / 4] && !s->regs[0x103c / 4]) {   /* another picture: this one waits */
+        if (s->decoding || h264_web_submit(s, true)) return;
+    }
+#endif
+    bool ok = h264_decode(s);
+#ifdef H264_WEB
+    if (s->decoding) return;
+#endif
+    h264_done(s, ok);
 }
 
 static uint64_t h264_read(void *opaque, hwaddr addr, unsigned size)
@@ -959,11 +1032,7 @@ static void h264_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
     } else if (addr == 0x10c0 && value == 0) {
         h264_set_irq(s, false);
     } else if (addr == 0x1000 && value == 1) {
-        bool ok = h264_decode(s);
-#ifdef H264_WEB
-        if (s->decoding) return;
-#endif
-        h264_done(s, ok);
+        h264_start(s);
     } else if (addr == 0x1600 && (value & 0x801) == 0x801) {
         h264_nal(s);
     } else if (addr == 0x1078 && (value == 1 || value == 3)) {
@@ -1011,6 +1080,9 @@ static void h264_init(Object *obj)
 {
     IPodH264State *s = (IPodH264State *)obj;
     s->rbsp = g_byte_array_new();
+#ifdef H264_WEB
+    s->more_late = timer_new_ms(QEMU_CLOCK_VIRTUAL, h264_more_late, s);
+#endif
     memory_region_init_io(&s->iomem, obj, &h264_ops, s, "h264", 0x4000);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->iomem);
     sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq);
@@ -1019,6 +1091,9 @@ static void h264_init(Object *obj)
 static void h264_finalize(Object *obj)
 {
     h264_decoder_close((IPodH264State *)obj);
+#ifdef H264_WEB
+    timer_free(((IPodH264State *)obj)->more_late);
+#endif
     g_byte_array_unref(((IPodH264State *)obj)->rbsp);
 }
 
@@ -1110,9 +1185,6 @@ static int h264_pre_load(void *opaque)
 {
     IPodH264State *s = opaque;
     h264_decoder_close(s);
-#ifdef H264_WEB
-    s->more_slices = false;
-#endif
 #ifdef H264_DECODER
     s->partial_start = 0;
     s->partial_reference_count = 0;
@@ -1139,7 +1211,10 @@ static int h264_post_load(void *opaque, int version_id)
     h264_host_decoder_close(s);
     h264_set_irq(s, s->irq_level);
 #ifdef H264_WEB
-    if (s->regs[0x1000 / 4] && !(s->partial && h264_web_submit(s))) h264_done(s, false);
+    if (s->more_slices && !s->partial) return -EINVAL;
+    if (s->more_slices) timer_mod(s->more_late, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + H264_WEB_LATE_MS);
+    if (s->regs[0x1000 / 4] && s->more_slices) h264_start(s);
+    else if (s->regs[0x1000 / 4] && !(s->partial && h264_web_submit(s, false))) h264_done(s, false);
 #endif
     return 0;
 }

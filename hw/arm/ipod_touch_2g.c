@@ -3278,6 +3278,16 @@ static void ipod_touch_machine_init(MachineState *machine)
     // Init the light sensor
     I2CSlave *isl29003dl = i2c_slave_new("isl29003dl", 0x44);
     object_property_add_child(OBJECT(machine), "lightsensor", OBJECT(isl29003dl));
+#ifdef EMSCRIPTEN
+    /*
+     * 3.1.3 has each conversion interrupt it, 16 a second, and reads the result
+     * byte by byte: nearly all the interrupts of a guest at rest, for a light
+     * that never changes in a page. Once a second will do there.
+     */
+    if (!icount_enabled()) {
+        qdev_prop_set_uint32(DEVICE(isl29003dl), "steady", 16);
+    }
+#endif
     i2c_slave_realize_and_unref(isl29003dl, i2c_state->bus, &error_fatal);
     qdev_connect_gpio_out(DEVICE(isl29003dl), 0,
                           qdev_get_gpio_in(DEVICE(nms->sysic), GPIO_LIGHTSENSOR_IRQ));

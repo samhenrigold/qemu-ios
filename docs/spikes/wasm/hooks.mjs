@@ -8,6 +8,7 @@ const PART = 128 << 10;     // bytes of a file given to it_agent at once
 const PHOTO_MOST = 1024;    // pixels on a photo's longer side: the iPod shows 480
 const SONG_MOST = 32 << 20;
 const TURNING = 3000;      // ms
+const HOME_MS = 1500, ASKED_MS = 100;  // after a press of Home, the iPod turns by then, and is asked this often
 const HOST_MOST = 60;       // characters: two lines on a phone
 const COPY_WAIT = 2000;     // ms from the visitor's tap to the guest's copy
 const utf8 = new TextEncoder();
@@ -112,15 +113,16 @@ export function connect(guest, M, { env }, log) {
   });
   typed.addEventListener('compositionend', keep);
   typed.addEventListener('keydown', (e) => e.stopPropagation());
-  // A computer has keys for both. On a phone they take the place of the button for files.
+  // A computer has keys for both.
+  const menu = document.getElementById('menu');
   const keyboard = add(box, 'button', { id: 'keyboard', textContent: 'Keyboard', hidden: true, onclick: () => typed.focus() });
-  const paste = add(box, 'button', { id: 'paste', textContent: 'Paste', hidden: true });
+  const paste = add(menu, 'button', { id: 'paste', textContent: 'Paste', hidden: true });
   const elsewhere = (element) => element !== typed && element?.matches?.('input, textarea, select');  // the page's own fields
   let wanted = false;
   const wantText = (wants) => {
     wanted = Boolean(wants);
     keyboard.hidden = paste.hidden = !wanted || !coarse.matches;
-    media.hidden = !takesFiles || !keyboard.hidden;
+    media.hidden = !takesFiles;
     if (!wants) typed.blur();
     else if (!coarse.matches && !elsewhere(document.activeElement)) typed.focus({ preventScroll: true });
   };
@@ -202,6 +204,20 @@ export function connect(guest, M, { env }, log) {
     turnedAt = performance.now();
     face({ ...facing, turn: { 0: 90, 90: 270 }[facing.turn] ?? 0, by: facing.front ? 'hand' : 'guest' });
   });
+  // Home is upright, and the iPod turns when it has taken the app's place: turned on the press, it would show the app lying
+  // down. The guest is asked, for its own report comes a quarter of a second later.
+  let presses = 0;
+  const atHome = async () => {
+    const press = ++presses, { front } = facing, end = performance.now() + HOME_MS, pause = (ms) => new Promise((done) => setTimeout(done, ms, ''));
+    while (facing.turn && facing.front === front && press === presses && performance.now() < end) {
+      const answer = await Promise.race([guest.agent('frontmost').catch(() => ''), pause(end - performance.now())]);
+      if (answer.endsWith('\nHome Screen\n')) break;
+      await pause(ASKED_MS);
+    }
+    if (facing.turn && press === presses && [front, undefined].includes(facing.front)) face({ ...facing, turn: 0, by: 'guest' });
+  };
+  for (const home of document.querySelectorAll('#home, #shell .home')) home.addEventListener('click', atHome);
+  addEventListener('keyup', (e) => { if (e.key === 'h' && !elsewhere(e.target)) atHome(); });
   const report = (text) => {
     if (!text) return;
     started ??= start().catch(failed('start'));
@@ -211,7 +227,8 @@ export function connect(guest, M, { env }, log) {
     face(facingNext(facing, { front: state.front, degrees: [0, 90, 180, -90].includes(degrees) ? (degrees + 360) % 360 : facing.degrees }, guest.sideways, performance.now() - turnedAt < TURNING));
   };
 
-  const told = { report, link: showLink, text: wantText, copy: (text) => copied?.resolve(text) };
+  const dark = (is) => canvas.classList.toggle('dark', Boolean(is));
+  const told = { report, dark, link: showLink, text: wantText, copy: (text) => copied?.resolve(text) };
   M.onGuest = (kind, text) => told[kind](text);
   tell('g', 2);
 
@@ -269,7 +286,7 @@ export function connect(guest, M, { env }, log) {
   Object.assign(picker, { type: 'file', multiple: true, accept: 'image/*,audio/*' });
   picker.onchange = () => take([...picker.files]).then(() => { picker.value = ''; });
   let takesFiles = false;  // once the guest answers
-  const media = add(box, 'button', { id: 'files', textContent: 'Add Files', hidden: true, onclick: () => picker.click() });
+  const media = add(menu, 'button', { id: 'files', textContent: 'Add Files', hidden: true, onclick: () => picker.click() });
   canvas.addEventListener('dragover', (e) => e.preventDefault());
   canvas.addEventListener('drop', (e) => {
     e.preventDefault();
