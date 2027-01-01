@@ -5,11 +5,11 @@
  *
  * SLICE include/hw/arm/ipod_touch_amc.h define AMC_
  * SLICE:amc include/hw/arm/ipod_touch_guard.h range static inline uint64_t it_guard_idx | #endif /* HW_ARM_IPOD_TOUCH_GUARD_H
- * SLICE:amc hw/arm/ipod_touch_amc.c fn amc_local
+ * SLICE:amc hw/arm/ipod_touch_amc.c fn amc_local amc_dram amc_dma_addr
  * SLICE:amc hw/arm/ipod_touch_amc.c range typedef enum AMCProgram | \n#else
  * SLICE:amc hw/arm/ipod_touch_amc.c fn amc_update_irq amc_ctrl_of
  * SLICE:amc hw/arm/ipod_touch_amc.c range static const uint32_t amc_banks[] | \nstatic int amc_bank_cmd
- * SLICE:amc hw/arm/ipod_touch_amc.c fn amc_bank_cmd amc_engine0 ipod_touch_amc_write amc_decode_tick
+ * SLICE:amc hw/arm/ipod_touch_amc.c fn amc_bank_cmd amc_engine0 ipod_touch_amc_read ipod_touch_amc_write amc_decode_tick
  * SLICE:amc hw/arm/ipod_touch_amc.c fn ipod_touch_amc_port_avail amc_port_write
  * SLICE:amc hw/arm/ipod_touch_amc.c range static int amc_put_decoder( | static const VMStateInfo vmstate_amc_decoder
  * SLICE:amc hw/arm/ipod_touch_amc.c fn amc_pre_save amc_post_load
@@ -507,6 +507,52 @@ int main(void) {
     ipod_touch_amc_write(&a, AMC_E0_HEAD, 0x34602, 4);
     assert(ldl_le_p(aperture+0x34900+17*4)==0x5a5a0000);       /* the 18th link ran */
     amc_decoder_close(&a);
+    /* iOS 4 on AMC 2.0 (n72ap 8C148): its driver finds its result block through the memory windows, and has
+     * engine 0 copy each frame to the client's buffer, from a list in DRAM that ends with the completion. */
+    memset(aperture, 0, sizeof(aperture)); memset(dram, 0, sizeof(dram));
+    IPodTouchAMCState c = {.buf_base = AMC_BUF_BASE, .codec_decode = true, .state_handshake = true,
+                           .dram_base = 0x08000000, .dram_size = sizeof(dram),
+                           .result_offset = AMC_RESULT_OFFSET, .dma_done = AMC_DMA_DONE};
+    assert(ipod_touch_amc_read(&c, AMC_WINDOW_SIZE, 4) == 0x20000);
+    assert(ipod_touch_amc_read(&c, AMC_WINDOW_SIZE + AMC_POS_STRIDE, 4) == 0x10000);
+    ipod_touch_amc_write(&c, 0xa8c, 0x45000, 4);               /* the sources it enables: not the DE's own */
+    c.regs[0x940/4]=0x84006e00; c.regs[0x960/4]=0xc600b800;
+    c.regs[0x964/4]=0x848cba5d; c.regs[0x968/4]=0xc013f7fb;
+    stw_le_p(aperture+AMC_RESULT_OFFSET+AMC_PARAMS,7); stw_le_p(aperture+AMC_RESULT_OFFSET+AMC_PARAMS+6,4);
+    memcpy(dram+0x8000,tone,tone_sizes[0]+tone_sizes[1]+tone_sizes[2]);
+    word(0x104,(tone_sizes[0]+tone_sizes[1]+tone_sizes[2])<<16 | 0x10); word(0x108,0x08008000);
+    c.regs[0x100/4]=0x08000101;
+    amc_decode_tick(&c);
+    d=c.decoder; assert(d && d->pcm->len);
+    assert(!(c.pending & 4) && !lduw_le_p(aperture+AMC_RESULT_OFFSET+0xa));   /* no frame without a link for it */
+    static const uint32_t list20[] = {
+        0x08000211,0x10000c01,0x18100,0x08004000,               /* the frame, once there is one, to the client */
+        0x08000221,0x00040f88,0x08000300,0xc48,                 /* the DE's completion acknowledged */
+        0x08000231,0x00080f81,0x18008,0x08000310,               /* the slot's status to the driver */
+        0,0x00080f94,0x08000308,0x18008 };                      /* and cleared; then the completion */
+    for (unsigned i=0;i<16;i++) word(0x200+i*4,list20[i]);
+    word(0x300,4);
+    memset(dram+0x5000,0xee,16);
+    ipod_touch_amc_write(&c, AMC_E0_HEAD, 0x08000201, 4);
+    assert(c.xfers == 1 && !(c.pending & AMC_E0_DONE_20));
+    amc_decode_tick(&c);
+    assert(!c.xfers && !c.e0_resume && !memcmp(dram+0x4000,aperture+0x28100,4096) && dram[0x5000] == 0xee);
+    loud=0; for (unsigned i=0;i<4096;i++) loud+=dram[0x4000+i]!=0;
+    assert(loud>100);
+    assert(ldl_le_p(dram+0x314) == 1024 && !lduw_le_p(aperture+AMC_RESULT_OFFSET+0xc));
+    assert((c.pending & AMC_E0_DONE_20) && irq_level);
+    ipod_touch_amc_write(&c, 0x010, 0x20, 4);
+    assert(!(c.pending & AMC_E0_DONE_20));
+    /* A list for a stream that stops first: its buffer stays as it is. One that leads out of DRAM is refused. */
+    memset(dram+0x4000,0x77,4096);
+    word(0x208,0x19100);
+    ipod_touch_amc_write(&c, AMC_E0_HEAD, 0x08000201, 4);
+    ipod_touch_amc_write(&c, 0x010, AMC_CMD_START, 4);
+    amc_decode_tick(&c);
+    assert(!c.xfers && dram[0x4000] == 0x77 && !(c.pending & AMC_E0_DONE_20));
+    word(0x20c,0x08000000+sizeof(dram)-2048);
+    assert(!amc_engine0(&c, 0x08000201) && !c.xfers);
+    amc_decoder_close(&c);
     /* The parameter block names the codec, not the DE's memory windows. */
     uint8_t block[12] = {0x1f,0,0,0,0,0,0x44,0xac,0,0,0,0};    /* n90ap-10B329's ringtone */
     assert(amc_aac_rate(block) == 4);
@@ -654,6 +700,7 @@ int main(void) {
     g_byte_array_unref(e.enc_in); g_byte_array_unref(aac); g_array_unref(packet_sizes);
     puts("PASS: the AAC encoder program: PCM in through the port, slot status, packets in bits into bank 5's buffer");
     puts("PASS: iOS 6's AAC program by its parameter block, 32-bit samples in slots of its jobs' size; 3.1's AMC 2.1 collection");
+    puts("PASS: iOS 4 on AMC 2.0: memory windows, engine 0 copies frames to DRAM and completes");
     puts("PASS: AMC 2.1 layout, engine-local input and engine 0 collection into the output port");
     puts("PASS: exact AMC replay, pending frames/PCM/slot/completion and bounded history");
     puts("PASS: AAC-LC/HE-AAC/MP3/ALAC, PCM layout/backpressure, DMA bounds and stream restart");
