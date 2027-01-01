@@ -1,7 +1,7 @@
 // What the visitor can have from the iPod as files: its photos and notes, and what apps keep in Documents. Read from its disk as
 // rescue.mjs reads an old one's, so the guest only has to write out what it holds. Names and contents are the guest's.
 import { give } from './controls.mjs';
-import { blockReader, filesIn, fits, infoOf, PHOTO, volume, whole } from './rescue.mjs';
+import { filesIn, fits, infoOf, PHOTO, whole } from './rescue.mjs';
 import { rowsOf } from './sqlite.mjs';
 
 const MOST = 512 << 20, MOST_FILES = 20000;  // in one download
@@ -9,9 +9,9 @@ const EPOCH = 2082844800;  // seconds from 1904, where the disk's times begin, t
 const COCOA = 978307200;   // from 1970 to 2001, where those in a database do
 const MOST_NOTES = 32 << 20;
 
-// [{ name, files: [[path, file]], of }] of those that have any; OF is missing for an app's.
-export async function offers(readBlocks) {
-  const now = await volume(readBlocks), found = [];
+// [{ name, files: [[path, file]], of }] of those that have any; OF is missing for an app's. NOW is rescue.mjs's volume.
+export async function offers(now) {
+  const found = [];
   const photos = [...await filesIn(now, 'Media/DCIM')].filter(([name]) => PHOTO.test(name));
   if (photos.length) found.push({ name: 'Photos', files: photos, of: 'photos' });
   const notes = await filesIn(now, 'Library/Notes'), written = notes.get('notes.db') ?? notes.get('notes.sqlite');  // the second from iOS 4
@@ -103,8 +103,8 @@ async function single(files) {
 }
 const MOST_SHARED = 50;  // pictures that a phone's share sheet gets at once
 
-// fetchRun(n) promises a run of the state's own NAND.
-export function offerDownloads(guest, nand, fetchRun, pageBytes, log) {
+// volumeOf(written) promises the volume of the iPod's disk, with what it has WRITTEN.
+export function offerDownloads(guest, nand, volumeOf, log) {
   const panel = Object.assign(document.createElement('div'), { id: 'downloads', popover: 'auto' }), rows = document.createElement('ul');
   const coarse = matchMedia('(pointer: coarse)');
   panel.append(rows);
@@ -112,7 +112,7 @@ export function offerDownloads(guest, nand, fetchRun, pageBytes, log) {
   // Pages that are written later replace the ones here and do not change them.
   const read = async () => {
     await guest.agent('sync');
-    return offers(blockReader(new Map(nand.written), fetchRun, pageBytes));
+    return offers(await volumeOf(new Map(nand.written)));
   };
   const failed = (e) => {
     log(`page: downloads: ${e.message}`);

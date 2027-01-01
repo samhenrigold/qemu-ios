@@ -20,6 +20,7 @@ blobs = f"{base}/gid-blobs.bin" if os.path.exists(f"{base}/gid-blobs.bin") else 
 nand, nor = f"{run}/nand", f"{run}/nor-rw.bin"
 made = json.load(open(f"{run}/made.json")) if os.path.exists(f"{run}/made.json") else None
 package = os.environ.get("PACKAGE") if made is None else None
+packaged = bool(package) if made is None else made.get("package", False)
 wifi = board == "m68ap" and (made is None or made.get("wifi", False))
 MACHINES = {"n45ap": "iPod-Touch-1G", "m68ap": "iPhone-2G", "n72ap": "iPod-Touch", "n18ap": "n18", "n88ap": "n88",
             "k48ap": "ipad1", "n81ap": "iPod-Touch-4G", "n90ap": "iPhone-4"}
@@ -54,9 +55,9 @@ json.dump({
     "screen": {"width": width, "height": height, "scale": scale, "turn": 90 if board == "k48ap" else 0},
     "nandPage": geometry["page_bytes"] + geometry["spare_bytes"], "body": BODIES.get(board),
     "buttons": ["home", "lock"] + ["volume"] * (board != "n45ap") + ["ringer"] * (board in ("m68ap", "n88ap", "n90ap")),
-    "cpu": 6 if armv6 else 9, "wifi": wifi, "package": bool(package) if made is None else made.get("package", False), "agent": agent, "typing": agent and board == "n72ap",
+    "cpu": 6 if armv6 else 9, "wifi": wifi, "package": packaged, "agent": agent, "typing": agent and board == "n72ap",
     "tilt": "uidegrees" if version == (3, 1, 3) else "interface" if (3, 2) <= version < (8, 0) else None,
-    "files": f"{board}-{lock['build']}" in ("n72ap-7E18", "n72ap-8C148"),
+    "files": f"{board}-{lock['build']}" in ("n72ap-7E18", "n72ap-8C148") or packaged,
     "install": {"device": lock["product_type"], "os": lock["product_version"], "families": [1, 2] if board == "k48ap" else [1],
                 "symbols": symbols if os.path.exists(symbols) else None} if agent else None,
 }, open(f"{run}/device.json", "w"), indent=1)

@@ -33,6 +33,9 @@ if [ "$1" = devices ]; then
       [ -f "${BLOCKS%.tbs}.jsonl" ] && export IT_WEBGL_PROGRAMS=${BLOCKS%.tbs}.jsonl
       [ -f "${BLOCKS%.tbs}.nand.json" ] && export SPIKE_NAND=${BLOCKS%.tbs}.nand.json
       [ -n "$SYMBOLS" ] && export SYMBOLS || unset SYMBOLS
+      if [ -f "$W/run/$STATE/places.bin" ]; then  # the first iPhone's, in a state with the agent (agent-1x.sh)
+        export IT_PHOTO=$T/itphoto1x IT_PLACES=$W/run/$STATE/places.bin
+      fi
       [ -n "$TYPEIN" ] && export IT_TYPEIN=$TYPEIN
       [ -n "$FILES" ] && export IT_PHOTO=$T/itphoto IT_MEDIA=$T/itmedia
       SETS=$SETS IT_INSTALL=$T/it_install IT_REGION=$T/it_region DESCRIBE=$W/run/$NAME.json FROM=$STATE SPIKE_CONT=1 SPIKE_LIVE=1 SPIKE_CANVAS=1 SPIKE_FRAMES=flip \

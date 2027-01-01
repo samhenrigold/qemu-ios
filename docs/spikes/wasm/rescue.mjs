@@ -34,19 +34,26 @@ const NOT_YET = [
 // fmss_generated_layout() (hw/arm/ipod_touch_fmss.c) puts the disk's block N at this place and N, in paged-file.mjs's order.
 export const FIRST_BLOCK = 1024;
 
-// fetchPages(n) promises run N, pages of BYTES, the state's own; WRITTEN has those that count instead.
 export function blockReader(written, fetchPages, bytes) {
-  const held = new Map();
+  const pagesAt = pageReader(written, fetchPages, bytes);
   return async (first, count) => {
-    const out = new Uint8Array(count * BLOCK), places = Array.from({ length: count }, (_, i) => FIRST_BLOCK + first + i);
+    const out = new Uint8Array(count * BLOCK);
+    (await pagesAt(Array.from({ length: count }, (_, i) => FIRST_BLOCK + first + i))).forEach((page, i) => out.set(page.subarray(0, BLOCK), i * BLOCK));
+    return out;
+  };
+}
+// fetchPages(n) promises run N, pages of BYTES, the state's own; WRITTEN has those that count instead.
+export function pageReader(written, fetchPages, bytes) {
+  const held = new Map();
+  return async (places) => {
     const runs = new Set(places.filter((p) => !written.has(p) && !held.has(p)).map((p) => p - p % RUN));
     await Promise.all([...runs].map(async (at) => {
       const pages = await fetchPages(at / RUN).catch((e) => { throw Object.assign(e, { line: true }); });
       for (let i = 0; i < RUN; i++) held.set(at + i, pages.subarray(i * bytes, (i + 1) * bytes));
     }));
-    places.forEach((p, i) => out.set((written.get(p) ?? held.get(p)).subarray(0, BLOCK), i * BLOCK));
+    const pages = places.map((p) => written.get(p) ?? held.get(p));
     while (held.size > HELD) held.delete(held.keys().next().value);
-    return out;
+    return pages;
   };
 }
 
@@ -60,9 +67,13 @@ export async function volume(readBlocks) {
       if (first + n + count > last + 1) throw new Error('disk: outside its partition');
       return readBlocks(first + n, count);
     });
-    for (const path of USER) if ((await disk.at(`${path}/Library`))?.folder) return { disk, at: (name) => disk.at(`${path}/${name}`) };
+    const found = await userOf(disk, USER);
+    if (found) return found;
   }
   throw new Error('no user on that disk');
+}
+export async function userOf(disk, paths) {
+  for (const path of paths) if ((await disk.at(`${path}/Library`))?.folder) return { disk, at: (name) => disk.at(`${path}/${name}`) };
 }
 
 export const filesIn = async ({ disk, at }, path) => {
