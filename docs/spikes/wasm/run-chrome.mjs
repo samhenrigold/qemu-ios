@@ -94,6 +94,7 @@ const routes = new Map([
   ['/warm-programs.mjs', path.join(here, 'warm-programs.mjs')],
   ['/archive.mjs', path.join(here, 'archive.mjs')],
   ['/archive.css', path.join(here, 'archive.css')],
+  ...['stage.mjs', 'sheet.mjs', 'sheet-physics.mjs', 'ipod-frame.png'].map((f) => [`/${f}`, path.join(here, f)]),
   ['/devices.mjs', path.join(here, 'devices.mjs')],
   ['/watch.mjs', path.join(here, 'watch.mjs')],
   ['/collect.mjs', path.join(here, 'collect.mjs')],
@@ -157,7 +158,7 @@ async function pack(bytes) {
   if (!fs.existsSync(file)) fs.writeFileSync(file, await promisify(brotliCompress)(bytes));  // as small as it gets, by default
   return fs.readFileSync(file);
 }
-const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm' };
+const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.png': 'image/png', '.mjs': 'text/javascript', '.wasm': 'application/wasm' };
 const sent = { emulator: 0, files: 0, state: 0, NAND: 0 };
 
 async function askSite(req, res) {

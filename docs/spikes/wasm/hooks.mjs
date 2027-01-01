@@ -4,6 +4,7 @@
 
 import { address } from './devices.mjs';
 import { PHOTOS, tell as say } from './rescue.mjs';
+import { view } from './stage.mjs';
 
 const TYPEIN = '/usr/lib/it_typein.dylib', REGION = '/var/tmp/it_region';
 const PASTE_MOST = 65535;   // bytes: it_agent's, for a text and for the pasteboard
@@ -16,20 +17,6 @@ const HOST_MOST = 60;       // characters: two lines on a phone
 const FIELD_GONE = 1500;    // ms: an app that is busy is late to say that it still wants text
 const COPY_WAIT = 2000;     // ms from the visitor's tap to the guest's copy
 const utf8 = new TextEncoder();
-
-const STYLE = `
-  #typed { position: fixed; top: 0; left: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; pointer-events: none; font-size: 16px; resize: none; }
-  #hooks { position: fixed; bottom: .5rem; left: .5rem; max-width: 18rem; font: 1rem system-ui; }
-  #link { position: absolute; right: 0; bottom: 0; z-index: 1; max-width: 22rem; box-sizing: border-box; padding: .75rem 1rem;
-    background: Canvas; color: LinkText; font: 1rem system-ui; animation: settle .5s; }
-  #link b { overflow-wrap: anywhere; }
-  #link span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  @keyframes settle { from, to { pointer-events: none; } }
-  @media (pointer: coarse) {
-    #hooks { position: static; max-width: 100vw; box-sizing: border-box; padding: 0 1rem; text-align: center; }
-    #hooks button { font: inherit; padding: .6rem 1rem; margin: 0 .25rem; }
-  }
-`;
 
 // How the text field's new value is typed on: characters to delete, then text to add.
 export function edit(before, after) {
@@ -91,10 +78,6 @@ export function connect(guest, M, { env, device }, log) {
   const canvas = document.getElementById('screen'), coarse = matchMedia('(pointer: coarse)');
   const tell = (op, number) => M._spike_send(op.charCodeAt(0), 0, number);
   const failed = (what) => (e) => log(`page: ${what}: ${e.message}`);
-  add(document.head, 'style', { textContent: STYLE });
-  const box = document.createElement('div');
-  box.id = 'hooks';
-  document.getElementById('home').after(box);
 
   // Typing. The field is at the top, or a phone would scroll the iPod away to show it, and holds one character, for
   // a phone's keyboard to delete.
@@ -121,9 +104,13 @@ export function connect(guest, M, { env, device }, log) {
   typed.addEventListener('compositionend', keep);
   typed.addEventListener('keydown', (e) => e.stopPropagation());
   // A computer has keys for both.
-  const menu = document.getElementById('menu');
-  const keyboard = add(box, 'button', { id: 'keyboard', textContent: 'Keyboard', hidden: true, onclick: () => typed.focus() });
-  const paste = add(menu, 'button', { id: 'paste', textContent: 'Paste', hidden: true });
+  const keyboard = document.getElementById('keyboard'), button = (properties) => {
+    const element = Object.assign(document.createElement('button'), properties);
+    document.getElementById('picture').after(element);
+    return element;
+  };
+  keyboard.onclick = () => typed.focus();
+  const paste = button({ id: 'paste', textContent: 'Paste', hidden: true });
   const elsewhere = (element) => element !== typed && element?.matches?.('input, textarea, select');  // the page's own fields
   let wanted = false;
   const wantText = (wants) => {
@@ -169,7 +156,8 @@ export function connect(guest, M, { env, device }, log) {
   if (device.agent && navigator.clipboard && window.ClipboardItem) canvas.addEventListener('click', awaitCopy);
 
   // A web address an app opens: a link, which the visitor may follow.
-  const link = add(document.body, 'a', { id: 'link', hidden: true, target: '_blank', rel: 'noopener noreferrer' });
+  const link = Object.assign(document.createElement('a'), { id: 'link', hidden: true, target: '_blank', rel: 'noopener noreferrer' });
+  document.getElementById('devices').after(link);  // never over the iPod, and nothing moves for it
   link.onclick = () => { link.hidden = true; };
   const showLink = (text) => {
     const to = webLink(text);
@@ -182,13 +170,14 @@ export function connect(guest, M, { env, device }, log) {
     link.hidden = false;
   };
 
-  // Which way up: page.html's fitScreen turns the picture by data-turn. A phone that tells its tilt is the iPod: the
+  // Which way up: fitScreen (stage.mjs) turns the iPod by data-turn. A phone that tells its tilt is the iPod: the
   // picture stays put on it, also when the browser turns the page. Otherwise the picture turns as facingNext() says, and
-  // the iPod is held that way too, as in the Mac app.
-  let facing = guest.facing ?? { turn: 0, degrees: 0, by: 'guest' }, tilts = false, started, turnedAt = -TURNING;
+  // the iPod is held that way too, as in the Mac app. Turned by hand, it stays so until the phone turns.
+  let facing = guest.facing ?? { turn: 0, degrees: 0, by: 'guest' }, tilts = false, byHand = null, started, turnedAt = -TURNING;
   const turn = () => {
-    const now = tilts ? screen.orientation?.angle ?? 0 : facing.turn;
+    const asPhone = tilts && view.auto, now = asPhone ? byHand ?? screen.orientation?.angle ?? 0 : facing.turn;
     if (`${now}` === (canvas.dataset.turn ?? '0')) return;
+    canvas.parentElement.classList.toggle('turns', !asPhone || byHand !== null);
     canvas.dataset.turn = now;
     dispatchEvent(new Event('resize'));
   };
@@ -199,6 +188,7 @@ export function connect(guest, M, { env, device }, log) {
     if (turned && !tilts) M._spike_live(97, 0, next.turn > 180 ? next.turn - 360 : next.turn, 0);
     turn();
   };
+  const turnsItself = (next) => face(view.auto ? next : { ...next, turn: facing.turn });
   turn();  // a kept device comes back as it was
   addEventListener('devicemotion', function told({ accelerationIncludingGravity: gravity }) {
     if (gravity?.x == null) return;
@@ -206,11 +196,27 @@ export function connect(guest, M, { env, device }, log) {
     tilts = true;
     turn();
   });
-  screen.orientation?.addEventListener('change', turn);
+  screen.orientation?.addEventListener('change', () => {
+    byHand = null;
+    turn();
+  });
+  // From stage.mjs: by hand, or Auto-Rotate went on or off.
+  canvas.addEventListener('turn', ({ detail }) => {
+    if (detail === null) {
+      byHand = null;
+      if (!view.auto) guest.facing = facing = { ...facing, turn: Number(canvas.dataset.turn ?? 0) };
+      turn();
+    } else if (tilts && view.auto) {
+      byHand = detail;
+      turn();
+    } else {
+      turnedAt = performance.now();
+      face({ ...facing, turn: detail, by: facing.front ? 'hand' : 'guest' });
+    }
+  });
   addEventListener('keydown', (e) => {
     if (e.key !== 'r' || tilts || e.repeat || e.metaKey || e.ctrlKey || elsewhere(e.target) || e.target.closest?.('#archive, #carrier')) return;
-    turnedAt = performance.now();
-    face({ ...facing, turn: { 0: 90, 90: 270 }[facing.turn] ?? 0, by: facing.front ? 'hand' : 'guest' });
+    canvas.dispatchEvent(new CustomEvent('turn', { detail: { 0: 90, 90: 270 }[facing.turn] ?? 0 }));
   });
   // Home is upright, and the iPod turns when it has taken the app's place: turned on the press, it would show the app lying
   // down. The guest is asked, for its own report comes a quarter of a second later.
@@ -222,7 +228,9 @@ export function connect(guest, M, { env, device }, log) {
       if (answer.endsWith('\nHome Screen\n')) break;
       await pause(ASKED_MS);
     }
-    if (facing.turn && press === presses && [front, undefined].includes(facing.front)) face({ ...facing, turn: 0, by: 'guest' });
+    if (facing.turn && press === presses && [front, undefined].includes(facing.front)) turnsItself({ ...facing, turn: 0, by: 'guest' });
+    byHand = null;
+    turn();
   };
   for (const home of document.querySelectorAll('#home, #shell .home')) home.addEventListener('click', atHome);
   addEventListener('keyup', (e) => { if (e.key === 'h' && !elsewhere(e.target)) atHome(); });
@@ -231,7 +239,7 @@ export function connect(guest, M, { env, device }, log) {
     started ??= start().catch(failed('start'));
     const state = Object.fromEntries(text.split('\n').map((line) => [line.slice(0, line.indexOf(' ')), line.slice(line.indexOf(' ') + 1)]));
     if (state.front !== facing.front) link.hidden = true;
-    face(facingNext(facing, { front: state.front, degrees: TURNED[device.tilt]?.[state[device.tilt]] ?? facing.degrees }, guest.sideways, performance.now() - turnedAt < TURNING));
+    turnsItself(facingNext(facing, { front: state.front, degrees: TURNED[device.tilt]?.[state[device.tilt]] ?? facing.degrees }, guest.sideways, performance.now() - turnedAt < TURNING));
   };
 
   // One that was kept asleep shows its lock screen, once. The first it tells is how it came back; out of sight it tells nothing.
@@ -322,7 +330,7 @@ export function connect(guest, M, { env, device }, log) {
   Object.assign(picker, { type: 'file', multiple: true, accept: 'image/*,audio/*' });
   picker.onchange = () => take([...picker.files]).then(() => { picker.value = ''; });
   let takesFiles = false;  // once the guest answers
-  const media = add(menu, 'button', { id: 'files', textContent: 'Add Files', hidden: true, onclick: () => picker.click() });
+  const media = button({ id: 'files', textContent: 'Add Files', hidden: true, onclick: () => picker.click() });
   canvas.addEventListener('dragover', (e) => e.preventDefault());
   canvas.addEventListener('drop', (e) => {
     e.preventDefault();
