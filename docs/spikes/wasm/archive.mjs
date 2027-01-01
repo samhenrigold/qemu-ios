@@ -345,7 +345,7 @@ export function layOut({ name }, side) {
   device.id = 'device';
   glass.id = 'glass';
   device.append(inner);
-  inner.append(glass, ...['home', 'hooks', 'more', 'devices', 'menu'].map((id) => document.getElementById(id)));
+  inner.append(glass, ...document.querySelectorAll('body > :is(#home, #hooks, #more, #devices, #menu)'));  // the devices may be in the menu
   const screen = document.getElementById('screen');
   screen.role = 'img';
   screen.ariaLabel = name;
