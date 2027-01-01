@@ -10,6 +10,9 @@ import { relay } from './relay.mjs';
 import { answers } from './services.mjs';
 
 const SYN = 2, RST = 4, ACK = 16, FIN = 1;
+// Guests that never hang up would keep the clock of their network, and this process, going.
+const { setInterval } = globalThis;
+globalThis.setInterval = (...args) => setInterval(...args).unref();
 const later = (ms = 0) => new Promise((done) => setTimeout(done, ms));
 const text = (bytes) => Buffer.from(bytes).toString('latin1');
 const bytes = (s) => Buffer.from(s, 'latin1');
