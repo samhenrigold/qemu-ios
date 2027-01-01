@@ -200,7 +200,7 @@ log(`page: ${man.files.length} files fetched ${since()}`);
 // The NAND. What the guest reads was recorded, for Home (SPIKE_NAND, a run's nand.json) and for apps (sets.mjs), and comes in
 // the background once the saved state has; for what was not, the guest waits.
 const chips = Object.entries(man.paged), PAGE = man.device.nandPage;
-const NAND_KEPT = 32 << 20;
+const NAND_KEPT = 48 << 20;  // the lists of Home and of an app without its own are 44 MB, and none of that may be dropped unread
 let restoring = Boolean(man.state), appLists = 0;
 const fetches = { requests: 0, ms: 0, ahead: 0 };
 const nand = new Nand(chips.length, chips[0]?.[1], NAND_KEPT / PAGE, (n) => {
