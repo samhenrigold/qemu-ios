@@ -21,6 +21,7 @@
  */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
+#include "qemu/doing.h"
 #include "ui/console.h"
 #include "ui/input.h"
 #include "hw/core/cpu.h"
@@ -37,11 +38,14 @@
 #include "qemu/bitops.h"
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#include "hw/core/sysbus.h"
+#include "hw/arm/ipod_touch_2g.h"
 #endif
 
 static QEMUTimer *probe_timer;
 static int64_t probe_start;
 static double probe_quit_at;
+static bool live_held;            /* the page is out of sight: only it lets the machine go on */
 
 static double probe_screen(const char *ppm)
 {
@@ -247,9 +251,24 @@ EMSCRIPTEN_KEEPALIVE void spike_live(int op, int op2, int x, int y)
     live_push((LiveInput){ .op = { op, op2 }, .x = MIN(MAX(x, -320), 319), .y = MIN(MAX(y, -480), 479) });
 }
 
+/* For watch.mjs: where doing_words is. */
+EMSCRIPTEN_KEEPALIVE double spike_doing(void);
+EMSCRIPTEN_KEEPALIVE double spike_doing(void)
+{
+    return (uintptr_t)doing_words;
+}
+
+static void spike_running(void *opaque, bool running, RunState state)
+{
+    doing_set(DOING_RUNNING, running);
+}
+
 /* The page's way to the guest agent and to contrib/it-install (ipod-agent.h). A buffer from spike_buffer is given up to
  * spike_send: 'r', an agent request (a string); 'b', the next LENGTH bytes of the app being installed; 'n', without
- * a buffer, that LENGTH is the next one's stream (0: none). False when there is no room now. Pointers are doubles, which JavaScript's numbers are. */
+ * a buffer, that LENGTH is the next one's stream (0: none). For hooks.mjs: 'g', tell the page what the guest does
+ * (Module.onGuest), with 2 also taking the web links it opens; 'k', type the character LENGTH; 'v', a string for the
+ * guest's pasteboard; 'z', hold the machine (1) or let it go on (0). False when there is no room now. Pointers are
+ * doubles, which JavaScript's numbers are. */
 EMSCRIPTEN_KEEPALIVE double spike_buffer(int size);
 EMSCRIPTEN_KEEPALIVE double spike_buffer(int size)
 {
@@ -268,8 +287,59 @@ EMSCRIPTEN_KEEPALIVE bool spike_send(int op, double buffer, int length)
     return live_push((LiveInput){ .op = { op }, .x = length, .data = (uint8_t *)(uintptr_t)buffer });
 }
 
+static int live_tells;
+static int64_t live_tells_from;
+
+static void live_hold(bool hold)
+{
+    if (hold && runstate_is_running()) {
+        vm_stop(RUN_STATE_PAUSED);
+        live_held = true;
+    } else if (!hold && live_held) {
+        vm_start();
+        live_held = false;
+        /* the guest's first answers after a rest: until then its last ones look stale */
+        live_tells_from = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 500;
+    }
+}
+
+/* Gives text (malloc'd) up to the page. */
+static void live_tell(const char *kind, char *text)
+{
+    MAIN_THREAD_ASYNC_EM_ASM({ Module.onGuest(UTF8ToString($0), UTF8ToString($1)); Module._spike_free($1); },
+                             (double)(uintptr_t)kind, (double)(uintptr_t)text);
+}
+
+static void live_tell_guest(IPodAgent *agent)
+{
+    static uint64_t reported, copied;
+    static int wanted = -1;
+    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+    char *text;
+
+    if (!live_tells || live_held || now < live_tells_from) {
+        return;
+    }
+    if ((text = ipod_agent_report(agent, now, &reported))) {
+        live_tell("report", text);
+    }
+    if ((text = guest_pb_guest_text(&copied))) {
+        live_tell("copy", text);
+    }
+    if (live_tells > 1 && (text = ipod_agent_take_link(agent))) {
+        live_tell("link", text);
+    }
+    bool wants = ipod_agent_wants_text(agent, now);
+    if (wants != wanted) {
+        wanted = wants;
+        live_tell("text", g_strdup(wants ? "1" : ""));
+    }
+}
+
 static void live_agent(LiveInput *e, IPodAgent *agent)
 {
+    IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(qdev_get_machine());
+
     if (e->op[0] == 'r') {
         int error = ipod_agent_submit(agent, (char *)e->data);
 
@@ -281,6 +351,15 @@ static void live_agent(LiveInput *e, IPodAgent *agent)
         g_autoptr(GBytes) bytes = g_bytes_new_take(e->data, e->x);
 
         ipod_agent_stream(agent, bytes);
+    } else if (e->op[0] == 'g') {
+        live_tells = e->x;
+    } else if (e->op[0] == 'k') {
+        ipod_touch_kbd_enqueue(nms, e->x);
+    } else if (e->op[0] == 'v') {
+        guest_pb_set(&nms->pb, (char *)e->data);
+        g_free(e->data);
+    } else if (e->op[0] == 'z') {
+        live_hold(e->x);
     } else {
         ipod_agent_stream_open(agent, e->x);
     }
@@ -291,15 +370,15 @@ static void live_poll(void *opaque)
     static uint64_t told;
     IPodAgent *agent;
 
-    timer_mod(live_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 4);
-    if (!runstate_is_running()) {       /* restoring a state drops what the agent was asked before */
+    timer_mod(live_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + (live_held ? 50 : 4));
+    if (!runstate_is_running() && !live_held) {     /* restoring a state drops what the agent was asked before */
         return;
     }
     agent = ipod_agent_acquire();
     while (live_got != qatomic_load_acquire(&live_put)) {
         LiveInput *e = &live[live_got % ARRAY_SIZE(live)];
 
-        if (strchr("rbn", e->op[0])) {
+        if (strchr("rbngkvz", e->op[0])) {
             live_agent(e, agent);
         } else {
             probe_input(e->op, e->x, e->y);
@@ -317,6 +396,7 @@ static void live_poll(void *opaque)
     } else {
         g_free(result);
     }
+    live_tell_guest(agent);
     ipod_agent_free(agent);
 }
 #endif
@@ -377,7 +457,7 @@ static void probe_tick(void *opaque)
             icount_enabled() ? icount_get_raw() : (int64_t)-1,
             qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9, luma);
     /* A state saved paused (as the helper's Stop saves) loads paused: SPIKE_CONT runs it. */
-    if (getenv("SPIKE_CONT") && runstate_check(RUN_STATE_PAUSED)) {
+    if (getenv("SPIKE_CONT") && runstate_check(RUN_STATE_PAUSED) && !live_held) {
         if (!strstr(script_next ?: "", ":p")) {
             tb_trace_preload(first_cpu); /* before the guest runs, not at a time in the script */
         }
@@ -420,6 +500,8 @@ void spike_probe_init(void)
 #endif
     }
 #ifdef __EMSCRIPTEN__
+    qemu_add_vm_change_state_handler(spike_running, NULL);
+    doing_set(DOING_RUNNING, runstate_is_running());
     if (getenv("SPIKE_LIVE")) {
         live_timer = timer_new_ms(QEMU_CLOCK_REALTIME, live_poll, NULL);
         live_poll(NULL);

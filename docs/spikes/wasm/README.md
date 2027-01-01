@@ -187,6 +187,37 @@ guest played before that is not caught up on. The audio context runs at the gues
 - `audio.py` measures it, silently: samples against the native wav backend, delay, dropouts, touch to sound. it_play.c
   plays a file in the guest. `node --test audio-worklet.test.mjs` checks the ring's reader.
 
+## The archive
+
+`symbols.py dyld_shared_cache_armv6 > ~/Developer/ltm-scratch.noindex/wasm/archive/symbols.txt`, once, then `play.sh BUILD
+archive`: all of legacystore.app beside the iPod (archive.mjs, archive.css), and its apps install into it.
+- `ARCHIVE` is where the site is. It has to page the catalogue (`cursor=` on /api/emulator/apps), send
+  Cross-Origin-Resource-Policy with its icons, and pass downloads through (/api/emulator/ipa/ID, `IPA_PASSTHROUGH=1`).
+  A copy of it at http: is asked through run-chrome.mjs, so that a phone on the network needs only the page's address.
+- An app has to have the size and sha1 the archive lists. Then ipa.mjs refuses one that is encrypted, has no armv6 code,
+  or needs a library, class or block runtime that 3.1.3 lacks.
+- Some builds say that they run on 3.1 and need iOS 4 (Doodle Jump 3.6.1). In place of one, the newest build that asks for
+  an older iOS is installed, and its row says which version that is.
+- Installed apps come back on the next visit, without what they saved.
+
+## Loading the page again
+
+WebKit keeps the emulator's memory when its page is loaded again in the same tab: on a Mac 655, 960, 1343 and 1744 MB over
+three reloads, and as much a minute later. iOS ends a page at 2 GB. So that load goes through /again, which has no
+Cross-Origin-Opener-Policy: each way is then another browsing context group, for which WebKit takes a new process, and the
+old one ends. A site has to serve such a page too, without that header. It keeps the address's fragment.
+
+## Hooks
+
+hooks.mjs connects what is neither picture, sound, touch nor tilt. It needs IT_TYPEIN (contrib/it-agent's it_typein.dylib,
+put in the guest at the start: apps opened after that have it, SpringBoard keeps the state's), IT_REGION
+(contrib/it-region), IT_PHOTO and IT_MEDIA (contrib/it-media).
+- Typing goes to the guest while one of its fields has the focus. A computer needs nothing for it; a phone shows its
+  keyboard only for a tap, so it gets a button.
+- A copy in the guest reaches the page after the clipboard worker is up, 40 s after the guest booted.
+- `#open=com.apple.mobilesafari` in the address opens an app. R turns the iPod on a computer.
+- Out of sight, the page holds the machine. A test can define document.hidden and dispatch visibilitychange.
+
 ## Recommendation
 
 **No-go for building on TCI.** About 22 guest MIPS (4% of the device, 25x slower than native) is a demo, not an

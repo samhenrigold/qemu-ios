@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import test from 'node:test';
-import { appStream } from './ipa.mjs';
+import { appStream, refusal } from './ipa.mjs';
 
 const zip = (code) => new Blob([execFileSync('python3', ['-c', `
 import io, struct, sys, zipfile
@@ -40,3 +40,25 @@ test('an entry longer or shorter than the directory says ends the stream', async
     await assert.rejects(stream(new Blob([bytes])), /wrong size/);
   }
 });
+
+const executable = `
+def macho(crypt=0, subtype=6, library='/usr/lib/libSystem.B.dylib', symbol='_OBJC_CLASS_$_NSObject', desc=0x100):
+    path = library.encode() + b'\\0' * (32 - len(library)); name = b'\\0' + symbol.encode() + b'\\0'
+    commands = struct.pack('<6I', 12, 56, 24, 0, 0, 0) + path + struct.pack('<5I', 0x21, 20, 0, 0, crypt)
+    at = 28 + len(commands) + 24
+    commands += struct.pack('<6I', 2, 24, at, 1, at + 12, len(name))
+    return struct.pack('<7I', 0xfeedface, 12, subtype, 2, 3, len(commands), 0) + commands + struct.pack('<IBBHI', 1, 1, 0, desc, 0) + name + b'\\0' * 4096`;
+const system = new Set(['/usr/lib/libSystem.B.dylib', '_OBJC_CLASS_$_NSObject']);
+for (const [options, reason] of [
+  ['', undefined],
+  ['crypt=1', 'Encrypted'],
+  ['subtype=9', 'Needs a newer device'],
+  [`library='/usr/lib/new.dylib'`, 'Needs a newer iOS'],
+  [`symbol='_OBJC_CLASS_$_New'`, 'Needs a newer iOS'],
+  [`symbol='_OBJC_CLASS_$_New', desc=0x140`, undefined],
+  [`symbol='_new_function'`, undefined],
+]) {
+  test(`an executable with ${options || 'nothing unusual'}: ${reason ?? 'starts'}`, async () => {
+    assert.equal(await refusal(zip(`${executable}\nz.writestr('Payload/A.app/A', macho(${options})); z.writestr('Payload/A.app/a.png', 'x' * 5000)`), system), reason);
+  });
+}

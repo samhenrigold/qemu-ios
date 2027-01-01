@@ -1,4 +1,6 @@
 #include "qemu/osdep.h"
+#include "qemu/doing.h"
+#include "exec/icount.h"
 #include "hw/arm/machines-qom.h"
 #include "hw/arm/it_iboot.h"
 #include "qapi/error.h"
@@ -2082,13 +2084,13 @@ static uint16_t qcode_to_unichar(int q, bool shift)
 	}
 }
 
-static void ipod_touch_kbd_enqueue(IPodTouchMachineState *nms, uint16_t ch)
+void ipod_touch_kbd_enqueue(IPodTouchMachineState *nms, uint16_t ch)
 {
 	unsigned next = (nms->kbd_tail + 1) % ARRAY_SIZE(nms->kbd_ring);
 	if (next == nms->kbd_head) {
 		return; /* ring full - drop, rather than overwrite unread input */
 	}
-	nms->kbd_ring[nms->kbd_tail] = ch;
+	nms->kbd_ring[nms->kbd_tail] = ch; /* bounded: kbd_tail is stored modulo the ring */
 	nms->kbd_tail = next;
 }
 
@@ -2861,6 +2863,7 @@ static void ipod_touch_machine_init(MachineState *machine)
     clock_set_hz(nms->sysclk, 12000000ULL);
 
     nms->cpu = cpu;
+    doing_set(DOING_POWER, (uintptr_t)&nms->cpu->power_state);
     nms->nsas = nsas;
 
     // setup VICs
@@ -2924,6 +2927,12 @@ static void ipod_touch_machine_init(MachineState *machine)
     IPodTouchTimerState *timer_state = IPOD_TOUCH_TIMER(dev);
     nms->timer1 = timer_state;
     timer_state->dilation = nms->time_dilation;
+#ifdef EMSCRIPTEN
+    /* The rate of the counter: see s5l8900_st_update() for why only here. */
+    if (!timer_state->freq_hz && !icount_enabled()) {
+        timer_state->freq_hz = 6000000;
+    }
+#endif
     memory_region_add_subregion(sysmem, TIMER1_MEM_BASE, &timer_state->iomem);
     SysBusDevice *busdev = SYS_BUS_DEVICE(dev);
     sysbus_connect_irq(busdev, 0, s5l8900_get_irq(nms, S5L8720_TIMER1_IRQ));
