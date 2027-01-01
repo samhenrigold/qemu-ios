@@ -80,6 +80,8 @@ async function forecasts(ids, unit, signal) {
   return all.length === ids.length ? ids.map((id, i) => city(id, places[i][2], unit, all[i])).join('') : fail(502, 'No weather');
 }
 
+const listed = (list) => new Response(`<?xml version="1.0" encoding="UTF-8"?><response><result><list>${list}</list></result></response>`, { headers: { 'Content-Type': 'text/xml; charset=utf-8' } });
+
 async function weather(body, signal) {
   const [, type] = /<query\b[^>]*\btype="(\w+)"/.exec(body) ?? [], all = (name) => [...body.matchAll(new RegExp(`<${name}>([^<]{0,2048})</${name}>`, 'g'))].map((m) => unxml(m[1]));
   const ids = all('id'), [phrase] = all('phrase'), [unit] = all('unit');
@@ -87,7 +89,7 @@ async function weather(body, signal) {
   if (type === 'getlocationid' && word(phrase) !== null) list = await search(phrase, signal);
   else if (type === 'getforecastbylocationid' && ids.length && ids.length <= 20 && /^[cf]$/.test(unit)) list = await forecasts(ids, unit, signal);
   else fail(400, 'Not a question about the weather');
-  return new Response(`<?xml version="1.0" encoding="UTF-8"?><response><result><list>${list}</list></result></response>`, { headers: { 'Content-Type': 'text/xml; charset=utf-8' } });
+  return listed(list);
 }
 
 // Network's answer(): Weather, Safari's pages by way of the site, where it has one, and a refusal for all else an app sends home.
@@ -95,8 +97,10 @@ export const answers = (pages) => async (request, signal) => {
   const { hostname, pathname, searchParams } = new URL(request.url);
   if (request.url === PROBE) return new Response('<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>', { headers: { 'Content-Type': 'text/html' } });
   if (OVER.includes(hostname)) fail(410, 'Gone');
-  if (request.method === 'POST' && hostname === 'iphone-wu.apple.com' && pathname === '/dgw' && searchParams.get('apptype') === 'weather') {
-    return weather(new TextDecoder().decode(request.body), signal);
+  if (request.method === 'POST' && hostname === 'iphone-wu.apple.com' && pathname === '/dgw') {
+    const app = searchParams.get('apptype');
+    if (app === 'weather') return weather(new TextDecoder().decode(request.body), signal);
+    if (app === 'finance') return listed('');  // no quotes: refused, 1.0's Stocks would go on asking
   }
   if (request.method === 'POST') fail(501, 'Not Implemented');
   if (!/ Safari\//.test(request.agent)) fail(503, 'Service Unavailable');

@@ -45,6 +45,8 @@ test('nothing is made up: a city nobody knows, a hole in the forecast, a questio
   await assert.rejects(ask(cities([`ltm:${btoa('[91,0,"Nowhere"]')}`])), { status: 422 });
   await assert.rejects(ask(cities(Array(21).fill('USCA0273|12797509'))), { status: 400 });
   await assert.rejects(ask('<query type="getnews"/>'), { status: 400 });
+  const stocks = await answers(() => assert.fail())({ method: 'POST', url: 'http://iphone-wu.apple.com/dgw?apptype=finance', agent: '', body: new Uint8Array() });
+  assert.match(await stocks.text(), /<list><\/list>/);
   assert.equal(asked.calls.length, 0);
   await assert.rejects(ask(cities(['USCA0273|12797509'])), { status: 502 });
 });
