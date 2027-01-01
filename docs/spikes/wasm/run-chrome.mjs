@@ -150,7 +150,7 @@ const server = http.createServer(async (req, res) => {
   }
   const range = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? '');
   const [, asked, part] = /^(.*\.nand\.json)\.(\d+)$/.exec(url) ?? [, url];  // a piece of a list (paged-file.mjs)
-  const set = process.env.SETS && /^\/sets\/[0-9a-f]{40}\.(tbs|jsonl|nand\.json)$/.test(asked) && path.join(process.env.SETS, path.basename(asked));
+  const set = process.env.SETS && /^\/sets\/([0-9a-f]{40}|common)\.(tbs|jsonl|nand\.json)$/.test(asked) && path.join(process.env.SETS, path.basename(asked));
   const run = /^\/nand\/(\d+)$/.exec(url), list = part && fs.existsSync(set || routes.get(asked) || '') && JSON.parse(fs.readFileSync(set || routes.get(asked)));
   if (run || (list && part * LISTED < list.length)) {
     let bytes = run ? runFile(readPages(run[1] * RUN, RUN)) : listFile(list, Number(part), (place) => readPages(place, 1));

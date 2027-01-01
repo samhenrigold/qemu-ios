@@ -9,7 +9,8 @@
 #                                          tapping about in it: what Home's set does not have
 #        record.sh BUILD state NAME...     OUT/NAME.tbs for a saved state NAME, played by interact.py
 #        record.sh BUILD shared            adds to Home's pages those that three or more of OUT/apps read,
-#                                          and leaves Home's out of theirs: the last step
+#                                          leaves Home's out of theirs, and makes common.nand.json of what is left, for an
+#                                          app without a list: the last step
 # env: OUT (~/Developer/ltm-scratch.noindex/wasm/sets); INTERACT, an interact.py with the cases of other states.
 # Before 2027 the format was another, and those files do not load: record them again. A set is good for every device
 # state, but what is in Home's set is only left out of an app's if that was recorded first.
@@ -70,17 +71,19 @@ case $WHAT in
       keep "rec-$state" "$OUT/$state.tbs"
     done ;;
   shared)
-    python3 -I - "$OUT/$HOME_STATE.nand.json" "$OUT"/apps/*.nand.json <<'PY'
+    python3 -I - "$OUT/$HOME_STATE.nand.json" "$OUT/apps/common.nand.json" $(ls "$OUT"/apps/*.nand.json | grep -v /common) <<'PY'
 import collections, json, sys
-home, *apps = [json.load(open(p)) for p in sys.argv[1:]]
+home_file, common_file, *files = sys.argv[1:]
+home, *apps = [json.load(open(p)) for p in [home_file, *files]]
 read = collections.Counter(page for app in apps for page in app)
 more = [page for page, n in read.items() if n > 2 and page not in set(home)]
-json.dump(home + more, open(sys.argv[1], "w"))
+json.dump(home + more, open(home_file, "w"))
 have = set(home + more)
-for file, app in zip(sys.argv[2:], apps):
+json.dump([page for page, _ in read.most_common() if page not in have], open(common_file, "w"))
+for file, app in zip(files, apps):
     json.dump([page for page in app if page not in have], open(file, "w"))
 print(f"{len(home)} pages and {len(more)} that apps share")
 PY
     ;;
-  *) sed -n '2,17p' "$(basename "$0")"; exit 2 ;;
+  *) sed -n '2,18p' "$(basename "$0")"; exit 2 ;;
 esac

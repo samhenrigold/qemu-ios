@@ -135,21 +135,25 @@ const nand = new Nand(chips.length, chips[0]?.[1], NAND_KEPT / PAGE, (n) => {
   return run;
 });
 const guest = new Guest(), lineTaken = () => restoring || guest.downloads > 0;
+// Whether there is such a list.
 async function fetchAhead(list, waits) {
   try {
     fetches.ahead += await fetchListed(nand, async (n) => {
       const reply = await fetch(`${list}.${n}`, { priority: 'low' });
-      if (!reply.ok) throw new Error(reply.status);
+      if (!reply.ok) throw Object.assign(new Error(reply.status), { none: reply.status === 404 && !n });
       return new Uint8Array(await reply.arrayBuffer());
     }, waits);
     log(`page: ${fetches.ahead} NAND pages fetched ahead ${since()}`);
   } catch (e) {
     log(`page: no NAND pages of ${list} ahead: ${e.message}`);
+    return !e.none;
   }
+  return true;
 }
+let common;  // what apps read, for the first one that has no list
 guest.onProgram = async (name) => {
   appLists++;
-  await fetchAhead(setUrl(name, 'nand.json'), lineTaken);
+  if (!await fetchAhead(setUrl(name, 'nand.json'), lineTaken)) await (common ??= fetchAhead(setUrl('common', 'nand.json'), lineTaken));
   appLists--;
 };
 if (man.env.SPIKE_NAND) fetchAhead(`/f${man.env.SPIKE_NAND}`, () => lineTaken() || appLists > 0);
