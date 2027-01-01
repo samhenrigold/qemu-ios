@@ -13,6 +13,7 @@ const SONG_MOST = 32 << 20;
 const TURNING = 3000;      // ms
 const HOME_MS = 1500, ASKED_MS = 100;  // after a press of Home, the iPod turns by then, and is asked this often
 const HOST_MOST = 60;       // characters: two lines on a phone
+const FIELD_GONE = 1500;    // ms: an app that is busy is late to say that it still wants text
 const COPY_WAIT = 2000;     // ms from the visitor's tap to the guest's copy
 const utf8 = new TextEncoder();
 
@@ -240,7 +241,13 @@ export function connect(guest, M, { env, device }, log) {
     if (is && guest.wakes) wake();
     guest.wakes = false;
   };
-  const told = { report, dark, link: showLink, text: wantText, copy: (text) => copied?.resolve(text) };
+  let gone;
+  const field = (wants) => {
+    clearTimeout(gone);
+    if (wants) wantText(wants);
+    else gone = setTimeout(wantText, FIELD_GONE, wants);
+  };
+  const told = { report, dark, link: showLink, text: field, copy: (text) => copied?.resolve(text) };
   M.onGuest = (kind, text) => told[kind](text);
   tell('g', 2);
 
