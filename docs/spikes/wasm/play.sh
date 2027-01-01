@@ -22,8 +22,8 @@ if [ "$1" = devices ]; then
       [ -f "${BLOCKS%.tbs}.jsonl" ] && export IT_WEBGL_PROGRAMS=${BLOCKS%.tbs}.jsonl
       [ -f "${BLOCKS%.tbs}.nand.json" ] && export SPIKE_NAND=${BLOCKS%.tbs}.nand.json
       [ -n "$SYMBOLS" ] && export SYMBOLS || unset SYMBOLS
-      [ -n "$FILES" ] && export IT_REGION=$T/it_region IT_PHOTO=$T/itphoto IT_MEDIA=$T/itmedia
-      IT_INSTALL=$T/it_install DESCRIBE=$W/run/devices-$id.json FROM=$STATE SPIKE_CONT=1 SPIKE_LIVE=1 SPIKE_CANVAS=1 SPIKE_FRAMES=flip \
+      [ -n "$FILES" ] && export IT_PHOTO=$T/itphoto IT_MEDIA=$T/itmedia
+      IT_INSTALL=$T/it_install IT_REGION=$T/it_region DESCRIBE=$W/run/devices-$id.json FROM=$STATE SPIKE_CONT=1 SPIKE_LIVE=1 SPIKE_CANVAS=1 SPIKE_FRAMES=flip \
         AUDIO=webaudio,timer-period=5000 ./run.sh "devices-$id" 0 -- node run-chrome.mjs "$BUILD/qemu-system-arm.mjs" -- -incoming "file:$W/run/$STATE/state.bin" > /dev/null
     )
     LIST+=${LIST:+,}$W/run/devices-$id.json

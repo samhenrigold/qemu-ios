@@ -312,7 +312,7 @@ export function connect(guest, M, { env, device }, log) {
     const bundle = address().get('open');
     if (bundle && /^[\w.-]{1,255}$/.test(bundle)) await guest.agent(`launch ${bundle}`).catch(failed('open'));
     hasClock = true;
-    if (device.files && env.IT_REGION) await guest.agent(`put ${REGION} 755`, await file(env.IT_REGION)).then(() => { hasRegion = true; });
+    if (env.IT_REGION) await guest.agent(`put ${REGION} 755`, await file(env.IT_REGION)).then(() => { hasRegion = true; });
     await follow();
   };
 }
