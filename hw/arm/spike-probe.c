@@ -375,7 +375,7 @@ static void live_agent(LiveInput *e, IPodAgent *agent)
             ipod_touch_kbd_enqueue(IPOD_TOUCH_MACHINE(ipod2), e->x);
         }
     } else if (e->op[0] == 'v') {
-        object_property_set_str(machine, "pasteboard", (char *)e->data, &error_warn);
+        object_property_set_str(machine, "pasteboard", (char *)e->data, NULL);
         g_free(e->data);
     } else if (e->op[0] == 'z') {
         live_hold(e->x);
