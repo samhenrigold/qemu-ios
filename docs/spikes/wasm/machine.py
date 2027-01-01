@@ -4,7 +4,7 @@ to know of the device, as RUN/device.json, which run-chrome.mjs hands it as the 
   screen: points, `scale` pixels a point, `turn` degrees to turn the picture by to see it upright
   nandPage: bytes of a NAND page with its spare    cpu: the newest cpusubtype it runs, 6 armv6, 9 armv7    agent: contrib/it-agent answers    typing: the page's characters
   reach its apps, through the ring of the iPod touch 2G's board alone (QC_POLL_INPUT)    name: as Apple calls it
-  body: what controls.mjs draws around the screen, or null: it has the iPod touch of the 2nd and 3rd generation
+  buttons: volume and ringer where it has them, besides home and lock    body: what controls.mjs draws around the screen, or null
   tilt: the line of the agent's report with the interface's angle, or null    files: it-media and it-region were seen to work
   install: what legacystore.app is asked for, or null; symbols: symbols.py's list of this firmware, without which nothing can be checked
 usage: machine.py BASE RUN  (BASE: firmwarekit's output; RUN: the directory with the NAND and NOR the guest writes)"""
@@ -37,6 +37,7 @@ else:
         args["baseband"] = "on"
 NAMES = {"m68ap": "iPhone", "n45ap": "iPod touch", "n72ap": "iPod touch (2nd generation)", "n18ap": "iPod touch (3rd generation)",
          "n88ap": "iPhone 3GS", "n90ap": "iPhone 4", "n81ap": "iPod touch (4th generation)", "k48ap": "iPad"}
+BODIES = {"m68ap": "iphone", "n45ap": "ipod-touch-1", "n72ap": "ipod-touch", "n18ap": "ipod-touch"}
 SHAPES = {"k48ap": (1024, 768, 1), "n81ap": (320, 480, 2), "n90ap": (320, 480, 2)}
 # shortcut: the iPad's turn is a guess until its Home has been seen in a page
 width, height, scale = SHAPES.get(board, (320, 480, 1))
@@ -47,7 +48,8 @@ symbols = os.path.expanduser(f"~/Developer/ltm-scratch.noindex/wasm/boards/devic
 json.dump({
     "id": f"{board}-{lock['build']}", "name": NAMES[board], "model": lock["product_type"], "os": lock["product_version"],
     "screen": {"width": width, "height": height, "scale": scale, "turn": 90 if board == "k48ap" else 0},
-    "nandPage": geometry["page_bytes"] + geometry["spare_bytes"], "buttons": ["home", "lock"], "body": "ipod-touch" if board in ("n72ap", "n18ap") else None,
+    "nandPage": geometry["page_bytes"] + geometry["spare_bytes"], "body": BODIES.get(board),
+    "buttons": ["home", "lock"] + ["volume"] * (board != "n45ap") + ["ringer"] * (board in ("m68ap", "n88ap", "n90ap")),
     "cpu": 6 if armv6 else 9, "agent": agent, "typing": agent and board == "n72ap",
     "tilt": "uidegrees" if version == (3, 1, 3) else "interface" if (3, 2) <= version < (8, 0) else None,
     "files": f"{board}-{lock['build']}" == "n72ap-7E18",

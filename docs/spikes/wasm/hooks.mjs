@@ -2,6 +2,8 @@
 // links, the visitor's clock and region, which way up the screen is, and a rest while nobody looks.
 // The guest runs apps nobody vouches for. What comes from it is text of bounded length, compared or shown as text.
 
+import { address } from './devices.mjs';
+
 const TYPEIN = '/usr/lib/it_typein.dylib', REGION = '/var/tmp/it_region';
 const PASTE_MOST = 65535;   // bytes: it_agent's, for a text and for the pasteboard
 const PART = 128 << 10;     // bytes of a file given to it_agent at once
@@ -80,7 +82,10 @@ function add(parent, tag, properties) {
   return element;
 }
 
-export function connect(guest, M, { env }, log) {
+// What a turn of the interface is called: in SpringBoard's degrees, or as a UIInterfaceOrientation (it_agent's report).
+const TURNED = { uidegrees: { 0: 0, 90: 90, 180: 180, '-90': 270 }, interface: { 1: 0, 2: 180, 3: 90, 4: 270 } };
+
+export function connect(guest, M, { env, device }, log) {
   const canvas = document.getElementById('screen'), coarse = matchMedia('(pointer: coarse)');
   const tell = (op, number) => M._spike_send(op.charCodeAt(0), 0, number);
   const failed = (what) => (e) => log(`page: ${what}: ${e.message}`);
@@ -94,7 +99,7 @@ export function connect(guest, M, { env }, log) {
   const EMPTY = '.';
   const typed = add(document.body, 'textarea', { id: 'typed', value: EMPTY, autocomplete: 'off', autocapitalize: 'off', spellcheck: false, tabIndex: -1 });
   typed.setAttribute('autocorrect', 'off');
-  typed.setAttribute('aria-label', 'Text for the iPod');
+  typed.setAttribute('aria-label', `Text for the ${device.name}`);
   let before = EMPTY;
   const keep = () => {
     typed.value = before = EMPTY;
@@ -120,10 +125,10 @@ export function connect(guest, M, { env }, log) {
   const elsewhere = (element) => element !== typed && element?.matches?.('input, textarea, select');  // the page's own fields
   let wanted = false;
   const wantText = (wants) => {
-    wanted = Boolean(wants);
+    wanted = Boolean(wants) && device.typing;
     keyboard.hidden = paste.hidden = !wanted || !coarse.matches;
     media.hidden = !takesFiles;
-    if (!wants) typed.blur();
+    if (!wanted) typed.blur();
     else if (!coarse.matches && !elsewhere(document.activeElement)) typed.focus({ preventScroll: true });
   };
 
@@ -140,7 +145,7 @@ export function connect(guest, M, { env }, log) {
     await guest.agent('type', bytes).catch(() => guest.send('v', utf8.encode(`${text.replaceAll('\0', '')}\0`)));
   };
   addEventListener('paste', (e) => {
-    if (elsewhere(e.target)) return;
+    if (elsewhere(e.target) || !device.typing) return;
     e.preventDefault();
     give(e.clipboardData.getData('text/plain')).catch(failed('paste'));
   });
@@ -159,7 +164,7 @@ export function connect(guest, M, { env }, log) {
     const item = new ClipboardItem({ 'text/plain': blob });
     navigator.clipboard.write([item]).then(() => log('page: copied'), () => {});
   };
-  if (navigator.clipboard && window.ClipboardItem) canvas.addEventListener('click', awaitCopy);
+  if (device.agent && navigator.clipboard && window.ClipboardItem) canvas.addEventListener('click', awaitCopy);
 
   // A web address an app opens: a link, which the visitor may follow.
   const link = add(document.body, 'a', { id: 'link', hidden: true, target: '_blank', rel: 'noopener noreferrer' });
@@ -209,7 +214,7 @@ export function connect(guest, M, { env }, log) {
   let presses = 0;
   const atHome = async () => {
     const press = ++presses, { front } = facing, end = performance.now() + HOME_MS, pause = (ms) => new Promise((done) => setTimeout(done, ms, ''));
-    while (facing.turn && facing.front === front && press === presses && performance.now() < end) {
+    while (device.agent && facing.turn && facing.front === front && press === presses && performance.now() < end) {
       const answer = await Promise.race([guest.agent('frontmost').catch(() => ''), pause(end - performance.now())]);
       if (answer.endsWith('\nHome Screen\n')) break;
       await pause(ASKED_MS);
@@ -223,8 +228,7 @@ export function connect(guest, M, { env }, log) {
     started ??= start().catch(failed('start'));
     const state = Object.fromEntries(text.split('\n').map((line) => [line.slice(0, line.indexOf(' ')), line.slice(line.indexOf(' ') + 1)]));
     if (state.front !== facing.front) link.hidden = true;
-    const degrees = Number(state.uidegrees);
-    face(facingNext(facing, { front: state.front, degrees: [0, 90, 180, -90].includes(degrees) ? (degrees + 360) % 360 : facing.degrees }, guest.sideways, performance.now() - turnedAt < TURNING));
+    face(facingNext(facing, { front: state.front, degrees: TURNED[device.tilt]?.[state[device.tilt]] ?? facing.degrees }, guest.sideways, performance.now() - turnedAt < TURNING));
   };
 
   const dark = (is) => canvas.classList.toggle('dark', Boolean(is));
@@ -301,11 +305,11 @@ export function connect(guest, M, { env }, log) {
 
   // From the agent's first report on: what it is asked while the saved state loads is lost.
   const start = async () => {
-    takesFiles = Boolean(env.IT_PHOTO);
+    takesFiles = device.files && Boolean(env.IT_PHOTO);
     wantText(wanted);
-    if (env.IT_TYPEIN) await guest.agent(`put ${TYPEIN} 755`, await file(env.IT_TYPEIN));
-    const bundle = /^#open=([\w.-]{1,255})$/.exec(location.hash)?.[1];
-    if (bundle) await guest.agent(`launch ${bundle}`).catch(failed('open'));
+    if (device.typing && env.IT_TYPEIN) await guest.agent(`put ${TYPEIN} 755`, await file(env.IT_TYPEIN));
+    const bundle = address().get('open');
+    if (bundle && /^[\w.-]{1,255}$/.test(bundle)) await guest.agent(`launch ${bundle}`).catch(failed('open'));
     if (!env.IT_REGION) return;
     await guest.agent(`put ${REGION} 755`, await file(env.IT_REGION));
     hasRegion = true;

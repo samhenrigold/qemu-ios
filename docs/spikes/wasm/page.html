@@ -1,6 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
-<title>n72 wasm spike</title>
+<title>iPod</title>
 <script>
   // WebKit keeps the emulator's memory when its page is loaded again in the same tab, 400 MB of it in use each time, and
   // iOS soon ends the page for that. So that load goes through /again (run-chrome.mjs): it has no
@@ -15,6 +15,7 @@
   .live { margin: 0; height: 100vh; display: grid; place-items: center; background: #222; }
   .live canvas { image-rendering: pixelated; touch-action: none; user-select: none; }
   #screen.dark { filter: brightness(0); }
+  #coming { position: absolute; left: 50%; top: 50%; translate: -50% -50%; width: 10rem; color-scheme: dark; }
   #home, #more { display: none; }
   .live:has(#apps:not([hidden])) { grid-template-columns: 1fr 20rem; }
   #apps { align-self: stretch; margin: 0; padding: 1rem; list-style: none; background: #fff; font: 1rem system-ui; overflow: auto; }
@@ -33,14 +34,16 @@
 </style>
 <link rel="stylesheet" href="/archive.css">
 <canvas id="screen"></canvas>
+<progress id="coming" aria-label="Loading"></progress>
 <p id="failed" role="alert" hidden><span></span> <button onclick="location.reload()">Reload</button></p>
 <button id="home">Home</button>
 <ul id="apps" hidden></ul>
 <script type="module">
 import { drainOps, fetchBytes, Nand, RUN } from './paged-file.mjs';
 import { Guest, listApps } from './apps.mjs';
-import { showArchive } from './archive.mjs';
-import { fitScreen, takeControls } from './controls.mjs';
+import { layOut, showArchive } from './archive.mjs';
+import { fitScreen, GLASS, takeControls } from './controls.mjs';
+import { fetchManifest, kindOf, nameOf } from './devices.mjs';
 import { connect } from './hooks.mjs';
 
 if (leaving) await new Promise(() => {});
@@ -72,7 +75,7 @@ async function fail(text, why) {
   if (failure) return;
   failure = text;
   threads.forEach((t) => t.terminate());
-  document.getElementById('screen').hidden = true;
+  document.getElementById('screen').hidden = document.getElementById('coming').hidden = true;
   const shown = document.getElementById('failed');
   shown.firstChild.textContent = text;
   shown.hidden = false;
@@ -81,8 +84,9 @@ async function fail(text, why) {
   await sending;
   await fetch('/done', { method: 'POST', body: '1' });
 }
-const STOPPED = 'The iPod stopped.', UNSUPPORTED = 'The iPod can’t run in this browser.', NO_MEMORY = 'There isn’t enough memory.';
-const reason = (why) => (/OOM|out of memory|allocat/i.test(why) ? NO_MEMORY : STOPPED);
+let man;
+const kind = () => (man ? kindOf(man.device) : 'iPod'), stopped = () => `The ${kind()} stopped.`;
+const reason = (why) => (/OOM|out of memory|allocat/i.test(why) ? 'There isn’t enough memory.' : stopped());
 const foreign = (source) => /webkit-masked-url:|-extension:/.test(source);  // a visitor's browser extension fails in the page too
 window.onerror = (m, file, line, column, error) => {
   if (!foreign(`${file} ${error?.stack}`)) fail(reason(`${m}`), `${m} ${error?.stack ?? ''}`);
@@ -97,11 +101,13 @@ fetch('/alive').catch(() => {});
 
 log(`page: isolated ${crossOriginIsolated}, ${document.visibilityState}, ${navigator.userAgent}`);
 if (!crossOriginIsolated || !new OffscreenCanvas(1, 1).getContext('webgl2')) {
-  await fail(UNSUPPORTED, crossOriginIsolated ? 'no WebGL 2' : 'not cross-origin isolated');
+  await fail(`The ${kind()} can’t run in this browser.`, crossOriginIsolated ? 'no WebGL 2' : 'not cross-origin isolated');
   await new Promise(() => {});
 }
 
-const man = await (await fetch('/manifest.json')).json();
+man = await fetchManifest();
+document.title = nameOf(man.device);
+Object.assign(GLASS, { width: man.device.screen.width, height: man.device.screen.height });
 // IT_WEBGL_PROGRAMS=FILE: what the app draws with, compiled while the rest downloads.
 const warmed = man.env.IT_WEBGL_PROGRAMS && new Promise((done) => {
   const worker = new Worker('/warm-programs.mjs', { type: 'module' });
@@ -111,10 +117,14 @@ const warmed = man.env.IT_WEBGL_PROGRAMS && new Promise((done) => {
   setTimeout(done, 10000, 'not ready');
 });
 const data = await Promise.all(man.files.map((p) => fetch(`/f${p}`).then((r) => r.arrayBuffer())));
+// How much of the saved state has come, until the guest draws from it.
+const coming = document.getElementById('coming');
 async function fetchState(start, end) {
   const reply = await fetch(`/f${man.state}`, { headers: { Range: `bytes=${start}-${end - 1}` } });
   if (!reply.ok) throw new Error(`the state: ${reply.status}`);
-  return new Uint8Array(await reply.arrayBuffer());
+  const piece = new Uint8Array(await reply.arrayBuffer());
+  coming.value = end / man.stateSize;
+  return piece;
 }
 const state = man.state && drainOps(man.stateSize, fetchState, collectGarbage, () => new FS.ErrnoError(6), (e) => fail(reason(`${e}`), `${e.stack}`));  // 6: EAGAIN
 log(`page: ${man.files.length} files fetched ${since()}`);
@@ -126,7 +136,7 @@ const NAND_KEPT = 16 << 20;  // shortcut: a longer recording loses pages before 
 let recorded = [];
 const fetches = { requests: 0, bytes: 0, ms: 0, ahead: 0 };
 function fetchRun(place) {
-  const t = performance.now(), start = place * PAGE, bytes = fetchBytes('/nand', start, start + RUN * PAGE);
+  const t = performance.now(), start = place * PAGE, bytes = fetchBytes(`/${man.device.id}/nand`, start, start + RUN * PAGE);
   fetches.requests++;
   fetches.bytes += bytes.length;
   fetches.ms += performance.now() - t;
@@ -134,7 +144,7 @@ function fetchRun(place) {
 }
 const nand = new Nand(chips.length, chips[0]?.[1], NAND_KEPT / PAGE, fetchRun, PAGE);
 async function fetchAhead() {
-  const pages = fetch('/nand-ahead', { priority: 'low' });
+  const pages = fetch(`/${man.device.id}/nand-ahead`, { priority: 'low' });
   recorded = await (await fetch(`/f${man.env.SPIKE_NAND}`)).json();
   const reply = await pages;
   if (!reply.ok) throw new Error(`${reply.status}`);
@@ -192,6 +202,7 @@ function countPicture() {
   const t = performance.now(), gap = t - minute.last;
   if (minute.last && gap > 100) minute.gaps.push(`${gap.toFixed(0)} ms at ${(t / 1000).toFixed(1)} s`);
   minute.last = t;
+  coming.hidden = true;
   minute.pictures++;
 }
 setInterval(() => {
@@ -349,14 +360,14 @@ const M = await factory({
   printErr: (s) => {
     if (s.startsWith('spike-stat')) s += ` nand_requests=${fetches.requests} nand_bytes=${fetches.bytes} nand_ms=${fetches.ms.toFixed(1)} nand_ahead=${fetches.ahead}`;
     log(s);
-    if (/CONTEXT LOST|load of migration failed/.test(s)) fail(STOPPED, s);
+    if (/CONTEXT LOST|load of migration failed/.test(s)) fail(stopped(), s);
     if (!lit && +/^spike .*luma=(\S+)/.exec(s)?.[1] > 0.1) {
       lit = true;
       log(`page: screen lit ${since()}`);
     }
   },
   onExit: async (code) => {
-    if (code) return fail(STOPPED, `exit ${code}`);
+    if (code) return fail(stopped(), `exit ${code}`);
     if (drawn.copied.length) log(`page: ${drawn.copied.length} pictures from refresh to canvas: ${drawnTimes()}`);
     if (audio.blocks.length) await saveAudio();
     if (man.env.SPIKE_SHOT) await saveScreen(FS).catch((e) => log(`page: no screenshot: ${e}`));
@@ -374,10 +385,11 @@ if (man.env.SPIKE_LIVE) {  // the page is played by hand
   document.body.classList.add('live');
   addEventListener('resize', fitScreen);
   new ResizeObserver(() => requestAnimationFrame(fitScreen)).observe(document.body);
-  takeControls(M, log);
+  takeControls(M, man, log);
   connect(guest, M, man, log);
 }
 if (man.env.SPIKE_RECORD) import('./record.mjs').then(({ record }) => record(guest, man, log));
 else if (man.apps) listApps(guest, man, log, collectGarbage);
 if (man.archive && man.device.install) showArchive(guest, man, log, collectGarbage);
+else if (man.archive) layOut(man.device);
 </script>

@@ -1,7 +1,8 @@
 // legacystore.app's whole archive beside the iPod: a sidebar, or on a narrow screen a sheet to drag up. Its answers hold only
-// what this iPod runs, so nothing else is listed: it could not be installed, and most of the archive is made for later ones.
+// what this iPod runs: most of the archive is made for later ones. A search ends with what only another device here runs.
 import { download, GAVE_WAY } from './apps.mjs';
 import { GLASS } from './controls.mjs';
+import { address, goTo, nameOf, newest, othersWithApps, whyNot } from './devices.mjs';
 import { refusal } from './ipa.mjs';
 
 const BUILT_FOR = { armv6: 6, armv7: 9 };  // by the cpusubtype that runs it, as device.cpu
@@ -23,18 +24,19 @@ const MARKUP = `
   <div id="list"><ul role="list"></ul><p id="message"></p></div>
   <p id="said" role="status"></p>`;
 
-export function showArchive(guest, { archive, symbols, env, device }, log, collectGarbage) {
-  const forDevice = new URLSearchParams({ device: device.install.device, os: device.install.os, limit: 50 });
+export function showArchive(guest, { archive, symbols, env, device, devices }, log, collectGarbage) {
+  const asks = ({ install: { device, os } }) => new URLSearchParams({ device, os, limit: 50 });
+  const forDevice = asks(device), others = othersWithApps(device, devices);
   const complain = (e) => log(`page: ${e.stack ?? e}`);
   const body = document.body, side = document.createElement('aside');
   side.id = 'archive';
   side.setAttribute('aria-label', 'Apps');
   side.innerHTML = MARKUP;
-  layOut(side);
+  layOut(device, side);
   const form = side.querySelector('form'), list = side.querySelector('#list'), rows = list.querySelector('ul'), message = side.querySelector('#message');
 
   // What an app's button says, by its bundle: Install where there is nothing here.
-  const states = new Map(), stateOf = (app) => states.get(app.bundle_id) ?? { text: 'Install' };
+  const states = new Map(), stateOf = (app) => (app.needs ? { text: 'Switch', about: whyNot(app, device, app.needs), needs: app.needs } : states.get(app.bundle_id) ?? { text: 'Install' });
   function say(app, state) {
     states.set(app.bundle_id, state);
     for (const row of shown.values()) if (row.app?.bundle_id === app.bundle_id) label(row);
@@ -42,24 +44,30 @@ export function showArchive(guest, { archive, symbols, env, device }, log, colle
   }
 
   // The pages of the present search. Only the last few used keep their apps: the browser's cache has the others.
-  let pages, next, search, loading;
+  let pages, next, search, loading, found, unasked;
   const count = () => { const last = pages.at(-1); return last.start + last.size; };
   async function load(page, how) {
     const reply = await fetch(page.url, { signal: search.signal, cache: how });
     if (!reply.ok) throw new Error(`${page.url}: ${reply.status}`);
     const { apps, next_url } = await reply.json();
     page.used = performance.now();
-    page.apps = apps.map(trim);
+    page.apps = apps.map(trim).filter((app) => !page.needs || !found.has(app.bundle_id)).map((app) => ({ ...app, needs: page.needs }));
+    for (const { bundle_id } of page.apps) found.add(bundle_id);
     return next_url;
+  }
+  function listOf(d) {
+    const url = new URL(`${archive}/api/emulator/apps?${asks(d)}`, location);
+    for (const [name, value] of new FormData(form)) if (value.trim()) url.searchParams.set(name, value.trim());
+    url.searchParams.set('cursor', '');
+    return url.href;
   }
   function start() {
     search?.abort();
     search = new AbortController();
-    const url = new URL(`${archive}/api/emulator/apps?${forDevice}`, location);
-    for (const [name, value] of new FormData(form)) if (value.trim()) url.searchParams.set(name, value.trim());
-    url.searchParams.set('cursor', '');
     pages = [{ start: 0, size: 0 }];
-    next = url.href;
+    next = { url: listOf(device) };
+    found = new Set();
+    unasked = form.q.value.trim() ? [...others] : [];
     for (const row of shown.values()) row.remove();
     shown.clear();
     list.scrollTop = 0;
@@ -68,14 +76,15 @@ export function showArchive(guest, { archive, symbols, env, device }, log, colle
     show();
   }
   async function more() {
-    const { signal } = search, page = { url: next, start: count() };
+    const { signal } = search, page = { ...next, start: count() };
     loading = true;
     try {
       const following = await load(page);
       if (signal.aborted) return;
       page.size = page.apps.length;
       pages.push(page);
-      next = following;
+      if (following) next = { url: following, needs: page.needs };
+      else next = unasked.length ? { needs: unasked[0], url: listOf(unasked.shift()) } : null;
       if (!next && !count()) message.textContent = 'No Results';
       loading = false;
       show();
@@ -114,7 +123,7 @@ export function showArchive(guest, { archive, symbols, env, device }, log, colle
       row.style.top = `${index * height}px`;
       if (app && !row.app) fill(row, app);
     }
-    const kept = pages.filter((p) => p.apps).sort((a, b) => b.used - a.used);
+    const kept = pages.filter((p) => p.apps && !p.needs).sort((a, b) => b.used - a.used);
     for (const page of kept.slice(PAGES_KEPT)) page.apps = null;
     if (end > first && end >= count() && next && !loading) more();
     slowing ??= setTimeout(showIcons, FLYING_MS, list.scrollTop);
@@ -140,18 +149,19 @@ export function showArchive(guest, { archive, symbols, env, device }, log, colle
     const button = row.querySelector('button'), icon = row.querySelector('img');
     button.hidden = false;
     button.onclick = () => {
-      const { text, busy, waiting } = stateOf(app);
-      if (!busy) (waiting ? openNext(app) : text === 'Open' ? open(app) : install(app)).catch(complain);
+      const { text, busy, waiting, needs } = stateOf(app);
+      if (needs) goTo(needs, { q: app.name });
+      else if (!busy) (waiting ? openNext(app) : text === 'Open' ? open(app) : install(app)).catch(complain);
     };
     icon.onerror = () => { icon.hidden = true; };
     label(row);
   }
   function label(row) {
-    const { text, about, busy, disabled } = stateOf(row.app), button = row.querySelector('button');
+    const { text, about, busy, disabled, needs } = stateOf(row.app), button = row.querySelector('button');
     button.textContent = text;
     button.disabled = Boolean(disabled);
     button.ariaDisabled = Boolean(busy);  // disabled would take the keyboard's focus away for as long as it installs
-    button.setAttribute('aria-label', `${text} ${row.app.name}`);
+    button.setAttribute('aria-label', needs ? `Switch to ${nameOf(needs)} for ${row.app.name}` : `${text} ${row.app.name}`);
     row.querySelector('.about').textContent = about ?? row.app.developer ?? '';
   }
 
@@ -215,7 +225,8 @@ export function showArchive(guest, { archive, symbols, env, device }, log, colle
         waiting.splice(opening ? 1 : 0, 0, { app, reply: new Response(before) });
       } else {
         log(`page: ${app.name} (${app.ipa_id}): ${e.stack}`);
-        say(asked, reason ? { text: 'Install', about: reason, disabled: true } : { text: 'Try Again', about: got ? 'Could not be installed' : 'Could not be downloaded' });
+        const needs = reason?.startsWith('Needs') && newest(device, devices);
+        say(asked, needs ? { text: 'Switch', about: reason, needs } : reason ? { text: 'Install', about: reason, disabled: true } : { text: 'Try Again', about: got ? 'Could not be installed' : 'Could not be downloaded' });
         await (await kept).delete(keyOf(asked));
       }
     }
@@ -304,6 +315,7 @@ export function showArchive(guest, { archive, symbols, env, device }, log, colle
     typing = setTimeout(start, TYPING_MS);
   };
   form.genre.onchange = now;
+  form.q.value = address().get('q') ?? '';
   form.onsubmit = (e) => {
     e.preventDefault();
     form.q.blur();
@@ -316,23 +328,27 @@ export function showArchive(guest, { archive, symbols, env, device }, log, colle
   installKept().catch(complain);
 }
 
-// The iPod in a box of its own, and the sheet's two heights: its header alone, or all that a playable iPod leaves.
-function layOut(side) {
+// The iPod in a box of its own, and the sheet's two heights: its header alone, or all that a playable iPod leaves. Without a
+// side, for a device that had no App Store, the iPod has the page.
+export function layOut({ name }, side) {
   const body = document.body, device = document.createElement('main'), inner = document.createElement('div'), glass = document.createElement('div');
-  const header = side.querySelector('header'), grabber = side.querySelector('#grabber'), input = side.querySelector('input');
   device.id = 'device';
   glass.id = 'glass';
   device.append(inner);
-  inner.append(glass, ...['home', 'hooks', 'more', 'menu'].map((id) => document.getElementById(id)));
+  inner.append(glass, ...['home', 'hooks', 'more', 'devices', 'menu'].map((id) => document.getElementById(id)));
   const screen = document.getElementById('screen');
   screen.role = 'img';
-  screen.ariaLabel = 'iPod';
-  glass.append(document.getElementById('shell'), screen, document.getElementById('failed'));
-  body.prepend(device, side);
+  screen.ariaLabel = name;
+  glass.append(...['shell', 'screen', 'coming', 'failed'].map((id) => document.getElementById(id)));
+  body.prepend(device, ...(side ? [side] : []));
   body.classList.add('with-archive');
+  body.classList.toggle('alone', !side);
   new ResizeObserver(() => requestAnimationFrame(() => dispatchEvent(new Event('resize')))).observe(glass);
 
-  let up = false, sheet = 0, drag;
+  if (!side) return;
+
+  const header = side.querySelector('header'), grabber = side.querySelector('#grabber'), input = side.querySelector('input');
+  let up = address().has('q'), sheet = 0, drag;
   const tall = () => visualViewport.height;
   const lowest = () => header.offsetHeight + parseFloat(getComputedStyle(side.querySelector('#list')).paddingBottom);
   const highest = () => {
