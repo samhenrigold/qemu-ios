@@ -215,7 +215,10 @@ put in the guest at the start: apps opened after that have it, SpringBoard keeps
 - Typing goes to the guest while one of its fields has the focus. A computer needs nothing for it; a phone shows its
   keyboard only for a tap, so it gets a button.
 - A copy in the guest reaches the page after the clipboard worker is up, 40 s after the guest booted.
-- `#open=com.apple.mobilesafari` in the address opens an app. R turns the iPod on a computer.
+- `#open=com.apple.mobilesafari` in the address opens an app.
+- On a phone that tells its tilt the picture stays put. Elsewhere it turns with the app in front: first as the app's
+  Info.plist says (ipa.mjs, facing()), then as the guest reports (SBGetUIOrientation). Many games never tell the guest,
+  and some name the wrong side, so neither is enough alone. The iPod is held the same way. R turns it by hand.
 - Out of sight, the page holds the machine. A test can define document.hidden and dispatch visibilitychange.
 
 ## Recommendation

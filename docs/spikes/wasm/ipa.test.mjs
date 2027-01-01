@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import test from 'node:test';
-import { appStream, refusal } from './ipa.mjs';
+import { appStream, facing, refusal } from './ipa.mjs';
 
 const zip = (code) => new Blob([execFileSync('python3', ['-c', `
 import io, struct, sys, zipfile
@@ -62,3 +62,18 @@ for (const [options, reason] of [
     assert.equal(await refusal(zip(`${executable}\nz.writestr('Payload/A.app/A', macho(${options})); z.writestr('Payload/A.app/a.png', 'x' * 5000)`), system), reason);
   });
 }
+
+test('which way up an app starts, from either kind of property list', async () => {
+  for (const format of ['XML', 'BINARY']) for (const [keys, turn] of [
+    [`UIInterfaceOrientation='UIInterfaceOrientationLandscapeRight'`, 90],
+    [`UIInterfaceOrientation='UIInterfaceOrientationLandscapeLeft', UISupportedInterfaceOrientations=['UIInterfaceOrientationPortrait']`, 270],
+    [`UISupportedInterfaceOrientations=['UIInterfaceOrientationLandscapeLeft', 'UIInterfaceOrientationLandscapeRight']`, 270],
+    [`UISupportedInterfaceOrientations=['UIInterfaceOrientationPortrait', 'UIInterfaceOrientationLandscapeRight']`, undefined],
+    [`UIInterfaceOrientation='UIInterfaceOrientationPortrait'`, undefined],
+    [`CFBundleName='\u00e9', CFBundleIconFiles=['a'] * 300`, undefined],
+  ]) {
+    const ipa = zip(`import plistlib
+z.writestr('Payload/A.app/Info.plist', plistlib.dumps(dict(CFBundleIdentifier='a.b', ${keys}), fmt=plistlib.FMT_${format}))`);
+    assert.deepEqual(await facing(ipa), { bundle: 'a.b', turn }, `${format} ${keys}`);
+  }
+});

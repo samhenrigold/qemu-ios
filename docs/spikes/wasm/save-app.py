@@ -6,7 +6,7 @@ A state saved with -icount needs it again, and STRETCH=2: a busy guest then runs
 land (from here on X and Y are those of a landscape screen, 480x320, its Home button to the right)
 pose:flat|upright  wait:SECONDS  home  shot:LABEL (LABEL.ppm beside the state)  put:FILE:MODE:GUEST-PATH  fetch:GUEST-PATH:FILE
 agent:OP (contrib/it-agent, its answer printed)  install:IPA
-run:GUEST-PATH (as root, its output printed)  nosave (only look, keep no state)."""
+run:GUEST-PATH[:ARGUMENT...] (as root, its output printed)  nosave (only look, keep no state)."""
 import atexit, base64, json, os, shutil, signal, socket, subprocess, sys, time
 
 start, name, binary = sys.argv[1:4]
@@ -175,7 +175,7 @@ OPS = {
     "fetch": fetch,
     "install": install,
     "agent": lambda *op: show(agent(":".join(op))),
-    "run": lambda path: show(agent("spawn", path.encode() + b"\0")),
+    "run": lambda *argv: show(agent("spawn", "".join(f"{a}\0" for a in argv).encode())),
     "nosave": lambda: None,
 }
 for step in steps:

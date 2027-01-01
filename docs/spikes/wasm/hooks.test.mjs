@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { edit, region, songPlist, webLink } from './hooks.mjs';
+import { edit, facingNext, region, songPlist, webLink } from './hooks.mjs';
 
 test('typing: what a key, a deletion, an accent and an emoji change', () => {
   assert.deepEqual(edit('.', '.a'), { remove: 0, add: 'a' });
@@ -31,4 +31,19 @@ test('a song: its name cannot add to the description', () => {
   assert.equal(filename, 'audio.mp3');
   assert.match(plist, /<string>A&#60;\/string&#62;&#60;key&#62;&#38; \.b<\/string>/);
   assert.match(plist, /<integer>1500</);
+});
+
+test('which way up: an app on its side from the start, what the guest says later, and a turn by hand', () => {
+  const sideways = new Map([['game', 90], ['other', 270]]), home = { turn: 0, degrees: 0, by: 'guest' };
+  const play = (was, ...reports) => reports.reduce((now, [front, degrees]) => facingNext(now, { front, degrees }, sideways), was).turn;
+  assert.equal(play(home, ['game', 0]), 90);
+  assert.equal(play(home, ['game', 0], ['game', 90]), 90);
+  assert.equal(play(home, ['game', 0], ['game', 270]), 270);
+  assert.equal(play(home, ['other', 0], [undefined, 0]), 0);
+  assert.equal(play(home, ['game', 0], ['notes', 0]), 0);
+  assert.equal(play(home, ['safari', 0], ['safari', 90], [undefined, 0]), 0);
+  const byHand = facingNext(home, { front: 'quiet', degrees: 0 }, sideways);
+  assert.equal(play({ ...byHand, turn: 90, by: 'hand' }, ['quiet', 0]), 90);
+  assert.equal(play({ ...byHand, turn: 90, by: 'hand' }, [undefined, 0]), 0);
+  assert.equal(play({ ...home, turn: 90 }, ['safari', 0]), 90);
 });

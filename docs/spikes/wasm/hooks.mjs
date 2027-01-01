@@ -43,6 +43,17 @@ export function webLink(text) {
   return { href: url.href, host, rest: url.pathname + url.search };
 }
 
+// Which way the picture is turned after a report. An app that says it runs on its side is turned by that at once, for some
+// never tell the guest, and the others only when they have loaded. What the guest then changes counts more. A turn by hand
+// lasts as long as the app it was made in.
+export function facingNext(was, { front, degrees }, sideways) {
+  const now = { ...was, front, degrees };
+  const told = degrees !== was.degrees;
+  if (front === was.front) return told ? { ...now, turn: degrees, by: 'guest' } : now;
+  if (sideways.has(front)) return { ...now, turn: sideways.get(front), by: 'app' };
+  return told || was.by !== 'guest' ? { ...now, turn: degrees, by: 'guest' } : now;
+}
+
 export function region({ timeZone, locale } = Intl.DateTimeFormat().resolvedOptions(), now = new Date()) {
   const { language, region = '' } = new Intl.Locale(locale);
   const { hourCycle } = new Intl.DateTimeFormat(locale, { hour: 'numeric' }).resolvedOptions();
@@ -161,16 +172,22 @@ export function connect(guest, M, { env }, log) {
   };
 
   // Which way up: page.html's fitScreen turns the picture by data-turn. A phone that tells its tilt is the iPod: the
-  // picture stays put on it, also when the browser turns the page. Otherwise the picture turns as the guest's interface
-  // does, and the iPod is held that way too, as in the Mac app.
-  let interfaceDegrees = 0, tilts = false, front, started;
+  // picture stays put on it, also when the browser turns the page. Otherwise the picture turns as facingNext() says, and
+  // the iPod is held that way too, as in the Mac app.
+  let facing = { turn: 0, degrees: 0, by: 'guest' }, tilts = false, started;
   const turn = () => {
-    const now = ((tilts ? screen.orientation?.angle ?? 0 : interfaceDegrees) + 360) % 360;
+    const now = tilts ? screen.orientation?.angle ?? 0 : facing.turn;
     if (`${now}` === (canvas.dataset.turn ?? '0')) return;
     canvas.dataset.turn = now;
     dispatchEvent(new Event('resize'));
   };
-  const hold = (degrees) => M._spike_live(97, 0, degrees > 180 ? degrees - 360 : degrees, 0);
+  const face = (next) => {
+    const turned = next.turn !== facing.turn;
+    if (turned || next.by !== facing.by) log(`page: ${next.front ?? 'Home'} turned ${next.turn} by ${next.by}`);
+    facing = next;
+    if (turned && !tilts) M._spike_live(97, 0, next.turn > 180 ? next.turn - 360 : next.turn, 0);
+    turn();
+  };
   addEventListener('devicemotion', function told({ accelerationIncludingGravity: gravity }) {
     if (gravity?.x == null) return;
     removeEventListener('devicemotion', told);
@@ -178,21 +195,17 @@ export function connect(guest, M, { env }, log) {
     turn();
   });
   screen.orientation?.addEventListener('change', turn);
-  let asked = 0;
   addEventListener('keydown', (e) => {
-    if (e.key === 'r' && !elsewhere(e.target) && !e.target.closest?.('#archive') && !tilts && !e.repeat && !e.metaKey && !e.ctrlKey) hold(asked = asked ? 0 : 90);
+    if (e.key !== 'r' || tilts || e.repeat || e.metaKey || e.ctrlKey || elsewhere(e.target) || e.target.closest?.('#archive')) return;
+    face({ ...facing, turn: { 0: 90, 90: 270 }[facing.turn] ?? 0, by: facing.front ? 'hand' : 'guest' });
   });
   const report = (text) => {
     if (!text) return;
     started ??= start().catch(failed('start'));
     const state = Object.fromEntries(text.split('\n').map((line) => [line.slice(0, line.indexOf(' ')), line.slice(line.indexOf(' ') + 1)]));
-    if (state.front !== front) link.hidden = true;
-    front = state.front;
+    if (state.front !== facing.front) link.hidden = true;
     const degrees = Number(state.uidegrees);
-    if (![0, 90, 180, -90].includes(degrees) || degrees === interfaceDegrees) return;
-    interfaceDegrees = degrees;
-    if (!tilts) hold(asked = (degrees + 360) % 360);
-    turn();
+    face(facingNext(facing, { front: state.front, degrees: [0, 90, 180, -90].includes(degrees) ? (degrees + 360) % 360 : facing.degrees }, guest.sideways));
   };
 
   const told = { report, link: showLink, text: wantText, copy: (text) => copied?.resolve(text) };

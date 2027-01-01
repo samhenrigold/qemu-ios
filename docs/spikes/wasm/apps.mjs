@@ -1,5 +1,5 @@
 // Installs apps in the running guest: contrib/it-agent answers, contrib/it-install takes the files.
-import { appStream } from './ipa.mjs';
+import { appStream, facing } from './ipa.mjs';
 
 // Where an app's file comes from: {copy} is its number on legacystore.app, {item} and {file} are archive.org's. Its answers
 // need a CORS header: archive.org's own downloads redirect and send none, only its /cors/ does.
@@ -15,6 +15,7 @@ export class Guest {
   #streams = 0;
   #taken = 0;
   #hasTool = false;
+  sideways = new Map();  // by an installed app's bundle, the degrees it is turned by if it starts on its side
 
   onAgent = (reply) => {
     const [, id, status, body] = /^(\S+) (-?\d+)\n(.*)$/s.exec(reply);
@@ -90,6 +91,8 @@ export class Guest {
         sent += line.length;
         this.send('b', line);
       });
+      const { bundle, turn } = await facing(ipa).catch(() => ({}));
+      if (turn) this.sideways.set(bundle, turn);
       for await (const { bytes } of appStream(ipa)) {
         for (let at = 0; at < bytes.length && !outcome;) {
           const n = Math.min(PIECE - filled, bytes.length - at);
