@@ -1,4 +1,6 @@
 #include "qemu/osdep.h"
+#include "qemu/doing.h"
+#include "exec/icount.h"
 #include "hw/arm/machines-qom.h"
 #include "hw/arm/it_iboot.h"
 #include "qapi/error.h"
@@ -28,7 +30,6 @@
 #include "ui/clipboard.h"
 #include "trace.h"
 #include "hw/trace-printf.h"
-#include "hw/arm/spike-probe.h"
 
 // The D1759 PMU raises this GPIO IRQ when a wake button (hold/menu) is pressed.
 // It lands in the same GPIO interrupt group the button code already drives.
@@ -1674,22 +1675,6 @@ static void ipod_touch_cancel_agent_request(Object *obj, const char *value, Erro
     ipod_agent_cancel(IPOD_TOUCH_MACHINE(obj)->agent, value);
 }
 
-/* A file for `it_install 1` to read (ipod_agent_stream): what the page hands over in pieces. */
-static void ipod_touch_set_agent_stream(Object *obj, const char *value, Error **errp)
-{
-    char *data;
-    gsize len;
-    g_autoptr(GError) err = NULL;
-
-    if (!g_file_get_contents(value, &data, &len, &err)) {
-        error_setg(errp, "%s", err->message);
-        return;
-    }
-    g_autoptr(GBytes) bytes = g_bytes_new_take(data, len);
-    ipod_agent_stream_open(IPOD_TOUCH_MACHINE(obj)->agent, 1);
-    ipod_agent_stream(IPOD_TOUCH_MACHINE(obj)->agent, bytes);
-}
-
 static char *ipod_touch_get_agent_result(Object *obj, Error **errp)
 {
     return ipod_agent_take_result(IPOD_TOUCH_MACHINE(obj)->agent);
@@ -1756,7 +1741,7 @@ static void ipod_touch_instance_init(Object *obj)
     object_property_add_uint64_ptr(obj, "rtc-epoch", &IPOD_TOUCH_MACHINE(obj)->rtc_epoch, OBJ_PROP_FLAG_READWRITE);
     ipod_agent_publish(IPOD_TOUCH_MACHINE(obj)->agent);
     object_property_add_str(obj, "agent-request", NULL, ipod_touch_set_agent_request);
-    object_property_add_str(obj, "agent-stream", NULL, ipod_touch_set_agent_stream);
+    object_property_add_str(obj, "agent-stream", NULL, ipod_agent_set_stream);
     object_property_add_str(obj, "agent-cancel", NULL, ipod_touch_cancel_agent_request);
     object_property_add_str(obj, "agent-result", ipod_touch_get_agent_result, NULL);
     object_property_add_str(obj, "agent-status", ipod_touch_get_agent_status, NULL);
@@ -2861,6 +2846,7 @@ static void ipod_touch_machine_init(MachineState *machine)
     clock_set_hz(nms->sysclk, 12000000ULL);
 
     nms->cpu = cpu;
+    doing_set(DOING_POWER, (uintptr_t)&nms->cpu->power_state);
     nms->nsas = nsas;
 
     // setup VICs
@@ -2924,6 +2910,12 @@ static void ipod_touch_machine_init(MachineState *machine)
     IPodTouchTimerState *timer_state = IPOD_TOUCH_TIMER(dev);
     nms->timer1 = timer_state;
     timer_state->dilation = nms->time_dilation;
+#ifdef EMSCRIPTEN
+    /* The rate of the counter: see s5l8900_st_update() for why only here. */
+    if (!timer_state->freq_hz && !icount_enabled()) {
+        timer_state->freq_hz = 6000000;
+    }
+#endif
     memory_region_add_subregion(sysmem, TIMER1_MEM_BASE, &timer_state->iomem);
     SysBusDevice *busdev = SYS_BUS_DEVICE(dev);
     sysbus_connect_irq(busdev, 0, s5l8900_get_irq(nms, S5L8720_TIMER1_IRQ));
@@ -3286,6 +3278,16 @@ static void ipod_touch_machine_init(MachineState *machine)
     // Init the light sensor
     I2CSlave *isl29003dl = i2c_slave_new("isl29003dl", 0x44);
     object_property_add_child(OBJECT(machine), "lightsensor", OBJECT(isl29003dl));
+#ifdef EMSCRIPTEN
+    /*
+     * 3.1.3 has each conversion interrupt it, 16 a second, and reads the result
+     * byte by byte: nearly all the interrupts of a guest at rest, for a light
+     * that never changes in a page. Once a second will do there.
+     */
+    if (!icount_enabled()) {
+        qdev_prop_set_uint32(DEVICE(isl29003dl), "steady", 16);
+    }
+#endif
     i2c_slave_realize_and_unref(isl29003dl, i2c_state->bus, &error_fatal);
     qdev_connect_gpio_out(DEVICE(isl29003dl), 0,
                           qdev_get_gpio_in(DEVICE(nms->sysic), GPIO_LIGHTSENSOR_IRQ));
@@ -3434,7 +3436,6 @@ static void ipod_touch_machine_init(MachineState *machine)
                                      ipod_touch_powerdown_tick, nms);
     nms->pwroff_phase = PWROFF_IDLE;
     qemu_register_powerdown_notifier(&ipod_touch_powerdown_notifier);
-    spike_probe_init();
 }
 
 static void ipod_touch_machine_class_init(ObjectClass *klass, const void *data)

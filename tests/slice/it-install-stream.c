@@ -6,6 +6,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <fts.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -89,5 +90,23 @@ int main(void)
         if (status >= 0) printf("taken: %s\n", refused[i]);
         assert(status < 0 && access("out", F_OK) && access("../out", F_OK));
     }
+    /* An app's own files take the place of what installd made, also where that is a link that leads elsewhere. */
+    assert(!receive("99 files.app\n3 - files.app/Documents/save/1\nabc2 - files.app/Library/Preferences/com.x.plist\nde1 - files.app/Library/Caches/no\nx.\n", 7));
+    assert(!mkdir("box", 0755) && give_files("files.app", "box") == -ENOTDIR);
+    assert(!mkdir("box/Library", 0755) && !mkdir("box/Library/Preferences", 0755) && !mkdir("elsewhere", 0755) && !symlink("../elsewhere", "box/Documents"));
+    close(open("elsewhere/stays", O_CREAT | O_WRONLY, 0644));
+    close(open("box/Library/Preferences/old", O_CREAT | O_WRONLY, 0644));
+    assert(!give_files("files.app", "box"));
+    holds("box/Documents/save/1", "abc", 0644);
+    holds("box/Library/Preferences/com.x.plist", "de", 0644);
+    holds("elsewhere/stays", "", 0644);
+    assert(access("box/Library/Preferences/old", F_OK) && access("box/Library/Caches", F_OK));
+
+    /* Notes that are there already stay. */
+    assert(!chdir("..") && !receive("9 files.app\n3 - files.app/Notes/notes.db\nold.\n", 7));
+    assert(!mkdir("Library", 0755) && !give_new("files.app", "Notes", "Library", "."));
+    holds("Library/Notes/notes.db", "old", 0644);
+    assert(!mkdir("files.app/Notes", 0755) && give_new("files.app", "Notes", "Library", ".") == -EEXIST);
+    holds("Library/Notes/notes.db", "old", 0644);
     return 0;
 }

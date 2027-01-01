@@ -90,13 +90,24 @@ Sizes:
 6. State: `save-home.py NAME build-native/qemu-system-arm` boots natively, waits for the lock screen, slides to
    unlock over QMP `input-send-event`, then runs `stop` and `migrate file:`. The resulting state loads in the wasm
    build under Node and in Chrome. The device set must match: no FFmpeg and no GLES bridge on both sides.
+   A state that a page downloads is a third smaller with its free memory zeroed: save-app.py with `put:it_empty:755:/var/tmp/it_empty
+   run:/var/tmp/it_empty:48:2` last (it_empty.c, built as contrib/it-install is). Keep the old state: what visitors saved
+   is on its NAND.
+   The Home states of 4.2.1 and 5.1.1 have a SpringBoard of their own (long-start.py). iOS ends an app that is not up 20 s
+   after its tap, and Minecraft PE takes 32 s and more in the page without recorded code; there it has 120 s. Home gets out
+   of a hung app meanwhile, and iOS's limits for leaving and closing are as they were: a hung app that is left still ends.
+   Apple's own switch, `SBNoWatchdogs`, takes those away too, and such an app then stays hung until the iPod restarts.
+   To make one: save-app.py with `fetch:/System/Library/CoreServices/SpringBoard.app/SpringBoard:FILE`, long-start.py, `put` with
+   755 to the same place, `run:/bin/launchctl:stop:com.apple.SpringBoard`, and after that the apps opened once, and it_empty.
 7. Browser: `bench.py launch NAME -- node run-chrome.mjs build-wasm/qemu-system-arm.mjs` runs `page.html` in
    headless Chrome with the Node runner's command line. A server on 127.0.0.1 sends COOP and COEP and serves only
    the files the command line names. The page loads the state and boot files into MEMFS first. It fetches the NAND
-   as the guest reads it, 16 pages at a time with synchronous requests, and keeps writes in the tab.
+   as the guest reads it, with synchronous requests of 64 pages, and keeps writes in the tab.
 8. The NAND over a slow line: every run leaves the pages its guest read in `nand.json`. `SPIKE_NAND=FILE` fetches those
-   in the background from the start, and the run adds its own; give it two or three runs of a scene, for no two read
-   the same. `NET=50:20` serves the NAND with a 50 ms round trip at 20 Mbit/s.
+   in the background once the saved state is there; give it the pages of two or three runs of a scene, for no two read the
+   same. `NET=50:20` serves the NAND with a 50 ms round trip at 20 Mbit/s, and `NET=50:20:all`
+   everything. `PACK=DIR` packs what a site would: the saved state comes in pieces of 4 MB, each a file of its own
+   (`/state/N`), for a range of a packed file can't be unpacked.
 
 ## The wasm TCG backend (qemu-wasm)
 
@@ -129,7 +140,15 @@ The wasm build draws the guest's GL with WebGL 2: gles-host.c as its ANGLE build
   every picture presented stayed allocated: 36 MB a second in Chrome 152.
 - A finished display frame goes to the page from the GPU; gles-host.c's "What the panel scans out" says when it is read
   back to guest memory. `webgl reads:` in stderr.log counts that by cause, `bridge call_ms` the vCPU's time in GL calls.
+  `IT_GLES_READBACK=1` sends every presented frame through guest memory instead, to compare.
 - States saved natively with the bridge (`GL=1 build-native.sh`) restore with their textures and contexts.
+- PVRTC goes to the page's GPU as it is where there is `WEBGL_compressed_texture_pvrtc`, which takes square powers of two
+  only; anything else is decoded, and everything with `IT_GLES_DECODE_PVRTC=1`. Saved states keep the compressed blocks, so
+  they load either way. Save an app's state again to shrink it: an older state holds its textures decoded, and they stay so.
+- A browser takes 75 to 200 ms for a shader it has not seen, and keeps it for later visits. `IT_WEBGL_RECORD=FILE` writes
+  down the shaders an app uses; `IT_WEBGL_PROGRAMS=FILE` has the page compile such a list, all at once, before the emulator
+  starts. Record again after a change to the shaders' text in gles-host-webgl.c. `IT_WEBGL_SALT=N` makes every shader
+  unseen, to measure a first visit.
 - `compare.py` draws a scene natively and in Chrome and compares every refresh. `IT_WEBGL_CHECK=1` asks WebGL for an
   error after each command. What WebGL cannot do is logged once and counted as `webgl:...` among the bridge's refusals.
 
@@ -146,6 +165,21 @@ Safari on an iPhone. Safari's page process may use 2 GB on an iPhone 15 Pro and 
   by hand, and see collect_garbage() (tcg/wasm64.c).
 - A profile with names: `__XPC_JSC_useJITDump=1 __XPC_JSC_jitDumpDirectory=$TMPDIR` in the environment writes a jitdump
   with the address of each function, for the addresses `sample` leaves unnamed.
+- `xcrun xctrace record --template 'CPU Counters' --attach PID` says what the vCPU waits for. In a Real Racing 2 race that
+  was code (about 40%) and data (a quarter); a fifth of its cycles or less did work. So fewer instructions bring little,
+  and what counts is how much code and how many cache lines a run through a few thousand blocks touches.
+- A tail call costs 5 to 8 ns, most of it a chain of signing, storing, loading and checking the return address. Returning
+  to a loop that calls the next function costs 3 to 4 (out_run() in tcg/wasm64.c).
+- It ignores branch hints, and lays both ways of an `if` in front of what follows it, whichever is the rare one.
+- A memory access at a constant address takes an instruction more in the optimized tier than in the one before.
+- It optimizes a function after 50,000 / 15 calls (Options::thresholdForOMGOptimizeAfterWarmUp); the source of January 2027
+  counts up to 240 a call instead of 15, by the function's size. Compiled code and that count belong to a module, not to
+  its instances: calls in one worker optimize a function for another that was sent the same module.
+- Tried without gain on a quiet Mac: that many calls ahead of time (one run of Real Racing 2); and, in Cube Runner too,
+  the slow paths of accesses in a module of their own, as WebKit copies a function into a caller that calls it in 0.3% of its runs, but not
+  from another module; one exit for all blocks of a function.
+- Time builds with nothing else running, or next to a load that is always the same: a busy Mac, which takes cache away from
+  the page, made the vCPU's time 1.6 times as long, and the calls ahead of time looked like a gain of 7 to 14% there.
 
 ## Coroutines
 
@@ -170,15 +204,26 @@ only has to move them. `save-app.py ... install:IPA` does the same natively. app
 from.
 - The requests go from the page to contrib/it-agent through `spike_send` (hw/arm/spike-probe.c); nothing waits for them.
 - What the guest writes stays in the tab's memory, a NAND page at a time (paged-file.mjs).
-- A recorded block set is good after an install for everything but the app itself and what it loads first, if it was
-  recorded from the same saved state: blocks are found by physical address.
+- Home's set is compiled in the guest's idle moments. 5.1.1 has too few of them in its first three seconds, and a touch then
+  waited a second instead of 0.2: `IT_TB_PRELOAD_NOW=1` has it all compiled before the guest goes on, for a first touch that
+  is slower in the first half second. 3.1.3 and 4.2.1 are better off without.
+- Recorded blocks (accel/tcg/tb-trace.c) are compiled before they are needed. `record.sh` makes them all: Home's set
+  (`IT_TB_PRELOAD`), a set for each app beside it, and those of saved states. A page of code is found by its address and
+  content, so a set is good for any device state. The page asks for `/sets/SHA1.tbs`, by the SHA-1 of the app's executable
+  (`SETS=DIR`), and for `SHA1.jsonl`, its WebGL programs, and hands the blocks over once the app is installed: what is in memory is then compiled while the iPod has nothing
+  to do and the page is seen, before the app is opened. `SHA1.nand.json` names the pages of the system that the app reads:
+  they are fetched while it is installed, those of Home's list (`SPIKE_NAND`, which play.sh passes) before that, and neither
+  while an app downloads. For an app without a list `common.nand.json` comes instead, once, which is what all the recorded ones read. A list fits only the NAND it was recorded with.
+  What a site stores is files: the NAND in runs of 64 pages (`/nand/N`), and the pages a list names, 256 in a piece
+  (`SHA1.nand.json.N`), each packed by itself (paged-file.mjs, runFile and listFile). Home's 17.6 MB are 5.4 that way. Files from before 2027 do not load, and the log says so.
 
 ## Sound
 
 `-audio webaudio,timer-period=5000` (run.sh: `AUDIO=`) plays through the page. audio/webaudio.c overwrites a ring in shared
 memory and never waits; audio-worklet.mjs stays 25 ms behind the newest frame, starts a stream again after it ran dry,
 and jumps ahead when more than 70 ms has gathered. The browser starts the page's audio at the first tap or key; what the
-guest played before that is not caught up on. The audio context runs at the guest's 44.1 kHz, so nothing resamples it here.
+guest played before that is not caught up on. After 5 s without a sound the context is suspended, and the
+guest's next sound resumes it. The audio context runs at the guest's 44.1 kHz, so nothing resamples it here.
 - Compressed sound: deps.sh builds FFmpeg 9.0.1's AAC, MP3 and ALAC decoders alone, LGPL 2.1 or later as configured. A
   release has to carry COPYING.LGPLv2.1 and contrib/ffmpeg/alac-several-frames.patch. No encoder (voice memos), no H.264.
 - States: this build loads states saved without FFmpeg, and its own load in a build without FFmpeg until a compressed
@@ -198,7 +243,20 @@ archive`: all of legacystore.app beside the iPod (archive.mjs, archive.css), and
   or needs a library, class or block runtime that 3.1.3 lacks.
 - Some builds say that they run on 3.1 and need iOS 4 (Doodle Jump 3.6.1). In place of one, the newest build that asks for
   an older iOS is installed, and its row says which version that is.
-- Installed apps come back on the next visit, without what they saved.
+- Installed apps come back on the next visit, with what they saved (the next section).
+
+## Keeping the iPod between visits
+
+keep.mjs (SPIKE_KEEP=1, as play.sh's archive and devices have it) keeps a device in the browser's private files when the page
+is hidden and when the visitor rests. It loads again in the build and the saved state it was made with, and in no other.
+- **A new build:** the apps come back by themselves, and rescue.mjs gives them what they had saved. It reads that from the
+  old device's disk: what the visitor's browser has of it, over the disk of the saved state the device came from.
+- **So a site has to keep every saved state's disk that it ever served, for good, and serve it at /ID/nand,** where ID is the
+  SHA-256 of its state.bin, which each save names as `home`. Without it nothing can be read, and what visitors' apps had
+  saved is lost. `DISKS=DIR` is that directory here (run-chrome.mjs): page-home-NAME with state.bin and nand. Before
+  `home` was in a save, there was `identity` alone, build and state together: for those DIR needs the build too, build-NAME.
+- Only the iPod touch 2G's storage can be read this way. Settings and the order of icons are not brought over:
+  the system has read them by then, and writes them itself.
 
 ## Loading the page again
 
@@ -206,6 +264,34 @@ WebKit keeps the emulator's memory when its page is loaded again in the same tab
 three reloads, and as much a minute later. iOS ends a page at 2 GB. So that load goes through /again, which has no
 Cross-Origin-Opener-Policy: each way is then another browsing context group, for which WebKit takes a new process, and the
 old one ends. A site has to serve such a page too, without that header. It keeps the address's fragment.
+
+## Devices
+
+`play.sh BUILD devices` serves every prepared device from one port, with machine.py's description of each. devices.mjs has the
+choice: `#device=n18ap-9B206` in the address shows that one, without it the first is shown (the iPod touch 2G with 3.1.3).
+Another device is a new page, through /again. `#open=BUNDLE` and `#q=SEARCH` go with it.
+- A device without an App Store (1.0, 1.1.4) has no list. A search goes on with what only another device here runs, and its
+  button switches there.
+- What a device lacks is not offered: typing, files, volume, shake.
+- The choice is beside the three dots, or beside Home where there's no drawn body: there with its kind and version only, and
+  not while the Keyboard has that place.
+- Until the iPod is there, its place has a dimmed picture that takes no touches: `/ID/home.png`, which a site makes from the
+  screen.ppm beside the saved state, or for a kept device the last one it showed, from its save. The bar over it follows
+  the bytes of all that is needed to start (the manifest's `bytes`).
+- To add one: a saved state NAME-home as save-home.py makes it, its board in machine.py, and a body in controls.mjs (BODIES)
+  and archive.css, or none.
+
+## Controls
+
+controls.mjs is the iPod in the visitor's hands.
+- Up to five fingers touch. On a computer the trackpad's pinch is two fingers around the pointer (also the mouse's wheel
+  with Ctrl), and its scroll is one finger that drags: the browser doesn't tell when the fingers leave, so ever smaller
+  steps at speed count as that, and the guest's own inertia takes over.
+- H is Home, L sleep, + and - the volume, S a shake, the arrow keys tilt, R turns. The first iPhone has its ring switch. A phone is
+  tilted and shaken itself: the iPod reads what the phone's accelerometer does, and a shake as one that 3.1.3 takes.
+- With a mouse and enough room the iPod is drawn around its picture, and its own buttons work. Otherwise Home stands below
+  or beside it and the rest is behind the button with three dots, where the screenshot is too.
+- A sleeping iPod keeps its last picture. The machine tells the page that the backlight is off, and the page shows it black.
 
 ## Hooks
 
@@ -253,6 +339,17 @@ server. Without it the emulator has no network card, the page makes no network, 
 - The web of 2010: web.archive.org answers plain programs with 429 and names them as bots since September 2026 (blog.archive.org, "An update on
   Wayback Machine access"). It publishes no rate and no rule for a relay, and a relay is one address for all visitors. So ask
   info@archive.org before a site uses it. Here `archive()` is tested against made-up answers only, and rests after a 429 for as long as it is told.
+
+## A kept iPod and a new build
+
+keep.mjs keeps a visitor's iPod for the build and the Home state it came from, so another of either starts afresh. A build
+with `saves-as.wasm` beside it, a copy of an older build's qemu-system-arm.wasm, takes that one's iPods, and the older one
+takes its. That is allowed only if since then
+- no device's vmstate changed, nor what the GL bridge, the NAND's controller and spike-keep.c write, and
+- the board's devices and memory are the same.
+
+The Home state needs no care: another one still makes another iPod. A third build gets the first one's wasm again, not the
+second's. Try it both ways before it goes out.
 
 ## Recommendation
 

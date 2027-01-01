@@ -1,5 +1,5 @@
 /* Exercise production armv7/A6 hypercall dispatchers (ipad1, s5l8920, s5l8950)
- * for it_typein UI calls (QC_UI_POLL..QC_AG_UI_ROUTE): every board routes them
+ * for it_typein UI calls (QC_UI_POLL..QC_AG_UI_ROUTE, QC_UI_LINK) and it_install's: every board routes them
  * to ipod_agent_call instead of refusing with EPERM/ENOSYS, and QC_AG_UI_ROUTE
  * supplies a fresh random cookie candidate.
  * SLICE hw/arm/ipad1.c fn ipad1_qemu_call
@@ -34,6 +34,9 @@ enum {
     QC_UI_WRITE = 0x168,
     QC_UI_DONE = 0x169,
     QC_AG_UI_ROUTE = 0x16a,
+    QC_AG_STREAM_READ = 0x16b,
+    QC_AG_STREAM_DONE = 0x16c,
+    QC_UI_LINK = 0x16d,
     QC_ERR_ENOSYS = 78,
     QEMU_CLOCK_REALTIME = 0,
 };
@@ -154,7 +157,7 @@ static void check_dispatcher(const char *name,
 {
     CPUARMState env = {0};
     const uint32_t ops[] = {
-        QC_UI_POLL, QC_UI_READ, QC_UI_WRITE, QC_UI_DONE, QC_AG_UI_ROUTE
+        QC_UI_POLL, QC_UI_READ, QC_UI_WRITE, QC_UI_DONE, QC_AG_UI_ROUTE, QC_AG_STREAM_READ, QC_AG_STREAM_DONE, QC_UI_LINK
     };
     for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
         agent_calls = 0;

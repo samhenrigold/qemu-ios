@@ -1,20 +1,20 @@
 // node --test paged-file.test.mjs
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { drainOps, Nand, PAGE, pageAt, placeOf, RUN } from './paged-file.mjs';
+import { drainOps, fetchListed, fetchRun, LISTED, listFile, Nand, pageAt, placeOf, RUN, runFile } from './paged-file.mjs';
 
-const CHIPS = 4, size = 512 * PAGE;
+const PAGE = 2048 + 64, CHIPS = 4, size = 512 * PAGE;
 const source = Uint8Array.from({ length: size }, (_, i) => i * 31 + (i >> 8));
 const chipPage = (chip, page) => source.slice(page * PAGE, (page + 1) * PAGE).map((b) => b ^ (chip * 85));
 
 function nand(limit) {
   const fetched = [];
-  const n = new Nand(CHIPS, size, limit, (first) => {
-    fetched.push(first / RUN);
+  const n = new Nand(CHIPS, size, limit, (number) => {
+    fetched.push(number);
     const run = new Uint8Array(RUN * PAGE);
-    for (let i = 0; i < RUN; i++) run.set(chipPage(...pageAt(CHIPS, first + i)), i * PAGE);
+    for (let i = 0; i < RUN; i++) run.set(chipPage(...pageAt(CHIPS, number * RUN + i)), i * PAGE);
     return run;
-  });
+  }, PAGE);
   return { n, fetched };
 }
 
@@ -34,7 +34,7 @@ test('every page has one place, and pages the guest reads in a row have places i
 });
 
 test('matches plain buffers with few pages kept', () => {
-  const { n } = nand(20);
+  const { n } = nand(70);
   const want = [0, 1, 2, 3].map((c) => Int8Array.from(source, (b) => b ^ (c * 85)));
   const ops = want.map((_, c) => n.ops(c));
   let seed = 1;
@@ -51,7 +51,7 @@ test('matches plain buffers with few pages kept', () => {
     }
   }
   assert.equal(ops[0].read(null, new Int8Array(8), 0, 8, size), 0);
-  assert.ok(n.held.size <= 20);
+  assert.ok(n.held.size <= 70);
 });
 
 test('fetches only what is not there', () => {
@@ -65,7 +65,7 @@ test('fetches only what is not there', () => {
   read(1, 0);
   read(3, 129);
   assert.deepEqual(fetched, [0]);
-  assert.deepEqual([...n.read], [[0, 0], [1, 300], [1, 0], [3, 129]].map((p) => placeOf(CHIPS, ...p)));
+  assert.deepEqual([...n.read], [[1, 300], [1, 0], [3, 129]].map((p) => placeOf(CHIPS, ...p)));
 });
 
 test('erased pages share their zeroes, and writing into one leaves the others', () => {
@@ -79,16 +79,89 @@ test('erased pages share their zeroes, and writing into one leaves the others', 
   assert.deepEqual(fetched, []);
 });
 
-test('drains a file read in order, and refuses to go back', () => {
-  const chunks = [source.slice(0, 5), source.slice(5, 5000), source.slice(5000, 5001), source.slice(5001, 9000)];
-  const ops = drainOps(chunks), heap = new Int8Array(new SharedArrayBuffer(9000));
-  assert.equal(ops.read(null, heap, 0, 3, 0), 3);
-  assert.equal(chunks.length, 4);
-  assert.equal(ops.read(null, heap, 3, 4998, 3), 4998);
-  assert.equal(chunks.length, 1);
-  assert.throws(() => ops.read(null, heap, 0, 1, 0));
-  assert.equal(ops.read(null, heap, 5001, 9000, 5001), 3999);
-  assert.equal(ops.read(null, heap, 0, 10, 9000), 0);
-  assert.deepEqual(Uint8Array.from(heap), source.slice(0, 9000));
-  assert.equal(chunks.length, 0);
+test('reads a file in order while it downloads, a few pieces ahead and no more', async () => {
+  const size = 50e6, whole = Uint8Array.from({ length: size }, (_, i) => i * 31 + (i >> 12)), heap = new Uint8Array(size);
+  let collected = 0;
+  const fetched = [], again = new Error('again'), turn = () => new Promise((done) => setTimeout(done));
+  const ops = drainOps(size, async (start, end) => {
+    fetched.push(start);
+    return whole.slice(start, end);
+  }, () => collected++, () => again);
+  assert.throws(() => ops.read(null, heap, 0, 3, 0), again);
+  await turn();
+  const ahead = fetched.length;
+  let at = 0;
+  for (let waits = 0; at < size;) {
+    try {
+      at += ops.read(null, heap, at, 32768 + 5, at);
+    } catch (e) {
+      assert.equal(e, again);
+      assert.ok(waits++ < 100);
+      await turn();
+    }
+    assert.ok(fetched.at(-1) <= at + ahead * 4 * 2 ** 20);
+  }
+  assert.ok(Buffer.from(heap).equals(Buffer.from(whole)));
+  assert.equal(collected, 3);
+  assert.equal(ops.read(null, heap, 0, 10, size), 0);
+  assert.throws(() => ops.read(null, heap, 0, 1, 0), /gone/);
+});
+
+test('a run whose pages start with a byte order mark comes whole, and another length is refused', () => {
+  let file;
+  globalThis.XMLHttpRequest = class {
+    open() {}
+    overrideMimeType() {}
+    send() {
+      const [a, b, c] = file, utf = a === 0xfe && b === 0xff ? 'utf-16be' : a === 0xff && b === 0xfe ? 'utf-16le' : a === 0xef && b === 0xbb && c === 0xbf ? 'utf-8' : null;
+      this.status = 200;
+      this.responseText = utf ? new TextDecoder(utf).decode(file) : Array.from(file, (v) => String.fromCharCode(v < 128 ? v : 0xf700 + v)).join('');
+    }
+  };
+  for (const start of [[], [0xfe, 0xff], [0xff, 0xfe], [0xef, 0xbb, 0xbf]]) {
+    const pages = source.slice(0, RUN * PAGE);
+    pages.set(start);
+    file = runFile(pages);
+    assert.deepEqual(fetchRun('/nand/0', PAGE), pages);
+  }
+  file = file.subarray(1);
+  assert.throws(() => fetchRun('/nand/0', PAGE), /bytes/);
+});
+
+test('the pages of a list come ahead, never in place of a write, and wait while the line is taken', async () => {
+  const { n, fetched } = nand(2000), heap = new Int8Array(PAGE).fill(7), list = [900, 3, 0, ...Array.from({ length: 2 * LISTED }, (_, i) => 1000 + i)], asked = [];
+  let taken = true;
+  n.ops(0).write(null, heap, 0, PAGE, 0);  // place 0
+  const done = fetchListed(n, async (piece) => {
+    asked.push(piece);
+    return listFile(list, piece, (place) => chipPage(...pageAt(CHIPS, place)));
+  }, () => taken);
+  await new Promise((later) => setTimeout(later, 20));
+  assert.deepEqual(asked, []);
+  taken = false;
+  assert.equal(await done, list.length);
+  assert.deepEqual(asked, [0, 1, 2]);
+  assert.equal(n.page(0)[0], 7);
+  for (const place of list.filter(Boolean)) assert.deepEqual(n.page(place), chipPage(...pageAt(CHIPS, place)));
+  assert.deepEqual(fetched, []);
+});
+
+test('a piece that is cut short, or names pages that are not there, leaves nothing behind', async () => {
+  const good = listFile([1, 2], 0, () => new Uint8Array(PAGE)), high = good.slice(), many = good.slice();
+  new Uint32Array(high.buffer, 0, 2)[1] = CHIPS * 512;
+  new Uint32Array(many.buffer, 0, 1)[0] = 1000;
+  for (const piece of [good.subarray(0, 2000), new Uint8Array(4), new Uint8Array(0), high, many]) {
+    const { n } = nand(100);
+    await assert.rejects(fetchListed(n, async () => piece, () => false));
+    assert.equal(n.held.size, 0);
+  }
+});
+
+test('what came ahead stays until it is read, and what was read goes first', async () => {
+  const { n, fetched } = nand(3 * RUN), list = Array.from({ length: RUN }, (_, i) => 10 * RUN + i);
+  await fetchListed(n, async () => listFile(list, 0, (place) => chipPage(...pageAt(CHIPS, place))), () => false);
+  for (const run of [0, 1, 2, 3, 4, 5]) assert.deepEqual(n.page(run * RUN + 5), chipPage(...pageAt(CHIPS, run * RUN + 5)));
+  assert.deepEqual(n.page(10 * RUN), chipPage(...pageAt(CHIPS, 10 * RUN)));
+  assert.deepEqual(fetched, [0, 1, 2, 3, 4, 5]);
+  assert.ok(n.held.size + n.unread.size <= 3 * RUN);
 });

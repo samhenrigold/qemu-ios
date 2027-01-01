@@ -1,5 +1,5 @@
 /*
- * OpenGL ES 1.1 on WebGL 2, for the GL bridge in a browser (gles-host.c, as its ANGLE build sees it).
+ * OpenGL ES 1.1 on WebGL 2 (and 2.0: gles-host-webgl-es2.c.inc), for the GL bridge in a browser (gles-host.c, as its ANGLE build sees it).
  *
  * WebGL has no fixed function and no share groups, so each guest context is a struct here: its calls only change that
  * struct, and a draw turns it into a shader variant, a block of uniforms and vertices. What WebGL has to do goes into
@@ -10,6 +10,8 @@
  * Copyright (c) 2026 the qemu-ios contributors.
  */
 #include "qemu/osdep.h"
+#include "qemu/collect.h"
+#include "qemu/doing.h"
 #include "qemu/thread.h"
 #include "qemu/units.h"
 #include "qemu/bitops.h"
@@ -25,6 +27,7 @@
 
 #define UNITS       8       /* what a state saved on the Mac holds */
 #define DRAW_UNITS  2       /* what the shaders sample: an MBX has no more */
+#define ES2_ATTRIBS 16
 #define MV_DEPTH    32
 #define AUX_DEPTH   4
 #define MAX_LEVELS  13
@@ -35,14 +38,16 @@
 
 /* ------------------------------------------------------------------ commands to the WebGL thread */
 
+typedef struct { GLenum func, op[3]; GLint ref; GLuint mask, write; } Stencil;
+#define PLAIN_STENCIL { GL_ALWAYS, { GL_KEEP, GL_KEEP, GL_KEEP }, 0, ~0u, ~0u }
+
 /* Fixed-function raster state WebGL shares with ES 1.1. All words, so two are equal when their bytes are. */
 typedef struct {
     GLint viewport[4], scissor[4];
     GLfloat depth_range[2], offset[2];
     GLenum blend[4], equation[2], depth_func, cull, front;
-    GLenum stencil_func, stencil_op[3];
-    GLint stencil_ref;
-    GLuint stencil_mask, stencil_write;
+    Stencil stencil[2];     /* front, back: one in ES 1.1 */
+    GLfloat blend_color[4]; /* ES 2.0's */
     uint32_t on;            /* RASTER_* */
 } Raster;
 enum {
@@ -88,21 +93,23 @@ QEMU_BUILD_BUG_ON(U_AMBIENT != 34 || U_DIFFUSE != 35);     /* vertex_lighting sp
 
 typedef struct { GLfloat pos[4], color[4], tex[DRAW_UNITS][4], normal[3]; } Vertex;
 
-enum { C_RASTER, C_DRAW, C_CLEAR, C_TEX_IMAGE, C_TEX_SUB, C_TEX_PARAM, C_TEX_DELETE, C_MIPMAP, C_COPY, C_RB_STORAGE,
-       C_RB_DELETE, C_FBO, C_FBO_DELETE, C_READ, C_PRESENT };
+enum { C_RASTER, C_DRAW, C_CLEAR, C_TEX_IMAGE, C_TEX_PACKED, C_TEX_SUB, C_TEX_PARAM, C_TEX_DELETE, C_MIPMAP, C_COPY, C_RB_STORAGE,
+       C_RB_DELETE, C_FBO, C_FBO_DELETE, C_READ, C_PRESENT, C_LINK, C_LINKED, C_PROGRAM_DELETE, C_UNIFORM, C_DRAW2, C_NONE };
 typedef struct { uint32_t op, size; } Cmd;
 typedef struct { Cmd c; Raster raster; } CRaster;
 typedef struct { Cmd c; Key key; GLuint fbo, tex[DRAW_UNITS]; GLenum mode; uint32_t first, count, nu; bool indexed;
                  GLfloat u[][4]; } CDraw;
 typedef struct { Cmd c; GLuint fbo; GLbitfield mask; GLfloat color[4], depth; GLint stencil; } CClear;
 typedef struct { Cmd c; GLuint id; GLint level, x, y; GLsizei w, h; uint8_t *rgba; } CTex;
+typedef struct { Cmd c; GLuint id; GLint level; GLenum format; GLsizei w, h, size; uint8_t *data; } CPacked;
 typedef struct { Cmd c; GLuint id; GLint p[5]; } CTexParam;
 typedef struct { Cmd c; GLuint id; } CId;
-typedef struct { Cmd c; GLuint fbo, tex; GLint level, xo, yo, x, y; GLsizei w, h; } CCopy;
+typedef struct { Cmd c; GLuint fbo, from, tex; GLint level, xo, yo, x, y; GLsizei w, h; } CCopy;    /* from: a texture, in place of fbo */
 typedef struct { Cmd c; GLuint id; GLenum format; GLsizei w, h; } CStorage;
 typedef struct { Cmd c; GLuint id, color, depth, stencil; GLint level; bool texture; } CFbo;
 typedef struct { Cmd c; GLuint fbo, tex; GLint x, y; GLsizei w, h; uint8_t *rgba; } CRead;
-typedef struct { Cmd c; GLuint tex; bool flip; uint8_t *lut; double at; uint32_t *hash; } CPresent;
+typedef struct { GLuint tex; GLint place[4], how[4]; } Plane;    /* x, y, w, h; rotation, flip */
+typedef struct { Cmd c; Plane planes[2]; uint8_t *lut; double at; uint32_t *hash; } CPresent;
 
 typedef struct {
     GByteArray *cmds, *verts;
@@ -117,7 +124,8 @@ static QemuCond done_cond;
 static pthread_t webgl_thread;
 static em_proxying_queue *webgl_queue;
 static GLuint next_id;          /* our own names of WebGL objects, 0 for none */
-static bool check_errors;
+static bool check_errors, record_pipelines, has_pvrtc;
+static int salt;               /* IT_WEBGL_SALT=N: programs no cache has seen, as on a first visit */
 static struct {
     uint64_t draws, batches, presents, programs, reads, causes[READ_CAUSES];
     double exec_ms, compile_ms, read_wait_ms, throttle_ms, call_ms;
@@ -139,9 +147,12 @@ static void webgl_wait(uint64_t seq, double *ms)
 {
     double t0 = emscripten_get_now();
 
+    Doing before = doing(DOING_GRAPHICS);
+
     qemu_mutex_lock(&done_lock);
     while (finished < seq) qemu_cond_wait(&done_cond, &done_lock);
     qemu_mutex_unlock(&done_lock);
+    doing(before);
     *ms += emscripten_get_now() - t0;
 }
 
@@ -178,6 +189,7 @@ typedef struct {
     uint32_t levels;        /* which levels have an image */
     unsigned base;
     GLint min, mag, wrap_s, wrap_t, max_level;
+    bool packed;            /* PVRTC in WebGL too */
     bool gen_mipmap, sent;  /* sent: the parameters above are WebGL's */
 } Tex;
 typedef struct { GLuint id; GLint w, h; GLenum format; } Rb;
@@ -185,10 +197,11 @@ typedef struct { GLenum type; GLuint name; GLint level; } Attach;
 typedef struct { GLuint id; Attach at[3]; bool dirty; } Fbo;    /* at: color, depth, stencil */
 
 /* Framebuffers belong to the group too, as they do on the Mac's GL, whose saved states name them so. */
-typedef struct { unsigned refs; GHashTable *tex, *rb, *fbo; } Group;
+typedef struct { unsigned refs; GHashTable *tex, *rb, *fbo, *glsl; } Group;     /* glsl: ES 2.0's shaders and programs */
 
 typedef struct { const uint8_t *p; GLint size, stride; GLenum type; bool on; } Array;
 typedef struct { GLfloat m[MV_DEPTH][16]; int depth; } Stack;
+typedef struct { Array array; bool normalized; unsigned bytes; GLfloat constant[4]; } Attrib;
 
 typedef struct {
     bool on;
@@ -227,6 +240,9 @@ struct Es1Context {
     unsigned active, client;
     Array vertex, colors, normals;
     GLuint fbo, rb;
+    bool es2;
+    GLuint program;
+    Attrib attrib[ES2_ATTRIBS];
 };
 
 static Es1Context *es;
@@ -276,9 +292,12 @@ static void stack_reset(Stack *s) { s->depth = 1; memcpy(s->m[0], identity, size
 
 static const GLfloat white[4] = { 1, 1, 1, 1 }, black[4] = { 0, 0, 0, 1 };
 
-Es1Context *es1_create(Es1Context *share)
+Es1Context *es1_create(Es1Context *share, bool es2)
 {
     Es1Context *c = g_new0(Es1Context, 1);
+
+    c->es2 = es2;
+    for (int i = 0; i < ES2_ATTRIBS; i++) c->attrib[i].constant[3] = 1;
 
     if (share) {
         c->group = share->group;
@@ -292,8 +311,7 @@ Es1Context *es1_create(Es1Context *share)
     }
     c->raster = (Raster){ .depth_range = { 0, 1 }, .blend = { GL_ONE, GL_ZERO, GL_ONE, GL_ZERO },
         .equation = { GL_FUNC_ADD, GL_FUNC_ADD }, .depth_func = GL_LESS, .cull = GL_BACK, .front = GL_CCW,
-        .stencil_func = GL_ALWAYS, .stencil_op = { GL_KEEP, GL_KEEP, GL_KEEP }, .stencil_mask = ~0u,
-        .stencil_write = ~0u, .on = RASTER_COLOR | RASTER_DEPTH_WRITE };
+        .stencil = { PLAIN_STENCIL, PLAIN_STENCIL }, .on = RASTER_COLOR | RASTER_DEPTH_WRITE };
     c->clear_depth = c->line_width = c->point_size = c->sample_value = 1;
     c->alpha_func = GL_ALWAYS;
     c->shade = GL_SMOOTH;
@@ -347,6 +365,7 @@ void es1_destroy(Es1Context *c)
         g_hash_table_destroy(c->group->tex);
         g_hash_table_destroy(c->group->rb);
         g_hash_table_destroy(c->group->fbo);
+        if (c->group->glsl) g_hash_table_destroy(c->group->glsl);
         g_free(c->group);
     }
     if (es == c) es = NULL;
@@ -555,30 +574,47 @@ void es1_glAlphaFunc(GLenum func, GLfloat ref)
 {
     if (compare_ok(func)) { es->alpha_func = func; es->alpha_ref = clamp01(ref); }
 }
-void es1_glStencilFunc(GLenum func, GLint ref, GLuint mask)
+static bool has_face(GLenum face, int i) { return face == GL_FRONT_AND_BACK || face == (i ? GL_BACK : GL_FRONT); }
+static bool face_ok(GLenum face)
 {
-    if (!compare_ok(func)) return;
-    es->raster.stencil_func = func;
-    es->raster.stencil_ref = ref;
-    es->raster.stencil_mask = mask;
+    if (has_face(face, 0) || has_face(face, 1)) return true;
+    fail(GL_INVALID_ENUM);
+    return false;
 }
-void es1_glStencilMask(GLuint mask) { es->raster.stencil_write = mask; }
-void es1_glStencilOp(GLenum f, GLenum zf, GLenum zp)
+static void stencil_func(GLenum face, GLenum func, GLint ref, GLuint mask)
+{
+    if (!face_ok(face) || !compare_ok(func)) return;
+    for (int i = 0; i < 2; i++) {
+        Stencil *s = &es->raster.stencil[i];
+        if (has_face(face, i)) *s = (Stencil){ func, { s->op[0], s->op[1], s->op[2] }, ref, mask, s->write };
+    }
+}
+static void stencil_mask(GLenum face, GLuint mask)
+{
+    if (!face_ok(face)) return;
+    for (int i = 0; i < 2; i++) if (has_face(face, i)) es->raster.stencil[i].write = mask;
+}
+static void stencil_op(GLenum face, GLenum f, GLenum zf, GLenum zp)
 {
     GLenum op[3] = { f, zf, zp };
 
+    if (!face_ok(face)) return;
     for (int i = 0; i < 3; i++) {
         if (op[i] != GL_KEEP && op[i] != GL_ZERO && op[i] != GL_REPLACE && op[i] != GL_INCR && op[i] != GL_DECR &&
             op[i] != GL_INVERT && op[i] != GL_INCR_WRAP && op[i] != GL_DECR_WRAP) { fail(GL_INVALID_ENUM); return; }
     }
-    memcpy(es->raster.stencil_op, op, sizeof(op));
+    for (int i = 0; i < 2; i++) if (has_face(face, i)) memcpy(es->raster.stencil[i].op, op, sizeof(op));
 }
+void es1_glStencilFunc(GLenum func, GLint ref, GLuint mask) { stencil_func(GL_FRONT_AND_BACK, func, ref, mask); }
+void es1_glStencilMask(GLuint mask) { stencil_mask(GL_FRONT_AND_BACK, mask); }
+void es1_glStencilOp(GLenum f, GLenum zf, GLenum zp) { stencil_op(GL_FRONT_AND_BACK, f, zf, zp); }
 void es1_glBlendFuncSeparate(GLenum s, GLenum d, GLenum sa, GLenum da)
 {
     GLenum f[4] = { s, d, sa, da };
 
     for (int i = 0; i < 4; i++) {
-        if (f[i] > GL_ONE && (f[i] < GL_SRC_COLOR || f[i] > GL_SRC_ALPHA_SATURATE)) { fail(GL_INVALID_ENUM); return; }
+        if (f[i] > GL_ONE && (f[i] < GL_SRC_COLOR || f[i] > GL_SRC_ALPHA_SATURATE) &&
+            !(es->es2 && f[i] >= GL_CONSTANT_COLOR && f[i] <= GL_ONE_MINUS_CONSTANT_ALPHA)) { fail(GL_INVALID_ENUM); return; }
     }
     memcpy(es->raster.blend, f, sizeof(f));
 }
@@ -653,7 +689,7 @@ GLenum es1_glGetError(void)
 }
 const GLubyte *es1_glGetString(GLenum name)
 {
-    return (const GLubyte *)(name == GL_VERSION ? "OpenGL ES-CM 1.1" : name == GL_RENDERER ? "WebGL 2" : "");
+    return (const GLubyte *)(name == GL_VERSION ? (es && es->es2 ? "OpenGL ES 2.0" : "OpenGL ES-CM 1.1") : name == GL_RENDERER ? "WebGL 2" : "");
 }
 void es1_glFinish(void) {}
 void es1_glFlush(void) { webgl_submit(); }
@@ -1075,9 +1111,34 @@ static void tex_defined(Tex *t, GLint level, GLsizei w, GLsizei h, unsigned base
         t->w = w;
         t->h = h;
         t->base = base;
+        t->packed = false;
     }
     t->levels = w && h ? t->levels | 1u << level : t->levels & ~(1u << level);
     if (!level && t->gen_mipmap && w && h) tex_mipmaps(t);
+}
+bool es1_takes_pvrtc(GLint level, GLsizei w, GLsizei h)
+{
+    Tex *t = bound_tex(es->active);
+
+    /* square, as Apple's GPUs want it; and all of a texture's levels, or none */
+    return has_pvrtc && w == h && is_power_of_2(w) && t && (!level || t->packed);
+}
+void es1_glCompressedTexImage2D(GLenum target, GLint level, GLenum format, GLsizei w, GLsizei h, GLint border, GLsizei size,
+                                const void *data)
+{
+    Tex *t = is_2d(target) ? bound_tex(es->active) : NULL;
+    CPacked *c;
+
+    if (!t || !tex_size_ok(level, w, h)) return;
+    c = emit(C_TEX_PACKED, sizeof(*c));
+    c->id = t->id; c->level = level; c->format = format; c->w = w; c->h = h; c->size = size; c->data = g_memdup2(data, size);
+    if (!level) {
+        t->w = w;
+        t->h = h;
+        t->base = format == GL_COMPRESSED_RGB_PVRTC_4BPPV1_IMG || format == GL_COMPRESSED_RGB_PVRTC_2BPPV1_IMG ? BASE_RGB : BASE_RGBA;
+        t->packed = true;
+    }
+    t->levels |= 1u << level;
 }
 static void emit_tex(uint32_t op, Tex *t, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, uint8_t *rgba)
 {
@@ -1109,7 +1170,7 @@ void es1_glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w
     uint8_t *rgba;
 
     if (!t || !tex_size_ok(level, w, h)) return;
-    if (!(t->levels & 1u << level)) { fail(GL_INVALID_OPERATION); return; }
+    if (!(t->levels & 1u << level) || t->packed) { fail(GL_INVALID_OPERATION); return; }
     if (x < 0 || y < 0 || x + w > MAX(t->w >> level, 1) || y + h > MAX(t->h >> level, 1)) { fail(GL_INVALID_VALUE); return; }
     rgba = to_rgba(t->base, w, h, fmt, type, es->unpack, px);
     if (!rgba) {
@@ -1130,10 +1191,8 @@ void es1_glGenerateMipmapOES(GLenum target)
 
 /* What the shader sees of unit u: its texture's id, 0 if there is none to sample. ES 1.1 leaves a unit with an
  * incomplete texture disabled. */
-static GLuint sampled(unsigned u, unsigned *base)
+static GLuint sampled_tex(Tex *t, unsigned *base)
 {
-    Tex *t = es->unit[u].on ? bound_tex(u) : NULL;
-
     if (!t || !(t->levels & 1)) return 0;
     if (t->min >= GL_NEAREST_MIPMAP_NEAREST) {
         int last = MIN(31 - clz32(MAX(t->w, t->h)), t->max_level);
@@ -1149,6 +1208,7 @@ static GLuint sampled(unsigned u, unsigned *base)
     *base = t->base;
     return t->id;
 }
+static GLuint sampled(unsigned u, unsigned *base) { return sampled_tex(es->unit[u].on ? bound_tex(u) : NULL, base); }
 
 /* ---- renderbuffers and framebuffers ---- */
 
@@ -1297,7 +1357,7 @@ static bool attached(const Attach *a, GLuint *id, GLint *w, GLint *h, bool *alph
 {
     if (a->type == GL_TEXTURE) {
         Tex *t = named(es->group->tex, a->name);
-        if (!t || !(t->levels & 1u << a->level)) return false;
+        if (!t || t->packed || !(t->levels & 1u << a->level)) return false;
         *id = t->id; *w = MAX(t->w >> a->level, 1); *h = MAX(t->h >> a->level, 1); *alpha = t->base != BASE_RGB;
         return true;
     }
@@ -1450,17 +1510,13 @@ bool es1_read_texture(Es1Context *c, GLuint name, uint32_t w, uint32_t h, uint8_
     Tex *t = named(c->group->tex, name);
 
     if (!t || !(t->levels & 1) || t->w != (GLint)w || t->h != (GLint)h) return false;
-    read_rgba(0, t->id, 0, 0, w, h, bgra);
-    for (size_t i = 0; i < (size_t)w * h; i++) {
-        uint8_t r = bgra[i * 4];
-        bgra[i * 4] = bgra[i * 4 + 2];
-        bgra[i * 4 + 2] = r;
-    }
+    es1_read_picture(t->id, w, h, bgra);
     return true;
 }
 
 /* ---- queries ---- */
 
+static unsigned get2(GLenum p, double v[16]);
 static unsigned get(GLenum p, double v[16], bool *color)
 {
     const Raster *r = &es->raster;
@@ -1470,6 +1526,8 @@ static unsigned get(GLenum p, double v[16], bool *color)
 #define ONE(x) do { v[0] = (x); return 1; } while (0)
 #define SEVERAL(a, count) do { for (int i_ = 0; i_ < (count); i_++) v[i_] = (a)[i_]; return count; } while (0)
     *color = false;
+    n = es->es2 ? get2(p, v) : 0;
+    if (n) return n;
     if (raster_cap(p) || cap_flag(p)) ONE(es1_glIsEnabled(p));
     n = index_of(hints, 5, p);
     if (n >= 0) ONE(es->hint[n]);
@@ -1482,7 +1540,7 @@ static unsigned get(GLenum p, double v[16], bool *color)
     case GL_STENCIL_CLEAR_VALUE: ONE(es->clear_stencil);
     case GL_COLOR_WRITEMASK: for (int i = 0; i < 4; i++) v[i] = !!(r->on & RASTER_RED << i); return 4;
     case GL_DEPTH_WRITEMASK: ONE(!!(r->on & RASTER_DEPTH_WRITE));
-    case GL_STENCIL_WRITEMASK: ONE((GLint)r->stencil_write);
+    case GL_STENCIL_WRITEMASK: ONE((GLint)r->stencil[0].write);
     case GL_BLEND_SRC: case GL_BLEND_SRC_RGB_OES: ONE(r->blend[0]);
     case GL_BLEND_DST: case GL_BLEND_DST_RGB_OES: ONE(r->blend[1]);
     case GL_BLEND_SRC_ALPHA_OES: ONE(r->blend[2]);
@@ -1492,12 +1550,12 @@ static unsigned get(GLenum p, double v[16], bool *color)
     case GL_DEPTH_FUNC: ONE(r->depth_func);
     case GL_CULL_FACE_MODE: ONE(r->cull);
     case GL_FRONT_FACE: ONE(r->front);
-    case GL_STENCIL_FUNC: ONE(r->stencil_func);
-    case GL_STENCIL_REF: ONE(r->stencil_ref);
-    case GL_STENCIL_VALUE_MASK: ONE((GLint)r->stencil_mask);
-    case GL_STENCIL_FAIL: ONE(r->stencil_op[0]);
-    case GL_STENCIL_PASS_DEPTH_FAIL: ONE(r->stencil_op[1]);
-    case GL_STENCIL_PASS_DEPTH_PASS: ONE(r->stencil_op[2]);
+    case GL_STENCIL_FUNC: ONE(r->stencil[0].func);
+    case GL_STENCIL_REF: ONE(r->stencil[0].ref);
+    case GL_STENCIL_VALUE_MASK: ONE((GLint)r->stencil[0].mask);
+    case GL_STENCIL_FAIL: ONE(r->stencil[0].op[0]);
+    case GL_STENCIL_PASS_DEPTH_FAIL: ONE(r->stencil[0].op[1]);
+    case GL_STENCIL_PASS_DEPTH_PASS: ONE(r->stencil[0].op[2]);
     case GL_POLYGON_OFFSET_FACTOR: ONE(r->offset[0]);
     case GL_POLYGON_OFFSET_UNITS: ONE(r->offset[1]);
     case GL_LINE_WIDTH: ONE(es->line_width);
@@ -1674,6 +1732,12 @@ static void light_uniforms(GLfloat (*u)[4])
     }
 }
 
+static uint32_t index_at(const void *index, GLenum type, uint32_t i)
+{
+    return type == GL_UNSIGNED_BYTE ? ((const uint8_t *)index)[i] : type == GL_UNSIGNED_SHORT ? lduw_le_p((const uint16_t *)index + i) :
+           (uint32_t)ldl_le_p((const uint32_t *)index + i);
+}
+
 /* A draw of n vertices made by `make`, or of the client arrays; index NULL for all of them in order. */
 static void draw(GLenum mode, uint32_t n, uint32_t count, const void *index, GLenum itype, const Vertex *made)
 {
@@ -1757,15 +1821,17 @@ static void draw(GLenum mode, uint32_t n, uint32_t count, const void *index, GLe
         g_array_set_size(batch->index, c->first + count);
         out = &g_array_index(batch->index, uint32_t, c->first);
         for (uint32_t i = 0; i < count; i++) {
-            out[i] = first + (itype == GL_UNSIGNED_BYTE ? ((const uint8_t *)index)[i] : ((const uint16_t *)index)[i]);
+            out[i] = first + index_at(index, itype, i);
         }
     }
     stats.draws++;
     if (batch->verts->len > 4 * MiB || batch->cmds->len > MiB) webgl_submit();
 }
+static void draw2(GLenum mode, uint32_t n, uint32_t count, const void *index, GLenum itype);
 void es1_glDrawArrays(GLenum mode, GLint first, GLsizei count)
 {
     if (first < 0 || count < 0) { fail(GL_INVALID_VALUE); return; }
+    if (es->es2) { if (count) draw2(mode, count, count, NULL, 0); return; }     /* gles-host.c fetches from `first` on */
     if (first) {        /* gles-host.c fetched from `first` on, but draws sized points one at a time */
         Array *a[] = { &es->vertex, &es->colors, &es->normals, &es->unit[0].array, &es->unit[1].array }, was[5];
         for (int i = 0; i < 5; i++) { was[i] = *a[i]; if (a[i]->p) a[i]->p += (size_t)first * a[i]->stride; }
@@ -1780,11 +1846,9 @@ void es1_glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *ind
     uint32_t n = 0;
 
     if (count < 0) { fail(GL_INVALID_VALUE); return; }
-    if (type != GL_UNSIGNED_BYTE && type != GL_UNSIGNED_SHORT) { fail(GL_INVALID_ENUM); return; }
-    for (GLsizei i = 0; i < count; i++) {
-        uint32_t v = type == GL_UNSIGNED_BYTE ? ((const uint8_t *)index)[i] : ((const uint16_t *)index)[i];
-        n = MAX(n, v + 1);
-    }
+    if (type != GL_UNSIGNED_BYTE && type != GL_UNSIGNED_SHORT && !(es->es2 && type == GL_UNSIGNED_INT)) { fail(GL_INVALID_ENUM); return; }
+    for (GLsizei i = 0; i < count; i++) n = MAX(n, index_at(index, type, i) + 1);
+    if (es->es2) { if (count) draw2(mode, n, count, index, type); return; }
     if (count) draw(mode, n, count, index, type, NULL);
 }
 /* glDrawTexfOES: quad is x, y, z, width, height in window coordinates; crop per unit is NULL for the whole texture. */
@@ -1817,38 +1881,60 @@ void es1_draw_tex(const float q[5], const GLint *const crop[], unsigned units)
 
 /* ------------------------------------------------------------------ presenting */
 
-static GLuint ram_tex;          /* the panel's own picture, when the guest's CPU drew it */
 static uint32_t (*hashes)[2];   /* of each picture presented, once webgl_hash_pictures */
 #define HASHES 65536
 
-static void present(GLuint tex, bool flip, const uint8_t (*lut)[256])
+void es1_present(const Es1Plane planes[2], const uint8_t (*lut)[256])
 {
     CPresent *c = emit(C_PRESENT, sizeof(*c));
 
-    c->tex = tex;
-    c->flip = flip;
+    for (int i = 0; i < 2; i++) {
+        const Es1Plane *p = &planes[i];
+        Tex *t = p->context ? named(p->context->group->tex, p->name) : NULL;
+        c->planes[i] = (Plane){ t ? t->id : p->context ? 0 : p->name, { p->x, p->y, p->w, p->h }, { p->rotation, p->flip } };
+    }
     c->lut = lut ? g_memdup2(lut, 768) : NULL;
     c->at = emscripten_get_now();
     if (hashes && stats.presents < HASHES) c->hash = hashes[stats.presents];
     stats.presents++;
     webgl_submit();
 }
-void es1_present(Es1Context *c, GLuint name, bool flip, const uint8_t (*lut)[256])
+GLuint es1_new_picture(void) { return ++next_id; }
+void es1_set_picture(GLuint name, const void *bgra, int w, int h)
 {
-    Tex *t = named(c->group->tex, name);
+    CTex *c = emit(C_TEX_IMAGE, sizeof(*c));
 
-    if (t) present(t->id, flip, lut);
+    c->id = name; c->w = w; c->h = h;
+    c->rgba = to_rgba(BASE_RGBA, w, h, GL_BGRA_EXT, GL_UNSIGNED_BYTE, 1, bgra);
+}
+void es1_copy_picture(GLuint name, Es1Context *context, GLuint from, int w, int h)
+{
+    Tex *t = named(context->group->tex, from);
+    CTex *c = emit(C_TEX_IMAGE, sizeof(*c));
+    CCopy *copy;
+
+    c->id = name; c->w = w; c->h = h;
+    copy = emit(C_COPY, sizeof(*copy));
+    copy->from = t ? t->id : 0; copy->tex = name; copy->w = w; copy->h = h;
+    if (!t) copy->c.op = C_NONE;
+}
+void es1_read_picture(GLuint name, int w, int h, uint8_t *bgra)
+{
+    read_rgba(0, name, 0, 0, w, h, bgra);
+    for (size_t i = 0; i < (size_t)w * h; i++) {
+        uint8_t r = bgra[i * 4];
+        bgra[i * 4] = bgra[i * 4 + 2];
+        bgra[i * 4 + 2] = r;
+    }
 }
 bool webgl_present_pixels(const void *bgrx, int w, int h)
 {
-    CTex *c;
+    static GLuint picture;
 
     if (!es1_available()) return false;
-    if (!ram_tex) ram_tex = ++next_id;
-    c = emit(C_TEX_IMAGE, sizeof(*c));
-    c->id = ram_tex; c->w = w; c->h = h;
-    c->rgba = to_rgba(BASE_RGB, w, h, GL_BGRA_EXT, GL_UNSIGNED_BYTE, 1, bgrx);
-    present(ram_tex, false, NULL);
+    if (!picture) picture = es1_new_picture();
+    es1_set_picture(picture, bgrx, w, h);
+    es1_present((Es1Plane[2]){ { .name = picture, .w = w, .h = h } }, NULL);
     return true;
 }
 uint32_t webgl_presents(void) { return stats.presents; }
@@ -1877,7 +1963,8 @@ EM_JS(int, webgl_open, (int w, int h), {
         canvas.addEventListener('webglcontextlost', () => err('[webgl] CONTEXT LOST: nothing draws from here on'));
         const info = GLctx.getExtension('WEBGL_debug_renderer_info');
         err('[webgl] ' + (info ? GLctx.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'unnamed renderer'));
-        return 1;
+        GLctx.getExtension('KHR_parallel_shader_compile');  /* without it WebKit links one at a time */
+        return GLctx.getExtension('WEBGL_compressed_texture_pvrtc') ? 3 : 1;
     } catch (e) {
         err('[webgl] none here: ' + e);
         return 0;
@@ -1896,9 +1983,9 @@ static struct {
     GLuint names;
     Raster want, now;
     GLbitfield caps;
-    GLuint bound[DRAW_UNITS + 1], fbo, program;
+    GLuint bound[UNITS + 2], fbo, program;  /* the sampled ones, one to change and the panel's second plane */
     unsigned active;
-    GLuint vao, vbo, ibo, blank_vao, show, show_lut, lut_tex, scratch_fbo;
+    GLuint vao, vbo, ibo, blank_vao, guest_vao, show, show_place, show_how, show_lut, lut_tex, scratch_fbo;
     GHashTable *programs;
     Key last_key;
     Program *last;
@@ -1961,15 +2048,18 @@ static void set_raster(const Raster *r)
     if (DIFFERS(depth_range)) glDepthRangef(MIN(r->depth_range[0], r->depth_range[1]), r->depth_range[1]);
     if (DIFFERS(offset)) glPolygonOffset(r->offset[0], r->offset[1]);
     if (DIFFERS(blend)) glBlendFuncSeparate(r->blend[0], r->blend[1], r->blend[2], r->blend[3]);
+    if (DIFFERS(blend_color)) glBlendColor(r->blend_color[0], r->blend_color[1], r->blend_color[2], r->blend_color[3]);
     if (DIFFERS(equation)) glBlendEquationSeparate(r->equation[0], r->equation[1]);
     if (DIFFERS(depth_func)) glDepthFunc(r->depth_func);
     if (DIFFERS(cull)) glCullFace(r->cull);
     if (DIFFERS(front)) glFrontFace(r->front);
-    if (DIFFERS(stencil_func) || DIFFERS(stencil_ref) || DIFFERS(stencil_mask)) {
-        glStencilFunc(r->stencil_func, r->stencil_ref, r->stencil_mask);
+    for (int i = 0; i < 2 && DIFFERS(stencil); i++) {
+        const Stencil *t = &r->stencil[i], *one = &r->stencil[0];   /* WebGL draws only if both faces have its ref and masks */
+        GLenum face = i ? GL_BACK : GL_FRONT;
+        glStencilFuncSeparate(face, t->func, one->ref, one->mask);
+        glStencilOpSeparate(face, t->op[0], t->op[1], t->op[2]);
+        glStencilMaskSeparate(face, one->write);
     }
-    if (DIFFERS(stencil_op)) glStencilOp(r->stencil_op[0], r->stencil_op[1], r->stencil_op[2]);
-    if (DIFFERS(stencil_write)) glStencilMask(r->stencil_write);
     *n = *r;
 }
 
@@ -2042,6 +2132,7 @@ static char *vertex_source(const Key *key, int nu)
             "return k * (u[i].rgb * ma + nl * u[i + 1].rgb * md + sp * u[i + 2].rgb * u[%d].rgb); }\n", U_SHININESS, U_SPECULAR);
     }
     g_string_append_printf(s, "void main() {\ngl_Position = M4(%d) * position;\n", U_MVP);
+    if (salt) g_string_append_printf(s, "if (position.x == -%d.0) gl_Position = vec4(0);\n", salt);
     for (int i = 0; i < DRAW_UNITS; i++) {
         g_string_append_printf(s, "st%d = (M4(%d) * tex%d).xyw;\n", i, U_TEX + 4 * i, i);
     }
@@ -2161,6 +2252,7 @@ static char *fragment_source(const Key *key, int nu)
     if (REST_ALPHA(k)) {
         g_string_append_printf(s, "float r = u[%d].x;\nif (%s) discard;\n", U_MISC, fails[REST_ALPHA(k) - 1]);
     }
+    if (salt) g_string_append_printf(s, "if (gl_FragCoord.x == -%d.0) discard;\n", salt);
     g_string_append(s, "pixel = c;\n}\n");
     return g_string_free(s, false);
 }
@@ -2182,6 +2274,7 @@ static Program *use_program(const Key *key, int nu)
     if (!gl.last) {
         double t0 = emscripten_get_now();
         g_autofree char *v = vertex_source(key, nu), *f = fragment_source(key, nu);
+        Doing before = doing(DOING_SHADER);
 
         gl.last = g_new0(Program, 1);
         gl.last->program = link_program(v, f);
@@ -2192,9 +2285,50 @@ static Program *use_program(const Key *key, int nu)
         g_hash_table_insert(gl.programs, g_memdup2(key, sizeof(*key)), gl.last);
         stats.programs++;
         stats.compile_ms += emscripten_get_now() - t0;
+        doing(before);
     }
     if (gl.program != gl.last->program) glUseProgram(gl.program = gl.last->program);
     return gl.last;
+}
+
+/* IT_WEBGL_RECORD=FILE: every program with the state it is drawn with, which the browser compiles into one pipeline at
+ * its first draw. As JSON, one a line, for the page to make ahead (warm-programs.mjs). */
+static void record_pipeline(const CDraw *c)
+{
+    static GHashTable *seen;
+    struct { Key key; GLenum blend[4], equation[2]; uint32_t on; GLuint fbo; GLenum shape; } p = { 0 };
+    const Raster *r = &gl.want;
+    GLint depth = 0;
+    g_autofree char *v = NULL, *f = NULL;
+    g_autoptr(GBytes) id = NULL;
+    FILE *out;
+
+    p.key = c->key;
+    p.on = r->on & (RASTER_BLEND | RASTER_COLOR | RASTER_DEPTH | RASTER_DEPTH_WRITE);
+    if (p.on & RASTER_BLEND) {
+        memcpy(p.blend, r->blend, sizeof(p.blend));
+        memcpy(p.equation, r->equation, sizeof(p.equation));
+    }
+    p.fbo = c->fbo;
+    p.shape = c->mode == GL_POINTS ? GL_POINTS : c->mode <= GL_LINE_STRIP ? GL_LINES : GL_TRIANGLES;
+    if (!seen) seen = g_hash_table_new(g_bytes_hash, g_bytes_equal);
+    id = g_bytes_new(&p, sizeof(p));
+    if (!g_hash_table_add(seen, g_bytes_ref(id))) return;
+
+    out = fopen(getenv("IT_WEBGL_RECORD"), g_hash_table_size(seen) == 1 ? "w" : "a");
+    if (!out) return;
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &depth);
+    v = vertex_source(&c->key, c->nu);
+    f = fragment_source(&c->key, c->nu);
+    g_autoptr(GString) vs = g_string_new(v), fs = g_string_new(f);
+    g_string_replace(vs, "\n", "\\n", 0);
+    g_string_replace(fs, "\n", "\\n", 0);
+    fprintf(out, "{\"vertex\":\"%s\",\"fragment\":\"%s\",\"blend\":%s,\"blendFunc\":[%u,%u,%u,%u],\"equation\":[%u,%u],"
+            "\"mask\":%u,\"depthTest\":%s,\"depthWrite\":%s,\"depth\":%s,\"shape\":%u}\n", vs->str, fs->str,
+            p.on & RASTER_BLEND ? "true" : "false", p.blend[0], p.blend[1], p.blend[2], p.blend[3], p.equation[0], p.equation[1],
+            (p.on & RASTER_COLOR) / RASTER_RED, p.on & RASTER_DEPTH ? "true" : "false",
+            p.on & RASTER_DEPTH_WRITE ? "true" : "false", depth ? "true" : "false", p.shape);
+    fclose(out);
 }
 
 static void run_draw(const CDraw *c)
@@ -2203,6 +2337,7 @@ static void run_draw(const CDraw *c)
 
     use_fbo(*name_of(c->fbo));
     set_raster(&gl.want);
+    if (record_pipelines) record_pipeline(c);
     for (int i = 0; i < DRAW_UNITS; i++) if (c->tex[i]) use_tex(i, c->tex[i]);
     glUniform4fv(p->u, c->nu, c->u[0]);
     if (c->indexed) glDrawElements(c->mode, c->count, GL_UNSIGNED_INT, (void *)(uintptr_t)(c->first * 4));
@@ -2264,15 +2399,20 @@ static void run_present(CPresent *c)
 {
     static const Raster plain = { .viewport = { 0, 0, PANEL_W, PANEL_H }, .depth_range = { 0, 1 },
         .blend = { GL_ONE, GL_ZERO, GL_ONE, GL_ZERO }, .equation = { GL_FUNC_ADD, GL_FUNC_ADD }, .depth_func = GL_LESS,
-        .cull = GL_BACK, .front = GL_CCW, .stencil_func = GL_ALWAYS, .stencil_op = { GL_KEEP, GL_KEEP, GL_KEEP },
-        .stencil_mask = ~0u, .stencil_write = ~0u, .on = RASTER_COLOR };
+        .cull = GL_BACK, .front = GL_CCW, .stencil = { PLAIN_STENCIL, PLAIN_STENCIL }, .on = RASTER_COLOR };
 
     use_fbo(0);
     set_raster(&plain);
     glUseProgram(gl.program = gl.show);
-    use_tex(DRAW_UNITS, c->tex);
+    for (int i = 0; i < 2; i++) {
+        if (!c->planes[i].tex) continue;
+        use_tex(UNITS + i, c->planes[i].tex);
+        glUniform4iv(gl.show_place + i, 1, c->planes[i].place);
+        c->planes[i].how[2] = 1;
+    }
+    for (int i = 0; i < 2; i++) glUniform4iv(gl.show_how + i, 1, c->planes[i].how);
     glBindVertexArray(gl.blank_vao);
-    glUniform2f(gl.show_lut, c->flip, c->lut != NULL);
+    glUniform1i(gl.show_lut, c->lut != NULL);
     if (c->lut) {
         uint8_t rgba[256][4];
         for (int i = 0; i < 256; i++) for (int k = 0; k < 4; k++) rgba[i][k] = k < 3 ? c->lut[k * 256 + i] : 255;
@@ -2294,6 +2434,8 @@ static void run_present(CPresent *c)
     webgl_show(c->at);
 }
 
+#include "gles-host-webgl-es2.c.inc"
+
 static void run(Cmd *cmd)
 {
     CTex *t = (CTex *)cmd;
@@ -2303,43 +2445,53 @@ static void run(Cmd *cmd)
     case C_DRAW: run_draw((CDraw *)cmd); break;
     case C_CLEAR: run_clear((CClear *)cmd); break;
     case C_TEX_IMAGE:
-        use_tex(DRAW_UNITS, t->id);
-        use_unit(DRAW_UNITS);
+        use_tex(UNITS, t->id);
+        use_unit(UNITS);
         glTexImage2D(GL_TEXTURE_2D, t->level, GL_RGBA8, t->w, t->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, t->rgba);
         g_free(t->rgba);
         break;
+    case C_TEX_PACKED: {
+        CPacked *c = (CPacked *)cmd;
+        use_tex(UNITS, c->id);
+        use_unit(UNITS);
+        glCompressedTexImage2D(GL_TEXTURE_2D, c->level, c->format, c->w, c->h, 0, c->size, c->data);
+        g_free(c->data);
+        break;
+    }
     case C_TEX_SUB:
-        use_tex(DRAW_UNITS, t->id);
-        use_unit(DRAW_UNITS);
+        use_tex(UNITS, t->id);
+        use_unit(UNITS);
         glTexSubImage2D(GL_TEXTURE_2D, t->level, t->x, t->y, t->w, t->h, GL_RGBA, GL_UNSIGNED_BYTE, t->rgba);
         g_free(t->rgba);
         break;
     case C_TEX_PARAM: {
         static const GLenum p[5] = { GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER, GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T,
                                      GL_TEXTURE_MAX_LEVEL };
-        use_tex(DRAW_UNITS, ((CTexParam *)cmd)->id);
-        use_unit(DRAW_UNITS);
+        use_tex(UNITS, ((CTexParam *)cmd)->id);
+        use_unit(UNITS);
         for (int i = 0; i < 5; i++) glTexParameteri(GL_TEXTURE_2D, p[i], ((CTexParam *)cmd)->p[i]);
         break;
     }
     case C_TEX_DELETE: {
         GLuint *name = name_of(((CId *)cmd)->id);
-        for (int i = 0; i <= DRAW_UNITS; i++) if (gl.bound[i] == *name) gl.bound[i] = 0;
+        for (unsigned i = 0; i < ARRAY_SIZE(gl.bound); i++) if (gl.bound[i] == *name) gl.bound[i] = 0;
         glDeleteTextures(1, name);
         *name = 0;
         break;
     }
     case C_MIPMAP:
-        use_tex(DRAW_UNITS, ((CId *)cmd)->id);
-        use_unit(DRAW_UNITS);
+        use_tex(UNITS, ((CId *)cmd)->id);
+        use_unit(UNITS);
         glGenerateMipmap(GL_TEXTURE_2D);
         break;
     case C_COPY: {
         CCopy *c = (CCopy *)cmd;
-        use_fbo(*name_of(c->fbo));
-        use_tex(DRAW_UNITS, c->tex);
-        use_unit(DRAW_UNITS);
+        use_fbo(c->from ? gl.scratch_fbo : *name_of(c->fbo));
+        if (c->from) glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *name_of(c->from), 0);
+        use_tex(UNITS, c->tex);
+        use_unit(UNITS);
         glCopyTexSubImage2D(GL_TEXTURE_2D, c->level, c->xo, c->yo, c->x, c->y, c->w, c->h);
+        if (c->from) glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
         break;
     }
     case C_RB_STORAGE: {
@@ -2366,6 +2518,17 @@ static void run(Cmd *cmd)
     }
     case C_READ: run_read((CRead *)cmd); break;
     case C_PRESENT: run_present((CPresent *)cmd); break;
+    case C_LINK: run_link((CLink *)cmd); break;
+    case C_LINKED: run_linked((CLinked *)cmd); break;
+    case C_PROGRAM_DELETE: {
+        GLuint *name = name_of(((CId *)cmd)->id);
+        if (gl.program == *name) glUseProgram(gl.program = 0);
+        glDeleteProgram(*name);
+        *name = 0;
+        break;
+    }
+    case C_UNIFORM: run_uniform((CUniform *)cmd); break;
+    case C_DRAW2: run_draw2((CDraw2 *)cmd); break;
     }
 }
 
@@ -2374,6 +2537,7 @@ static void webgl_run(void *opaque)
     Batch *b = opaque;
     double t0 = emscripten_get_now();
 
+    doing(DOING_RUN);
     if (b->verts->len) glBufferData(GL_ARRAY_BUFFER, b->verts->len, b->verts->data, GL_STREAM_DRAW);
     if (b->index->len) glBufferData(GL_ELEMENT_ARRAY_BUFFER, b->index->len * 4, b->index->data, GL_STREAM_DRAW);
     for (guint at = 0; at < b->cmds->len;) {
@@ -2394,6 +2558,7 @@ static void webgl_run(void *opaque)
     qemu_cond_broadcast(&done_cond);
     qemu_mutex_unlock(&done_lock);
     g_free(b);
+    doing(DOING_SLEEP);
 }
 
 static void webgl_setup(void)
@@ -2422,14 +2587,25 @@ static void webgl_setup(void)
 
     gl.show = link_program(
         "#version 300 es\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3 : -1, gl_VertexID == 2 ? 3 : -1, 0, 1); }",
-        "#version 300 es\nprecision highp float; uniform sampler2D picture, lut; uniform vec2 how; out vec4 pixel;\n"
-        "void main() { ivec2 at = ivec2(gl_FragCoord.xy); if (how.x == 0.0) at.y = textureSize(picture, 0).y - 1 - at.y;\n"
-        "vec4 c = texelFetch(picture, at, 0); if (how.y != 0.0) { ivec3 i = ivec3(c.rgb * 255.0 + 0.5);\n"
-        "c.rgb = vec3(texelFetch(lut, ivec2(i.r, 0), 0).r, texelFetch(lut, ivec2(i.g, 0), 0).g, texelFetch(lut, ivec2(i.b, 0), 0).b); }\n"
-        "pixel = vec4(c.rgb, 1); }");
+        /* lcd_compose_planes(), to the same rounding: 8-bit integers */
+        "#version 300 es\nprecision highp float; precision highp int; uniform sampler2D p0, p1, lut;\n"
+        "uniform ivec4 place[2], how[2]; uniform int has_lut; out vec4 pixel;\n"
+        "ivec4 from(sampler2D picture, int i, ivec2 panel, out bool there) {\n"
+        "ivec4 r = place[i]; int turn = how[i].x; ivec2 d = panel - r.xy, size = turn == 0 ? r.zw : r.wz;\n"
+        "there = how[i].z == 1 && all(greaterThanEqual(d, ivec2(0))) && all(lessThan(d, size)); if (!there) return ivec4(0);\n"
+        "ivec2 s = turn == 0 ? d : turn == 3 ? ivec2(d.y, r.w - 1 - d.x) : ivec2(r.z - 1 - d.y, d.x);\n"
+        "if (how[i].y == 1) s.y = r.w - 1 - s.y; return ivec4(texelFetch(picture, s, 0) * 255.0 + 0.5); }\n"
+        "void main() { ivec2 at = ivec2(gl_FragCoord.x, " stringify(PANEL_H) " - 1 - int(gl_FragCoord.y)); bool a, b;\n"
+        "ivec4 under = from(p0, 0, at, a), over = from(p1, 1, at, b);\n"
+        "ivec3 c = b ? min(over.rgb + (under.rgb * (255 - over.a) + 127) / 255, 255) : under.rgb;\n"
+        "pixel = vec4(vec3(c) / 255.0, 1); if (has_lut == 1)\n"
+        "pixel.rgb = vec3(texelFetch(lut, ivec2(c.r, 0), 0).r, texelFetch(lut, ivec2(c.g, 0), 0).g, texelFetch(lut, ivec2(c.b, 0), 0).b); }");
     glUseProgram(gl.show);
-    glUniform1i(glGetUniformLocation(gl.show, "picture"), DRAW_UNITS);
-    gl.show_lut = glGetUniformLocation(gl.show, "how");
+    glUniform1i(glGetUniformLocation(gl.show, "p0"), UNITS);
+    glUniform1i(glGetUniformLocation(gl.show, "p1"), UNITS + 1);
+    gl.show_place = glGetUniformLocation(gl.show, "place");
+    gl.show_how = glGetUniformLocation(gl.show, "how");
+    gl.show_lut = glGetUniformLocation(gl.show, "has_lut");
     glGenTextures(1, &gl.lut_tex);
     glBindTexture(GL_TEXTURE_2D, gl.bound[0] = gl.lut_tex);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 256, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
@@ -2444,21 +2620,27 @@ static void webgl_setup(void)
     /* the state of a context just made, as set_raster compares with */
     gl.now = (Raster){ .depth_range = { 0, 1 }, .blend = { GL_ONE, GL_ZERO, GL_ONE, GL_ZERO },
         .equation = { GL_FUNC_ADD, GL_FUNC_ADD }, .depth_func = GL_LESS, .cull = GL_BACK, .front = GL_CCW,
-        .stencil_func = GL_ALWAYS, .stencil_op = { GL_KEEP, GL_KEEP, GL_KEEP }, .stencil_mask = ~0u,
-        .stencil_write = ~0u, .on = RASTER_COLOR | RASTER_DEPTH_WRITE };
+        .stencil = { PLAIN_STENCIL, PLAIN_STENCIL }, .on = RASTER_COLOR | RASTER_DEPTH_WRITE };
 }
 
 static int webgl_state;         /* 0 not tried, 1 up, -1 none */
 
 static void *webgl_main(void *opaque)
 {
-    int up = webgl_open(PANEL_W, PANEL_H) ? 1 : -1;
+    int opened, up;
 
+    doing_thread = DOING_GL + 1;
+    opened = webgl_open(PANEL_W, PANEL_H);
+    up = opened ? 1 : -1;
+    has_pvrtc = opened & 2 && !getenv("IT_GLES_DECODE_PVRTC");     /* =1: decode it here all the same */
+    if (up > 0) fprintf(stderr, "[webgl] PVRTC %s\n", has_pvrtc ? "passed on" : "decoded");
     if (up > 0) webgl_setup();
     qemu_mutex_lock(&done_lock);
     webgl_state = up;
     qemu_cond_broadcast(&done_cond);
     qemu_mutex_unlock(&done_lock);
+    doing(DOING_SLEEP);
+    collect_garbage_by_timer(COLLECT_EVERY_MS);
     if (up > 0) emscripten_exit_with_live_runtime();
     return NULL;
 }
@@ -2473,6 +2655,8 @@ bool es1_available(void)
     batch = batch_new();
     webgl_queue = em_proxying_queue_create();
     check_errors = getenv("IT_WEBGL_CHECK") != NULL;
+    record_pipelines = getenv("IT_WEBGL_RECORD") != NULL;
+    salt = atoi(getenv("IT_WEBGL_SALT") ?: "0");
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 1 * MiB);
     pthread_create(&webgl_thread, &attr, webgl_main, NULL);
@@ -2495,8 +2679,10 @@ void webgl_report(void)
     if (webgl_state <= 0) return;
     webgl_submit();
     webgl_wait(submitted, &stats.read_wait_ms);
-    fprintf(stderr, "webgl reads: other surfaces %" PRIu64 ", rebound %" PRIu64 ", memory %" PRIu64 ", settled %" PRIu64 "\n",
-            stats.causes[READ_SURFACE], stats.causes[READ_REBOUND], stats.causes[READ_MEMORY], stats.causes[READ_SETTLED]);
+    fprintf(stderr, "webgl reads: other surfaces %" PRIu64 ", rebound %" PRIu64 ", memory %" PRIu64 ", settled %" PRIu64
+            ", sampled %" PRIu64 ", presented elsewhere %" PRIu64 "\n",
+            stats.causes[READ_SURFACE], stats.causes[READ_REBOUND], stats.causes[READ_MEMORY], stats.causes[READ_SETTLED],
+            stats.causes[READ_SAMPLED], stats.causes[READ_PRESENTED]);
     if (hashes) emscripten_proxy_sync(webgl_queue, webgl_thread, hashes_finish, NULL);
     fprintf(stderr, "webgl presents=%" PRIu64 " draws=%" PRIu64 " batches=%" PRIu64 " exec_ms=%.1f programs=%" PRIu64
             " compile_ms=%.1f reads=%" PRIu64 " read_wait_ms=%.1f throttle_ms=%.1f\n", stats.presents, stats.draws,
@@ -2506,6 +2692,8 @@ void webgl_reset_report(void)
 {
     uint64_t presents = stats.presents;
 
+    fprintf(stderr, "webgl before the script: programs=%" PRIu64 " compile_ms=%.1f read_wait_ms=%.1f\n", stats.programs,
+            stats.compile_ms, stats.read_wait_ms);
     memset(&stats, 0, sizeof(stats));
     stats.presents = presents;
 }

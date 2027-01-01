@@ -117,3 +117,48 @@ static int receive_app(char *app, unsigned size)
     }
     return status;
 }
+
+static void remove_tree(char *path)
+{
+    char *paths[] = { path, 0 };
+    FTS *fts = fts_open(paths, FTS_PHYSICAL | FTS_NOSTAT, 0);
+    FTSENT *e;
+    while (fts && (e = fts_read(fts))) {
+        if (e->fts_info != FTS_D) remove(e->fts_accpath);
+    }
+    if (fts) fts_close(fts);
+}
+
+/* Moves what the stream's NAME.app at FROM has of an app's own files into its container, in place of what installd made
+ * there. 0, or -errno. */
+static int give_files(const char *from, const char *container)
+{
+    static const char *const kept[] = { "Documents", "Library/Preferences" };
+    char source[PATH_MAX], to[PATH_MAX];
+    struct stat st;
+    snprintf(to, sizeof(to), "%s/Library", container);
+    if (lstat(to, &st) || !S_ISDIR(st.st_mode)) return -ENOTDIR;
+    for (unsigned i = 0; i < sizeof(kept) / sizeof(*kept); i++) {
+        snprintf(source, sizeof(source), "%s/%s", from, kept[i]);
+        if (lstat(source, &st) || !S_ISDIR(st.st_mode)) continue;
+        snprintf(to, sizeof(to), "%s/%s", container, kept[i]);
+        remove_tree(to);
+        if (rename(source, to)) return -errno;
+    }
+    return 0;
+}
+
+/* What an app of the system keeps: NAME at FROM into FOLDER of the user's LIBRARY, which has none before the app first opens.
+ * One that is there may be open, or newer, and stays. 0, or -errno. */
+static int give_new(const char *from, const char *name, const char *library, const char *folder)
+{
+    char source[PATH_MAX], to[PATH_MAX];
+    struct stat st;
+    snprintf(source, sizeof(source), "%s/%s", from, name);
+    snprintf(to, sizeof(to), "%s/%s", library, folder);
+    if (lstat(source, &st)) return -errno;
+    if (lstat(to, &st) || !S_ISDIR(st.st_mode)) return -ENOTDIR;
+    snprintf(to, sizeof(to), "%s/%s/%s", library, folder, name);
+    if (!lstat(to, &st)) return -EEXIST;
+    return rename(source, to) ? -errno : 0;
+}

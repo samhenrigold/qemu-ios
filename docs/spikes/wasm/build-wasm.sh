@@ -21,7 +21,7 @@ mkdir -p "$B"; cd "$B"
   --disable-slirp --disable-sdl --disable-cocoa --disable-coreaudio --disable-capstone --disable-fuse --disable-vnc \
   --disable-tpm --disable-replication --disable-colo-proxy --disable-qcow1 --disable-qed --disable-vdi --disable-vmdk \
   --disable-vpc --disable-vhdx --disable-vvfat --disable-parallels --disable-bochs --disable-cloop --disable-dmg \
-  --without-default-devices --with-devices-arm=ipod-touch-2g \
+  --without-default-devices --with-devices-arm=light-touch \
   ${TCI:+--enable-tcg-interpreter} $([ -n "${MEM64:-}" ] || echo --enable-wasm64-32bit-address-limit) \
   --extra-cflags="-I$DEPS/include" "$@"
 # The runner (run-node.mjs) mounts the Mac's /Users with NODEFS and passes environment variables through ENV.

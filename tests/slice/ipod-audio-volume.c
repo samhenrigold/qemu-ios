@@ -47,6 +47,7 @@ static uint64_t qemu_clock_get_ns(int clock) { return 1000; }
 static void timer_mod(void *timer, uint64_t now) { assert(now==1000);scheduled++; }
 static void it_i2s_trace(IPodTouchI2SState *s, unsigned len) {}
 static void it_i2s_activate(IPodTouchI2SState *s) {}
+static void it_i2s_pace_again(IPodTouchI2SState *s) {}
 static void it_i2s_update_dma_req(IPodTouchI2SState *s) {}
 static void it_i2s_out_cb(void *s,int free_bytes) {}
 static void *audio_be_open_out(void *be,void *voice,const char *name,void *opaque,

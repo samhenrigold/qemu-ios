@@ -29,6 +29,7 @@
  * THE SOFTWARE.
  */
 
+#include "fpu/softfloat-types.h"
 #include "qemu/queue.h"
 #include "../wasm64.h"
 
@@ -289,13 +290,12 @@ static void tcg_wasm_out_leb128(TCGContext *s, uint32_t v)
 }
 
 /*
- * After a goto_tb, which leaves the TB it is linked to on wasm's stack, comes
- * what to do if there is none: store a PC and leave with an exit value. Those go
- * on the stack too, and to the function's exit.
+ * After a goto_tb comes what to do if it is not linked: store a PC and leave
+ * with an exit value. Both go into what the function gives back.
  */
 static __thread struct {
     bool on, has_pc;
-    uint32_t pc;
+    int which;
 } unlinked;
 
 static void tcg_wasm_out_op(TCGContext *s, WasmInsn opc)
@@ -381,7 +381,6 @@ static int spare_local(WasmType type)
 
 typedef struct RelocInfo {
     struct WasmReloc val;
-    int segment;
     QSIMPLEQ_ENTRY(RelocInfo) entry;
 } RelocInfo;
 
@@ -393,7 +392,6 @@ static void add_reloc(uint32_t what)
     RelocInfo *r = tcg_malloc(sizeof(*r));
 
     r->val = (struct WasmReloc){ body.len, what };
-    r->segment = cur_segment;
     QSIMPLEQ_INSERT_TAIL(&relocs, r, entry);
 }
 
@@ -654,7 +652,8 @@ static void tcg_wasm_out_st(TCGContext *s, WasmInsn opc,
                  (!tcg_wasm_pc_offset || tcg_wasm_pc_offset == offset));
         tcg_wasm_pc_offset = offset;
         unlinked.has_pc = true;
-        unlinked.pc = slots[val].value;
+        g_assert((uint32_t)slots[val].value ==
+                 ((struct WasmTBHeader *)s->code_buf)->links[unlinked.which].pc);
         return;
     }
     offset = tcg_wasm_out_addr(s, base, offset);
@@ -872,38 +871,42 @@ static __thread bool probe_pending;
 
 static void tcg_wasm_out_goto_ptr(TCGContext *s, TCGReg arg)
 {
-    struct WasmTBHeader *h = (struct WasmTBHeader *)s->code_buf;
+    bool pc = probe_pending;
+    uint32_t state = WASM_NO_STATE;
 
-    if (probe_pending) {
+    if (pc) {
         tcg_debug_assert(arg == TCG_REG_R0);
         g_assert(slots[ARG_SLOT + 2].kind == SLOT_CONST &&
                  slots[ARG_SLOT + 3].kind == SLOT_CONST);
         probe_pending = false;
-        h->probes = true;
-        h->probe_cs_base = slots[ARG_SLOT + 2].value;
-        h->probe_key = slots[ARG_SLOT + 3].value;
-        tcg_wasm_out_get(s, ARG_SLOT + 1, WASM_I32);
-        tcg_wasm_out_call_reloc(s, OPC_BR, WASM_TO_PROBE);
-        return;
+        state = tcg_wasm_state(slots[ARG_SLOT + 2].value, slots[ARG_SLOT + 3].value);
+        tcg_wasm_out_get(s, ARG_SLOT + 1, WASM_I64);
+    } else {
+        tcg_wasm_out_get(s, arg, WASM_I64);
     }
-    tcg_wasm_out_get(s, arg, WASM_I32);
-    tcg_wasm_out_call_reloc(s, OPC_RETURN_CALL, WASM_GOTO);
+    tcg_wasm_out_const(s, WASM_I64, 32);
+    tcg_wasm_out_op(s, OPC_I64_SHL);
+    tcg_wasm_out_const(s, WASM_I64, state << WASM_STATE_SHIFT | WASM_GO);
+    tcg_wasm_out_op(s, OPC_I64_OR);
+    tcg_wasm_out_op(s, OPC_RETURN);
 }
 
 static void tcg_wasm_out_goto_tb(TCGContext *s, int which)
 {
     struct WasmLink *l = &((struct WasmTBHeader *)s->code_buf)->links[which];
-    int to = spare_local(WASM_I32);
 
     l->slot = get_jmp_target_addr(s, which);
     l->pc = tcg_goto_tb_pc[which];
-    tcg_wasm_out_const(s, WASM_I32, l->slot);
-    tcg_wasm_out_ldst(s, OPC_I32_LOAD, 0);
 
     l->start = body.len;
-    tcg_wasm_out_local(s, OPC_LOCAL_TEE, to);
     tcg_wasm_out_op(s, OPC_I32_CONST);
-    l->addr_at = body.len;
+    l->cell_at = body.len;
+    for (int i = 0; i < WASM_ADDRESS_LEN; i++) {
+        tcg_wasm_out8(s, 0);
+    }
+    tcg_wasm_out_ldst(s, OPC_I32_LOAD, 0);
+    tcg_wasm_out_op(s, OPC_I32_CONST);
+    l->value_at = body.len;
     for (int i = 0; i < WASM_ADDRESS_LEN; i++) {
         tcg_wasm_out8(s, 0);
     }
@@ -915,11 +918,11 @@ static void tcg_wasm_out_goto_tb(TCGContext *s, int which)
         tcg_wasm_out_op(s, OPC_UNREACHABLE);
     }
     tcg_wasm_out_op(s, OPC_END);
-    tcg_wasm_out_local(s, OPC_LOCAL_GET, to);
     l->end = body.len;
 
     unlinked.on = true;
     unlinked.has_pc = false;
+    unlinked.which = which;
 }
 
 static void tcg_wasm_out_exit_tb(TCGContext *s, uintptr_t arg)
@@ -927,13 +930,15 @@ static void tcg_wasm_out_exit_tb(TCGContext *s, uintptr_t arg)
     if (unlinked.on) {
         g_assert(unlinked.has_pc);
         unlinked.on = false;
-        ((struct WasmTBHeader *)s->code_buf)->exits = true;
-        tcg_wasm_out_const(s, WASM_I32, unlinked.pc);
-        tcg_wasm_out_const(s, WASM_I32, arg);
-        tcg_wasm_out_call_reloc(s, OPC_BR, WASM_TO_EXIT);
-        return;
+        g_assert((arg & TB_EXIT_MASK) == unlinked.which);
+        tcg_wasm_out_op(s, OPC_I64_CONST);
+        add_reloc(WASM_LEAVE + unlinked.which);
+        for (int i = 0; i < WASM_VALUE_LEN; i++) {
+            tcg_wasm_out8(s, 0);
+        }
+    } else {
+        tcg_wasm_out_const(s, WASM_I64, arg);
     }
-    tcg_wasm_out_const(s, WASM_I64, arg);
     tcg_wasm_out_op(s, OPC_RETURN);
 }
 
@@ -1043,6 +1048,147 @@ static bool tcg_wasm_out_block_call(TCGContext *s, intptr_t func)
     return true;
 }
 
+/*
+ * The guest's float helpers whose usual case one wasm instruction does: softfloat's
+ * own fast path (can_use_fpu(), float32_gen2()), without its zeros. Usual is when the
+ * helper would leave no trace but its result: the guest rounds to nearest and has the
+ * inexact flag set already, no operand is denormal, and the result is normal, which
+ * leaves out NaN, infinity, overflow, underflow and what flush-to-zero would do.
+ */
+typedef enum { FLOAT_BINOP, FLOAT_UNOP, FLOAT_FROM_INT, FLOAT_TO_INT, FLOAT_WIDEN, FLOAT_NARROW } FloatKind;
+static const struct FloatFast {
+    const char *name;
+    FloatKind kind;
+    bool is64;
+    uint8_t opc;
+} float_fast[] = {
+    { "vfp_adds", FLOAT_BINOP, false, 0x92 }, { "vfp_addd", FLOAT_BINOP, true, 0xa0 },
+    { "vfp_subs", FLOAT_BINOP, false, 0x93 }, { "vfp_subd", FLOAT_BINOP, true, 0xa1 },
+    { "vfp_muls", FLOAT_BINOP, false, 0x94 }, { "vfp_muld", FLOAT_BINOP, true, 0xa2 },
+    { "vfp_divs", FLOAT_BINOP, false, 0x95 }, { "vfp_divd", FLOAT_BINOP, true, 0xa3 },
+    { "vfp_sqrts", FLOAT_UNOP, false, 0x91 }, { "vfp_sqrtd", FLOAT_UNOP, true, 0x9f },
+    { "vfp_sitos", FLOAT_FROM_INT, false, 0xb2 }, { "vfp_uitos", FLOAT_FROM_INT, false, 0xb3 },
+    { "vfp_tosizs", FLOAT_TO_INT, false, 0xa8 }, { "vfp_tosizd", FLOAT_TO_INT, true, 0xaa },
+    { "vfp_fcvtds", FLOAT_WIDEN, false, 0xbb }, { "vfp_fcvtsd", FLOAT_NARROW, true, 0xb6 },
+};
+
+static void tcg_wasm_out_float(TCGContext *s, int slot, bool is64)
+{
+    tcg_wasm_out_get(s, slot, is64 ? WASM_I64 : WASM_I32);
+    tcg_wasm_out_op(s, is64 ? 0xbf : 0xbe);     /* f64.reinterpret_i64, f32.reinterpret_i32 */
+}
+
+/* (x << 1) - @less, compared with @with: x without its sign. */
+static void tcg_wasm_out_magnitude(TCGContext *s, int slot, int local, bool is64,
+                                   uint64_t less, WasmInsn opc32, WasmInsn opc64,
+                                   uint64_t with)
+{
+    WasmType t = is64 ? WASM_I64 : WASM_I32;
+
+    if (local) {
+        tcg_wasm_out_local(s, OPC_LOCAL_GET, local);
+    } else {
+        tcg_wasm_out_get(s, slot, t);
+    }
+    tcg_wasm_out_const(s, t, 1);
+    tcg_wasm_out_op(s, is64 ? OPC_I64_SHL : OPC_I32_SHL);
+    if (less) {
+        tcg_wasm_out_const(s, t, less);
+        tcg_wasm_out_op(s, is64 ? OPC_I64_SUB : OPC_I32_SUB);
+    }
+    tcg_wasm_out_const(s, t, with);
+    tcg_wasm_out_op(s, is64 ? opc64 : opc32);
+}
+
+/*
+ * Leaves the code in the else branch of an if, for the call, whose then branch is
+ * the usual case; the caller ends it. False for a helper that is not one of these.
+ * An integer is always exact as a double: tcg_wasm_out_call() knows that one.
+ */
+static bool tcg_wasm_out_float_fast(TCGContext *s, const TCGHelperInfo *info)
+{
+    const struct FloatFast *f = NULL;
+    /* Twice the smallest normal number, and twice infinity. */
+    uint64_t min2, inf2;
+    int nargs, result = 0;
+    bool to64;
+
+    for (int i = 0; info->name && !strncmp(info->name, "vfp_", 4) && i < ARRAY_SIZE(float_fast); i++) {
+        if (!strcmp(info->name, float_fast[i].name)) {
+            f = &float_fast[i];
+        }
+    }
+    if (!f) {
+        return false;
+    }
+    nargs = f->kind == FLOAT_BINOP ? 2 : 1;
+    min2 = f->is64 ? 1ull << 53 : 1u << 24;
+    inf2 = f->is64 ? 0xffeull << 52 : 0xff000000u;
+    to64 = f->kind == FLOAT_WIDEN || (f->is64 && f->kind != FLOAT_NARROW && f->kind != FLOAT_TO_INT);
+
+    if (f->kind == FLOAT_WIDEN) {               /* exact: no flag, no rounding */
+        tcg_wasm_out_magnitude(s, ARG_SLOT, 0, false, 0, OPC_I32_LT_U, OPC_I64_LT_U, inf2);
+    } else {
+        /* float_status: the flags in two bytes, then the rounding mode in one */
+        QEMU_BUILD_BUG_ON(offsetof(float_status, float_exception_flags) != 0 ||
+                          offsetof(float_status, float_rounding_mode) != 2 ||
+                          sizeof(FloatRoundMode) != 1 || float_round_nearest_even != 0);
+        tcg_wasm_out_get(s, ARG_SLOT + nargs, WASM_I32);
+        tcg_wasm_out_ldst(s, OPC_I32_LOAD, 0);
+        tcg_wasm_out_const(s, WASM_I32, 0xff0000 | float_flag_inexact);
+        tcg_wasm_out_op(s, OPC_I32_AND);
+        tcg_wasm_out_const(s, WASM_I32, float_flag_inexact);
+        tcg_wasm_out_op(s, OPC_I32_EQ);
+    }
+    if (f->kind != FLOAT_FROM_INT && f->kind != FLOAT_NARROW) { /* a denormal double is no normal float */
+        for (int i = 0; i < nargs; i++) {
+            tcg_wasm_out_magnitude(s, ARG_SLOT + i, 0, f->is64, 1,
+                                   OPC_I32_GE_U, OPC_I64_GE_U, min2 - 1);
+            tcg_wasm_out_op(s, OPC_I32_AND);
+        }
+    }
+    if (f->kind == FLOAT_TO_INT) {              /* less than 2^31 */
+        tcg_wasm_out_magnitude(s, ARG_SLOT, 0, f->is64, 0, OPC_I32_LT_U, OPC_I64_LT_U,
+                               f->is64 ? 0x41eull << 53 : 0x9eull << 24);
+        tcg_wasm_out_op(s, OPC_I32_AND);
+    }
+    if (f->kind == FLOAT_BINOP || f->kind == FLOAT_UNOP || f->kind == FLOAT_NARROW) {
+        if (!to64) {
+            min2 = 1u << 24;
+            inf2 = 0xff000000u;
+        }
+        result = spare_local(to64 ? WASM_I64 : WASM_I32);
+        tcg_wasm_out_float(s, ARG_SLOT, f->is64);
+        if (nargs == 2) {
+            tcg_wasm_out_float(s, ARG_SLOT + 1, f->is64);
+        }
+        tcg_wasm_out_op(s, f->opc);
+        tcg_wasm_out_op(s, to64 ? 0xbd : 0xbc); /* i64.reinterpret_f64, i32.reinterpret_f32 */
+        tcg_wasm_out_local(s, OPC_LOCAL_SET, result);
+        tcg_wasm_out_magnitude(s, 0, result, to64, min2 + 1,
+                               OPC_I32_LT_U, OPC_I64_LT_U, inf2 - min2 - 1);
+        tcg_wasm_out_op(s, OPC_I32_AND);
+    }
+
+    tcg_wasm_hint(true);
+    tcg_wasm_out_op_block(s, OPC_IF, to64 ? WASM_I64 : WASM_I32);
+    if (result) {
+        tcg_wasm_out_local(s, OPC_LOCAL_GET, result);
+    } else if (f->kind == FLOAT_FROM_INT) {
+        tcg_wasm_out_get(s, ARG_SLOT, WASM_I32);
+        tcg_wasm_out_op(s, f->opc);
+        tcg_wasm_out_op(s, to64 ? 0xbd : 0xbc);
+    } else {
+        tcg_wasm_out_float(s, ARG_SLOT, f->is64);
+        tcg_wasm_out_op(s, f->opc);
+        if (f->kind == FLOAT_WIDEN) {
+            tcg_wasm_out_op(s, 0xbd);
+        }
+    }
+    tcg_wasm_out_op(s, OPC_ELSE);
+    return true;
+}
+
 /* A helper's type for a typecode: an i128 goes by address. */
 static WasmType wasm_type_of_typecode(int code)
 {
@@ -1058,20 +1204,25 @@ static void tcg_wasm_out_call(TCGContext *s, intptr_t func,
     uint8_t type[sizeof(((struct WasmHelper *)0)->type)] = { 0x60 };
     int nargs = 0, len = 2, slot = ARG_SLOT;
     uint32_t helper;
+    bool fast;
 
     if (func == (intptr_t)helper_lookup_tb_probe) {
-        /* Its fast path is a function of the module's own, that calls this on a miss. */
-        static const uint8_t lookup_type[] = { 0x60, 1, WASM_I64, 1, WASM_I64 };
-
         probe_pending = true;
-        helper_index((intptr_t)helper_lookup_tb_ptr, lookup_type,
-                     sizeof(lookup_type), WASM_NO_ACCESS, 0);
         return;
     }
     if (tcg_wasm_out_block_call(s, func)) {
         return;
     }
 
+    if (info->name && (!strcmp(info->name, "vfp_sitod") || !strcmp(info->name, "vfp_uitod"))) {
+        tcg_wasm_out_get(s, ARG_SLOT, WASM_I32);
+        tcg_wasm_out_op(s, info->name[4] == 's' ? 0xb7 : 0xb8); /* f64.convert_i32_s, _u */
+        tcg_wasm_out_op(s, 0xbd);                               /* i64.reinterpret_f64 */
+        forget_slots(ARG_SLOT);
+        tcg_wasm_out_set(s, TCG_REG_R0, WASM_I64);
+        return;
+    }
+    fast = tcg_wasm_out_float_fast(s, info);
     if (ret_i128) {
         type[len++] = WASM_I64;
         nargs++;
@@ -1111,6 +1262,9 @@ static void tcg_wasm_out_call(TCGContext *s, intptr_t func,
         tcg_wasm_out_ldst(s, OPC_I32_STORE, CTX_ADDR(ra));
     }
     tcg_wasm_out_call_reloc(s, OPC_CALL, helper);
+    if (fast) {
+        tcg_wasm_out_op(s, OPC_END);
+    }
     forget_slots(ARG_SLOT);
 
     if (ret_i128) {
@@ -1993,7 +2147,12 @@ static void tcg_out_goto_ptr(TCGContext *s, TCGReg a0)
 void tb_target_set_jmp_target(const TranslationBlock *tb, int n,
                               uintptr_t jmp_rx, uintptr_t jmp_rw)
 {
-    /* Always indirect, nothing to do */
+    const struct WasmTBHeader *h = tb->tc.ptr;
+
+    if (h->cells) {
+        smp_mb(); /* go_on() fills the cell, then reads the target again */
+        qatomic_set(&h->cells[n].code, 0);
+    }
 }
 
 static void tcg_out_addi_ptr(TCGContext *s, TCGReg rd, TCGReg rs,
@@ -2229,10 +2388,10 @@ static void tcg_out_tb_start(TCGContext *s)
     h = (struct WasmTBHeader *)(s->code_ptr);
     s->code_ptr += sizeof(struct WasmTBHeader);
     h->counter = 0;
-    h->queued = false;
+    h->queued = h->hot = false;
     memset(h->links, 0, sizeof(h->links));
     h->func = 0;
-    h->exits = h->probes = false;
+    h->cells = NULL;
 
     /* Followed by TCI code */
     h->tci_ptr = s->code_ptr;
@@ -2302,11 +2461,7 @@ static int tcg_out_tb_end(TCGContext *s)
     h->relocs = (struct WasmReloc *)&h->helpers[h->nhelpers];
     size = 0;
     QSIMPLEQ_FOREACH(r, &relocs, entry) {
-        h->relocs[size] = r->val;
-        if (r->val.helper >= WASM_TO_PROBE && r->val.helper < WASM_LOCAL64) {
-            h->relocs[size].helper += cur_segment - r->segment + (segment_local > 0);
-        }
-        size++;
+        h->relocs[size++] = r->val;
     }
     h->hints = (uint32_t *)&h->relocs[h->nrelocs];
     size = 0;

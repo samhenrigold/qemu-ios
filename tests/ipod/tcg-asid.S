@@ -338,6 +338,25 @@ _start:
         mov     r1, #0xc3
         mov     r2, #'q'
         bl      .Lcheck
+        @ 6: a global kernel mapping changed with a TLBIASID of ASID 0 alone, as XNU does for more than 68 KB
+        ldr     r0, =L2A
+        ldr     r1, =PA_G2 | PG_G
+        str     r1, [r0, #8]
+        ldr     r0, =L2B
+        str     r1, [r0, #8]
+        mov     r0, #0
+        mcr     p15, 0, r0, c8, c7, 2       @ TLBIASID 0
+        ldr     r0, =VA_G
+        ldr     r0, [r0]
+        mov     r1, #0xd4
+        mov     r2, #'6'
+        bl      .Lcheck
+        ldr     r0, =L2A
+        ldr     r1, =PA_G1 | PG_G
+        str     r1, [r0, #8]
+        ldr     r0, =L2B
+        str     r1, [r0, #8]
+        mcr     p15, 0, r0, c8, c7, 0       @ TLBIALL
         @ r-t: code rewritten (a JIT): through another mapping while another ASID runs, through
         @ another mapping, and through its own
         bl      .Lcallc

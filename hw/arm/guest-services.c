@@ -271,3 +271,21 @@ void qemu_call(CPUARMState *env, const struct ARMCPRegInfo *ri, uint64_t value)
     // Write the response
     qemu_call_rw(cpu, value, &qcall, true);
 }
+
+/* A machine's "agent-stream": a file for `it_install 1` to read (ipod_agent_stream), which a page hands over in pieces. */
+void ipod_agent_set_stream(Object *machine, const char *path, Error **errp)
+{
+    IPodAgent *agent = ipod_agent_acquire();
+    char *data;
+    gsize len;
+    g_autoptr(GError) err = NULL;
+
+    if (!g_file_get_contents(path, &data, &len, &err)) {
+        error_setg(errp, "%s", err->message);
+    } else {
+        g_autoptr(GBytes) bytes = g_bytes_new_take(data, len);
+        ipod_agent_stream_open(agent, 1);
+        ipod_agent_stream(agent, bytes);
+    }
+    ipod_agent_free(agent);
+}

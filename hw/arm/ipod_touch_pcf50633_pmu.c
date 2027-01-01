@@ -600,6 +600,7 @@ static int pcf50633_post_load(void *opaque, int version_id)
         return -EINVAL;
     }
     pmu_update_irq(opaque);
+    pmu_update_backlight(s);
     return 0;
 }
 

@@ -36,10 +36,30 @@ typedef struct CPUJumpCache {
     /* The bank epoch this cache was last emptied in; stale if behind. */
     uint64_t epoch;
     struct {
+#ifdef EMSCRIPTEN
+        /*
+         * shortcut: 32-bit guests, whose addresses and a wasm memory's leave room for
+         * the last two; 32 bytes an entry once a 64-bit one runs in a page. While @tb
+         * is set: what the blocks that look it up give back, or 0, and its function
+         * (tcg/wasm64.h).
+         */
+        uint32_t tb, pc, wasm_state, wasm_code;
+#else
         TranslationBlock *tb;
         vaddr pc;
+#endif
     } array[TB_JMP_CACHE_SIZE];
 } CPUJumpCache;
+
+static inline TranslationBlock *tb_jmp_cache_tb(const CPUJumpCache *jc, uint32_t i)
+{
+    return (void *)(uintptr_t)qatomic_read(&jc->array[i].tb);
+}
+
+static inline void tb_jmp_cache_drop(CPUJumpCache *jc, uint32_t i)
+{
+    qatomic_set(&jc->array[i].tb, 0);
+}
 
 /*
  * One jump cache per guest address space (an ARM ASID), so that a context
@@ -78,7 +98,7 @@ struct CPUJumpCacheBank {
 static inline void tb_jmp_cache_empty(CPUJumpCache *jc)
 {
     for (int i = 0; i < TB_JMP_CACHE_SIZE; i++) {
-        qatomic_set(&jc->array[i].tb, NULL);
+        tb_jmp_cache_drop(jc, i);
     }
 }
 
@@ -96,9 +116,19 @@ static inline void tb_jmp_cache_fill(CPUJumpCache *jc, uint32_t h, vaddr pc,
 {
     h &= ~1;
     jc->array[h + 1].pc = jc->array[h].pc;
+#ifdef EMSCRIPTEN
+    jc->array[h + 1].wasm_code = jc->array[h].wasm_code;
+    jc->array[h + 1].wasm_state = jc->array[h].wasm_state;
+    jc->array[h].wasm_state = 0;
+#endif
     qatomic_set(&jc->array[h + 1].tb, qatomic_read(&jc->array[h].tb));
     jc->array[h].pc = pc;
+#ifdef EMSCRIPTEN
+    assert(pc <= UINT32_MAX);
+    qatomic_set(&jc->array[h].tb, (uintptr_t)tb);
+#else
     qatomic_set(&jc->array[h].tb, tb);
+#endif
 }
 
 #endif /* ACCEL_TCG_TB_JMP_CACHE_H */

@@ -106,6 +106,11 @@ int main(void) {
     wr(&s,0x4b,0x55);wr(&s,0x57,0xaa); /* these are not ADC status registers */
     assert(rd(&s,0x4b)==0x55 && rd(&s,0x57)==0xaa);
     irq=0;pcf50633_post_load(&s,2);assert(irq);
+    /* a device saved asleep is dark again, whatever was on the panel before, and one saved awake is lit */
+    Pcf50633State lit={PROPS,.irq=&irq,.adc_timer=&timer,.backlight_enable_reg=PMU_LDO_ENABLE,.backlight_enable_bit=PMU_LDO_BACKLIGHT,.backlight_level_reg=PMU_DSBL1};
+    lit.regs[PMU_DSBL1]=40;brightness=255;pcf50633_post_load(&lit,6);assert(brightness==0);
+    lit.regs[PMU_LDO_ENABLE]=PMU_LDO_BACKLIGHT;pcf50633_post_load(&lit,6);assert(brightness==40);
+    lit.regs[PMU_DSBL1]=0;pcf50633_post_load(&lit,6);assert(brightness==0);   /* how 3.1.3 turns it off */
     wr(&s,0x40,0x14);s.regs[0x64]=0x31;s.regs[PMU_STANDBY_CMD]=0x90;s.regs[PMU_SHUTDOWN_REG]=0x11;pcf50633_reset(&s);
     assert(s.regs[PMU_SHUTDOWN_REG]==0x10);
     assert(s.regs[PMU_STANDBY_CMD]==0);

@@ -158,6 +158,17 @@ bool lis302dl_apply_attitude(LIS302DLState *s, double pitch, double roll, bool f
     return true;
 }
 
+/* What a device in motion feels, in g, until the next attitude or reading. */
+void lis302dl_apply_motion(LIS302DLState *s, const double g[3])
+{
+    int v[3];
+
+    lis302dl_mounted(s, g, v);
+    lis302dl_set_axis_value(s, 'x', v[0]);
+    lis302dl_set_axis_value(s, 'y', v[1]);
+    lis302dl_set_axis_value(s, 'z', v[2]);
+}
+
 /* UIDeviceOrientation shares the same mounted attitude model. */
 void lis302dl_apply_orientation(LIS302DLState *s, uint32_t o)
 {

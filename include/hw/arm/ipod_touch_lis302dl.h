@@ -71,6 +71,7 @@ typedef struct LIS302DLState {
 /* Host-drivable controls, forwarded from the machine's QMP properties. */
 void lis302dl_apply_orientation(LIS302DLState *s, uint32_t o);
 bool lis302dl_apply_attitude(LIS302DLState *s, double pitch, double roll, bool flat);
+void lis302dl_apply_motion(LIS302DLState *s, const double g[3]);
 void lis302dl_shake(LIS302DLState *s);
 /* The device's rotation rate (rad/s, device axes) at `now` while an attitude change turns it; false at rest. */
 bool lis302dl_motion_rate(LIS302DLState *s, int64_t now, double w[3]);

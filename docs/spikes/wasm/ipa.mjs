@@ -1,5 +1,5 @@
 // An .ipa as contrib/it-install/it_install.c reads it: unpacked here, for the guest is slow at it and would need the room
-// twice. node ipa.mjs IPA > OUT writes the same stream to a file (save-app.py).
+// twice. node ipa.mjs IPA [CPU] > OUT writes the same stream to a file (save-app.py).
 const text = new TextDecoder();
 const encode = (s) => new TextEncoder().encode(s);
 
@@ -45,15 +45,18 @@ async function* content(ipa, e) {
   if (left) throw new Error(`wrong size: ${e.name}`);
 }
 
-// The armv6 code alone: 3.1.3 does not start an app whose armv6 slice is off a page boundary.
-function thin(bytes) {
+// The best code for a processor that runs up to subtype CPU (6: armv6, 9: armv7), alone: 3.1.3 does not start an app whose
+// armv6 slice is off a page boundary.
+function thin(bytes, cpu) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
   if (view.getUint32(0) !== 0xcafebabe) return bytes;
+  let best = { subtype: 0, code: bytes };
   for (let i = 0; i < view.getUint32(4); i++) {
     const [type, subtype, at, size] = [0, 4, 8, 12].map((o) => view.getUint32(8 + 20 * i + o));
-    if (type === 12 && subtype === 6 && at + size <= bytes.length) return bytes.subarray(at, at + size);
+    if (type !== 12 || ![6, 9].includes(subtype) || subtype > cpu || at + size > bytes.length) continue;
+    if (subtype > best.subtype) best = { subtype, code: bytes.subarray(at, at + size) };
   }
-  return bytes;
+  return best.code;
 }
 
 async function appFiles(ipa) {
@@ -72,13 +75,13 @@ async function appFiles(ipa) {
   return { app, files };
 }
 
-// What stops an executable from starting on 3.1.3, or undefined. A function it lacks only stops it when it is called, and
+// What stops an executable from starting, or undefined. A function it lacks only stops it when it is called, and
 // linkers don't always mark those.
 // shortcut: a missing constant goes unnoticed, read the relocations if an app that does not open is ever due to one
 const NEEDED_AT_START = /^_OBJC_|^__NSConcrete/;
-function flaw(code, system) {
+function flaw(code, system, cpu) {
   const view = new DataView(code.buffer, code.byteOffset, code.length), u32 = (at) => view.getUint32(at, true);
-  if (u32(0) !== 0xfeedface || (u32(8) & 0xffffff) > 6) return 'Needs a newer device';
+  if (u32(0) !== 0xfeedface || (u32(8) & 0xffffff) > cpu) return 'Needs a newer device';
   const string = (at) => text.decode(code.subarray(at, code.indexOf(0, at)));
   const libraries = [];
   let symbols;
@@ -105,7 +108,7 @@ const MOST = 1 << 30;  // bytes unpacked: what the guest writes stays in the pag
 
 // Why an app is not worth installing, or undefined: appStream() repairs a missing execute bit and a misaligned armv6 slice.
 // system: a Set of the lines of symbols.py.
-export async function refusal(ipa, system) {
+export async function refusal(ipa, system, cpu = 6) {
   const { app, files } = await appFiles(ipa), flaws = [];
   if (files.reduce((sum, f) => sum + f.size, 0) > MOST) return 'Too large';
   for (const f of files) {
@@ -117,9 +120,9 @@ export async function refusal(ipa, system) {
     }
     const whole = [first];
     for await (const bytes of chunks) whole.push(bytes);
-    const code = thin(new Uint8Array(await new Blob(whole).arrayBuffer()));
+    const code = thin(new Uint8Array(await new Blob(whole).arrayBuffer()), cpu);
     if (new DataView(code.buffer, code.byteOffset).getUint32(12, true) !== 2 && code[0] === 0xce) continue;  // a library
-    flaws.push(flaw(code, system));
+    flaws.push(flaw(code, system, cpu));
   }
   if (!flaws.length) throw new Error('no executable in it');
   return flaws.every(Boolean) ? flaws[0] : undefined;
@@ -169,8 +172,8 @@ export async function facing(ipa) {
   return sideways(plist(new Uint8Array(await new Blob(parts).arrayBuffer())));
 }
 
-// Yields { bytes }, and { total } first: at most that many bytes of files follow.
-export async function* appStream(ipa) {
+// Yields { bytes }, and { total } first: at most that many bytes of files follow. The app's executable has { program: true }.
+export async function* appStream(ipa, cpu = 6) {
   const { app, files } = await appFiles(ipa);
   const total = files.reduce((sum, f) => sum + f.size, 0);
   yield { total, bytes: encode(`${total} ${app}\n`) };
@@ -185,14 +188,15 @@ export async function* appStream(ipa) {
     }
     const whole = [first];
     for await (const bytes of chunks) whole.push(bytes);
-    const code = thin(new Uint8Array(await new Blob(whole).arrayBuffer()));
+    const code = thin(new Uint8Array(await new Blob(whole).arrayBuffer()), cpu);
     yield { bytes: encode(`${code.length} x ${f.path}\n`) };
-    yield { bytes: code };
+    const program = code.length > 16 && f.path.indexOf('/', app.length + 1) < 0 && new DataView(code.buffer, code.byteOffset).getUint32(12, true) === 2;
+    yield { bytes: code, program };
   }
   yield { bytes: encode('.\n') };
 }
 
 if (globalThis.process && process.argv[1] === import.meta.filename) {
   const { openAsBlob, writeSync } = await import('node:fs');
-  for await (const { bytes } of appStream(await openAsBlob(process.argv[2]))) for (let at = 0; at < bytes.length;) at += writeSync(1, bytes, at);
+  for await (const { bytes } of appStream(await openAsBlob(process.argv[2]), Number(process.argv[3] ?? 6))) for (let at = 0; at < bytes.length;) at += writeSync(1, bytes, at);
 }

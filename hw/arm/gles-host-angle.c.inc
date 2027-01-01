@@ -66,24 +66,25 @@ typedef struct GLESAngleContext {
     GLuint rect[8];
     bool rect_on[8];
     GHashTable *rect_size;
-    GHashTable *tex_meta;   /* (name << 4) | lvl -> GLESAngleTexMeta*, for ES snapshot readback */
+    GHashTable *tex_meta;   /* gles_level_key -> GLESAngleTexMeta*, for ES snapshot readback */
 } *CGLContextObj;
 static __thread CGLContextObj angle_current;
 
 #ifdef GLES_HOST_WEBGL
-/* A browser: each context is gles-host-webgl.c's. ES 2.0 is refused, as an MBX has none. */
+/* A browser: each context is gles-host-webgl.c's. */
 static bool gles_angle_load(void) { return es1_available(); }
 static bool gles_angle_create(CGLContextObj share, bool es2, CGLContextObj *out)
 {
     CGLContextObj c;
 
-    if (es2 || !gles_angle_load()) return false;
+    if (!gles_angle_load()) return false;
     c = g_new0(struct GLESAngleContext, 1);
+    c->es2 = es2;
     c->refs = 1;
     c->rect_size = share ? g_hash_table_ref(share->rect_size) : g_hash_table_new(g_direct_hash, g_direct_equal);
     c->tex_meta = share ? g_hash_table_ref(share->tex_meta)
                         : g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
-    c->context = es1_create(share ? share->context : NULL);
+    c->context = es1_create(share ? share->context : NULL, es2);
     *out = c;
     return true;
 }
@@ -291,6 +292,11 @@ static void gles_angle_clip_plane(GLenum plane, const double *value)
 /* ES stores an unsized image in its own format (and BGRA texels only in BGRA storage,
  * EXT_texture_format_BGRA8888), where the executor names the desktop's RGBA storage for any of
  * them. Each samples as it did from RGBA storage: RGB and luminance with alpha 1, alpha as (0, 0, 0, a). */
+#ifdef GLES_HOST_WEBGL
+#define gles_angle_keeps_rows(c) true           /* gles-host-webgl.c has no row length in either */
+#else
+#define gles_angle_keeps_rows(c) (!(c)->es2)
+#endif
 /*
  * ES 1.1 has no GL_UNPACK_ROW_LENGTH, and ANGLE refuses it in an ES1 context (GL_INVALID_ENUM), where the bridge
  * sets it around every upload (gles_unpack_apply, gles_unpack_tight): the error was blamed on the guest's upload,
@@ -300,7 +306,7 @@ static void gles_angle_clip_plane(GLenum plane, const double *value)
  */
 static void gles_angle_PixelStorei(GLenum pname, GLint value)
 {
-    if (pname == GL_UNPACK_ROW_LENGTH && angle_current && !angle_current->es2) {
+    if (pname == GL_UNPACK_ROW_LENGTH && angle_current && gles_angle_keeps_rows(angle_current)) {
         angle_current->row_length = value;
         return;
     }
@@ -327,7 +333,7 @@ static size_t gles_angle_texel_bytes(GLenum fmt, GLenum type)
 static const void *gles_angle_unpack(GLsizei w, GLsizei h, GLenum fmt, GLenum type, const void *pixels)
 {
     size_t bpp = gles_angle_texel_bytes(fmt, type);
-    GLint rl = angle_current && !angle_current->es2 ? angle_current->row_length : 0;
+    GLint rl = angle_current && gles_angle_keeps_rows(angle_current) ? angle_current->row_length : 0;
     if (!pixels || w <= 0 || h <= 0 || rl <= w || !bpp) return pixels;
     size_t need = (size_t)w * h * bpp;
     if (need > angle_current->unpack_cap) {
@@ -487,7 +493,7 @@ static void gles_angle_DeleteTextures(GLsizei n, const GLuint *names)
         }
         g_hash_table_remove(angle_current->rect_size, GUINT_TO_POINTER(names[i]));
         for (unsigned lvl = 0; lvl < 13; lvl++) {
-            g_hash_table_remove(angle_current->tex_meta, GUINT_TO_POINTER((names[i] << 4) | lvl));
+            g_hash_table_remove(angle_current->tex_meta, gles_level_key(names[i], lvl));
         }
     }
     glDeleteTextures(n, names);
@@ -567,7 +573,7 @@ static void gles_angle_tex_meta_set(GLenum target, GLint level, GLsizei w, GLsiz
     if (!name) return;
     GLESAngleTexMeta *m = g_new(GLESAngleTexMeta, 1);
     m->w = w; m->h = h; m->ifmt = ifmt;
-    g_hash_table_replace(angle_current->tex_meta, GUINT_TO_POINTER((name << 4) | (unsigned)level), m);
+    g_hash_table_replace(angle_current->tex_meta, gles_level_key(name, level), m);
 }
 static void gles_angle_rect_sized(GLenum target, GLint level, GLsizei w, GLsizei h)
 {
@@ -710,6 +716,16 @@ static void gles_angle_DrawElements(GLenum mode, GLsizei count, GLenum type, con
 {
     GLES_ANGLE_RECT_DRAW(glDrawElements(mode, count, type, indices));
 }
+#ifdef GLES_HOST_WEBGL
+static void gles_angle_CompressedTexImage2D(GLenum target, GLint level, GLenum ifmt, GLsizei w, GLsizei h, GLint border,
+                                            GLsizei size, const void *data)
+{
+    gles_angle_tex_meta_set(target, level, w, h, ifmt);
+    glCompressedTexImage2D(target, level, ifmt, w, h, border, size, data);
+}
+#undef glCompressedTexImage2D
+#define glCompressedTexImage2D gles_angle_CompressedTexImage2D
+#endif
 #undef glActiveTexture
 #define glActiveTexture gles_angle_ActiveTexture
 #undef glBindTexture

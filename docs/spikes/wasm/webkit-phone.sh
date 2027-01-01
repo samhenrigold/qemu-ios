@@ -38,18 +38,17 @@ PBX
   xcrun devicectl device install app --device "$PHONE" "$P/dd/Build/Products/Release-iphoneos/WebKitHost.app"
   exit
 fi
-# The app comes to the front once and stays behind Safari from then on.
-PAGE=http://127.0.0.1:8125/ PORT=${1##*:}
-relay() { xcrun devicectl device info processes --device "$PHONE" 2>/dev/null | grep WebKitHost > /dev/null; }
-for _ in 1 2 3; do
-  relay && break
-  xcrun devicectl device process launch --device "$PHONE" $ID $PAGE > /dev/null || true
-  sleep 3
-done
-relay || { echo "page: the relay app does not start: is the phone unlocked?" >&2; exit 1; }
-node "$HERE/usb-relay.mjs" "$PHONE" "${PORT%/}" & RELAY=$!
-trap 'kill $RELAY 2>/dev/null' EXIT
+# The app comes to the front once and stays behind Safari from then on, until iOS suspends it: it runs then, but answers nothing.
+PAGE=http://127.0.0.1:8125/ PORT=${1##*:} SAID=$(mktemp)
+node "$HERE/usb-relay.mjs" "$PHONE" "${PORT%/}" > "$SAID" & RELAY=$!
+trap 'kill $RELAY 2>/dev/null; rm -f "$SAID"' EXIT
 trap 'exit 143' TERM INT
+answers() { for _ in 1 2 3 4 5 6; do [ -s "$SAID" ] && return; sleep 0.5; done; return 1; }
+for _ in 1 2 3; do
+  answers && break
+  xcrun devicectl device process launch --terminate-existing --device "$PHONE" $ID $PAGE > /dev/null || true
+done
+answers || { echo "page: the relay app does not start: is the phone unlocked?" >&2; exit 1; }
 xcrun devicectl device process launch --terminate-existing --device "$PHONE" --payload-url "$PAGE" com.apple.mobilesafari > /dev/null ||
   { echo "page: Safari does not open: is the phone unlocked?" >&2; exit 1; }
 wait $RELAY

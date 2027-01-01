@@ -13,6 +13,7 @@
  */
 #undef __APPLE__
 #define IT_HAVE_AVCODEC 1
+#define H264_DECODER
 #include <libavcodec/avcodec.h>
 #include <libavutil/opt.h>
 #include <glib.h>

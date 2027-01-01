@@ -1,6 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
-<title>n72 wasm spike</title>
+<title>iPod</title>
 <script>
   // WebKit keeps the emulator's memory when its page is loaded again in the same tab, 400 MB of it in use each time, and
   // iOS soon ends the page for that. So that load goes through /again (run-chrome.mjs): it has no
@@ -9,12 +9,18 @@
   const leaving = type === 'reload' || (sessionStorage.ran && !came);
   sessionStorage.ran = 1;
   if (leaving) location.replace(`/again${location.hash}`);
+  const shownId = new URLSearchParams(location.hash.slice(1)).get('device'), homePicture = `${shownId ? `/${encodeURIComponent(shownId)}` : ''}/home.png`;
+  if (!leaving) new Image().src = homePicture;  // ahead of all else
 </script>
 <meta name="viewport" content="width=device-width, viewport-fit=cover">
 <style>
-  .live { margin: 0; height: 100vh; display: grid; place-items: center; background: #222; }
+  html { background: #222; }
+  .live { margin: 0; height: 100vh; display: grid; place-items: center; }
   .live canvas { image-rendering: pixelated; touch-action: none; user-select: none; }
-  #home { display: none; }
+  #screen.dark { filter: brightness(0); }
+  #screen[inert] { filter: brightness(.35); background-size: 100% 100%; }
+  #coming { position: absolute; left: 50%; top: 50%; translate: -50% -50%; width: 10rem; color-scheme: dark; }
+  #home, #more { display: none; }
   .live:has(#apps:not([hidden])) { grid-template-columns: 1fr 20rem; }
   #apps { align-self: stretch; margin: 0; padding: 1rem; list-style: none; background: #fff; font: 1rem system-ui; overflow: auto; }
   #apps li { display: grid; grid-template-columns: 3rem 1fr auto; gap: .75rem; align-items: center; padding: .5rem 0; }
@@ -32,14 +38,20 @@
 </style>
 <link rel="stylesheet" href="/archive.css">
 <canvas id="screen"></canvas>
+<progress id="coming" aria-label="Loading"></progress>
 <p id="failed" role="alert" hidden><span></span> <button onclick="location.reload()">Reload</button></p>
 <button id="home">Home</button>
 <ul id="apps" hidden></ul>
 <script type="module">
-import { drainOps, Nand, PAGE, RUN } from './paged-file.mjs';
+import { drainOps, fetchListed, fetchRun, Nand, PIECE, RUN } from './paged-file.mjs';
+import { claimKept, eraseButton, eraseKept, findKept, forgetOld, isThere, keepIn, keepIpod, keptPicture, readOps } from './keep.mjs';
 import { Guest, listApps } from './apps.mjs';
-import { showArchive } from './archive.mjs';
+import { layOut, showArchive } from './archive.mjs';
+import { fitScreen, GLASS, takeControls } from './controls.mjs';
+import { fetchManifest, kindOf, nameOf } from './devices.mjs';
+import { COLLECT_EVERY_MS, collectGarbage } from './collect.mjs';
 import { connect } from './hooks.mjs';
+import { bringBack, byBundle, lostText, tell } from './rescue.mjs';
 import { byWayOf, Network } from './network.mjs';
 import { answers } from './services.mjs';
 
@@ -56,7 +68,7 @@ const since = () => `${(performance.now() / 1000).toFixed(2)} s after navigation
 const finish = async (code) => {
   await sending;
   await fetch('/done', { method: 'POST', body: `${code}` });
-  location.replace('about:blank');  // a page left open in Safari keeps its memory
+  location.replace('/leave');  // at about:blank, Safari keeps this page's process and its memory
 };
 
 // A page that can't go on says so where the screen was, and stops the emulator's threads, which would go on without it.
@@ -67,22 +79,31 @@ globalThis.Worker = class extends Worker {
     threads.push(this);
   }
 };
-let failure;
+let failure, kept = null, keeps = false, loadingKept = false;
 async function fail(text, why) {
   if (failure) return;
   failure = text;
   threads.forEach((t) => t.terminate());
-  document.getElementById('screen').hidden = true;
+  if (loadingKept && !/CONTEXT LOST/.test(why) && !NO_MEMORY.test(why)) {  // damaged in a way its checksums don't show: start with the one before
+    log(`page: the kept iPod did not load: ${why}`);
+    await sending;
+    await eraseKept(kept.name);
+    location.reload();
+    return;
+  }
+  document.getElementById('screen').hidden = document.getElementById('coming').hidden = true;
   const shown = document.getElementById('failed');
   shown.firstChild.textContent = text;
+  if (kept) shown.append(' ', eraseButton(eraseKept));  // in case it's the kept iPod that can't go on
   shown.hidden = false;
   log(`page: failed ${since()}: ${why}`);
   log(`page: shows "${text}"`);
   await sending;
   await fetch('/done', { method: 'POST', body: '1' });
 }
-const STOPPED = 'The iPod stopped.', UNSUPPORTED = 'The iPod can’t run in this browser.', NO_MEMORY = 'There isn’t enough memory.';
-const reason = (why) => (/OOM|out of memory|allocat/i.test(why) ? NO_MEMORY : STOPPED);
+let man;
+const kind = () => (man ? kindOf(man.device) : 'iPod'), stopped = () => `The ${kind()} stopped.`;
+const NO_MEMORY = /OOM|out of memory|allocat/i, reason = (why) => (NO_MEMORY.test(why) ? 'There isn’t enough memory.' : stopped());
 const foreign = (source) => /webkit-masked-url:|-extension:/.test(source);  // a visitor's browser extension fails in the page too
 window.onerror = (m, file, line, column, error) => {
   if (!foreign(`${file} ${error?.stack}`)) fail(reason(`${m}`), `${m} ${error?.stack ?? ''}`);
@@ -97,65 +118,117 @@ fetch('/alive').catch(() => {});
 
 log(`page: isolated ${crossOriginIsolated}, ${document.visibilityState}, ${navigator.userAgent}`);
 if (!crossOriginIsolated || !new OffscreenCanvas(1, 1).getContext('webgl2')) {
-  await fail(UNSUPPORTED, crossOriginIsolated ? 'no WebGL 2' : 'not cross-origin isolated');
+  await fail(`The ${kind()} can’t run in this browser.`, crossOriginIsolated ? 'no WebGL 2' : 'not cross-origin isolated');
   await new Promise(() => {});
 }
 
-const man = await (await fetch('/manifest.json')).json();
-const data = await Promise.all(man.files.map((p) => fetch(`/f${p}`).then((r) => r.arrayBuffer())));
-const STATE_CHUNK = 4 << 20, state = [];
-for (let at = 0; at < man.stateSize; at += STATE_CHUNK) {
-  const reply = await fetch(`/f${man.state}`, { headers: { Range: `bytes=${at}-${Math.min(at + STATE_CHUNK, man.stateSize) - 1}` } });
-  state.push(new Uint8Array(await reply.arrayBuffer()));
+const reply = fetch('/qemu-system-arm.wasm'), counted = reply.then((r) => r.clone()), emulator = WebAssembly.compileStreaming(reply);
+man = await fetchManifest();
+document.title = nameOf(man.device);
+Object.assign(GLASS, { width: man.device.screen.width, height: man.device.screen.height });
+// IT_WEBGL_PROGRAMS=FILE: what the app draws with, compiled while the rest downloads.
+const warmed = man.env.IT_WEBGL_PROGRAMS && new Promise((done) => {
+  const worker = new Worker('/warm-programs.mjs', { type: 'module' });
+  worker.onmessage = ({ data }) => { worker.terminate(); done(data); };
+  worker.onerror = ({ message }) => { worker.terminate(); done(`failed: ${message}`); };
+  worker.postMessage(`/f${man.env.IT_WEBGL_PROGRAMS}`);
+  setTimeout(done, 10000, 'not ready');
+});
+
+let lit = false, FS;
+const guest = new Guest();
+guest.cpu = man.device.cpu;
+if (man.device.body) document.body.dataset.body = man.device.body;
+keepIn(man.device);
+const canKeep = async () => navigator.storage?.getDirectory?.().then(() => true, () => false);  // not in WebKit's private browsing
+keeps = !!man.env.SPIKE_KEEP && !!await canKeep() && await claimKept();
+// The device as it will be, dimmed until its first picture is drawn over the one it was saved with.
+const coming = document.getElementById('coming'), canvas = document.getElementById('screen');
+const startsLive = (is) => {
+  for (const id of ['screen', 'shell']) document.getElementById(id).inert = !is;
+  for (const id of ['home', 'more']) document.getElementById(id).disabled = !is;
+  if (is) canvas.style.backgroundImage = '';
+};
+if (man.env.SPIKE_LIVE) {  // the page is played by hand
+  const last = keeps && await keptPicture(man.identity).catch((e) => log(`page: ${e.stack}`));
+  canvas.style.backgroundImage = `url(${last ? URL.createObjectURL(last.picture) : homePicture})`;
+  if (last?.facing) canvas.dataset.turn = last.facing.turn;
+  document.body.classList.add('live');
+  addEventListener('resize', fitScreen);
+  new ResizeObserver(() => requestAnimationFrame(fitScreen)).observe(document.body);
+  takeControls(guest, man, log);
+  startsLive(false);
 }
+if (man.archive && man.device.install) showArchive(guest, man, log, collectGarbage);
+else if (man.archive) layOut(man.device);
+
+// How much has come of all it needs to start.
+let came = 0;
+const arrived = (bytes) => { coming.value = (came += bytes) / man.bytes; };
+async function countEmulator() {
+  const reader = (await counted).body.getReader();
+  for (let part; !(part = await reader.read()).done;) arrived(part.value.length);
+}
+countEmulator().catch(() => {});  // what starts it has the same trouble, and says so
+const data = await Promise.all(man.files.map(async (p) => {
+  const bytes = await (await fetch(`/f${p}`)).arrayBuffer();
+  arrived(bytes.byteLength);
+  return bytes;
+}));
+async function fetchState(start, end) {
+  const reply = await fetch(`/${man.device.id}/state/${start / PIECE}`);
+  if (!reply.ok) throw new Error(`the state: ${reply.status}`);
+  const piece = new Uint8Array(await reply.arrayBuffer());
+  arrived(piece.length);
+  if (end === man.stateSize) restoring = false;
+  return piece;
+}
+const state = man.state && drainOps(man.stateSize, fetchState, collectGarbage, () => new FS.ErrnoError(6), (e) => fail(reason(`${e}`), `${e.stack}`));  // 6: EAGAIN
 log(`page: ${man.files.length} files fetched ${since()}`);
 
-// The NAND. What the guest reads was recorded (SPIKE_NAND, a run's nand.json) and comes in one piece in the background;
-// for what was not, the guest waits. A run adds what it reads to the recording it was given: two runs differ.
-const chips = Object.entries(man.paged);
-const NAND_KEPT = 16 << 20;  // shortcut: a longer recording loses pages before they are read, raise it when one is
-let recorded = [];
-const fetches = { requests: 0, bytes: 0, ms: 0, ahead: 0 };
-function fetchRun(place) {
-  const t = performance.now(), start = place * PAGE, end = start + RUN * PAGE;
-  const xhr = new XMLHttpRequest();
-  xhr.open('GET', '/nand', false);
-  xhr.setRequestHeader('Range', `bytes=${start}-${end - 1}`);
-  xhr.overrideMimeType('text/plain; charset=x-user-defined');  // a window's synchronous XHR can't return an ArrayBuffer
-  xhr.send();
-  const text = xhr.responseText;
-  if (xhr.status !== 206 || text.length !== end - start) throw new Error(`NAND ${start}-${end}: ${xhr.status}, ${text.length} bytes`);
-  const bytes = new Uint8Array(text.length);
-  for (let i = 0; i < bytes.length; i++) bytes[i] = text.charCodeAt(i);
+// The NAND. What the guest reads was recorded, for Home (SPIKE_NAND, a run's nand.json) and for apps (sets.mjs), and comes in
+// the background once the saved state has; for what was not, the guest waits.
+const chips = Object.entries(man.paged), PAGE = man.device.nandPage;
+const NAND_KEPT = 32 << 20;
+let restoring = Boolean(man.state), appLists = 0;
+const fetches = { requests: 0, ms: 0, ahead: 0 };
+const nand = new Nand(chips.length, chips[0]?.[1], NAND_KEPT / PAGE, (n) => {
+  const t = performance.now(), run = fetchRun(`/${man.device.id}/nand/${n}`, PAGE);
   fetches.requests++;
-  fetches.bytes += bytes.length;
   fetches.ms += performance.now() - t;
-  return bytes;
-}
-const nand = new Nand(chips.length, chips[0]?.[1], NAND_KEPT / PAGE, fetchRun);
-async function fetchAhead() {
-  const pages = fetch('/nand-ahead', { priority: 'low' });
-  recorded = await (await fetch(`/f${man.env.SPIKE_NAND}`)).json();
-  const reply = await pages;
-  if (!reply.ok) throw new Error(`${reply.status}`);
-  let page = new Uint8Array(PAGE), at = 0;
-  for (const reader = reply.body.getReader(); ;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    for (let p = 0; p < value.length;) {
-      const part = value.subarray(p, p + PAGE - at);
-      page.set(part, at);
-      p += part.length;
-      at += part.length;
-      if (at < PAGE) continue;
-      nand.hold(recorded[fetches.ahead++], page);
-      page = new Uint8Array(PAGE);
-      at = 0;
-    }
+  return run;
+}, PAGE);
+// A run of another disk than this device's own (rescue.mjs).
+const runsOf = (id) => async (n) => {
+  const reply = await fetch(`/${id}/nand/${n}`, { priority: 'low' });
+  const file = new Uint8Array(await reply.arrayBuffer());
+  if (!reply.ok || file.length !== 1 + RUN * PAGE) throw new Error(`the old disk: ${reply.status}, ${file.length} bytes`);
+  return file.subarray(1);
+};
+const lineTaken = () => restoring || guest.downloads > 0;
+// Whether there is such a list.
+async function fetchAhead(name, waits) {
+  const list = `/${man.device.id}/sets/${name}.nand.json`;
+  try {
+    fetches.ahead += await fetchListed(nand, async (n) => {
+      const reply = await fetch(`${list}.${n}`, { priority: 'low' });
+      if (!reply.ok) throw Object.assign(new Error(reply.status), { none: reply.status === 404 && !n });
+      return new Uint8Array(await reply.arrayBuffer());
+    }, waits);
+    log(`page: ${fetches.ahead} NAND pages fetched ahead ${since()}`);
+  } catch (e) {
+    log(`page: no NAND pages of ${list} ahead: ${e.message}`);
+    return !e.none;
   }
-  log(`page: ${fetches.ahead} NAND pages fetched ahead ${since()}`);
+  return true;
 }
-if (man.env.SPIKE_NAND) fetchAhead().catch((e) => log(`page: NAND not fetched ahead: ${e}`));
+let common;  // what apps read, for the first one that has no list
+guest.onProgram = async (name) => {
+  appLists++;
+  if (!await fetchAhead(name, lineTaken)) await (common ??= fetchAhead('common', lineTaken));
+  appLists--;
+};
+if (man.env.SPIKE_NAND) fetchAhead('home', () => lineTaken() || appLists > 0);
 
 // What the page shows, as a PPM.
 function shownPicture() {
@@ -170,9 +243,8 @@ async function saveScreen(FS) {
   for (const name of FS.readdir(dir).filter((n) => /\.(ppm|pcm|trace)$/.test(n))) {
     await fetch(`/save/${name}`, { method: 'POST', body: FS.readFile(dir + name) });
   }
-  const blocks = man.env.IT_TB_RECORD;
-  if (blocks) await fetch(`/save/${blocks.replace(/.*\//, '')}`, { method: 'POST', body: FS.readFile(blocks) });
-  await fetch('/save/nand.json', { method: 'POST', body: JSON.stringify([...new Set([...recorded, ...nand.read])]) });
+  for (const record of [man.env.IT_TB_RECORD, man.env.IT_WEBGL_RECORD, man.env.IT_VIDEO_DUMP]) if (record && FS.analyzePath(record).exists) await fetch(`/save/${record.replace(/.*\//, '')}`, { method: 'POST', body: FS.readFile(record) });
+  await fetch('/save/nand.json', { method: 'POST', body: JSON.stringify([...nand.read]) });
   if (drawn.copied.length) await fetch('/save/canvas.ppm', { method: 'POST', body: shownPicture() });
   const ppm = FS.readFile(man.env.SPIKE_SHOT);
   const head = /^P6\n(\d+) (\d+)\n255\n/.exec(new TextDecoder().decode(ppm.subarray(0, 32)));
@@ -193,6 +265,8 @@ function countPicture() {
   const t = performance.now(), gap = t - minute.last;
   if (minute.last && gap > 100) minute.gaps.push(`${gap.toFixed(0)} ms at ${(t / 1000).toFixed(1)} s`);
   minute.last = t;
+  coming.hidden = true;
+  if (canvas.inert) startsLive(true);
   minute.pictures++;
 }
 setInterval(() => {
@@ -235,13 +309,31 @@ function drawnTimes() {
 
 // From audio/webaudio.c, once: the ring in the emulator's memory that the worklet plays. The browser keeps the context
 // suspended until the user touches the page, and the guest does not wait for that.
-const audio = { blocks: [], samples: [] };
-const AUDIO_LEAD_MS = 25, AUDIO_MOST_MS = 70;
+const audio = { blocks: [], samples: [], silent: true };
+const AUDIO_LEAD_MS = 25, AUDIO_MOST_MS = 70, SILENT_S = 5;
+let onSound = () => {};
 async function onAudio(memory, at, frames, rate) {
   const lead = Math.round((man.env.SPIKE_AUDIO_LEAD ?? AUDIO_LEAD_MS) * rate / 1000);
   const most = lead + Math.round((AUDIO_MOST_MS - AUDIO_LEAD_MS) * rate / 1000);
   const context = new AudioContext({ sampleRate: rate, latencyHint: 'interactive' });
-  for (const gesture of ['pointerdown', 'pointerup', 'keydown']) addEventListener(gesture, () => context.resume());
+  // Playing silence keeps three threads busy, a sixth of what the page takes at rest. Starting again takes some 10 ms,
+  // less than `lead`.
+  let silent = 0, resting = false, heard;
+  setInterval(() => {
+    const sounds = Atomics.load(new Int32Array(memory, at + 8 + 4 * frames, 1), 0);
+    silent = sounds === heard ? silent + 1 : 0;
+    heard = sounds;
+    audio.silent = silent > 0;
+    if (silent < SILENT_S || context.state !== 'running') return;
+    resting = true;
+    context.suspend();
+  }, 1000);
+  onSound = () => {
+    silent = 0;
+    if (resting) context.resume();
+    resting = false;
+  };
+  for (const gesture of ['pointerdown', 'pointerup', 'keydown']) addEventListener(gesture, () => resting || context.resume());
   context.onstatechange = () => log(`page: audio ${context.state} ${since()}, base latency ${(context.baseLatency * 1000).toFixed(1)} ms`);
   await context.audioWorklet.addModule('/audio-worklet.mjs');
   const report = 'SPIKE_AUDIO' in man.env;
@@ -250,6 +342,9 @@ async function onAudio(memory, at, frames, rate) {
     audio.blocks.push(...data.blocks);
     audio.samples.push(data.samples);
   };
+  // It takes longer than a block lasts, so only while nothing is heard.
+  // shortcut: an app whose music never stops keeps what WebKit would free; have the worklet choose a quiet moment if that gets to be much.
+  setInterval(() => context.state === 'running' || node.port.postMessage('collect'), COLLECT_EVERY_MS);
   const gain = new GainNode(context);
   node.connect(gain).connect(context.destination);
   // Out of sight the machine rests (hooks.mjs): what it had ready fades out
@@ -265,14 +360,18 @@ async function saveAudio() {
   await fetch('/save/audio.json', { method: 'POST', body: JSON.stringify(audio.blocks) });
 }
 
-// As collect_garbage() in tcg/wasm64.c does on the vCPU's thread: here it is what the state's reads and then each picture
-// leave, 1.6 MB a second in a game. Doing it when the state has been read stops the page for up to 0.4 s in Safari.
-function collectGarbage() {
-  try {
-    for (let i = 0; i < 16; i++) new WebAssembly.Memory({ initial: 16384, maximum: 16384 });
-  } catch {}
+// Here it is what each picture leaves, 1.6 MB a second in a game.
+setInterval(collectGarbage, COLLECT_EVERY_MS);
+
+// A worker that says in the log when the guest has stopped though it should run, and if it did on the last visit.
+function watchGuest(M) {
+  const memory = M.HEAPU8.buffer, at = M._spike_doing() >> 2, words = new Int32Array(memory), PAGE = 12;  // doing.h
+  const watcher = new Worker('/watch.mjs', { type: 'module' });
+  watcher.onmessage = ({ data }) => log(`page: ${data}`);
+  watcher.postMessage({ memory, at });
+  let beats = 0;
+  setInterval(() => Atomics.store(words, at + PAGE, document.visibilityState === 'visible' ? beats++ & 0xffff : -1), 500);
 }
-setInterval(collectGarbage, 30000);
 
 // A phone whose screen goes off stops the page with it. When and how long the page stood still goes to the log.
 const stayAwake = () => navigator.wakeLock?.request('screen').then(() => log(`page: screen kept on ${since()}`), (e) => log(`page: screen may go off: ${e}`));
@@ -288,99 +387,43 @@ setInterval(() => {
   beat = performance.now();
 }, 200);
 
-// SPIKE_LIVE=1: the page is played by hand. The mouse or a finger touches, H is Home, the arrow keys tilt.
-// Each of the iPod's pixels gets a whole number of the screen's, and its edges fall between two of them. data-turn is how
-// far its picture is turned (hooks.mjs).
-function fitScreen() {
-  const canvas = document.getElementById('screen'), ratio = devicePixelRatio, coarse = matchMedia('(pointer: coarse)').matches;
-  const box = canvas.parentElement, alone = box === document.body;  // archive.mjs gives it a box of its own
-  const beside = alone && coarse && innerWidth > innerHeight;  // Home, as in the page's style
-  const width = box.clientWidth - (beside ? 208 : 0), height = alone ? innerHeight - (coarse && !beside ? 64 : 0) : box.clientHeight;
-  const turned = Number(canvas.dataset.turn ?? 0), across = turned % 180 !== 0;
-  const scale = Math.max(1, Math.floor(ratio * Math.min(width / (across ? 480 : 320), height / (across ? 320 : 480))));
-  canvas.style.width = `${320 * scale / ratio}px`;
-  canvas.style.height = `${480 * scale / ratio}px`;
-  canvas.style.rotate = `${-turned}deg`;
-  canvas.style.margin = across ? `${-80 * scale / ratio}px ${80 * scale / ratio}px` : '';
-  canvas.style.translate = '';
-  const { x, y } = canvas.getBoundingClientRect(), off = (at) => (Math.round((at) * ratio) - at * ratio) / ratio;
-  canvas.style.translate = `${off(x + scrollX)}px ${off(y + scrollY)}px`;
-}
-// A phone's own tilt, once a touch has let Safari ask for it. The angles are the inverse of include/hw/arm/ipod-attitude.h.
-function followMotion(send) {
-  if (!window.DeviceMotionEvent?.requestPermission) return;
-  const degrees = (a) => Math.round(a * 180 / Math.PI);
-  let last = '';
-  const follow = ({ accelerationIncludingGravity: { x, y, z } }) => {
-    const g = Math.hypot(x, y, z);
-    if (!g) return;
-    const angles = [degrees(Math.atan2(-x, -y)), degrees(Math.asin(-z / g))];
-    if (`${angles}` !== last) send('a', ...angles);
-    last = `${angles}`;
-  };
-  // Safari asks only from a finished tap: touchend or click, and not pointerup.
-  const ask = (e) => !e.target.closest?.('#archive') && DeviceMotionEvent.requestPermission().then((answer) => {
-    log(`page: motion ${answer}`);
-    for (const type of ['touchend', 'click']) removeEventListener(type, ask, true);
-    if (answer === 'granted') addEventListener('devicemotion', follow);
-  }, (e) => log(`page: motion not asked: ${e}`));
-  for (const type of ['touchend', 'click']) addEventListener(type, ask, true);
-}
-function playLive(M) {
-  const canvas = document.getElementById('screen'), keys = new Set();
-  const send = (op, x = 0, y = 0) => M._spike_live(op.charCodeAt(0), op.charCodeAt(1) || 0, Math.round(x), Math.round(y));
-  const at = (e) => [e.offsetX * 320 / canvas.clientWidth, e.offsetY * 480 / canvas.clientHeight];
-  document.body.classList.add('live');
-  addEventListener('resize', fitScreen);
-  new ResizeObserver(() => requestAnimationFrame(fitScreen)).observe(document.body);
-  canvas.addEventListener('pointerdown', (e) => {
-    if (!e.isPrimary) return;
-    canvas.setPointerCapture(e.pointerId);
-    send('d', ...at(e));
-  });
-  canvas.addEventListener('pointermove', (e) => { if (e.isPrimary && e.buttons) send('m', ...at(e)); });
-  for (const up of ['pointerup', 'pointercancel']) canvas.addEventListener(up, (e) => { if (e.isPrimary) send('u', ...at(e)); });
-  const home = document.getElementById('home');
-  home.addEventListener('pointerdown', () => send('hd'));
-  for (const up of ['pointerup', 'pointercancel']) home.addEventListener(up, () => send('hu'));
-  // From the keyboard, which presses no pointer.
-  home.addEventListener('click', (e) => {
-    if (e.detail) return;
-    send('hd');
-    setTimeout(() => send('hu'), 100);
-  });
-  followMotion(send);
-  const roll = (from) => ((Number(canvas.dataset.turn ?? 0) + from + 540) % 360) - 180;
-  const tilt = () => send('a', roll(25 * (keys.has('ArrowLeft') - keys.has('ArrowRight'))), 25 * (keys.has('ArrowDown') - keys.has('ArrowUp')));
-  for (const type of ['keydown', 'keyup']) {
-    addEventListener(type, (e) => {
-      if (e.repeat || e.metaKey || e.ctrlKey || e.target.closest?.('#archive')) return;
-      const down = type === 'keydown';
-      if (e.key === 'h') send(down ? 'hd' : 'hu');
-      if (!e.key.startsWith('Arrow')) return;
-      e.preventDefault();
-      keys[down ? 'add' : 'delete'](e.key);
-      tilt();
-    });
-  }
+if (warmed) {
+  const t = performance.now(), result = await warmed;
+  log(`page: WebGL ${result}; waited ${(performance.now() - t).toFixed(0)} ms for that, ${since()}`);
 }
 
-let lit = false, FS;
-const guest = new Guest();
+const nor = man.files.find((p) => p.endsWith('/nor-rw.bin'));
+if (keeps) {
+  const begun = performance.now();
+  kept = await findKept(man.identity, nand.erased, log).catch((e) => log(`page: ${e.stack}`));
+  if (kept) nand.written = kept.nand;
+  log(`page: ${kept ? 'a kept iPod' : 'no kept iPod'}, looked and checked in ${(performance.now() - begun).toFixed(0)} ms`);
+  navigator.storage.persist().then((yes) => log(`page: storage persists: ${yes}`), () => {});
+}
+const withOps = (p, size, ops) => {
+  FS.writeFile(p, '');
+  const { node } = FS.lookupPath(p);
+  node.usedBytes = size;
+  node.stream_ops = { ...node.stream_ops, ...ops };
+};
 // What the guest's Wi-Fi leads to, if it is switched on.
 const network = man.relay && new Network((frame) => {
   const buffer = M._spike_buffer(frame.length);
   M.HEAPU8.set(frame, buffer);
-  if (M._spike_send('e'.charCodeAt(0), buffer, frame.length)) return true;
+  if (M._spike_send('y'.charCodeAt(0), buffer, frame.length)) return true;
   M._spike_free(buffer);
   return false;
 }, answers(byWayOf(man.relay)), log);
 const { default: factory } = await import('/qemu-system-arm.js');
 const M = await factory({
   arguments: man.args,
+  instantiateWasm: (imports, done) => {
+    emulator.then(async (module) => done(await WebAssembly.instantiate(module, imports), module)).catch((e) => fail(reason(`${e}`), `${e.stack}`));
+  },
   onFrame,
   onPicture,
   onAudio,
+  onSound: () => onSound(),
   onAgent: guest.onAgent,
   onTaken: guest.onTaken,
   onPacket: network?.onPacket,
@@ -388,28 +431,32 @@ const M = await factory({
     FS = M.FS;
     for (const d of man.dirs) FS.mkdirTree(d);
     man.files.forEach((p, i) => FS.writeFile(p, new Uint8Array(data[i]), { canOwn: true }));
-    const withOps = (p, size, ops) => {
-      FS.writeFile(p, '');
-      const { node } = FS.lookupPath(p);
-      node.usedBytes = size;
-      node.stream_ops = { ...node.stream_ops, ...ops };
-    };
     chips.forEach(([p, size], chip) => withOps(p, size, nand.ops(chip)));
-    if (man.state) withOps(man.state, man.stateSize, drainOps(state));
+    if (man.state) withOps(man.state, man.stateSize, state);
     Object.assign(M.ENV, man.env);
+    if (kept) {
+      loadingKept = true;
+      for (const name of ['mem', 'dev', 'gl', 'phys']) withOps(`/keep.${name}`, kept[name].reduce((sum, b) => sum + b.length, 0), readOps(kept[name]));
+      FS.writeFile(nor, kept.nor[0], { canOwn: true });
+      kept = { name: kept.name, at: kept.at, streams: kept.streams, facing: kept.facing, given: kept.given, unseen: kept.unseen };
+    }
   }],
   print: () => {},
   printErr: (s) => {
-    if (s.startsWith('spike-stat')) s += ` nand_requests=${fetches.requests} nand_bytes=${fetches.bytes} nand_ms=${fetches.ms.toFixed(1)} nand_ahead=${fetches.ahead}`;
+    if (s.startsWith('spike-stat')) s += ` nand_requests=${fetches.requests} nand_bytes=${fetches.requests * RUN * PAGE} nand_ms=${fetches.ms.toFixed(1)} nand_ahead=${fetches.ahead}`;
     log(s);
-    if (s.includes('CONTEXT LOST')) fail(STOPPED, s);
+    if (s.startsWith('spike: the kept iPod loaded')) {
+      loadingKept = false;
+      collectGarbage();
+    }
+    if (/CONTEXT LOST|load of migration failed/.test(s)) fail(stopped(), s);
     if (!lit && +/^spike .*luma=(\S+)/.exec(s)?.[1] > 0.1) {
       lit = true;
       log(`page: screen lit ${since()}`);
     }
   },
   onExit: async (code) => {
-    if (code) return fail(STOPPED, `exit ${code}`);
+    if (code) return fail(stopped(), `exit ${code}`);
     if (drawn.copied.length) log(`page: ${drawn.copied.length} pictures from refresh to canvas: ${drawnTimes()}`);
     if (audio.blocks.length) await saveAudio();
     if (man.env.SPIKE_SHOT) await saveScreen(FS).catch((e) => log(`page: no screenshot: ${e}`));
@@ -419,12 +466,45 @@ const M = await factory({
 });
 ready = true;
 log(`page: module ready ${since()}`);
+watchGuest(M);
 collectGarbage();
 guest.M = M;
+document.addEventListener('visibilitychange', () => guest.send('q', null, Number(document.hidden)));
 if (man.env.SPIKE_LIVE) {
-  playLive(M);
+  guest.facing = kept?.facing;
+  guest.wakes = Boolean(kept);
   connect(guest, M, man, log);
+  let unseen = null;
+  const sayLost = async ({ aside, ...is }) => {
+    unseen = is;
+    log(`page: says "${unseen.text}"`);
+    await tell(unseen.text);
+    await forgetOld(man.identity);
+    unseen = null;
+    const files = await guest.stash;
+    await aside?.((bundle) => files.has(bundle) || guest.given.has(bundle));
+  };
+  const keep = () => keepIpod(guest, { M, FS, withOps, nand, blank: nand.erased, nor, identity: man.identity, home: man.home, unseen: () => unseen, kept, log, quiet: () => audio.silent });
+  if (kept) {
+    guest.given = new Set(kept.given);
+    guest.stash = byBundle(kept.given);
+    if (kept.unseen) isThere(kept.unseen.old, man.identity).then((is) => is && sayLost(kept.unseen)).catch((e) => log(`page: ${e.stack}`));
+    keep();
+  }
+  else if (keeps) {
+    const back = bringBack(man, nand.erased, runsOf, log);
+    guest.stash = back.then((b) => b.files ?? new Map());
+    back.then(async ({ lost, old, aside }) => {
+      if (lost === undefined) return;  // nothing takes the old one's place in this visit
+      if (lost) {
+        const said = sayLost({ text: lostText(kindOf(man.device), [...new Set([...lost, ...await guest.systemBack])]) + (aside ? ' Nothing new is saved until you tap OK.' : ''), old, aside }).catch((e) => log(`page: ${e.stack}`));
+        if (aside) await said;  // a save would stand for what is only in memory
+      }
+      keep();
+    }).catch((e) => log(`page: ${e.stack}`));
+  }
 }
-if (man.apps) listApps(guest, man, log, collectGarbage);
-if (man.archive) showArchive(guest, man, log, collectGarbage);
+if (man.env.SPIKE_RECORD) import('./record.mjs').then(({ record }) => record(guest, man, log));
+else if (man.apps) listApps(guest, man, log, collectGarbage);
+guest.arrival.resolve();
 </script>

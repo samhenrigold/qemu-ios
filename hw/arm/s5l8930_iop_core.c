@@ -251,6 +251,20 @@ void s5l8930_iop_core_stop(DeviceState *dev)
     qemu_log_mask(LOG_UNIMP, "iop-core: stopped\n");
 }
 
+/* The core, in its write to the control block, waits for an interrupt: taken or not, for the firmware has them off. */
+void s5l8930_iop_core_rest(DeviceState *dev)
+{
+    S5L8930IOPCoreState *s = S5L8930_IOP_CORE(dev);
+    CPUState *cs = CPU(s->cpu);
+
+    if (current_cpu != cs || cpu_has_work(cs)) {
+        return;
+    }
+    s->cpu->env.halt_reason = HALT_WFI;
+    cs->halted = 1;
+    cpu_exit(cs);
+}
+
 /*
  * A system reset (the PMU's restart) stops the core like the kext's CTRL = 0
  * and takes the old firmware image off address 0. The device has no bus, so
