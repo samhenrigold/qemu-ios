@@ -169,7 +169,7 @@ export function showArchive(guest, { archive, symbols, env }, log, collectGarbag
     const first = ![...states.values()].some(({ text }) => text === 'Open');
     busy++;
     say(app, { text: 'Waiting', busy: true });
-    const placed = guest.agent(`dlicon add ${stream}`).then(() => first && guest.showIcon()).catch(complain);
+    const placed = guest.agent(`dlicon add ${stream}`).then(() => first && !before && guest.showIcon()).catch(complain);
     const getApp = async (onProgress) => {
       if (before) return before;
       for (;;) {

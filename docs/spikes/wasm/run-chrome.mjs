@@ -51,6 +51,7 @@ const routes = new Map([
   ['/archive.mjs', path.join(here, 'archive.mjs')],
   ['/archive.css', path.join(here, 'archive.css')],
   ...(symbols ? [[symbols, process.env.SYMBOLS]] : []),
+  ['/watch.mjs', path.join(here, 'watch.mjs')],
   ['/audio-worklet.mjs', path.join(here, 'audio-worklet.mjs')],
   ['/qemu-system-arm.js', path.join(build, 'qemu-system-arm.js')],
   ['/qemu-system-arm.wasm', path.join(build, 'qemu-system-arm.wasm')],

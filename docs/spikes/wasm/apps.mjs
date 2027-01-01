@@ -43,16 +43,24 @@ export class Guest {
     return text;
   }
 
-  // SpringBoard puts new icons on its second page, which the first of them makes, and stays where it is.
+  // SpringBoard puts new icons on its second page, which the first of them makes, and stays where it is. Only after the
+  // visitor asked for the app, and only until they touch the iPod: it would otherwise move what they opened meanwhile, or
+  // lift their finger.
   async showIcon() {
     if (!(await this.agent('frontmost')).endsWith('\nHome Screen\n')) return;
-    const touch = (op, x) => this.M._spike_live(op.charCodeAt(0), 0, x, 240);
+    const touch = (op, x) => this.M._spike_live(op.charCodeAt(0), 0, x, 240), visitor = new AbortController();
+    addEventListener('pointerdown', () => {
+      touch('u', 280);
+      visitor.abort();
+    }, { capture: true, once: true, signal: visitor.signal });
     touch('d', 280);
     for (let x = 260; x >= 40; x -= 20) {
       await new Promise((done) => setTimeout(done, 16));
+      if (visitor.signal.aborted) return;
       touch('m', x);
     }
     touch('u', 40);
+    visitor.abort();
   }
 
   // installd's list, which names every app by its bundle.
@@ -181,14 +189,14 @@ export function listApps(guest, { apps, env }, log, collectGarbage) {
     return ipa;
   }
 
-  async function install(row) {
+  async function install(row, asked) {
     const { app, button, key } = row, stream = guest.newStream(), start = performance.now(), times = [];
     const lap = () => times.push(((performance.now() - start) / 1000).toFixed(2));
     busy++;
     button.disabled = true;
     button.textContent = 'Waiting';
     const placed = guest.agent(`dlicon add ${stream}`).then(lap).then(() => {
-      if (!rows.some((r) => r.button.textContent === 'Open')) return guest.showIcon();
+      if (asked && !rows.some((r) => r.button.textContent === 'Open')) return guest.showIcon();
     }).catch(complain);
     try {
       const turn = last.then(async () => guest.install(stream, async (onProgress) => {
@@ -226,7 +234,7 @@ export function listApps(guest, { apps, env }, log, collectGarbage) {
   }, 3000);
 
   for (const row of rows) {
-    row.button.onclick = () => (row.button.textContent === 'Open' ? guest.agent(`launch ${row.source.bundle}`).catch(complain) : install(row));
+    row.button.onclick = () => (row.button.textContent === 'Open' ? guest.agent(`launch ${row.source.bundle}`).catch(complain) : install(row, true));
     kept.then((cache) => cache.match(row.key)).then((app) => { if (app) install(row); });
   }
 }
