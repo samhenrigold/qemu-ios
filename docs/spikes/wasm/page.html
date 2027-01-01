@@ -432,5 +432,5 @@ if (man.env.SPIKE_LIVE) {
 }
 if (man.env.SPIKE_RECORD) import('./record.mjs').then(({ record }) => record(guest, man, log));
 else if (man.apps) listApps(guest, man, log, collectGarbage);
-if (man.archive) showArchive(guest, man, log, collectGarbage);
+if (man.archive && man.device.install) showArchive(guest, man, log, collectGarbage);
 </script>
