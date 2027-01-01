@@ -103,6 +103,7 @@ function flaw(code, system, cpu) {
   for (let i = 0, at = 28; i < u32(16); i++, at += u32(at + 4)) {
     const command = u32(at);
     if (command === 0x21 && u32(at + 16)) return 'Encrypted';
+    if (command === 1 && u32(at + 32) + u32(at + 36) > code.length) return 'Damaged';  // a part is missing, and the kernel does not start it
     if (command === 2) symbols = at;
     if ([0xc, 0x80000018, 0x8000001f].includes(command)) libraries.push({ path: string(at + u32(at + 8)), weak: command === 0x80000018 });
     if (u32(at + 4) < 8) throw new Error('damaged executable');
