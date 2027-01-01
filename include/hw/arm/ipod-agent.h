@@ -44,7 +44,6 @@ char *ipod_agent_take_result(IPodAgent *a);
 void ipod_agent_stream_open(IPodAgent *a, uint32_t id);
 void ipod_agent_stream(IPodAgent *a, GBytes *bytes);
 uint64_t ipod_agent_stream_taken(IPodAgent *a);
-void ipod_agent_set_stream(Object *machine, const char *path, Error **errp);
 /* Whether no app is in front, as the agent's last poll had it, only Home or the lock screen, and none is being installed.
  * An agent before v7 never says what is in front. */
 bool ipod_agent_at_rest(IPodAgent *a);

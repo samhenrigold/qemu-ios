@@ -345,7 +345,7 @@ static void a6_qemu_call(CPUARMState *env, const ARMCPRegInfo *ri,
     } else if ((q.call_number >= QC_AG_HELLO &&
                 q.call_number <= QC_AG_HOSTTIME) ||
                (q.call_number >= QC_UI_POLL &&
-                q.call_number <= QC_AG_UI_ROUTE)) {
+                q.call_number <= QC_UI_LINK)) {
         uint64_t candidate = 0;
         if (q.call_number == QC_AG_HELLO || q.call_number == QC_AG_UI_ROUTE) {
             qemu_guest_getrandom_nofail(&candidate, sizeof(candidate));
