@@ -88,7 +88,7 @@ QEMU_BUILD_BUG_ON(U_AMBIENT != 34 || U_DIFFUSE != 35);     /* vertex_lighting sp
 
 typedef struct { GLfloat pos[4], color[4], tex[DRAW_UNITS][4], normal[3]; } Vertex;
 
-enum { C_RASTER, C_DRAW, C_CLEAR, C_TEX_IMAGE, C_TEX_SUB, C_TEX_PARAM, C_TEX_DELETE, C_MIPMAP, C_COPY, C_RB_STORAGE,
+enum { C_RASTER, C_DRAW, C_CLEAR, C_TEX_IMAGE, C_TEX_PACKED, C_TEX_SUB, C_TEX_PARAM, C_TEX_DELETE, C_MIPMAP, C_COPY, C_RB_STORAGE,
        C_RB_DELETE, C_FBO, C_FBO_DELETE, C_READ, C_PRESENT, C_NONE };
 typedef struct { uint32_t op, size; } Cmd;
 typedef struct { Cmd c; Raster raster; } CRaster;
@@ -96,6 +96,7 @@ typedef struct { Cmd c; Key key; GLuint fbo, tex[DRAW_UNITS]; GLenum mode; uint3
                  GLfloat u[][4]; } CDraw;
 typedef struct { Cmd c; GLuint fbo; GLbitfield mask; GLfloat color[4], depth; GLint stencil; } CClear;
 typedef struct { Cmd c; GLuint id; GLint level, x, y; GLsizei w, h; uint8_t *rgba; } CTex;
+typedef struct { Cmd c; GLuint id; GLint level; GLenum format; GLsizei w, h, size; uint8_t *data; } CPacked;
 typedef struct { Cmd c; GLuint id; GLint p[5]; } CTexParam;
 typedef struct { Cmd c; GLuint id; } CId;
 typedef struct { Cmd c; GLuint fbo, from, tex; GLint level, xo, yo, x, y; GLsizei w, h; } CCopy;    /* from: a texture, in place of fbo */
@@ -118,7 +119,7 @@ static QemuCond done_cond;
 static pthread_t webgl_thread;
 static em_proxying_queue *webgl_queue;
 static GLuint next_id;          /* our own names of WebGL objects, 0 for none */
-static bool check_errors, record_pipelines;
+static bool check_errors, record_pipelines, has_pvrtc;
 static int salt;               /* IT_WEBGL_SALT=N: programs no cache has seen, as on a first visit */
 static struct {
     uint64_t draws, batches, presents, programs, reads, causes[READ_CAUSES];
@@ -180,6 +181,7 @@ typedef struct {
     uint32_t levels;        /* which levels have an image */
     unsigned base;
     GLint min, mag, wrap_s, wrap_t, max_level;
+    bool packed;            /* PVRTC in WebGL too */
     bool gen_mipmap, sent;  /* sent: the parameters above are WebGL's */
 } Tex;
 typedef struct { GLuint id; GLint w, h; GLenum format; } Rb;
@@ -1077,9 +1079,34 @@ static void tex_defined(Tex *t, GLint level, GLsizei w, GLsizei h, unsigned base
         t->w = w;
         t->h = h;
         t->base = base;
+        t->packed = false;
     }
     t->levels = w && h ? t->levels | 1u << level : t->levels & ~(1u << level);
     if (!level && t->gen_mipmap && w && h) tex_mipmaps(t);
+}
+bool es1_takes_pvrtc(GLint level, GLsizei w, GLsizei h)
+{
+    Tex *t = bound_tex(es->active);
+
+    /* square, as Apple's GPUs want it; and all of a texture's levels, or none */
+    return has_pvrtc && w == h && is_power_of_2(w) && t && (!level || t->packed);
+}
+void es1_glCompressedTexImage2D(GLenum target, GLint level, GLenum format, GLsizei w, GLsizei h, GLint border, GLsizei size,
+                                const void *data)
+{
+    Tex *t = is_2d(target) ? bound_tex(es->active) : NULL;
+    CPacked *c;
+
+    if (!t || !tex_size_ok(level, w, h)) return;
+    c = emit(C_TEX_PACKED, sizeof(*c));
+    c->id = t->id; c->level = level; c->format = format; c->w = w; c->h = h; c->size = size; c->data = g_memdup2(data, size);
+    if (!level) {
+        t->w = w;
+        t->h = h;
+        t->base = format == GL_COMPRESSED_RGB_PVRTC_4BPPV1_IMG || format == GL_COMPRESSED_RGB_PVRTC_2BPPV1_IMG ? BASE_RGB : BASE_RGBA;
+        t->packed = true;
+    }
+    t->levels |= 1u << level;
 }
 static void emit_tex(uint32_t op, Tex *t, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, uint8_t *rgba)
 {
@@ -1111,7 +1138,7 @@ void es1_glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w
     uint8_t *rgba;
 
     if (!t || !tex_size_ok(level, w, h)) return;
-    if (!(t->levels & 1u << level)) { fail(GL_INVALID_OPERATION); return; }
+    if (!(t->levels & 1u << level) || t->packed) { fail(GL_INVALID_OPERATION); return; }
     if (x < 0 || y < 0 || x + w > MAX(t->w >> level, 1) || y + h > MAX(t->h >> level, 1)) { fail(GL_INVALID_VALUE); return; }
     rgba = to_rgba(t->base, w, h, fmt, type, es->unpack, px);
     if (!rgba) {
@@ -1299,7 +1326,7 @@ static bool attached(const Attach *a, GLuint *id, GLint *w, GLint *h, bool *alph
 {
     if (a->type == GL_TEXTURE) {
         Tex *t = named(es->group->tex, a->name);
-        if (!t || !(t->levels & 1u << a->level)) return false;
+        if (!t || t->packed || !(t->levels & 1u << a->level)) return false;
         *id = t->id; *w = MAX(t->w >> a->level, 1); *h = MAX(t->h >> a->level, 1); *alpha = t->base != BASE_RGB;
         return true;
     }
@@ -1896,7 +1923,7 @@ EM_JS(int, webgl_open, (int w, int h), {
         canvas.addEventListener('webglcontextlost', () => err('[webgl] CONTEXT LOST: nothing draws from here on'));
         const info = GLctx.getExtension('WEBGL_debug_renderer_info');
         err('[webgl] ' + (info ? GLctx.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'unnamed renderer'));
-        return 1;
+        return GLctx.getExtension('WEBGL_compressed_texture_pvrtc') ? 3 : 1;
     } catch (e) {
         err('[webgl] none here: ' + e);
         return 0;
@@ -2376,6 +2403,14 @@ static void run(Cmd *cmd)
         glTexImage2D(GL_TEXTURE_2D, t->level, GL_RGBA8, t->w, t->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, t->rgba);
         g_free(t->rgba);
         break;
+    case C_TEX_PACKED: {
+        CPacked *c = (CPacked *)cmd;
+        use_tex(DRAW_UNITS, c->id);
+        use_unit(DRAW_UNITS);
+        glCompressedTexImage2D(GL_TEXTURE_2D, c->level, c->format, c->w, c->h, 0, c->size, c->data);
+        g_free(c->data);
+        break;
+    }
     case C_TEX_SUB:
         use_tex(DRAW_UNITS, t->id);
         use_unit(DRAW_UNITS);
@@ -2533,8 +2568,10 @@ static int webgl_state;         /* 0 not tried, 1 up, -1 none */
 
 static void *webgl_main(void *opaque)
 {
-    int up = webgl_open(PANEL_W, PANEL_H) ? 1 : -1;
+    int opened = webgl_open(PANEL_W, PANEL_H), up = opened ? 1 : -1;
 
+    has_pvrtc = opened & 2 && !getenv("IT_GLES_DECODE_PVRTC");     /* =1: decode it here all the same */
+    if (up > 0) fprintf(stderr, "[webgl] PVRTC %s\n", has_pvrtc ? "passed on" : "decoded");
     if (up > 0) webgl_setup();
     qemu_mutex_lock(&done_lock);
     webgl_state = up;

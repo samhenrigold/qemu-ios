@@ -458,6 +458,13 @@ typedef struct {
     uint32_t width, height, format;
 } GLESPVRTCLevel;
 
+/* A PVRTC level as the guest sent it, in `packed` by gles_packed_key: what a saved state keeps of it, an eighth or a
+ * sixteenth of its pixels, and what is decoded again where the host's GL has to have those. */
+typedef struct {
+    uint32_t width, height, format, size;
+    uint8_t data[];
+} GLESPacked;
+
 typedef struct {
     /* 4096 (our texture cap) down to 1. */
     GLESPVRTCLevel levels[13];
@@ -469,7 +476,7 @@ typedef struct {
     CGLContextObj root;
 #endif
     unsigned refs;
-    GHashTable *buffers, *surfaces, *rb_sized, *pvrtc;
+    GHashTable *buffers, *surfaces, *rb_sized, *pvrtc, *packed;
     GHashTable *charged;        /* gles_charge_key -> bytes, the group's named objects */
     uint32_t next_buffer_name;
     GHashTable *glsl;           /* guest shader/program id -> host id */
@@ -487,7 +494,7 @@ typedef struct {
 
 typedef struct {
     GLESGroup *group;
-    GHashTable *surfaces, *pvrtc;
+    GHashTable *surfaces, *pvrtc, *packed;
     /* gles_charge_key -> bytes: named objects (the group's table, when there is
      * one), and this context's own texture 0 and drawable. */
     GHashTable *charged, *own_charged;
@@ -1567,6 +1574,8 @@ static bool gles_pointer_ok(GLenum client_state, uint32_t size, GLenum type)
     }
 }
 
+static int64_t gles_pvrtc_store(uint32_t target, uint32_t level, uint32_t format, uint32_t w, uint32_t h, uint32_t size,
+                                const uint8_t *src, bool replace);
 static int64_t gles_reject(GLenum error);
 static void gles_buffer_bind(GLESBuffer **slot, GLESBuffer *b);
 
@@ -4699,6 +4708,34 @@ static void gles_texture_begin(void)
 
 static void gles_surface_forget(GLenum target);
 
+static gpointer gles_packed_key(uint32_t name, unsigned level)
+{
+    return (gpointer)(uintptr_t)((uint64_t)name << 4 | level);
+}
+
+static GLESPacked *gles_packed_level(uint32_t name, unsigned level)
+{
+    return gh.packed && level < 13 ? g_hash_table_lookup(gh.packed, gles_packed_key(name, level)) : NULL;
+}
+
+/* Level `level` of the bound 2D texture is these blocks from now on, or with none something else. */
+static void gles_packed_set(unsigned level, uint32_t format, uint32_t w, uint32_t h, uint32_t size, const uint8_t *data)
+{
+    GLint name = 0;
+    GLESPacked *p;
+
+    if (!gh.packed || level >= 13) return;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &name);
+    if (!data || !name) {
+        g_hash_table_remove(gh.packed, gles_packed_key(name, level));
+        return;
+    }
+    p = g_malloc(sizeof(*p) + size);
+    *p = (GLESPacked){ w, h, format, size };
+    memcpy(p->data, data, size);
+    g_hash_table_replace(gh.packed, gles_packed_key(name, level), p);
+}
+
 static int64_t gles_texture_end(uint32_t target, uint32_t level,
                                 GLESPVRTCLevel image)
 {
@@ -4715,6 +4752,7 @@ static int64_t gles_texture_end(uint32_t target, uint32_t level,
     if (target == GL_TEXTURE_2D && level < 13) {
         GLESPVRTC *texture = gles_pvrtc_texture(image.format != 0);
         if (texture) texture->levels[level] = image;
+        gles_packed_set(level, 0, 0, 0, 0, NULL);
     }
     return 0;
 }
@@ -4731,6 +4769,22 @@ static int64_t gles_generate_mipmap(uint32_t target)
     GLESPVRTC *storage = target == GL_TEXTURE_2D ? gles_pvrtc_texture(false) : NULL;
     glTexParameteri(target, GL_TEXTURE_MAX_LEVEL,
                     storage && storage->immutable_levels ? storage->immutable_levels - 1 : 1000);
+#ifdef GLES_HOST_WEBGL
+    if (target == GL_TEXTURE_2D) {      /* WebGL makes none of a compressed level: of its pixels */
+        GLint name = 0;
+        GLESPacked *p;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &name);
+        p = gles_packed_level(name, 0);
+        uint8_t *pixels = p ? gles_decode_buf((size_t)p->width * p->height * 4) : NULL;
+        int bpp = p && (p->format == PVRTC_RGB_2BPP || p->format == PVRTC_RGBA_2BPP) ? 2 : 4;
+        if (pixels && pvrtc_decode(p->data, p->width, p->height, bpp,
+                                   p->format == PVRTC_RGBA_2BPP || p->format == PVRTC_RGBA_4BPP,
+                                   p->size == pvrtc_size(MAX(p->width, bpp == 2 ? 16u : 8u), MAX(p->height, 8u), bpp), pixels)) {
+            gles_unpack_tight();
+            glTexImage2D(target, 0, GL_RGBA, p->width, p->height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        }
+    }
+#endif
     glGenerateMipmapEXT(target);
     GLenum error = glGetError();
     if (error) {
@@ -4738,6 +4792,7 @@ static int64_t gles_generate_mipmap(uint32_t target)
         return gles_reject(error);
     }
     if (target != GL_TEXTURE_2D) return 0;
+    for (unsigned level = 1; level < 13; level++) gles_packed_set(level, 0, 0, 0, 0, NULL);
     GLESPVRTC *texture = gles_pvrtc_texture(false);
     if (texture && texture->levels[0].format) {
         GLESPVRTCLevel image = texture->levels[0];
@@ -4792,6 +4847,35 @@ static int64_t gles_pvrtc_upload(CPUState *cpu, uint32_t target, uint32_t level,
     }
     const uint8_t *src = data ? gles_fetch_texels(cpu, data, size, "PVRTC upload") : NULL;
     if (data && !src) return gles_reject(GL_INVALID_OPERATION);
+    return gles_pvrtc_store(target, level, format, w, h, size, src, replace);
+}
+
+/* A PVRTC level of `size` checked bytes, or zeros for no `src`, into the bound texture: as it is where the host's GL
+ * takes PVRTC, else decoded. */
+static int64_t gles_pvrtc_store(uint32_t target, uint32_t level, uint32_t format, uint32_t w, uint32_t h, uint32_t size,
+                                const uint8_t *src, bool replace)
+{
+    int bpp = (format == PVRTC_RGB_2BPP || format == PVRTC_RGBA_2BPP) ? 2 : 4;
+    size_t standard = pvrtc_size(MAX(w, bpp == 2 ? 16u : 8u), MAX(h, 8u), bpp);
+    int64_t result;
+
+#ifdef GLES_HOST_WEBGL
+    if (target == GL_TEXTURE_2D && es1_takes_pvrtc(level, w, h)) {
+        uint8_t *blocks = gles_decode_buf(standard);
+
+        if (!blocks || (!replace && !gles_charge_texture(target, level, standard))) return gles_reject(GL_OUT_OF_MEMORY);
+        /* A compact tail is one block where the format wants two by two: the same one in each place samples the same. */
+        for (size_t at = 0; at < standard; at += size ? MIN(size, standard) : standard) {
+            if (src) memcpy(blocks + at, src, MIN(size, standard - at));
+            else memset(blocks, 0, standard);
+        }
+        gles_texture_begin();
+        glCompressedTexImage2D(target, level, format, w, h, 0, standard, blocks);
+        result = gles_texture_end(target, level, (GLESPVRTCLevel){ w, h, format });
+        if (!result && src) gles_packed_set(level, format, w, h, size, src);
+        return result;
+    }
+#endif
     uint8_t *dst = gles_decode_buf((size_t)w * h * 4);
     if (!dst) {
         gles_refuse("cap:pvrtc-decode");
@@ -4824,7 +4908,9 @@ static int64_t gles_pvrtc_upload(CPUState *cpu, uint32_t target, uint32_t level,
 #endif
         glTexImage2D(target, level, internal, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, dst);
     }
-    return gles_texture_end(target, level, (GLESPVRTCLevel){ w, h, format });
+    result = gles_texture_end(target, level, (GLESPVRTCLevel){ w, h, format });
+    if (!result && src && target == GL_TEXTURE_2D) gles_packed_set(level, format, w, h, size, src);
+    return result;
 }
 
 /* IOSurface-backed textures are aliases of guest memory. Upload on bind;
@@ -9146,6 +9232,9 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
                 g_hash_table_remove(gh.pvrtc, GUINT_TO_POINTER(ids[i]));
             }
         }
+        for (unsigned i = 0; gh.packed && i < n; i++) {
+            for (unsigned level = 0; level < 13; level++) g_hash_table_remove(gh.packed, gles_packed_key(ids[i], level));
+        }
         gles_charge_forget_textures(ids, n);
         glDeleteTextures(n, ids);
         return 0;
@@ -9802,10 +9891,16 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
         return 0;
 
     /* ---- one-to-one forwards (2026-09-27) ---- */
-    case GLES_SLOT_COPY_TEX_SUB_IMAGE_2D:       /* target,level,xoff,yoff,x,y,w,h */
+    case GLES_SLOT_COPY_TEX_SUB_IMAGE_2D: {     /* target,level,xoff,yoff,x,y,w,h */
+        GLenum error;
+        gles_texture_begin();
         glCopyTexSubImage2D(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+        error = glGetError();
+        if (error) gles_reject(error);
+        else if (a[0] == GL_TEXTURE_2D) gles_packed_set(a[1], 0, 0, 0, 0, NULL);
         gles_surface_forget(a[0]);
         return 0;
+    }
     case GLES_SLOT_IS_ENABLED:
 #if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
         if (gh.api_version == 2 && a[0] >= 0x3000 && a[0] < 0x3008)
@@ -10782,6 +10877,7 @@ static void gles_group_unref(GLESGroup *group)
     g_hash_table_destroy(group->surfaces);
     g_hash_table_destroy(group->rb_sized);
     g_hash_table_destroy(group->pvrtc);
+    g_hash_table_destroy(group->packed);
     gles_charge_free(group->charged);
     if (group->glsl) g_hash_table_destroy(group->glsl);
     if (group->uloc) g_hash_table_destroy(group->uloc);
@@ -10839,6 +10935,7 @@ static void gles_context_free(GLESHost *state)
         if (state->surfaces) g_hash_table_destroy(state->surfaces);
         if (state->rb_sized) g_hash_table_destroy(state->rb_sized);
         if (state->pvrtc) g_hash_table_destroy(state->pvrtc);
+        if (state->packed) g_hash_table_destroy(state->packed);
         gles_charge_free(state->charged);
     }
     gles_charge_free(state->own_charged);
@@ -10863,6 +10960,7 @@ static int64_t gles_context_operation(unsigned slot, unsigned ctx, unsigned argc
         group->surfaces = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
         group->rb_sized = g_hash_table_new(g_direct_hash, g_direct_equal);
         group->pvrtc = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
+        group->packed = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
         group->charged = g_hash_table_new(g_direct_hash, g_direct_equal);
         uint32_t handle = ++gles_handle;
         g_hash_table_insert(gles_groups, GUINT_TO_POINTER(handle), group);
@@ -10882,6 +10980,7 @@ static int64_t gles_context_operation(unsigned slot, unsigned ctx, unsigned argc
         state->surfaces = group->surfaces;
         state->rb_sized = group->rb_sized;
         state->pvrtc = group->pvrtc;
+        state->packed = group->packed;
         state->charged = group->charged;
         uint32_t handle = ++gles_handle;
         g_hash_table_insert(gles_contexts, GUINT_TO_POINTER(handle), state);

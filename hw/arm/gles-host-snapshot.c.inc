@@ -23,7 +23,7 @@
  */
 
 #define SNAP_MAGIC   0x534c4731u     /* "1GLS" */
-#define SNAP_VERSION 8                /* 8: OES_matrix_palette; 7: surfaces' page lists; 3 to 7 load without them */
+#define SNAP_VERSION 9                /* 9: PVRTC levels as the guest sent them; 8: OES_matrix_palette; 7: surfaces' page lists; 3 to 8 load without them */
 #define SNAP_SCAN_GAP 256            /* names probed past the last live one */
 
 #ifdef GLES_HOST_ANGLE
@@ -647,6 +647,20 @@ static bool snap_scan_textures(GLuint *name, GLuint *gap)
     return *gap < SNAP_SCAN_GAP;
 }
 
+/* A PVRTC level as its blocks, its format in place of the internal format. */
+static bool snap_put_packed(SnapW *w, GLuint name, GLenum target, unsigned level, GLint wd, GLint ht)
+{
+    const GLESPacked *p = target == GL_TEXTURE_2D ? gles_packed_level(name, level) : NULL;
+
+    if (!p || p->width != wd || p->height != ht) return false;
+    sw32(w, level + 1);
+    sw32(w, wd);
+    sw32(w, ht);
+    sw32(w, p->format);
+    swbytes(w, p->data, p->size);
+    return true;
+}
+
 static void snap_put_textures(SnapW *w)
 {
     GByteArray *body = g_byte_array_new();
@@ -708,8 +722,14 @@ static void snap_put_textures(SnapW *w)
             wd = meta->w;
             ht = meta->h;
             ifmt = meta->ifmt;
+            if (snap_put_packed(&tw, name, target, lvl, wd, ht)) continue;
             g_autofree uint8_t *px = g_malloc0((size_t)wd * ht * 4);
-            if (read_fbo && (lvl == 0 || !gles_fixed_host())) {
+#ifdef GLES_HOST_WEBGL
+            bool readable = true;       /* any level: it is an ES 3 texture */
+#else
+            bool readable = lvl == 0 || !gles_fixed_host();
+#endif
+            if (read_fbo && readable) {
                 glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, read_fbo);
                 glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, GL_TEXTURE_2D, name, lvl);
                 if (glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT) == GL_FRAMEBUFFER_COMPLETE_EXT) {
@@ -725,6 +745,7 @@ static void snap_put_textures(SnapW *w)
             glGetTexLevelParameteriv(target, lvl, GL_TEXTURE_HEIGHT, &ht);
             glGetTexLevelParameteriv(target, lvl, GL_TEXTURE_INTERNAL_FORMAT, &ifmt);
             if (wd <= 0 || ht <= 0) break;
+            if (snap_put_packed(&tw, name, target, lvl, wd, ht)) continue;
             /* zeroed: a level GL can't read as RGBA (depth) leaves it as it was */
             g_autofree uint8_t *px = g_malloc0((size_t)wd * ht * 4);
             glGetIntegerv(GL_PACK_ALIGNMENT, &unpack);
@@ -780,6 +801,14 @@ static void snap_get_textures(SnapR *r)
             GLint wd = sr32(r), ht = sr32(r), ifmt = sr32(r);
             uint32_t len;
             const uint8_t *px = srbytes(r, &len);
+            if (gles_is_pvrtc(ifmt)) {
+                int bpp = ifmt == PVRTC_RGB_2BPP || ifmt == PVRTC_RGBA_2BPP ? 2 : 4;
+                if (px && target == GL_TEXTURE_2D && lvl <= 13 && wd > 0 && ht > 0 && wd <= 4096 && ht <= 4096 && len &&
+                    (len == pvrtc_size(wd, ht, bpp) || len == pvrtc_size(MAX(wd, bpp == 2 ? 16 : 8), MAX(ht, 8), bpp))) {
+                    gles_pvrtc_store(target, lvl - 1, ifmt, wd, ht, len, px, false);
+                }
+                continue;
+            }
             /* The host reads wd * ht * 4 bytes: exactly the run the blob holds. */
             if (px && wd > 0 && ht > 0 && (uint64_t)wd * ht * 4 == len &&
                 gles_charge_texture(target, lvl - 1, len)) {
@@ -1556,6 +1585,7 @@ static bool gles_snapshot_load(const uint8_t *p, size_t n)
         g->surfaces = snap_new_owned();
         g->rb_sized = g_hash_table_new(g_direct_hash, g_direct_equal);
         g->pvrtc = snap_new_owned();
+        g->packed = snap_new_owned();
         g->charged = g_hash_table_new(g_direct_hash, g_direct_equal);
         g->next_buffer_name = snap_get_tables(&r, g->buffers, g->surfaces, g->rb_sized, g->pvrtc, version);
         g_hash_table_insert(gles_groups, GUINT_TO_POINTER(handle), g);
@@ -1583,12 +1613,14 @@ static bool gles_snapshot_load(const uint8_t *p, size_t n)
             h->surfaces = h->group->surfaces;
             h->rb_sized = h->group->rb_sized;
             h->pvrtc = h->group->pvrtc;
+            h->packed = h->group->packed;
             h->charged = h->group->charged;
         } else {
             h->buffers = snap_new_buffers();
             h->surfaces = snap_new_owned();
             h->rb_sized = g_hash_table_new(g_direct_hash, g_direct_equal);
             h->pvrtc = snap_new_owned();
+            h->packed = snap_new_owned();
             h->next_buffer_name = snap_get_tables(&r, h->buffers, h->surfaces, h->rb_sized, h->pvrtc, version);
         }
         snap_get_host(&r, h, version);

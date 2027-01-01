@@ -32,6 +32,8 @@ typedef struct {
  * lut, if given, is then applied to each channel. */
 void es1_present(const Es1Plane planes[2], const uint8_t (*lut)[256]);
 GLuint es1_new_picture(void);
+/* Whether the browser takes PVRTC for this level of the bound texture. */
+bool es1_takes_pvrtc(GLint level, GLsizei w, GLsizei h);
 void es1_set_picture(GLuint name, const void *bgra, int w, int h);
 /* Texture `from` of a context as it is now, into the picture. */
 void es1_copy_picture(GLuint name, Es1Context *c, GLuint from, int w, int h);
@@ -149,6 +151,7 @@ extern __typeof__(glTexParameteriv) es1_glTexParameteriv;
 extern __typeof__(glTexSubImage2D) es1_glTexSubImage2D;
 extern __typeof__(glTranslatef) es1_glTranslatef;
 extern __typeof__(glVertexPointer) es1_glVertexPointer;
+extern __typeof__(glCompressedTexImage2D) es1_glCompressedTexImage2D;
 extern __typeof__(glViewport) es1_glViewport;
 extern __typeof__(glGenFencesNV) es1_glGenFencesNV;
 extern __typeof__(glDeleteFencesNV) es1_glDeleteFencesNV;
@@ -269,6 +272,7 @@ extern __typeof__(glFinishFenceNV) es1_glFinishFenceNV;
 #define glTexSubImage2D es1_glTexSubImage2D
 #define glTranslatef es1_glTranslatef
 #define glVertexPointer es1_glVertexPointer
+#define glCompressedTexImage2D es1_glCompressedTexImage2D
 #define glViewport es1_glViewport
 #define glGenFencesNV es1_glGenFencesNV
 #define glDeleteFencesNV es1_glDeleteFencesNV
