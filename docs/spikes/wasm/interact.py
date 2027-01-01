@@ -5,6 +5,7 @@ usage: [SHIFT=N | RT=1] [FRAMES=flip] [SAMPLES=20] [COLD=1] interact.py NAME STA
   default: idle time skipped, an instruction a guest nanosecond, the same work on every build: use it for instructions per frame.
   SHIFT=N: the guest's clock then runs as a CPU of 1000/2^N MIPS would drive it, whatever the host's speed.
   RT=1:    no icount, the guest's clock is wall time: what a user sees. Needs a state saved without -icount.
+A picture that comes back after one or two refreshes of another is reported as a flicker and not counted.
 Prints one line per segment and appends them as JSON to run/int-results.jsonl.
 Latency counts from the input's due time to the refresh showing the first picture that differs, in the lower half
 of the screen only (the clock is in the upper one). An input less than 150 ms after another change there (a fading
@@ -113,6 +114,14 @@ def tilts(seconds, degrees, period=1.6, pitch=0, level=0):
     ev("a", level, pitch)
 
 
+def steered():
+    """The steering recorded beside the saved state, from the moment it was saved."""
+    for line in open(f"{runs}/{prefix}-{app}/tilts.txt"):
+        ms, roll = line.split()
+        script.append(f"{max(1, int(ms))}:a:{roll}:0")
+    wait(float(ms) - now)
+
+
 def cube_game():
     """One game: a second tap would pause it if it is still going."""
     ev("d", 160, 414)
@@ -193,7 +202,8 @@ CASES |= {
     "pvz": lambda: segment("lawn", lambda: planting(20)),
     "gta": lambda: segment("driving", lambda: drive(20)),
     "asphalt": lambda: segment("race", lambda: tilts(20, 10, period=3, level=90)),
-    "realracing": lambda: segment("race", lambda: tilts(20, 4, period=3, level=90)),
+    "realracing": lambda: segment("race", lambda: tilts(20, float(os.environ.get("TILT", "4")), period=3, level=90)),
+    "rrhard": lambda: segment("race", steered),
     "taptap": lambda: segment("song", lambda: presses([(x, 440) for x in (60, 160, 260)] * 14, hold=100, gap=300)),
 }
 CASES_COLD = {"calculator": lambda: presses(DIGITS + DIGITS[:4]),
@@ -205,6 +215,7 @@ ARCHIVED = {"cube", "doodle", "ibeer", "taptap", "asphalt", "realracing", "gta",
 if long and app in ARCHIVED:
     for _ in range(int(os.environ.get("ROUNDS", "6"))):
         CASES[app]()
+        script.append(f"{round(now)}:s")
 elif long:
     x, y, dx, dy = (60, 200, 5, 0) if app == "home" else (160, 400, 0, -6)
     for i in range(int(os.environ.get("ROUNDS", "9"))):
@@ -241,6 +252,9 @@ if not inputs:
     sys.exit(f"{name}: no input ran; see {runs}/{name}/stderr.log")
 base = inputs[0]["at"] - 0.5
 unique = [p for q, p in zip([{"key": None}] + pictures, pictures) if p["key"] != q["key"]]
+# The picture before last, back after less than three refreshes of another: a flicker, and no new picture.
+flickers = [c for a, b, c in zip(unique, unique[1:], unique[2:]) if a["key"] == c["key"] and c["vt"] - b["vt"] < 0.045]
+unique = [p for p in unique if p not in flickers]
 
 
 def quantiles(values):
@@ -267,12 +281,12 @@ for label, start, end in segments:
     insns, wall = at(v1, "icount") - at(v0, "icount"), at(v1, "t") - at(v0, "t")
     row = {"name": name, "prefix": prefix, "case": case, "mode": mode, "frames": frames, "load": round(load, 1), "segment": label,
            "guest_s": round(v1 - v0, 2), "wall_s": round(wall, 2), "Minsn": None if rt else round(insns / 1e6, 1),
-           "unique": len(inside), "fps": round(len(inside) / (v1 - v0), 1), "gap_ms": [round(g, 1) for g in gaps]}
+           "flickers": sum(v0 <= p["vt"] <= v1 for p in flickers), "unique": len(inside), "fps": round(len(inside) / (v1 - v0), 1), "gap_ms": [round(g, 1) for g in gaps]}
     if not rt:
         marks = [at(v0 + i, "icount") for i in range(int(v1 - v0) + 1)]
         row["worst_Minsn"] = round(max((b - a for a, b in zip(marks, marks[1:])), default=0) / 1e6, 1)
     print(f"{name} [{mode}] {label}: {row['guest_s']} guest s in {row['wall_s']} s; {row['unique']} unique frames, {row['fps']} fps,"
-          f" gaps p50 {gaps[0]:.0f} p95 {gaps[1]:.0f} max {gaps[2]:.0f} ms", end="")
+          f" gaps p50 {gaps[0]:.0f} p95 {gaps[1]:.0f} max {gaps[2]:.0f} ms" + (f"; FLICKERS {row['flickers']} times" if row["flickers"] else ""), end="")
     if not rt:
         print(f"; {insns / 1e6 / (v1 - v0):.0f} M insns per guest s, {row['worst_Minsn']:.0f} in the worst, {insns / 1e6 / max(1, len(inside)):.2f} M per frame", end="")
     print()

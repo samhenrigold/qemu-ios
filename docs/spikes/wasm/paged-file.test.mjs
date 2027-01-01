@@ -1,7 +1,7 @@
 // node --test paged-file.test.mjs
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { drainOps, Nand, PAGE, pageAt, placeOf, RUN } from './paged-file.mjs';
+import { drainOps, fetchBytes, Nand, PAGE, pageAt, placeOf, RUN } from './paged-file.mjs';
 
 const CHIPS = 4, size = 512 * PAGE;
 const source = Uint8Array.from({ length: size }, (_, i) => i * 31 + (i >> 8));
@@ -91,4 +91,23 @@ test('drains a file read in order, and refuses to go back', () => {
   assert.equal(ops.read(null, heap, 0, 10, 9000), 0);
   assert.deepEqual(Uint8Array.from(heap), source.slice(0, 9000));
   assert.equal(chunks.length, 0);
+});
+
+test('a run that starts with a byte order mark comes whole', () => {
+  let file;
+  globalThis.XMLHttpRequest = class {
+    open() {}
+    overrideMimeType() {}
+    setRequestHeader(_, range) { this.range = range.match(/\d+/g).map(Number); }
+    send() {
+      const bytes = file.slice(this.range[0], this.range[1] + 1), [a, b, c] = bytes;
+      const utf = a === 0xfe && b === 0xff ? 'utf-16be' : a === 0xff && b === 0xfe ? 'utf-16le' : a === 0xef && b === 0xbb && c === 0xbf ? 'utf-8' : null;
+      this.status = 206;
+      this.responseText = utf ? new TextDecoder(utf).decode(bytes) : String.fromCharCode(...Array.from(bytes, (v) => (v < 128 ? v : 0xf700 + v)));
+    }
+  };
+  for (const start of [[], [0xfe, 0xff], [0xff, 0xfe, 0xff, 0xfe], [0xef, 0xbb, 0xbf], [0xfe, 0xff, 0xfe]]) {
+    file = Uint8Array.from([9, ...start, ...Array.from({ length: 40 }, (_, i) => i * 7)]);
+    assert.deepEqual(fetchBytes('/nand', 1, file.length), file.slice(1));
+  }
 });

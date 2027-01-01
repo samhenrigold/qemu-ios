@@ -351,6 +351,14 @@ static int64_t stream_call(IPodAgent *a, unsigned op, uint32_t address, uint32_t
     return 0;
 }
 
+bool ipod_agent_at_rest(IPodAgent *a)
+{
+    qemu_mutex_lock(&a->lock);
+    bool rest = !a->front_pid && !a->stream_id;
+    qemu_mutex_unlock(&a->lock);
+    return rest;
+}
+
 const char *ipod_agent_status(IPodAgent *a, int64_t now_ms)
 {
     const char *status;

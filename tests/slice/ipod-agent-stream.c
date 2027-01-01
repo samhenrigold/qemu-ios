@@ -48,11 +48,17 @@ int main(void)
     IPodAgent *a = ipod_agent_new();
     int64_t token = call(a, 0x160, 0, IT_AGENT_HELLO_KEEP, 0);
 
+    assert(ipod_agent_at_rest(a));
+    call(a, 0x161, token, 42, 0);                       /* the poll: the app in front */
+    assert(!ipod_agent_at_rest(a));
+    call(a, 0x161, token, 0, 0);
+    assert(ipod_agent_at_rest(a));
     assert(call(a, 0x16b, token, 7, 64) == -1);         /* nothing is being installed */
     give(a, "early");
     assert(call(a, 0x16b, token, 7, 64) == -1);
     ipod_agent_stream_open(a, 7);
     assert(call(a, 0x16b, token, 7, 64) == 0);
+    assert(!ipod_agent_at_rest(a));                     /* an app is being installed */
     give(a, "hello ");
     give(a, "world");
     assert(call(a, 0x16b, token + 1, 7, 64) == -1);     /* another process */
@@ -75,6 +81,7 @@ int main(void)
     char *result = ipod_agent_take_result(a);
     assert(!strcmp(result, "stream -28\nbXM9MQ=="));
     g_free(result);
+    assert(ipod_agent_at_rest(a));
     assert(call(a, 0x16b, token, 8, 64) == -1 && call(a, 0x16c, token, 0, 4) == -1);
     ipod_agent_free(a);
     return 0;

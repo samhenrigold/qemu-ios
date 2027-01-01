@@ -1,20 +1,40 @@
 // Installs apps in the running guest: contrib/it-agent answers, contrib/it-install takes the files.
-import { appStream } from './ipa.mjs';
+import { appStream, facing } from './ipa.mjs';
+import { fetchAtMost, SET_MAX, setUrl } from './sets.mjs';
 
 // Where an app's file comes from: {copy} is its number on legacystore.app, {item} and {file} are archive.org's. Its answers
 // need a CORS header: archive.org's own downloads redirect and send none, only its /cors/ does.
 const DOWNLOAD = 'https://archive.org/cors/{item}/{file}';
 const PIECE = 256 << 10, AHEAD = 4 << 20;  // bytes of an app given at once, and given before the guest has read them
+const AHEAD_LATER = 512 << 10;  // the same for an app that can wait
 const COLLECT_ABOVE = 32 << 20;  // the .ipa and its checked copy
 const TOOL = '/var/tmp/it_install';
+const PLAYING_MS = 3000;  // after a touch or a key, the iPod is left to the visitor
 const pause = () => new Promise((done) => setTimeout(done, 10));
 
+const hex = (bytes) => Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('');
+
 export class Guest {
+  stalled = 6000;  // pauses without a byte read or an outcome, after which the installer counts as gone
   #asked = new Map();
   #requests = 0;
   #streams = 0;
   #taken = 0;
   #hasTool = false;
+  #touched = -PLAYING_MS;
+  sideways = new Map();  // by an installed app's bundle, the degrees it is turned by if it starts on its side
+
+  constructor() {
+    const touched = (e) => {
+      if (e.type === 'pointermove' && !e.buttons) return;
+      if (e.target.id === 'screen' || e.target.id === 'typed') this.#touched = performance.now();
+    };
+    for (const type of ['pointerdown', 'pointermove', 'pointerup', 'keydown', 'input']) addEventListener(type, touched, { capture: true, passive: true });
+  }
+
+  // The visitor is at the iPod: what can wait, waits.
+  // shortcut: a game played by tilt alone does not count, use the app in front if that is ever felt
+  playing = () => performance.now() - this.#touched < PLAYING_MS;
 
   onAgent = (reply) => {
     const [, id, status, body] = /^(\S+) (-?\d+)\n(.*)$/s.exec(reply);
@@ -42,16 +62,24 @@ export class Guest {
     return text;
   }
 
-  // SpringBoard puts new icons on its second page, which the first of them makes, and stays where it is.
+  // SpringBoard puts new icons on its second page, which the first of them makes, and stays where it is. Only after the
+  // visitor asked for the app, and only until they touch the iPod: it would otherwise move what they opened meanwhile, or
+  // lift their finger.
   async showIcon() {
     if (!(await this.agent('frontmost')).endsWith('\nHome Screen\n')) return;
-    const touch = (op, x) => this.M._spike_live(op.charCodeAt(0), 0, x, 240);
+    const touch = (op, x) => this.M._spike_live(op.charCodeAt(0), 0, x, 240), visitor = new AbortController();
+    addEventListener('pointerdown', () => {
+      touch('u', 280);
+      visitor.abort();
+    }, { capture: true, once: true, signal: visitor.signal });
     touch('d', 280);
     for (let x = 260; x >= 40; x -= 20) {
       await new Promise((done) => setTimeout(done, 16));
+      if (visitor.signal.aborted) return;
       touch('m', x);
     }
     touch('u', 40);
+    visitor.abort();
   }
 
   // installd's list, which names every app by its bundle.
@@ -59,17 +87,37 @@ export class Guest {
     return this.agent('get /private/var/mobile/Library/Caches/com.apple.mobile.installation.plist');
   }
 
+  // Waits for done(), as long as the installer gets on. Counted in pauses, for a page asleep does not wait; one that can
+  // wait for later() may be kept from running for long.
+  async #until(done, later) {
+    for (let taken = this.#taken, idle = 0; !done(); idle++) {
+      await pause();
+      if (this.#taken !== taken || later?.()) [taken, idle] = [this.#taken, 0];
+      if (idle > this.stalled * (later ? 10 : 1)) throw new Error('install: the installer is gone');
+    }
+  }
+
+  // What was recorded for the program, an executable's bytes: its WebGL programs are compiled from now on, and the blocks
+  // of its code returned, if there are any.
+  async #recorded(program) {
+    const name = hex(await crypto.subtle.digest('SHA-1', program)), worker = new Worker('/warm-programs.mjs', { type: 'module' });
+    worker.onmessage = worker.onerror = () => worker.terminate();
+    worker.postMessage(setUrl(name, 'jsonl'));
+    return fetchAtMost(setUrl(name, 'tbs'), SET_MAX);
+  }
+
   // The number of the next install, which its icon carries too.
   newStream() {
     return ++this.#streams;
   }
 
-  // getApp(onProgress) downloads the .ipa: the installer is started first, for it is what fills the icon's bar.
-  async install(stream, getApp, tool) {
+  // getApp(onProgress) downloads the .ipa: the installer is started first, for it is what fills the icon's bar. While
+  // later() says so, the guest gets no more of the app.
+  async install(stream, getApp, tool, later) {
     if (!this.#hasTool) await this.agent(`put ${TOOL} 755`, tool);
     this.#hasTool = true;
     const answer = this.#answer('stream');
-    let outcome, shown = -1;
+    let outcome, shown = -1, blocks;
     this.#taken = 0;
     answer.then((said) => { outcome = said; });
     await this.send('n', null, stream);
@@ -77,7 +125,8 @@ export class Guest {
     const piece = new Uint8Array(PIECE);
     let filled = 0, sent = 0;
     const flush = async () => {
-      while (!outcome && sent + filled - this.#taken > AHEAD) await pause();
+      while (!outcome && later?.()) await pause();
+      await this.#until(() => outcome || sent + filled - this.#taken <= (later ? AHEAD_LATER : AHEAD), later);
       if (!outcome) await this.send('b', piece.subarray(0, filled));
       sent += filled;
       filled = 0;
@@ -90,7 +139,10 @@ export class Guest {
         sent += line.length;
         this.send('b', line);
       });
-      for await (const { bytes } of appStream(ipa)) {
+      const { bundle, turn } = await facing(ipa).catch(() => ({}));
+      if (turn) this.sideways.set(bundle, turn);
+      for await (const { bytes, program } of appStream(ipa)) {
+        if (program) blocks = this.#recorded(bytes).catch(() => {});
         for (let at = 0; at < bytes.length && !outcome;) {
           const n = Math.min(PIECE - filled, bytes.length - at);
           piece.set(bytes.subarray(at, at + n), filled);
@@ -99,14 +151,16 @@ export class Guest {
         }
       }
       await flush();
+      await this.#until(() => outcome, later);
     } catch (e) {
       await this.send('n', null, 0);
       throw e;
     }
-    // shortcut: waits for good if the guest kills the installer, give up once the agent's report says so if that is ever seen
-    const { status, text } = await answer;
+    const { status, text } = outcome;
     if (status) throw new Error(`install: ${status} ${text}`);
-    return text;
+    const set = await blocks;
+    if (set) await this.send('t', set);  // now: the guest's memory is searched once for the app's code
+    return `${text} blocks=${set ? set.length : 0}`;
   }
 }
 
@@ -140,8 +194,8 @@ export async function download({ url, size, sha1 }, onProgress, tries = 5, rest 
       await new Promise((done) => setTimeout(done, rest));
     }
   }
-  const file = new Blob(parts), digest = new Uint8Array(await crypto.subtle.digest('SHA-1', await file.arrayBuffer()));
-  if (got !== size || Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('') !== sha1) throw new Error(`${url}: not the file the archive lists`);
+  const file = new Blob(parts);
+  if (got !== size || hex(await crypto.subtle.digest('SHA-1', await file.arrayBuffer())) !== sha1) throw new Error(`${url}: not the file the archive lists`);
   return file;
 }
 
@@ -178,14 +232,14 @@ export function listApps(guest, { apps, env }, log, collectGarbage) {
     return ipa;
   }
 
-  async function install(row) {
+  async function install(row, asked) {
     const { app, button, key } = row, stream = guest.newStream(), start = performance.now(), times = [];
     const lap = () => times.push(((performance.now() - start) / 1000).toFixed(2));
     busy++;
     button.disabled = true;
     button.textContent = 'Waiting';
     const placed = guest.agent(`dlicon add ${stream}`).then(lap).then(() => {
-      if (!rows.some((r) => r.button.textContent === 'Open')) return guest.showIcon();
+      if (asked && !rows.some((r) => r.button.textContent === 'Open')) return guest.showIcon();
     }).catch(complain);
     try {
       const turn = last.then(async () => guest.install(stream, async (onProgress) => {
@@ -223,7 +277,7 @@ export function listApps(guest, { apps, env }, log, collectGarbage) {
   }, 3000);
 
   for (const row of rows) {
-    row.button.onclick = () => (row.button.textContent === 'Open' ? guest.agent(`launch ${row.source.bundle}`).catch(complain) : install(row));
+    row.button.onclick = () => (row.button.textContent === 'Open' ? guest.agent(`launch ${row.source.bundle}`).catch(complain) : install(row, true));
     kept.then((cache) => cache.match(row.key)).then((app) => { if (app) install(row); });
   }
 }

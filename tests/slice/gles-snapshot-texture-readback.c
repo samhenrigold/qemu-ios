@@ -22,6 +22,7 @@
 #include <OpenGL/gl.h>
 #include <OpenGL/glext.h>
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+static bool snap_put_packed(void *w, GLuint name, GLenum target, unsigned level, GLint wd, GLint ht) { return false; }
 #include "slice.h"
 
 int main(void)
