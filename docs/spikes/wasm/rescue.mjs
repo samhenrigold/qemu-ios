@@ -6,11 +6,12 @@ import { openDisk } from './disk.mjs';
 import { plist } from './ipa.mjs';
 import { digest, findOld, stash, stashed } from './keep.mjs';
 import { RUN } from './paged-file.mjs';
+import { rowsOf } from './sqlite.mjs';
 
 const MOST_FILE = 32 << 20, MOST_APP = 64 << 20, MOST_ALL = 256 << 20;  // bytes: larger ones are left out, the largest first
 const BLOCK = 4096, HELD = 4096;  // pages that are held
 const OWN = ['Documents', 'Library/Preferences'];
-export const PHOTOS = 'com.apple.mobileslideshow';
+export const PHOTOS = 'com.apple.mobileslideshow', PHOTO = /^\d{3}APPLE\/[^./][^/]*\.(jpe?g|png)$/i;  // below Media/DCIM
 // The apps of the system that get theirs, before they first open: it_install.c has the same. [words, [folder, what, its place there], ...]
 export const SYSTEM = new Map([
   ['com.apple.mobilenotes', ['notes', ['Library/Notes', /./, 'Notes/']]],
@@ -50,7 +51,7 @@ export function blockReader(written, fetchPages, bytes) {
 }
 
 // The volume with the user's files, and their folder: the disk's table of partitions is in its block 2, and says where each begins.
-async function volume(readBlocks) {
+export async function volume(readBlocks) {
   const table = new DataView((await readBlocks(2, 1)).buffer);
   for (let at = 0; at < 8 * 128; at += 128) {
     const first = Number(table.getBigUint64(at + 32, true)), last = Number(table.getBigUint64(at + 40, true));
@@ -64,7 +65,18 @@ async function volume(readBlocks) {
   throw new Error('no user on that disk');
 }
 
-async function whole(file, most) {
+export const filesIn = async ({ disk, at }, path) => {
+  const folder = await at(path), found = new Map();
+  if (folder?.folder) for await (const [name, file] of disk.below(folder)) found.set(name, file);
+  return found;
+};
+// An app's Info.plist, from the folder NAME.app.
+export async function infoOf(disk, app) {
+  const info = (await disk.list(app.id)).find((e) => e.name === 'Info.plist');
+  return info ? plist(await whole(info, 1 << 20)) : {};
+}
+
+export async function whole(file, most) {
   if (file.size > most) throw new Error(`${file.size} bytes`);
   const bytes = new Uint8Array(file.size);
   let at = 0;
@@ -74,50 +86,14 @@ async function whole(file, most) {
   }
   return bytes;
 }
-// Whether the guest's installer takes it (contrib/it-install/install-stream.h).
-const fits = (path) => !/[\x00-\x1f\x7f]/.test(path) && path.split('/').every((p) => p && p !== '.' && p !== '..') && new TextEncoder().encode(path).length < 900;
+// A path that leads nowhere else, here and in the guest's installer (contrib/it-install/install-stream.h).
+export const fits = (path) => !/[\x00-\x1f\x7f]/.test(path) && path.split('/').every((p) => p && p !== '.' && p !== '..') && new TextEncoder().encode(path).length < 900;
 
 // Whether one of an SQLite database's TABLES has a row. True too for a file that is not as it should be.
 export function hasRows(db, tables) {
-  const view = new DataView(db.buffer, db.byteOffset, db.length), size = view.getUint16(16) === 1 ? 65536 : view.getUint16(16), names = new TextDecoder();
-  let left = 1000;  // pages
-  const varint = (at) => {
-    let value = 0;
-    for (let i = 0; i < 9; i++) {
-      const byte = view.getUint8(at++);
-      value = value * 128 + (byte & 127);
-      if (byte < 128) break;
-    }
-    return [value, at];
-  };
-  // each(where its record is) gets the cells of the table whose root is at that page.
-  function walk(page, each) {
-    if (!left--) throw new Error('database: too many pages');
-    const from = (page - 1) * size, head = from + (page === 1 ? 100 : 0), kind = view.getUint8(head), cells = view.getUint16(head + 3);
-    if (kind !== 5 && kind !== 13) throw new Error('database: not a table');
-    for (let i = 0; i < cells; i++) {
-      const cell = from + view.getUint16(head + (kind === 5 ? 12 : 8) + 2 * i);
-      if (kind === 5) walk(view.getUint32(cell), each);
-      else each(varint(varint(cell)[1])[1]);
-    }
-    if (kind === 5) walk(view.getUint32(head + 8), each);
-  }
   try {
-    const roots = [];
-    walk(1, (record) => {
-      let [length, at] = varint(record), value = record + length;
-      const columns = [];
-      while (at < record + length && columns.length < 4) {
-        let type;
-        [type, at] = varint(at);
-        const bytes = type > 11 ? Math.floor((type - 12) / 2) : [0, 1, 2, 3, 4, 6, 8, 8, 0, 0, 0, 0][type];
-        columns.push(db.subarray(value, value += bytes));
-      }
-      if (names.decode(columns[0]) === 'table' && tables.includes(names.decode(columns[1]))) roots.push(columns[3].reduce((n, b) => n * 256 + b, 0));
-    });
-    let rows = 0;
-    for (const root of roots) walk(root, () => { rows++; });
-    return !roots.length || rows > 0;
+    const found = tables.map((name) => rowsOf(db, name)).filter(Boolean);
+    return !found.length || found.some((rows) => !rows.next().done);
   } catch {
     return true;
   }
@@ -168,11 +144,6 @@ export async function readDisk(readBlocks, readBase, each, log) {
       log(`page: ${e.what ?? what}: ${e.message}`);
     }
   };
-  const filesIn = async ({ disk, at }, path) => {
-    const folder = await at(path), found = new Map();
-    if (folder?.folder) for await (const [name, file] of disk.below(folder)) found.set(name, file);
-    return found;
-  };
   async function added(path, is = /./) {
     const before = await filesIn(base, path), found = [];
     for (const [name, file] of await filesIn(now, path)) if (is.test(name) && !await same(file, before.get(name))) found.push([name, file]);
@@ -200,7 +171,7 @@ export async function readDisk(readBlocks, readBase, each, log) {
       const app = (await now.disk.list(container.id)).find((e) => e.folder && e.name.endsWith('.app'));
       if (!app) return;
       const what = `files of ${app.name.slice(0, -4)}`;
-      const info = (await now.disk.list(app.id)).find((e) => e.name === 'Info.plist'), bundle = info && plist(await whole(info, 1 << 20)).CFBundleIdentifier;
+      const { CFBundleIdentifier: bundle } = await infoOf(now.disk, app);
       if (!/^[\w.-]{1,200}$/.test(bundle ?? '') || bundle === PHOTOS || SYSTEM.has(bundle)) throw Object.assign(new Error('its bundle identifier'), { what });
       const found = [];
       for (const own of OWN) {
@@ -212,7 +183,7 @@ export async function readDisk(readBlocks, readBase, each, log) {
     });
   }
   await part('photos', async () => {
-    const found = (await added('Media/DCIM', /^\d{3}APPLE\/[^./][^/]*$/)).filter(([name]) => !/\.THM$/i.test(name)), is = ([name]) => /\.(jpe?g|png)$/i.test(name);
+    const found = (await added('Media/DCIM', /^\d{3}APPLE\/[^./][^/]*$/)).filter(([name]) => !/\.THM$/i.test(name)), is = ([name]) => PHOTO.test(name);
     if (!found.every(is)) lost.add('videos');
     if (found.some(is)) await take(PHOTOS, found.filter(is), 'photos');
   });

@@ -231,6 +231,8 @@ int64_t ios_bb_next_due(const IosBbCore *bb);
 void ios_bb_changed(IosBbCore *bb);
 /* The network's name or PLMN changed: a searching/registered cycle makes the host re-read it. */
 void ios_bb_operator_changed(IosBbCore *bb);
+/* The network tells the time (NITZ) outside a registration; false when the host would not hear it. */
+bool ios_bb_network_time(IosBbCore *bb, int64_t wall_ms);
 
 int ios_bb_rssi(const IosBbCore *bb);
 /* Network-side call events. Return false if refused (no service, line busy). */

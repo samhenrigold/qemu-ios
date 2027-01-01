@@ -93,6 +93,8 @@ Sizes:
    A state that a page downloads is a third smaller with its free memory zeroed: save-app.py with `put:it_empty:755:/var/tmp/it_empty
    run:/var/tmp/it_empty:48:2` last (it_empty.c, built as contrib/it-install is). Keep the old state: what visitors saved
    is on its NAND.
+   Make every device's Home state from one in which Notes, Safari, Clock and Weather were never opened, nothing was searched
+   for and no photo added: rescue.mjs gives a visitor's own files only to a system that has none yet.
    The Home states of 4.2.1 and 5.1.1 have a SpringBoard of their own (long-start.py). iOS ends an app that is not up 20 s
    after its tap. In the page Minecraft PE takes 11 s on an idle M4 Max and 32 to 42 s on a busy one; there it has 120 s. Home gets out
    of a hung app meanwhile, and iOS's limits for leaving and closing are as they were: a hung app that is left still ends.
@@ -288,7 +290,8 @@ controls.mjs is the iPod in the visitor's hands.
 - Up to five fingers touch. On a computer the trackpad's pinch is two fingers around the pointer (also the mouse's wheel
   with Ctrl), and its scroll is one finger that drags: the browser doesn't tell when the fingers leave, so ever smaller
   steps at speed count as that, and the guest's own inertia takes over.
-- H is Home, L sleep, + and - the volume, S a shake, the arrow keys tilt, R turns. The first iPhone has its ring switch. A phone is
+- H is Home, L sleep, + and - the volume, S a shake, the arrow keys tilt, R turns. The first iPhone has its ring switch. An iPhone with a
+  modem has the Mac app's Carrier panel in the menu (carrier.mjs): name, signal, calls and SMS. A phone is
   tilted and shaken itself: the iPod reads what the phone's accelerometer does, and a shake as one that 3.1.3 takes.
 - With a mouse and enough room the iPod is drawn around its picture, and its own buttons work. Otherwise Home stands below
   or beside it and the rest is behind the button with three dots, where the screenshot is too.
@@ -303,6 +306,10 @@ put in the guest at the start: apps opened after that have it, SpringBoard keeps
   keyboard only for a tap, so it gets a button.
 - A copy in the guest reaches the page after the clipboard worker is up, 40 s after the guest booted.
 - `#open=com.apple.mobilesafari` in the address opens an app.
+- Download in the menu lists the photos, the notes and each app with something in Documents (downloads.mjs). They are read from
+  the iPod's disk, as the page has it, after the guest's `sync`; it works for the iPod touch 2G, whose disk disk.mjs can find.
+- 4.2.1's Home state has a typing library that does not tell of a focused field. IT_TYPEIN gives it the current one, but an app
+  that was open in an iPod kept before that has the old one until it ends.
 - On a phone that tells its tilt the picture stays put. Elsewhere it turns with the app in front: first as the app's
   Info.plist says (ipa.mjs, facing()), then as the guest reports (SBGetUIOrientation). Many games never tell the guest,
   and some name the wrong side, so neither is enough alone. The iPod is held the same way. R turns it by hand.

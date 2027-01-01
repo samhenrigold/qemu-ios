@@ -23,6 +23,7 @@ if [ "$1" = devices ]; then
     STATE=$id-home; [ -d "$W/run/$STATE"2 ] && STATE+=2  # the newer one
     BLOCKS=$W/boards/sets/$STATE.tbs SYMBOLS= FILES= SETS=$W/boards/sets/$id
     [ "$id" = n72ap-7E18 ] && STATE=page-home2 BLOCKS=$W/sets/page-home2.tbs SYMBOLS=$W/archive/symbols.txt FILES=1 SETS=$W/sets/apps
+    [ "$id" = n72ap-8C148 ] && FILES=1 TYPEIN=$T/it_typein.dylib || TYPEIN=  # the state has one that says nothing of text fields
     if [ "$home" != "$id" ]; then  # its blocks are the same, but not where its apps lie
       STATE=${home#*=} BLOCKS=${BLOCKS/home2/home} SETS= NAME+=-before
     fi
@@ -32,6 +33,7 @@ if [ "$1" = devices ]; then
       [ -f "${BLOCKS%.tbs}.jsonl" ] && export IT_WEBGL_PROGRAMS=${BLOCKS%.tbs}.jsonl
       [ -f "${BLOCKS%.tbs}.nand.json" ] && export SPIKE_NAND=${BLOCKS%.tbs}.nand.json
       [ -n "$SYMBOLS" ] && export SYMBOLS || unset SYMBOLS
+      [ -n "$TYPEIN" ] && export IT_TYPEIN=$TYPEIN
       [ -n "$FILES" ] && export IT_PHOTO=$T/itphoto IT_MEDIA=$T/itmedia
       SETS=$SETS IT_INSTALL=$T/it_install IT_REGION=$T/it_region DESCRIBE=$W/run/$NAME.json FROM=$STATE SPIKE_CONT=1 SPIKE_LIVE=1 SPIKE_CANVAS=1 SPIKE_FRAMES=flip \
         AUDIO=webaudio,timer-period=5000 ./run.sh "$NAME" 0 -- node run-chrome.mjs "$BUILD/qemu-system-arm.mjs" -- -incoming "file:$W/run/$STATE/state.bin" > /dev/null

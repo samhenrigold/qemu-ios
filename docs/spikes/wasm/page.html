@@ -52,7 +52,9 @@ import { layOut, showArchive } from './archive.mjs';
 import { fitScreen, GLASS, takeControls } from './controls.mjs';
 import { fetchManifest, kindOf, nameOf } from './devices.mjs';
 import { COLLECT_EVERY_MS, collectGarbage } from './collect.mjs';
+import { offerDownloads } from './downloads.mjs';
 import { connect } from './hooks.mjs';
+import { connectCarrier } from './carrier.mjs';
 import { bringBack, byBundle, lostText, tell } from './rescue.mjs';
 import { byWayOf, Network } from './network.mjs';
 import { answers } from './services.mjs';
@@ -456,6 +458,7 @@ const M = await factory({
   onAgent: guest.onAgent,
   onTaken: guest.onTaken,
   onPacket: network?.onPacket,
+  onModem: (is) => guest.onModem?.(JSON.parse(is)),
   preRun: [(M) => {
     FS = M.FS;
     for (const d of man.dirs) FS.mkdirTree(d);
@@ -505,6 +508,8 @@ if (man.env.SPIKE_LIVE) {
   guest.facing = kept?.facing;
   guest.wakes = Boolean(kept);
   connect(guest, M, man, log);
+  if (man.device.id.startsWith('n72ap')) offerDownloads(guest, nand, runsOf(man.at), PAGE, log);  // the others' disks are laid out in other ways
+  connectCarrier(guest);
   let unseen = null;
   const sayLost = async ({ aside, ...is }) => {
     unseen = is;

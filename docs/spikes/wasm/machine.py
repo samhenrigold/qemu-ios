@@ -52,7 +52,7 @@ json.dump({
     "buttons": ["home", "lock"] + ["volume"] * (board != "n45ap") + ["ringer"] * (board in ("m68ap", "n88ap", "n90ap")),
     "cpu": 6 if armv6 else 9, "agent": agent, "typing": agent and board == "n72ap",
     "tilt": "uidegrees" if version == (3, 1, 3) else "interface" if (3, 2) <= version < (8, 0) else None,
-    "files": f"{board}-{lock['build']}" == "n72ap-7E18",
+    "files": f"{board}-{lock['build']}" in ("n72ap-7E18", "n72ap-8C148"),
     "install": {"device": lock["product_type"], "os": lock["product_version"], "families": [1, 2] if board == "k48ap" else [1],
                 "symbols": symbols if os.path.exists(symbols) else None} if agent else None,
 }, open(f"{run}/device.json", "w"), indent=1)

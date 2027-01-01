@@ -35,6 +35,8 @@
 #include "qapi/error.h"
 #include "qemu/error-report.h"
 #include "qapi/qapi-commands-misc.h"
+#include "qobject/qdict.h"
+#include "qobject/qjson.h"
 #include "hw/arm/spike-probe.h"
 #include "hw/arm/ipod_touch_buttons.h"
 #include "hw/arm/ipod_touch_lis302dl.h"
@@ -313,9 +315,9 @@ static void spike_running(void *opaque, bool running, RunState state)
  * a buffer, that LENGTH is the next one's stream (0: none); 't', the blocks
  * recorded for it; 'q', whether the page is hidden. For hooks.mjs: 'g', tell the page what the guest does
  * (Module.onGuest), with 2 also taking the web links it opens; 'k', type the character LENGTH; 'v', a string for the
- * guest's pasteboard; 'z', hold the machine (1) or let it go on (0); 's', give the page what it keeps (Module.onKept), all
- * of the NAND's if LENGTH is 2. For network.mjs: 'y', an Ethernet frame of LENGTH bytes. False when there is no room now.
- * Pointers are doubles, which JavaScript's numbers are. */
+ * guest's pasteboard; 'c', a string for an iPhone's modem (live_modem); 'z', hold the machine (1) or let it go on (0); 's',
+ * give the page what it keeps (Module.onKept), all of the NAND's if LENGTH is 2. For network.mjs: 'y', an Ethernet frame of
+ * LENGTH bytes. False when there is no room now. Pointers are doubles, which JavaScript's numbers are. */
 EMSCRIPTEN_KEEPALIVE double spike_buffer(int size);
 EMSCRIPTEN_KEEPALIVE double spike_buffer(int size)
 {
@@ -385,6 +387,39 @@ static void live_tell_guest(IPodAgent *agent)
         wanted = wants;
         live_tell("text", g_strdup(wants ? "1" : ""));
     }
+}
+
+/* An iPhone's modem, as contrib/macos-app's qemu_ios_ui_modem_* drive it: sets PROPERTY=VALUE if there is one, and tells
+ * the page how things stand then (Module.onModem), with why it was refused. Without a modem nothing answers. */
+static void live_modem(const char *set)
+{
+    static const char *const strs[] = { "carrier", "call-state", "last-mo-sms" };
+    static const char *const ints[] = { "signal-dbm", "mo-sms-count" };
+    static const char *const bools[] = { "registered", "sim-present" };
+    Object *modem = object_resolve_path_component(OBJECT(qdev_get_machine()), "baseband-modem");
+    g_auto(GStrv) pair = g_strsplit(set, "=", 2);
+    g_autoptr(QDict) is = qdict_new();
+    Error *err = NULL;
+
+    if (!modem) {
+        return;
+    }
+    if (*pair && pair[1] && !object_property_parse(modem, pair[0], pair[1], &err)) {
+        qdict_put_str(is, "error", error_get_pretty(err));
+        error_free(err);
+    }
+    for (int i = 0; i < ARRAY_SIZE(strs); i++) {
+        g_autofree char *value = object_property_get_str(modem, strs[i], &error_abort);
+        qdict_put_str(is, strs[i], value);
+    }
+    for (int i = 0; i < ARRAY_SIZE(ints); i++) {
+        qdict_put_int(is, ints[i], object_property_get_int(modem, ints[i], &error_abort));
+    }
+    for (int i = 0; i < ARRAY_SIZE(bools); i++) {
+        qdict_put_bool(is, bools[i], object_property_get_bool(modem, bools[i], &error_abort));
+    }
+    MAIN_THREAD_ASYNC_EM_ASM({ Module.onModem(UTF8ToString($0)); Module._spike_free($0); },
+                             (double)(uintptr_t)g_string_free(qobject_to_json(QOBJECT(is)), false));
 }
 
 static bool live_hidden;
@@ -462,6 +497,9 @@ static void live_agent(LiveInput *e, IPodAgent *agent)
     } else if (e->op[0] == 'v') {
         object_property_set_str(machine, "pasteboard", (char *)e->data, NULL);
         g_free(e->data);
+    } else if (e->op[0] == 'c') {
+        live_modem((char *)e->data);
+        g_free(e->data);
     } else if (e->op[0] == 'z') {
         live_hold(e->x);
     } else if (e->op[0] == 'y') {
@@ -508,7 +546,7 @@ static void live_poll(void *opaque)
             probe_quit();
         } else if (!agent && strchr("rbn", e->op[0])) {
             g_free(e->data);
-        } else if (strchr("rbngkvwzstqy", e->op[0])) {
+        } else if (strchr("rbngkvwzstqcy", e->op[0])) {
             live_agent(e, agent);
         } else {
             probe_input(e->op, e->x, e->y);

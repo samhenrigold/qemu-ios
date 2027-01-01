@@ -337,7 +337,7 @@ export function takeControls(guest, { device, devices }, log) {
   const tilt = () => send('a', roll(25 * (arrows.has('ArrowLeft') - arrows.has('ArrowRight'))), 25 * (arrows.has('ArrowDown') - arrows.has('ArrowUp')));
   for (const type of ['keydown', 'keyup']) {
     addEventListener(type, (e) => {
-      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.('#archive, #menu, #devices')) return;
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.('#archive, #menu, #devices, #carrier')) return;
       const down = type === 'keydown';
       if (KEYS[e.key]) (down ? press : letGo)(KEYS[e.key]);
       if (e.key === 's' && down) shake();
@@ -350,6 +350,18 @@ export function takeControls(guest, { device, devices }, log) {
 }
 
 // The picture as it is seen, in the iPod's own pixels: shared from a phone, saved on a computer.
+// To the visitor: a phone can put pictures with its photos, if their tap is not too long ago.
+export async function give(files) {
+  if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files })) {
+    const shared = await navigator.share({ files }).then(() => true, (e) => e.name === 'AbortError');
+    if (shared) return;
+  }
+  for (const file of files) {
+    const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(file), download: file.name });
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  }
+}
 async function takePicture(canvas, kind) {
   const turned = Number(canvas.dataset.turn ?? 0), [w, h] = turned % 180 ? [canvas.height, canvas.width] : [canvas.width, canvas.height];
   const picture = new OffscreenCanvas(w, h), context = picture.getContext('2d');
@@ -357,14 +369,7 @@ async function takePicture(canvas, kind) {
   context.rotate(-turned * Math.PI / 180);
   context.drawImage(canvas, -canvas.width / 2, -canvas.height / 2);
   const time = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace('T', ' at ').replaceAll(':', '.');
-  const file = new File([await picture.convertToBlob({ type: 'image/png' })], `${kind} ${time}.png`, { type: 'image/png' });
-  if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
-    await navigator.share({ files: [file] }).catch((e) => { if (e.name !== 'AbortError') throw e; });
-    return;
-  }
-  const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(file), download: file.name });
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  await give([new File([await picture.convertToBlob({ type: 'image/png' })], `${kind} ${time}.png`, { type: 'image/png' })]);
 }
 
 // What a phone feels, which the iPod then feels, once a touch has let Safari ask for it.
