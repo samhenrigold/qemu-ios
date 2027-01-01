@@ -20,6 +20,8 @@ typedef struct {
     GLenum type;                /* of a shader; 0: a program */
     char *source;
     GLuint shader[2];
+    unsigned holders;           /* programs a shader is attached to: deleted, it lasts as long as they do */
+    bool deleted;
     GHashTable *bound;          /* glBindAttribLocation: name -> location + 1 */
     Linked *linked;
 } Glsl;
@@ -94,11 +96,34 @@ GLuint es2_glCreateShader(GLenum type)
 GLuint es2_glCreateProgram(void) { return glsl_new(0); }
 GLboolean es2_glIsShader(GLuint name) { Glsl *g = named(glsl_table(), name); return g && g->type; }
 GLboolean es2_glIsProgram(GLuint name) { Glsl *g = named(glsl_table(), name); return g && !g->type; }
-/* shortcut: a shader is gone at once for a program it is still attached to, which its link then reports; GL keeps it. */
-void es2_glDeleteShader(GLuint name) { if (name && glsl(name, false)) g_hash_table_remove(glsl_table(), GUINT_TO_POINTER(name)); }
+static void shader_gone(GLuint name)
+{
+    Glsl *s = named(glsl_table(), name);
+
+    if (s && s->deleted && !s->holders) g_hash_table_remove(glsl_table(), GUINT_TO_POINTER(name));
+}
+static void detach(GLuint *at)
+{
+    Glsl *s = named(glsl_table(), *at);
+
+    if (s) s->holders--;
+    shader_gone(*at);
+    *at = 0;
+}
+void es2_glDeleteShader(GLuint name)
+{
+    Glsl *s = name ? glsl(name, false) : NULL;
+
+    if (!s) return;
+    s->deleted = true;
+    shader_gone(name);
+}
 void es2_glDeleteProgram(GLuint name)
 {
-    if (!name || !glsl(name, true)) return;
+    Glsl *p = name ? glsl(name, true) : NULL;
+
+    if (!p) return;
+    for (int i = 0; i < 2; i++) if (p->shader[i]) detach(&p->shader[i]);
     if (es->program == name) es->program = 0;
     g_hash_table_remove(glsl_table(), GUINT_TO_POINTER(name));
 }
@@ -120,6 +145,7 @@ void es2_glGetShaderiv(GLuint name, GLenum p, GLint *v)
 
     if (!g) return;
     *v = p == GL_SHADER_TYPE ? (GLint)g->type : p == GL_COMPILE_STATUS ? GL_TRUE :
+         p == GL_DELETE_STATUS ? g->deleted :
          p == GL_SHADER_SOURCE_LENGTH ? (g->source ? (GLint)strlen(g->source) + 1 : 0) : 0;
 }
 static void text_out(const char *s, GLsizei size, GLsizei *length, GLchar *out)
@@ -140,13 +166,13 @@ void es2_glAttachShader(GLuint program, GLuint shader)
 
     if (!p || !s) return;
     if (*attachment(p, s)) fail(GL_INVALID_OPERATION);
-    else *attachment(p, s) = shader;
+    else { *attachment(p, s) = shader; s->holders++; }
 }
 void es2_glDetachShader(GLuint program, GLuint shader)
 {
     Glsl *p = glsl(program, true);
 
-    for (int i = 0; p && i < 2; i++) if (p->shader[i] == shader) p->shader[i] = 0;
+    for (int i = 0; p && i < 2; i++) if (shader && p->shader[i] == shader) detach(&p->shader[i]);
 }
 void es2_glGetAttachedShaders(GLuint program, GLsizei most, GLsizei *count, GLuint *out)
 {
