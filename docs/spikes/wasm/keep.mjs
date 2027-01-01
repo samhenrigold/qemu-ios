@@ -52,7 +52,7 @@ export async function findOld(identity, blank) {
     if (about.identity === identity || !about.logs) continue;
     const log = await (await root.getFileHandle(about.logs.nand.name)).getFile(), written = new Map();
     for (const chunk of about.logs.nand.chunks) unpackPages(await readPart(log, chunk), blank, written);
-    return { identity: about.identity, home: about.home, written };
+    return { identity: about.identity, home: about.home, given: about.given, written };
   }
   return null;
 }
@@ -68,7 +68,7 @@ export async function findKept(identity, blank, log) {
   for (const about of await described(root)) {
     if (about.identity !== identity) continue;
     try {
-      const found = { name: about.name, at: about.at, streams: about.streams, nand: new Map() };
+      const found = { name: about.name, at: about.at, streams: about.streams, given: about.given, nand: new Map() };
       for (const { name, ...block } of about.parts) (found[name] ??= []).push(await readPart(about.file, block));
       const log = async (name) => (await root.getFileHandle(about.logs[name].name)).getFile(), nand = await log('nand'), phys = await log('phys');
       for (const chunk of about.logs.nand.chunks) unpackPages(await readPart(nand, chunk), blank, found.nand);
@@ -116,12 +116,12 @@ class Save {
   logs = {};
   wrote = 0;
 
-  async begin({ identity, home, after, streams }) {
+  async begin({ identity, home, after, streams, given }) {
     this.begun = performance.now();
     this.root = await files();
     const [newest] = await described(this.root), goesOn = after && newest?.at === after && newest.identity === identity;
     if (after && !goesOn) throw new Error('not the save before');  // erased, or another build's
-    this.about = { identity, home, streams, at: (newest?.at ?? 0) + 1, parts: [], logs: {}, whole: goesOn ? newest.whole : undefined };
+    this.about = { identity, home, given, streams, at: (newest?.at ?? 0) + 1, parts: [], logs: {}, whole: goesOn ? newest.whole : undefined };
     this.slot = await this.open(SLOTS.find((name) => name !== newest?.name));
     this.slot.write(new Uint8Array(HEAD), { at: 0 });
     this.slot.flush();
@@ -190,6 +190,7 @@ class Save {
   }
 }
 // The files of apps, in the worker too: begin(), each, end(). A head that is written last, as with a Save.
+// shortcut: what was kept aside before is overwritten at once, a second file if pages get closed in that second
 class Stash extends Save {
   head = STASH_HEAD;
 
@@ -334,7 +335,7 @@ function keeper({ guest, onKept, M, FS, withOps, nand, blank, nor, identity, hom
       return ops;
     });
     given = [...guest.given];
-    tell({ step: 'begin', identity, home, after, streams: { last: guest.streams.last, open: [...guest.streams.open] } });
+    tell({ step: 'begin', identity, home, given, after, streams: { last: guest.streams.last, open: [...guest.streams.open] } });
   };
   const more = () => {
     if (!pages.length) return tell({ step: 'end', live: nand.written.size * blank.length });

@@ -110,19 +110,22 @@ export async function bringBack({ identity, home, disks, olds, device }, blank, 
     try {
       if (from !== home && !disks?.includes(from)) throw new Error('its disk is not here');
       await readApps(blockReader(old.written, fetchPagesOf(from === home ? device.id : from), device.nandPage), async (bundle, path, bytes) => { files.push({ bundle, path, bytes }); }, log);
-      if (files.length) {
-        await stash(files).catch(async (e) => {  // no room for both: then without the old one
+      // An app that did not get its files back in the old one still has them coming, and not what it made without them.
+      const before = await byBundle(old.given), all = files.filter(({ bundle }) => !before.has(bundle));
+      for (const { read, ...file } of [...before.values()].flat()) all.push({ ...file, bytes: await read() });
+      if (all.length) {
+        await stash(all).catch(async (e) => {  // no room for both: then without the old one
           log(`page: the apps' files: ${e.message}`);
           await forgetOld();
-          await stash(files);
+          await stash(all);
         });
       } else await forgetOld();
     } catch (e) {
       log(`page: nothing read from the old one: ${e.message}`);
       if (e.line) return false;
-      await forgetOld();
     }
   }
   return byBundle();
 }
-export const byBundle = async () => Map.groupBy(await stashed().catch(() => []), ({ bundle }) => bundle);
+// Without those that GIVEN says have theirs.
+export const byBundle = async (given = []) => Map.groupBy((await stashed().catch(() => [])).filter(({ bundle }) => !given.includes(bundle)), ({ bundle }) => bundle);

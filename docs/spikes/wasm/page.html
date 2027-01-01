@@ -387,7 +387,7 @@ const M = await factory({
       loadingKept = true;
       for (const name of ['mem', 'dev', 'gl', 'phys']) withOps(`/keep.${name}`, kept[name].reduce((sum, b) => sum + b.length, 0), readOps(kept[name]));
       FS.writeFile(nor, kept.nor[0], { canOwn: true });
-      kept = { name: kept.name, at: kept.at, streams: kept.streams };
+      kept = { name: kept.name, at: kept.at, streams: kept.streams, given: kept.given };
     }
   }],
   print: () => {},
@@ -427,7 +427,8 @@ if (man.env.SPIKE_LIVE) {  // the page is played by hand
   connect(guest, M, man, log);
   const keep = () => keepIpod(guest, { M, FS, withOps, nand, blank: nand.erased, nor, identity: man.identity, home: man.home, kept, log, quiet: () => audio.silent });
   if (kept) {
-    guest.stash = byBundle();
+    guest.given = new Set(kept.given);
+    guest.stash = byBundle(kept.given);
     keep();
   }
   else if (keeps) {

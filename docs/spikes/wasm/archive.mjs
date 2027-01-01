@@ -255,6 +255,8 @@ export function showArchive(guest, { archive, symbols, env, device, devices }, l
     const names = await guest.installed().catch(() => '');
     for (const { app, reply } of waiting.filter(({ app }) => names.includes(app.bundle_id))) {
       waiting.splice(waiting.findIndex((w) => w.app === app), 1);
+      // The page may have been closed between its installation and its files.
+      await guest.giveBack(app.bundle_id, tool ??= await read(`/f${env.IT_INSTALL}`)).catch((e) => log(`page: ${app.name}'s files: ${e.message}`));
       say(app, { text: 'Open', about: app.about });
       await guest.learnFacing(await reply.blob());
       await openIfAsked(app);
