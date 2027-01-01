@@ -43,7 +43,7 @@ if [ "$1" = devices ]; then
     )
     [ "$home" = "$id" ] && LIST+=${LIST:+,}$W/run/$NAME.json || OLDER+=${OLDER:+,}$W/run/$NAME.json
   done
-  [ -n "${RUNS:-}" ] && { echo "$LIST"; trap - EXIT; exit; }  # only described, for site/make.mjs
+  [ -n "${RUNS:-}" ] && { echo "$LIST $OLDER"; trap - EXIT; exit; }  # only described, for site/make.mjs
   echo "http://127.0.0.1:$PORT/"
   WEB=${WEB-any} SPIKE_KEEP=1 DISKS=${DISKS-$W/keep-forever} DEVICES=$LIST OLDER=$OLDER ARCHIVE=${ARCHIVE:-https://legacystore.app} SETS=$W/sets/apps SERVE=$PORT exec node run-chrome.mjs "$BUILD/qemu-system-arm.mjs"
 fi

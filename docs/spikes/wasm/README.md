@@ -372,6 +372,10 @@ there is room. `site/upload.sh --remote` puts the large ones into the bucket leg
   bucket, each named by what is in it: a pack is never changed. The Worker finds a piece by the index and passes it on as it is.
 - **Keep `site/made`, and never delete a pack of a Home state.** A kept iPod is what it wrote over its Home state's storage. So each
   version of the site has the indexes of all Home states there ever were (`made/homes`).
+- **To replace a Home state,** name the one it replaces: `BEFORE="ID=FOLDER" site/make.sh BUILD`, FOLDER being the old one's under run/, as in
+  play.sh. Without it make.mjs stops. Its manifest is then at `/AT/manifest.json`, AT being the beginning of its state's sha256, and the
+  page of who kept an iPod of it goes there. With a new emulator as well, the old wasm has to be beside the build as `takes-NAME.wasm`.
+- `licenses.html` has the licenses of all that is in the emulator. A new library of deps.sh, or another version, goes in there.
 - The manifests name no path of the computer they were made on, and make.mjs stops if its user's name is in anything it gives out.
 - A page that is published (`globalThis.published`) sends no log; it goes to the browser's console.
 - Apps come by legacystore.app/ipa/ID, which refuses what the site refuses, from archive.org, and pass through the Worker without being kept.

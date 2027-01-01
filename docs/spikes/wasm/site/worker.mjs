@@ -23,7 +23,7 @@ function asset(env, name, as) {
   return read.get(name);
 }
 
-// shortcut: each piece is read from the bucket every time, and far from it that takes a while; keep them in caches.default if storage is slow there
+// shortcut: each piece is read from the bucket every time, some 40 ms more than a static file, turn on Workers Cache (wrangler 4.69) if it is slow elsewhere
 async function piece(env, pack, offset, length, type = 'application/octet-stream') {
   const object = await env.PACKS.get(pack, { range: { offset, length } });
   if (!object) return say(503, 'Not there yet');

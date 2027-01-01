@@ -5,8 +5,8 @@
 // piece and written one after the other into few objects, each named by what is in it. OUT/assets/x has an index for each Home
 // state, by which the Worker finds a piece.
 // Keep OUT. A visitor's iPod is what it wrote over its Home state's storage, so a Home state that was online once stays there for good:
-// what OUT/homes has is not made again, and goes along with every later version.
-// shortcut: an old Home state's storage is there, but no manifest leads to it: write one for each before the first Home state is replaced
+// what OUT/homes has is not made again, and goes along with every later version. OLDER=DEVICE.json,... describes those that no new
+// visitor gets any more (run-chrome.mjs), each at /AT/manifest.json for who kept an iPod of it.
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -133,8 +133,13 @@ async function addFile(bytes, name) {
 }
 const wasmAt = `/f${await addFile(wasm, 'qemu-system-arm.wasm')}`;
 
-const devices = [], all = described.map((f) => JSON.parse(fs.readFileSync(f)));
+const older = (process.env.OLDER ?? '').split(',').filter(Boolean);
+const devices = [], all = [...described, ...older].map((f) => JSON.parse(fs.readFileSync(f)));
 for (const d of all) d.at = hashOf(d.state).slice(0, 20);
+for (const f of fs.readdirSync(homes)) {
+  const { at, device } = JSON.parse(fs.readFileSync(path.join(homes, f)));
+  if (!all.some((d) => d.at === at)) throw new Error(`${device}'s Home state ${at} was online: who kept an iPod of it would lose it. Name it in BEFORE`);
+}
 for (const d of all) if (!fs.existsSync(path.join(homes, `${d.at}.json`))) await makeHome(d, d.at);
 for (const f of fs.readdirSync(homes)) {
   const { at, device, ...home } = JSON.parse(fs.readFileSync(path.join(homes, f)));
@@ -174,6 +179,7 @@ for (const d of all) {
     dirs: [...new Set(['/run', ...names.map((p) => path.posix.dirname(p))])],
     bytes: d.files.reduce((sum, p) => sum + (p === unread ? 0 : fs.statSync(p).size), wasm.length + d.stateSize), identity: identity(d), home: hashOf(d.state), goesOn: goesOn(d, all), disks: [], olds: {}, archive: '/archive',
   });
+  if (manifests.length > described.length) continue;
   devices.push({ id: device.id, name: device.name, os: device.os, install: install && { device: install.device, os: install.os } });
   const ppm = path.join(path.dirname(d.state), 'screen.ppm'), png = path.join(out, 'home.png');
   execFileSync('sips', ['-s', 'format', 'png', ppm, '--out', png], { stdio: 'ignore' });
@@ -188,7 +194,7 @@ for (const { sets } of all) {
 manifests.forEach((m, i) => {
   const text = JSON.stringify({ ...m, devices });
   if (/\/Users\//.test(text) || mine.some((word) => text.includes(word))) throw new Error(`${m.device.id}'s manifest has a path of this computer: ${/.{40}\/Users\/.{60}/.exec(text)}`);
-  for (const to of i ? [m.device.id] : ['', m.device.id]) write(path.join(to, 'manifest.json'), text);
+  for (const to of [m.at, ...(i < described.length ? [m.device.id] : []), ...(i ? [] : [''])]) write(path.join(to, 'manifest.json'), text);
 });
 
 // The page's own files go to a place of their own for each version, so that no two are ever mixed and a browser can keep them.
@@ -201,6 +207,7 @@ const html = moved(fs.readFileSync(path.join(here, 'page.html'), 'utf8')).replac
 const left = [...html.matchAll(/(?:from|import\(|Worker\(|addModule\()\s*['"`](?!\/p\/)[^'"`]*/g)].map(([m]) => m).filter((m) => !m.includes('record.mjs'));
 if (left.length) throw new Error(`the page still asks for ${left}`);
 write('index.html', html);
+fs.copyFileSync(path.join(here, 'licenses.html'), path.join(assets, 'licenses.html'));
 write('again.html', '<!doctype html><script>location.replace(`/${location.hash}`)</script>\n');
 write('x/site.json', JSON.stringify(site));
 const FOR_EVER = '  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable';
