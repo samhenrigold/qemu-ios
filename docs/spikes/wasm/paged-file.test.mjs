@@ -156,3 +156,12 @@ test('a piece that is cut short, or names pages that are not there, leaves nothi
     assert.equal(n.held.size, 0);
   }
 });
+
+test('what came ahead stays until it is read, and what was read goes first', async () => {
+  const { n, fetched } = nand(3 * RUN), list = Array.from({ length: RUN }, (_, i) => 10 * RUN + i);
+  await fetchListed(n, async () => listFile(list, 0, (place) => chipPage(...pageAt(CHIPS, place))), () => false);
+  for (const run of [0, 1, 2, 3, 4, 5]) assert.deepEqual(n.page(run * RUN + 5), chipPage(...pageAt(CHIPS, run * RUN + 5)));
+  assert.deepEqual(n.page(10 * RUN), chipPage(...pageAt(CHIPS, 10 * RUN)));
+  assert.deepEqual(fetched, [0, 1, 2, 3, 4, 5]);
+  assert.ok(n.held.size + n.unread.size <= 3 * RUN);
+});
