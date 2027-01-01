@@ -28,6 +28,7 @@
 #include "qemu/error-report.h"
 #include "qemu/log.h"
 #include "qemu/units.h"
+#include "qemu/guest-random.h"
 #include "hw/arm/boot.h"
 #include "system/address-spaces.h"
 #include "hw/core/irq.h"
@@ -418,7 +419,7 @@ static void n45_stage_boot_chain(IPodTouch1GMachineState *s)
 /*
  * Guest services on the QEMU_CALL register (mcr p15, 3, rX, c15, c15, 0), as the 2G and iPad 1 have
  * it: the GL bridge the 1.x OpenGLES front end (contrib/it-gles/gles2x.c, OpenGLES-1x) calls, and
- * guest-package delivery. 1.x has no agent, keyboard or pasteboard service yet.
+ * guest-package delivery, and the guest agent (it_agent). 1.x has no pasteboard.
  */
 static void n45_qemu_call(CPUARMState *env, const ARMCPRegInfo *ri, uint64_t value)
 {
@@ -430,10 +431,33 @@ static void n45_qemu_call(CPUARMState *env, const ARMCPRegInfo *ri, uint64_t val
     if (qemu_call_rw(cs, value, &q, false)) {
         return;
     }
+    if (qemu_call_refused(s->agent, env, &q)) {
+        qemu_call_rw(cs, value, &q, true);
+        return;
+    }
     switch (q.call_number) {
     case QC_GLES:
         q.retval = qc_handle_gles(cs, &q.args.gles);
         break;
+    case QC_AG_HELLO:
+    case QC_AG_POLL:
+    case QC_AG_READ:
+    case QC_AG_WRITE:
+    case QC_AG_DONE:
+    case QC_AG_HOSTTIME:
+    case QC_AG_STREAM_READ:
+    case QC_AG_STREAM_DONE: {
+        uint64_t candidate = 0;
+
+        if (q.call_number == QC_AG_HELLO) {
+            qemu_guest_getrandom_nofail(&candidate, sizeof(candidate));
+        }
+        q.retval = ipod_agent_call(s->agent, q.call_number, q.args.ag.token, q.args.ag.buffer_guest_ptr,
+                                   q.args.ag.offset, q.args.ag.length, qemu_clock_get_ms(QEMU_CLOCK_REALTIME),
+                                   candidate, qemu_call_space(env), guest_copy, cs);
+        err = q.retval < 0 ? EINVAL : 0;
+        break;
+    }
     case QC_GLES_PING:
         q.retval = QC_GLES_PING_MAGIC;
         break;
@@ -459,6 +483,7 @@ static void n45_cpu_reset(void *opaque)
 {
     IPodTouch1GMachineState *s = opaque;
 
+    ipod_agent_reset(s->agent);
     gles_host_set_debug(s->gles_debug);
     gles_host_reset();
     cpu_reset(CPU(s->cpu));
@@ -1103,6 +1128,7 @@ static void n45_machine_init(MachineState *machine)
         I2CSlave *pmu = i2c_slave_new("pcf50633", 0x73);
         s->pmu = PCF50633(pmu);
         pcf50633_set_rtc_epoch(s->pmu, s->rtc_epoch);
+        ipod_agent_set_clock_offset(s->agent, s->pmu->rtc_offset);
         qdev_prop_set_uint8(DEVICE(pmu), "shutdown-reg", 0x0c);
         /* MBCS1 USBPRES|USBOK: a host on the cable. Without it the power source reads "ext 0",
          * the USB stack stops ("cable removed") and the device deep-sleeps after the boot. */
@@ -1444,8 +1470,45 @@ static bool n45_get_display_sleeping(Object *obj, Error **errp)
     return lcd_backlight_is_off();
 }
 
+/* The agent's properties (tests and the app drive it over QMP), as the other boards'. */
+static void n45_set_agent_request(Object *obj, const char *value, Error **errp)
+{
+    int error = ipod_agent_submit(IPOD_TOUCH_1G_MACHINE(obj)->agent, value);
+    if (error) {
+        error_setg(errp, "%s", ipod_agent_submit_error(error));
+    }
+}
+
+static void n45_cancel_agent_request(Object *obj, const char *value, Error **errp)
+{
+    ipod_agent_cancel(IPOD_TOUCH_1G_MACHINE(obj)->agent, value);
+}
+
+static char *n45_get_agent_result(Object *obj, Error **errp)
+{
+    return ipod_agent_take_result(IPOD_TOUCH_1G_MACHINE(obj)->agent);
+}
+
+static char *n45_get_agent_status(Object *obj, Error **errp)
+{
+    return g_strdup(ipod_agent_status(IPOD_TOUCH_1G_MACHINE(obj)->agent, qemu_clock_get_ms(QEMU_CLOCK_REALTIME)));
+}
+
+static void n45_instance_finalize(Object *obj)
+{
+    ipod_agent_publish(NULL);
+    ipod_agent_free(IPOD_TOUCH_1G_MACHINE(obj)->agent);
+}
+
 static void n45_instance_init(Object *obj)
 {
+    IPOD_TOUCH_1G_MACHINE(obj)->agent = ipod_agent_new();
+    ipod_agent_publish(IPOD_TOUCH_1G_MACHINE(obj)->agent);
+    object_property_add_str(obj, "agent-request", NULL, n45_set_agent_request);
+    object_property_add_str(obj, "agent-stream", NULL, ipod_agent_set_stream);
+    object_property_add_str(obj, "agent-cancel", NULL, n45_cancel_agent_request);
+    object_property_add_str(obj, "agent-result", n45_get_agent_result, NULL);
+    object_property_add_str(obj, "agent-status", n45_get_agent_status, NULL);
     /* -M ...,rtc-epoch=N: the PMU clock reads N (Unix seconds) at power-on and runs on; 0 is the host's */
     object_property_add_uint64_ptr(obj, "rtc-epoch", &IPOD_TOUCH_1G_MACHINE(obj)->rtc_epoch, OBJ_PROP_FLAG_READWRITE);
     object_property_add_bool(obj, "display-sleeping", n45_get_display_sleeping, NULL);
@@ -1530,6 +1593,7 @@ static const TypeInfo n45_machine_info = {
     .interfaces    = arm_machine_interfaces,
     .instance_size = sizeof(IPodTouch1GMachineState),
     .instance_init = n45_instance_init,
+    .instance_finalize = n45_instance_finalize,
     .class_init    = n45_machine_class_init,
 };
 

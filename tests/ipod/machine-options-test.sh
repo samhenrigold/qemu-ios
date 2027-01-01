@@ -56,4 +56,20 @@ for name in n18 n88 ipad1 iPod-Touch-4G iPhone-4; do
         *) echo "FAIL $name: wifi-country=USA did not reach the card: $out"; fail=1 ;;
     esac
 done
+# Each board has the guest agent's channel (it_agent): what asks for its state is answered, before a guest runs too.
+for name in n18 n88 ipad1 iPod-Touch-4G iPhone-4 iPod-Touch iPod-Touch-1G iPhone-2G; do
+    case $name in
+        iPod-Touch) options="boot-args=,direct-iboot=,direct-llb=,bootrom=$T/rom,nand=$T/nand,nor=$T/nor,nor-rw=$T/nor-rw" ;;
+        iPod-Touch-1G | iPhone-2G) options="$ONEG -drive if=pflash,format=raw,file=$T/nor" ;;
+        *) options="kboot=$T/kboot" ;;
+    esac
+    # shellcheck disable=SC2086
+    out="$(printf '%s\n' '{"execute":"qmp_capabilities"}' \
+        '{"execute":"qom-get","arguments":{"path":"/machine","property":"agent-status"}}' '{"execute":"quit"}' |
+        "$QEMU" -M "$name",$options -S -display none -nodefaults -audio driver=none -serial none -qmp stdio 2>&1)"
+    case "$out" in
+        *'"return": "absent"'*) echo "PASS $name: the agent's channel" ;;
+        *) echo "FAIL $name: no agent's channel: $out"; fail=1 ;;
+    esac
+done
 exit $fail

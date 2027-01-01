@@ -25,6 +25,7 @@
 #include "hw/arm/s5l8900_fmc.h"
 #include "hw/arm/s5l8900_adm.h"
 #include "hw/arm/guest-package.h"
+#include "hw/arm/ipod-agent.h"
 #include "cpu.h"
 
 #define TYPE_IPOD_TOUCH_1G "iPod-Touch-1G"
@@ -208,6 +209,7 @@ typedef struct IPodTouch1GMachineState {
 
     /* guest services: the GL bridge (QC_GLES*) and guest-package delivery, on the QEMU_CALL cp15 register */
     GuestPackage pkg;
+    IPodAgent *agent;                /* hw/arm/ipod-agent.c: it_agent, as on the iPod touch 2G */
     bool gles_debug;
     bool wifi;                       /* the Marvell 88W8686 on the SDIO bus (default on) */
     char *wifi_mac;                  /* the card's EEPROM MAC ("wifi-mac", the unit identity's) */
