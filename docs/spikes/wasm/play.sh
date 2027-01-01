@@ -15,15 +15,15 @@ DEVICES=${DEVICES:-n72ap-7E18 m68ap-1A543a n45ap-4A102 n72ap-8C148 n18ap-9B206} 
 if [ "$1" = devices ]; then
   LIST=
   for id in $DEVICES; do
-    STATE=$id-home BLOCKS=$W/boards/sets/$id-home.tbs SYMBOLS= FILES=
-    [ "$id" = n72ap-7E18 ] && STATE=page-home BLOCKS=$W/sets/page-home.tbs SYMBOLS=$W/archive/symbols.txt FILES=1
+    STATE=$id-home BLOCKS=$W/boards/sets/$id-home.tbs SYMBOLS= FILES= SETS=$W/boards/sets/$id
+    [ "$id" = n72ap-7E18 ] && STATE=page-home BLOCKS=$W/sets/page-home.tbs SYMBOLS=$W/archive/symbols.txt FILES=1 SETS=$W/sets/apps
     (
       [ -f "$BLOCKS" ] && export IT_TB_PRELOAD=$BLOCKS
       [ -f "${BLOCKS%.tbs}.jsonl" ] && export IT_WEBGL_PROGRAMS=${BLOCKS%.tbs}.jsonl
       [ -f "${BLOCKS%.tbs}.nand.json" ] && export SPIKE_NAND=${BLOCKS%.tbs}.nand.json
       [ -n "$SYMBOLS" ] && export SYMBOLS || unset SYMBOLS
       [ -n "$FILES" ] && export IT_PHOTO=$T/itphoto IT_MEDIA=$T/itmedia
-      IT_INSTALL=$T/it_install IT_REGION=$T/it_region DESCRIBE=$W/run/devices-$id.json FROM=$STATE SPIKE_CONT=1 SPIKE_LIVE=1 SPIKE_CANVAS=1 SPIKE_FRAMES=flip \
+      SETS=$SETS IT_INSTALL=$T/it_install IT_REGION=$T/it_region DESCRIBE=$W/run/devices-$id.json FROM=$STATE SPIKE_CONT=1 SPIKE_LIVE=1 SPIKE_CANVAS=1 SPIKE_FRAMES=flip \
         AUDIO=webaudio,timer-period=5000 ./run.sh "devices-$id" 0 -- node run-chrome.mjs "$BUILD/qemu-system-arm.mjs" -- -incoming "file:$W/run/$STATE/state.bin" > /dev/null
     )
     LIST+=${LIST:+,}$W/run/devices-$id.json
@@ -46,6 +46,7 @@ for app; do
   fi
   [ -f "$BLOCKS" ] && export IT_TB_PRELOAD=$BLOCKS || unset IT_TB_PRELOAD
   [ -f "${BLOCKS%.tbs}.jsonl" ] && export IT_WEBGL_PROGRAMS=${BLOCKS%.tbs}.jsonl || unset IT_WEBGL_PROGRAMS
+  [ -f "${BLOCKS%.tbs}.nand.json" ] && export SPIKE_NAND=${BLOCKS%.tbs}.nand.json || unset SPIKE_NAND
   APPS=$LIST ARCHIVE=$SITE SYMBOLS=$W/archive/symbols.txt SERVE=$PORT FROM=$STATE SPIKE_CONT=1 SPIKE_LIVE=1 SPIKE_CANVAS=1 SPIKE_FRAMES=flip AUDIO=webaudio,timer-period=5000 \
     ./run.sh "play-$app" 0 -- node run-chrome.mjs "$BUILD/qemu-system-arm.mjs" -- -incoming "file:$W/run/$STATE/state.bin" > /dev/null &
   echo "$app  http://127.0.0.1:$PORT/"

@@ -1,7 +1,7 @@
 // node --test paged-file.test.mjs
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { drainOps, fetchBytes, Nand, pageAt, placeOf, RUN } from './paged-file.mjs';
+import { Ahead, drainOps, fetchBytes, Nand, pageAt, placeOf, placesIn, RUN } from './paged-file.mjs';
 
 const PAGE = 2048 + 64, CHIPS = 4, size = 512 * PAGE;
 const source = Uint8Array.from({ length: size }, (_, i) => i * 31 + (i >> 8));
@@ -9,10 +9,10 @@ const chipPage = (chip, page) => source.slice(page * PAGE, (page + 1) * PAGE).ma
 
 function nand(limit) {
   const fetched = [];
-  const n = new Nand(CHIPS, size, limit, (first) => {
+  const n = new Nand(CHIPS, size, limit, (first, count) => {
     fetched.push(first / RUN);
-    const run = new Uint8Array(RUN * PAGE);
-    for (let i = 0; i < RUN; i++) run.set(chipPage(...pageAt(CHIPS, first + i)), i * PAGE);
+    const run = new Uint8Array(count * PAGE);
+    for (let i = 0; i < count; i++) run.set(chipPage(...pageAt(CHIPS, first + i)), i * PAGE);
     return run;
   }, PAGE);
   return { n, fetched };
@@ -65,7 +65,7 @@ test('fetches only what is not there', () => {
   read(1, 0);
   read(3, 129);
   assert.deepEqual(fetched, [0]);
-  assert.deepEqual([...n.read], [[0, 0], [1, 300], [1, 0], [3, 129]].map((p) => placeOf(CHIPS, ...p)));
+  assert.deepEqual([...n.read], [[1, 300], [1, 0], [3, 129]].map((p) => placeOf(CHIPS, ...p)));
 });
 
 test('erased pages share their zeroes, and writing into one leaves the others', () => {
@@ -124,4 +124,57 @@ test('a run that starts with a byte order mark comes whole', () => {
     file = Uint8Array.from([9, ...start, ...Array.from({ length: 40 }, (_, i) => i * 7)]);
     assert.deepEqual(fetchBytes('/nand', 1, file.length), file.slice(1));
   }
+});
+
+test('the run gets longer while the guest reads on, and is short again elsewhere', () => {
+  const asked = [], n = new Nand(CHIPS, size, 300, (first, count) => {
+    asked.push([first, count]);
+    return new Uint8Array(count * PAGE);
+  }, PAGE);
+  for (let place = 0; place < 120; place++) n.page(place);
+  for (const place of [1000, 500, 2040]) n.page(place);
+  assert.deepEqual(asked, [[0, 16], [16, 32], [48, 64], [112, 128], [992, 16], [496, 16], [2032, 16]]);
+  n.page(1010);
+  assert.deepEqual(asked.at(-1), [1008, 16]);
+});
+
+test('recorded pages come ahead: in few requests, in the order they were read, and never in place of a write', async () => {
+  const asked = [], { n, fetched } = nand(500), heap = new Int8Array(PAGE).fill(7);
+  let busy = true, now = 0, most = 0;
+  const ahead = new Ahead(n, async (first, count) => {
+    asked.push([first, count]);
+    most = Math.max(most, ++now);
+    await new Promise((done) => setTimeout(done, 5));
+    now--;
+    const bytes = new Uint8Array(count * PAGE);
+    for (let i = 0; i < count; i++) bytes.set(chipPage(...pageAt(CHIPS, first + i)), i * PAGE);
+    return bytes;
+  }, () => busy);
+  n.ops(0).write(null, heap, 0, PAGE, 0);  // place 0
+  const done = ahead.add([900, 905, 0, 1, 2, 11, 400, ...Array.from({ length: 100 }, (_, i) => 600 + i)]);
+  await new Promise((later) => setTimeout(later, 20));
+  assert.deepEqual(asked, []);
+  busy = false;
+  await done;
+  assert.deepEqual(asked, [[900, 6], [1, 2], [11, 1], [400, 1], [600, 64], [664, 36]]);
+  assert.ok(most <= 3);
+  assert.equal(n.page(0)[0], 7);
+  assert.deepEqual(n.page(900), chipPage(...pageAt(CHIPS, 900)));
+  assert.ok(n.lacks(901));
+  assert.deepEqual(fetched, []);
+});
+
+test('an answer that is too short, or none, leaves nothing behind', async () => {
+  for (const answer of [async () => new Uint8Array(100), async () => { throw new Error('offline'); }]) {
+    const { n } = nand(100), ahead = new Ahead(n, answer, () => false);
+    await assert.rejects(ahead.add([1, 100, 200, 300, 400]));
+    assert.equal(n.held.size, 0);
+  }
+  await new Ahead(nand(100).n, null, () => false).add([]);
+});
+
+test('a list names pages there are, each once, and only so many', () => {
+  assert.deepEqual(placesIn('[3, 3, -1, 2.5, "1", null, 10, 9]', 10), [3, 9]);
+  assert.deepEqual(placesIn('{"length": 5}', 10), []);
+  assert.equal(placesIn(JSON.stringify(Array.from({ length: 20000 }, (_, i) => i)), 1e6).length, 8192);
 });

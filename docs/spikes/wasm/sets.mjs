@@ -1,5 +1,6 @@
 // What a page is given for an app beside its .ipa, by the SHA-1 of its executable: the code it runs (SHA1.tbs,
-// accel/tcg/tb-trace.c) and the WebGL programs it draws with (SHA1.jsonl, warm-programs.mjs). Hints, from a network.
+// accel/tcg/tb-trace.c), the WebGL programs it draws with (SHA1.jsonl, warm-programs.mjs) and the pages of the NAND it reads
+// beside its own (SHA1.nand.json, one for each device, paged-file.mjs). Hints, from a network.
 const SETS = '/sets/{name}';
 export const SET_MAX = 2 << 20;  // as in tb-trace.c, which refuses larger ones
 const PROGRAMS_MAX = 1 << 20, PROGRAMS = 500;

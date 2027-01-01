@@ -13,7 +13,8 @@
 //   its address names (devices.mjs). play.sh devices does both.
 // APPS=FILE lists apps beside the iPod, to be installed while it runs (IT_INSTALL: contrib/it-install's build), as JSON:
 //   [{ name, bundle, size, sha1, file, icon? }, or { name, copy } for legacystore.app's copy of that number]
-// SETS=DIR has what was recorded for apps, SHA1-OF-THE-EXECUTABLE.tbs and .jsonl (sets.mjs).
+// SETS=DIR has what was recorded for apps, SHA1-OF-THE-EXECUTABLE.tbs, .jsonl and .nand.json (sets.mjs). The last is a device's own,
+//   from the SETS that DESCRIBE was given.
 // ARCHIVE=ORIGIN lists all of legacystore.app's apps, from there or from a copy of the site. A copy at http: is asked through
 //   this server, as /archive/: a phone could not reach it. SYMBOLS=FILE: symbols.py's output, to check an app against
 //   (default: the device's install.symbols).
@@ -45,7 +46,7 @@ function describe() {
   }
   const apps = process.env.APPS && JSON.parse(fs.readFileSync(process.env.APPS)), device = JSON.parse(fs.readFileSync(process.env.DEVICE));
   const symbols = process.env.SYMBOLS ?? device.install?.symbols;
-  return { device, symbols, apps, args, env, files, paged, state, stateSize: state && fs.statSync(state).size, dirs: [...dirs] };
+  return { device, symbols, sets: process.env.SETS, apps, args, env, files, paged, state, stateSize: state && fs.statSync(state).size, dirs: [...dirs] };
 }
 if (process.env.DESCRIBE) {
   fs.writeFileSync(process.env.DESCRIBE, JSON.stringify(describe()));
@@ -74,14 +75,13 @@ const routes = new Map([
   ['/qemu-system-arm.wasm', path.join(build, 'qemu-system-arm.wasm')],
   ...served.flatMap(({ files, state, env, apps }) => [...files, state, env.SPIKE_NAND, ...(apps || []).flatMap((a) => [a.file, a.icon])].filter(Boolean)).map((f) => [`/f${f}`, f]),
 ]);
-// The NAND in the order of paged-file.mjs, as a site would serve it from one file; and only the pages of SPIKE_NAND.
+// The NAND in the order of paged-file.mjs, as a site would serve it from one file.
 // NET=MS:MBIT serves it as over a line with that round trip and speed.
 for (const d of served) {
   const symbols = d.symbols && `/${d.device.id}/symbols.txt`;
   if (symbols) routes.set(symbols, d.symbols);
   d.manifest = JSON.stringify({ ...d, symbols, devices, archive: through ? '/archive' : site });
   d.chips = Object.entries(d.paged).map(([f, size]) => ({ fd: fs.openSync(f), pages: size / d.device.nandPage }));
-  d.ahead = d.env.SPIKE_NAND ? JSON.parse(fs.readFileSync(d.env.SPIKE_NAND)) : [];
 }
 const [roundTrip, mbit] = (process.env.NET ?? '0:Infinity').split(':').map(Number);
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -94,10 +94,10 @@ function readPages({ chips, device: { nandPage: PAGE } }, count, placeAt) {
   }
   return run;
 }
-async function sendPages(d, res, count, placeAt) {
+async function sendPages(d, res, first, count) {
   if (roundTrip) await wait(roundTrip);
   for (let i = 0; i < count && !res.destroyed; i += RUN) {
-    const run = readPages(d, Math.min(RUN, count - i), (at) => placeAt(i + at));
+    const run = readPages(d, Math.min(RUN, count - i), (at) => first + i + at);
     lineFree = Math.max(lineFree, performance.now()) + run.length * 8 / mbit / 1000;
     if (lineFree > performance.now()) await wait(lineFree - performance.now());
     res.write(run);
@@ -154,7 +154,7 @@ const server = http.createServer(async (req, res) => {
     }
     return;
   }
-  const [, id, asked] = /^\/(?:([\w-]+)\/)?(manifest\.json|nand|nand-ahead)$/.exec(url) ?? [];
+  const [, id, asked] = /^\/(?:([\w-]+)\/)?(manifest\.json|nand)$/.exec(url) ?? [];
   const d = id ? served.find(({ device }) => device.id === id) : served[0];
   if (asked && !d) return res.writeHead(404).end();
   if (asked === 'manifest.json') return res.end(d.manifest);
@@ -169,13 +169,11 @@ const server = http.createServer(async (req, res) => {
     const first = Math.floor(start / PAGE), count = Math.ceil(end / PAGE) - first;
     res.writeHead(206, { 'Content-Length': end - start, 'Content-Range': `${range[0].replace('=', ' ')}/${total}` });
     if (end - start < count * PAGE) return res.end(readPages(d, count, (i) => first + i).subarray(start - first * PAGE, end - first * PAGE));
-    return sendPages(d, res, count, (i) => first + i);
+    return sendPages(d, res, first, count);
   }
-  if (asked === 'nand-ahead') {
-    res.writeHead(200, { 'Content-Length': d.ahead.length * d.device.nandPage });
-    return sendPages(d, res, d.ahead.length, (i) => d.ahead[i]);
-  }
-  const set = process.env.SETS && /^\/sets\/[0-9a-f]{40}\.(tbs|jsonl)$/.test(url) && path.join(process.env.SETS, path.basename(url));
+  const [, of, list] = /^\/([\w-]+)\/sets\/([0-9a-f]{40}\.nand\.json)$/.exec(url) ?? [], lists = served.find(({ device }) => device.id === of)?.sets;
+  const set = list ? lists && path.join(lists, list)
+    : process.env.SETS && /^\/sets\/[0-9a-f]{40}\.(tbs|jsonl)$/.test(url) && path.join(process.env.SETS, path.basename(url));
   const file = set || routes.get(url);
   if (!file || !fs.existsSync(file)) return res.writeHead(404).end();
   const size = fs.statSync(file).size;
