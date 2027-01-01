@@ -669,7 +669,7 @@ static bool h264_decode_software(IPodH264State *s)
     if (frame->format != AV_PIX_FMT_YUV420P || frame->width != width ||
         frame->height != height || frame->linesize[0] < width ||
         frame->linesize[1] < width / 2 || frame->linesize[2] < width / 2) goto fail;
-    pixels = g_malloc(bytes * 3 / 2);
+    pixels = g_malloc(bytes * 3 / 2); /* bounded: h264_collect_slice refuses more than 128 macroblocks a side */
     for (unsigned row = 0; row < height; row++) {
         memcpy(pixels + row * width, frame->data[0] + row * frame->linesize[0], width);
     }
