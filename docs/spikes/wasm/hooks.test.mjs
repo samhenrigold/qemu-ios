@@ -46,4 +46,5 @@ test('which way up: an app on its side from the start, what the guest says later
   assert.equal(play({ ...byHand, turn: 90, by: 'hand' }, ['quiet', 0]), 90);
   assert.equal(play({ ...byHand, turn: 90, by: 'hand' }, [undefined, 0]), 0);
   assert.equal(play({ ...home, turn: 90 }, ['safari', 0]), 90);
+  assert.equal(facingNext({ ...home, front: 'notes', turn: 270, by: 'hand' }, { front: 'notes', degrees: 90 }, sideways, true).turn, 270);
 });

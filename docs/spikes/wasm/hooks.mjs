@@ -7,6 +7,7 @@ const PASTE_MOST = 65535;   // bytes: it_agent's, for a text and for the pastebo
 const PART = 128 << 10;     // bytes of a file given to it_agent at once
 const PHOTO_MOST = 1024;    // pixels on a photo's longer side: the iPod shows 480
 const SONG_MOST = 32 << 20;
+const TURNING = 3000;      // ms
 const HOST_MOST = 60;       // characters: two lines on a phone
 const COPY_WAIT = 2000;     // ms from the visitor's tap to the guest's copy
 const utf8 = new TextEncoder();
@@ -45,11 +46,12 @@ export function webLink(text) {
 
 // Which way the picture is turned after a report. An app that says it runs on its side is turned by that at once, for some
 // never tell the guest, and the others only when they have loaded. What the guest then changes counts more. A turn by hand
-// lasts as long as the app it was made in.
-export function facingNext(was, { front, degrees }, sideways) {
+// lasts as long as the app it was made in; `turning` is the time the guest takes to follow one, when it still tells what
+// came before.
+export function facingNext(was, { front, degrees }, sideways, turning) {
   const now = { ...was, front, degrees };
   const told = degrees !== was.degrees;
-  if (front === was.front) return told ? { ...now, turn: degrees, by: 'guest' } : now;
+  if (front === was.front) return told && !turning ? { ...now, turn: degrees, by: 'guest' } : now;
   if (sideways.has(front)) return { ...now, turn: sideways.get(front), by: 'app' };
   return told || was.by !== 'guest' ? { ...now, turn: degrees, by: 'guest' } : now;
 }
@@ -174,7 +176,7 @@ export function connect(guest, M, { env }, log) {
   // Which way up: page.html's fitScreen turns the picture by data-turn. A phone that tells its tilt is the iPod: the
   // picture stays put on it, also when the browser turns the page. Otherwise the picture turns as facingNext() says, and
   // the iPod is held that way too, as in the Mac app.
-  let facing = { turn: 0, degrees: 0, by: 'guest' }, tilts = false, started;
+  let facing = { turn: 0, degrees: 0, by: 'guest' }, tilts = false, started, turnedAt = -TURNING;
   const turn = () => {
     const now = tilts ? screen.orientation?.angle ?? 0 : facing.turn;
     if (`${now}` === (canvas.dataset.turn ?? '0')) return;
@@ -197,6 +199,7 @@ export function connect(guest, M, { env }, log) {
   screen.orientation?.addEventListener('change', turn);
   addEventListener('keydown', (e) => {
     if (e.key !== 'r' || tilts || e.repeat || e.metaKey || e.ctrlKey || elsewhere(e.target) || e.target.closest?.('#archive')) return;
+    turnedAt = performance.now();
     face({ ...facing, turn: { 0: 90, 90: 270 }[facing.turn] ?? 0, by: facing.front ? 'hand' : 'guest' });
   });
   const report = (text) => {
@@ -205,7 +208,7 @@ export function connect(guest, M, { env }, log) {
     const state = Object.fromEntries(text.split('\n').map((line) => [line.slice(0, line.indexOf(' ')), line.slice(line.indexOf(' ') + 1)]));
     if (state.front !== facing.front) link.hidden = true;
     const degrees = Number(state.uidegrees);
-    face(facingNext(facing, { front: state.front, degrees: [0, 90, 180, -90].includes(degrees) ? (degrees + 360) % 360 : facing.degrees }, guest.sideways));
+    face(facingNext(facing, { front: state.front, degrees: [0, 90, 180, -90].includes(degrees) ? (degrees + 360) % 360 : facing.degrees }, guest.sideways, performance.now() - turnedAt < TURNING));
   };
 
   const told = { report, link: showLink, text: wantText, copy: (text) => copied?.resolve(text) };
