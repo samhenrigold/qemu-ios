@@ -21,12 +21,13 @@ export function fitScreen() {
   const box = canvas.parentElement, alone = box === document.body;  // archive.mjs gives it a box of its own
   const beside = alone && coarse && innerWidth > innerHeight;  // Home, as in the page's style
   const turned = Number(canvas.dataset.turn ?? 0), across = turned % 180 !== 0;
-  const fits = (width, height, [w, h]) => Math.floor(ratio * Math.min(width / (across ? h : w), height / (across ? w : h)));
-  const device = box.parentElement, whole = alone || coarse ? 0 : fits(device.clientWidth, device.clientHeight, [BODY.width + BODY.edge, BODY.height + BODY.edge]);
+  const fits = (width, height, [w, h]) => ratio * Math.min(width / (across ? h : w), height / (across ? w : h));
+  const device = box.parentElement, whole = alone || coarse ? 0 : Math.floor(fits(device.clientWidth, device.clientHeight, [BODY.width + BODY.edge, BODY.height + BODY.edge]));
   const body = whole >= ratio;
   document.body.classList.toggle('with-body', body);
   const width = box.clientWidth - (beside ? 208 : 0), height = alone ? innerHeight - (coarse && !beside ? 64 : 0) : box.clientHeight;
-  const scale = body ? whole : Math.max(1, fits(width, height, [GLASS.width, GLASS.height]));
+  const most = fits(width, height, [GLASS.width, GLASS.height]);
+  const scale = body ? whole : Math.floor(most) || most;  // smaller than its own pixels rather than cut off
   box.style.setProperty('--pixel', `${scale / ratio}px`);
   box.style.setProperty('--turn', `${-turned}deg`);
   canvas.style.width = `${GLASS.width * scale / ratio}px`;

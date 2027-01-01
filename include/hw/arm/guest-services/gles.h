@@ -478,9 +478,21 @@ void gles_host_class_init(struct ObjectClass *oc);
 /* The A6's renderer features, on the machine that calls it (s5l8950.c) */
 void gles_host_set_a6(bool on);
 #ifdef __EMSCRIPTEN__
-/* The panel's frame at physical address @pa straight from the GPU to the page, if it is there (gles_scanout_keep):
- * at a refresh, with the panel's lookup table (NULL: as it is) and whether that changed. False: read the memory. */
-bool gles_scanout_present(hwaddr pa, const uint8_t (*lut)[256], bool changed);
+/* A BGRA plane the panel scans out at physical address @pa (0: none), placed and turned as the display controller's
+ * registers say. */
+typedef struct {
+    hwaddr pa;
+    uint32_t w, h, stride;
+    int32_t x, y, rotation, unused;
+} GLESScanPlane;
+/* The panel's planes straight from the GPU to the page, if any of them is there (gles_scanout_keep): at a refresh, with
+ * the panel's lookup table (NULL: as it is) and whether that changed. False: read the memory. */
+bool gles_scanout_present(const GLESScanPlane planes[2], const uint8_t (*lut)[256], bool changed);
+bool gles_scanout_through_memory(void);
+/* Keeps a copy of the frame at @pa as it is now, if it is on the GPU; shows that copy; or reads it, rows from the top. */
+bool gles_scanout_latch(hwaddr pa, unsigned w, unsigned h);
+void gles_scanout_present_latched(const uint8_t (*lut)[256], bool changed);
+void gles_scanout_read_latched(uint8_t *bgra);
 /* Writes that frame to its memory, before something here reads it. */
 void gles_scanout_flush(hwaddr pa);
 /* gles-host-webgl.c: a picture from memory (BGRX rows) to the page, in order with those from the GPU; the pictures so
@@ -494,8 +506,9 @@ void webgl_reset_report(void);
 /* Milliseconds a guest call took on the vCPU's thread. */
 void webgl_count_call(double ms);
 /* Why a frame was read back: a surface the panel does not show, one shown but bound again or deleted, its memory about
- * to be read by the panel's model, or the picture has stood still. */
-enum { READ_SURFACE, READ_REBOUND, READ_MEMORY, READ_SETTLED, READ_CAUSES };
+ * to be read by the panel's model, the picture has stood still, the compositor samples it, or an app presented it where
+ * the panel does not scan it out. */
+enum { READ_SURFACE, READ_REBOUND, READ_MEMORY, READ_SETTLED, READ_SAMPLED, READ_PRESENTED, READ_CAUSES };
 void webgl_count_read(unsigned cause);
 #else
 static inline void gles_scanout_flush(hwaddr pa) {}

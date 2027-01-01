@@ -25,6 +25,13 @@ link = zipfile.ZipInfo('Payload/A.app/CodeResources'); link.create_system = 3; l
   assert.equal(await stream(ipa), '66 A.app\n5 x A.app/A\nARMV64 x A.app/thin\n\xce\xfa\xed\xfe5 - A.app/dir/stored\nxxxxx0 - A.app/none\n.\n');
 });
 
+test('the executable is pointed out, a library beside it is not', async () => {
+  const macho = (type) => `b'\\xce\\xfa\\xed\\xfe' + struct.pack('<4I', 12, 6, ${type}, 0)`, programs = [];
+  for await (const { program } of appStream(zip(`
+z.writestr('Payload/A.app/lib.dylib', ${macho(6)}); z.writestr('Payload/A.app/A', ${macho(2)}); z.writestr('Payload/A.app/B/B', ${macho(2)})`))) programs.push(program);
+  assert.deepEqual(programs.filter((p) => p !== undefined), [false, true, false]);
+});
+
 test('what does not belong in an app is refused', async () => {
   for (const [code, why] of [
     [`z.writestr('Payload/A.app/../../x', 'x')`, /bad path/], [`z.writestr('Payload/A.app/a\\nb', 'x')`, /bad path/],

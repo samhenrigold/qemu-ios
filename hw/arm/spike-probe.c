@@ -120,7 +120,15 @@ void spike_probe_frame(QemuConsole *con, int64_t t0)
         given = webgl_presents();
         e.picture = given - 1;
         probe_event(e);
-        last.swaps = e.swaps;
+        last = (ProbeEvent){ .swaps = e.swaps, .hash = { ~0u, ~0u } };  /* the console's next picture is a new one; black is 0 */
+        return;
+    }
+    if (lcd_console_behind) {               /* the panel turned to a page that is the picture the page has */
+        if (e.swaps != last.swaps) {
+            e.picture = given - 1;
+            probe_event(e);
+            last.swaps = e.swaps;
+        }
         return;
     }
 #endif
@@ -283,7 +291,8 @@ static void spike_running(void *opaque, bool running, RunState state)
 
 /* The page's way to the guest agent and to contrib/it-install (ipod-agent.h). A buffer from spike_buffer is given up to
  * spike_send: 'r', an agent request (a string); 'b', the next LENGTH bytes of the app being installed; 'n', without
- * a buffer, that LENGTH is the next one's stream (0: none). For hooks.mjs: 'g', tell the page what the guest does
+ * a buffer, that LENGTH is the next one's stream (0: none); 't', the blocks
+ * recorded for it; 'q', whether the page is hidden. For hooks.mjs: 'g', tell the page what the guest does
  * (Module.onGuest), with 2 also taking the web links it opens; 'k', type the character LENGTH; 'v', a string for the
  * guest's pasteboard; 'z', hold the machine (1) or let it go on (0). False when there is no room now. Pointers are
  * doubles, which JavaScript's numbers are. */
@@ -358,6 +367,8 @@ static void live_tell_guest(IPodAgent *agent)
     }
 }
 
+static bool live_hidden;
+
 static void live_agent(LiveInput *e, IPodAgent *agent)
 {
     IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(qdev_get_machine());
@@ -369,6 +380,11 @@ static void live_agent(LiveInput *e, IPodAgent *agent)
             fprintf(stderr, "spike: agent request refused: %s\n", ipod_agent_submit_error(error));
         }
         g_free(e->data);
+    } else if (e->op[0] == 't') {
+        tb_trace_add(first_cpu, e->data, e->x);
+        g_free(e->data);
+    } else if (e->op[0] == 'q') {
+        live_hidden = e->x;
     } else if (e->op[0] == 'b') {
         g_autoptr(GBytes) bytes = g_bytes_new_take(e->data, e->x);
 
@@ -402,13 +418,19 @@ static void live_poll(void *opaque)
     while (live_got != qatomic_load_acquire(&live_put)) {
         LiveInput *e = &live[live_got % ARRAY_SIZE(live)];
 
-        if (strchr("rbngkvwz", e->op[0])) {
+        if (e->op[0] == 'f') {            /* for record.mjs: the recording starts, and ends */
+            tb_trace_forget(first_cpu);
+        } else if (e->op[0] == 'e') {
+            tb_trace_save();
+            probe_quit();
+        } else if (strchr("rbngkvwztq", e->op[0])) {
             live_agent(e, agent);
         } else {
             probe_input(e->op, e->x, e->y);
         }
         qatomic_store_release(&live_got, live_got + 1);
     }
+    tb_trace_rest(live_hidden || !ipod_agent_at_rest(agent));
     uint64_t taken = ipod_agent_stream_taken(agent);
     if (taken != told) {
         told = taken;

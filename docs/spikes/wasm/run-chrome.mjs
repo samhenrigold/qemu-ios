@@ -10,6 +10,7 @@
 // SERVE=PORT only serves the page there, for a browser of your own, until it is stopped (play.sh).
 // APPS=FILE lists apps beside the iPod, to be installed while it runs (IT_INSTALL: contrib/it-install's build), as JSON:
 //   [{ name, bundle, size, sha1, file, icon? }, or { name, copy } for legacystore.app's copy of that number]
+// SETS=DIR has what was recorded for apps, SHA1-OF-THE-EXECUTABLE.tbs and .jsonl (sets.mjs).
 // ARCHIVE=ORIGIN lists all of legacystore.app's apps, from there or from a copy of the site. A copy at http: is asked through
 //   this server, as /archive/: a phone could not reach it. SYMBOLS=FILE: symbols.py's output, to check an app against.
 // MEM_EVERY=SECONDS logs the page process's memory footprint that often (WebKit: then each of page and GPU process).
@@ -44,10 +45,13 @@ const here = import.meta.dirname, build = path.dirname(path.resolve(modPath));
 const routes = new Map([
   ['/', path.join(here, 'page.html')],
   ['/paged-file.mjs', path.join(here, 'paged-file.mjs')],
+  ['/record.mjs', path.join(here, 'record.mjs')],
+  ['/sets.mjs', path.join(here, 'sets.mjs')],
   ['/apps.mjs', path.join(here, 'apps.mjs')],
   ['/hooks.mjs', path.join(here, 'hooks.mjs')],
   ['/controls.mjs', path.join(here, 'controls.mjs')],
   ['/ipa.mjs', path.join(here, 'ipa.mjs')],
+  ['/warm-programs.mjs', path.join(here, 'warm-programs.mjs')],
   ['/archive.mjs', path.join(here, 'archive.mjs')],
   ['/archive.css', path.join(here, 'archive.css')],
   ...(symbols ? [[symbols, process.env.SYMBOLS]] : []),
@@ -64,14 +68,18 @@ const ahead = env.SPIKE_NAND ? JSON.parse(fs.readFileSync(env.SPIKE_NAND)) : [];
 const [roundTrip, mbit] = (process.env.NET ?? '0:Infinity').split(':').map(Number);
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 let lineFree = 0;
+function readPages(count, placeAt) {
+  const run = Buffer.alloc(count * PAGE);
+  for (let i = 0; i < count; i++) {
+    const [chip, page] = pageAt(chips.length, placeAt(i));
+    fs.readSync(chips[chip].fd, run, i * PAGE, PAGE, page * PAGE);
+  }
+  return run;
+}
 async function sendPages(res, count, placeAt) {
   if (roundTrip) await wait(roundTrip);
   for (let i = 0; i < count && !res.destroyed; i += RUN) {
-    const run = Buffer.alloc(Math.min(RUN, count - i) * PAGE);
-    for (let at = 0; at < run.length; at += PAGE) {
-      const [chip, page] = pageAt(chips.length, placeAt(i + at / PAGE));
-      fs.readSync(chips[chip].fd, run, at, PAGE, page * PAGE);
-    }
+    const run = readPages(Math.min(RUN, count - i), (at) => placeAt(i + at));
     lineFree = Math.max(lineFree, performance.now()) + run.length * 8 / mbit / 1000;
     if (lineFree > performance.now()) await wait(lineFree - performance.now());
     res.write(run);
@@ -125,15 +133,18 @@ const server = http.createServer(async (req, res) => {
   }
   const range = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? '');
   if (url === '/nand') {
-    const total = chips.length * chips[0].pages * PAGE, [first, count] = [Number(range[1]) / PAGE, (Number(range[2]) + 1 - range[1]) / PAGE];
-    res.writeHead(206, { 'Content-Length': count * PAGE, 'Content-Range': `${range[0].replace('=', ' ')}/${total}` });
+    const total = chips.length * chips[0].pages * PAGE, [start, end] = [Number(range[1]), Number(range[2]) + 1];
+    const first = Math.floor(start / PAGE), count = Math.ceil(end / PAGE) - first;
+    res.writeHead(206, { 'Content-Length': end - start, 'Content-Range': `${range[0].replace('=', ' ')}/${total}` });
+    if (end - start < count * PAGE) return res.end(readPages(count, (i) => first + i).subarray(start - first * PAGE, end - first * PAGE));
     return sendPages(res, count, (i) => first + i);
   }
   if (url === '/nand-ahead') {
     res.writeHead(200, { 'Content-Length': ahead.length * PAGE });
     return sendPages(res, ahead.length, (i) => ahead[i]);
   }
-  const file = routes.get(url);
+  const set = process.env.SETS && /^\/sets\/[0-9a-f]{40}\.(tbs|jsonl)$/.test(url) && path.join(process.env.SETS, path.basename(url));
+  const file = set || routes.get(url);
   if (!file || !fs.existsSync(file)) return res.writeHead(404).end();
   const size = fs.statSync(file).size;
   const [start, end] = range ? [Number(range[1]), Number(range[2])] : [0, size - 1];
@@ -184,6 +195,7 @@ function stop(code, why) {
   process.stderr.write(`page: transferred ${Object.entries(sent).map(([k, n]) => `${k} ${(n / 1e6).toFixed(1)} MB`).join(', ')}\n`);
   process.exitCode = code;
   chrome.kill();
+  setTimeout(() => chrome.kill('SIGKILL'), 5000).unref();  // Chrome ignores the first at times
   server.close();
   server.closeAllConnections();
 }

@@ -12,17 +12,19 @@ W=$HOME/Developer/ltm-scratch.noindex/wasm PORT=${PORT:-8201}
 trap 'kill $(jobs -p) 2>/dev/null' EXIT
 for app; do
   # A state saved with the music decoders, at a better place to start, where there is one.
-  STATE=app-rt-$app BLOCKS=$W/apps/blocks/app-$app.tbs
+  STATE=app-rt-$app
   for better in play-rt-$app play-rt-$app-menu; do
-    [ -f "$W/run/$better/state.bin" ] && STATE=$better BLOCKS=$W/apps/blocks/play-rt-$app.tbs
+    [ -f "$W/run/$better/state.bin" ] && STATE=$better
   done
-  LIST= SITE=
+  LIST= SITE= BLOCKS=$W/sets/${STATE%-menu}.tbs
   if [ "$app" = install ] || [ "$app" = archive ]; then
-    STATE=int-glrt-home BLOCKS=$W/install/blocks/home.tbs
+    STATE=page-home BLOCKS=$W/sets/page-home.tbs
     [ "$app" = install ] && LIST=${APPS:-$W/install/apps.json} || SITE=${ARCHIVE:-https://legacystore.app}
-    export IT_INSTALL=$W/install/it_install IT_TYPEIN=${IT_TYPEIN:-$W/hooks/it_typein.dylib}
+    T=${TOOLS:-$W/tools}  # built from contrib/it-install, it-region and it-media
+    export IT_INSTALL=$T/it_install IT_REGION=$T/it_region IT_PHOTO=$T/itphoto IT_MEDIA=$T/itmedia SETS=$W/sets/apps
   fi
   [ -f "$BLOCKS" ] && export IT_TB_PRELOAD=$BLOCKS || unset IT_TB_PRELOAD
+  [ -f "${BLOCKS%.tbs}.jsonl" ] && export IT_WEBGL_PROGRAMS=${BLOCKS%.tbs}.jsonl || unset IT_WEBGL_PROGRAMS
   APPS=$LIST ARCHIVE=$SITE SYMBOLS=$W/archive/symbols.txt SERVE=$PORT FROM=$STATE SPIKE_CONT=1 SPIKE_LIVE=1 SPIKE_CANVAS=1 SPIKE_FRAMES=flip AUDIO=webaudio,timer-period=5000 \
     ./run.sh "play-$app" 0 -- node run-chrome.mjs "$BUILD/qemu-system-arm.mjs" -- -incoming "file:$W/run/$STATE/state.bin" > /dev/null &
   echo "$app  http://127.0.0.1:$PORT/"
