@@ -29,8 +29,7 @@
 <button id="home" aria-label="Home"></button>
 <ul id="apps" hidden></ul>
 <script type="module">
-import { drainOps, fetchListed, fetchRun, Nand, PIECE, RUN } from './paged-file.mjs';
-import { fetchRead, readLate } from './paged-file.mjs';
+import { drainOps, fetchListed, fetchRead, fetchRun, Nand, pageAt, PIECE, placeOf, readLate, RUN } from './paged-file.mjs';
 import { claimKept, eraseButton, eraseKept, findKept, forgetOld, isThere, keepIn, keepIpod, keptIdentity, keptPicture, readOps } from './keep.mjs';
 import { Guest, listApps } from './apps.mjs';
 import { showArchive } from './archive.mjs';
@@ -203,13 +202,25 @@ log(`page: ${man.files.length} files fetched ${since()}`);
 const chips = Object.entries(man.paged), PAGE = man.device.nandPage;
 const NAND_KEPT = 48 << 20;  // the lists of Home and of an app without its own are 44 MB, and none of that may be dropped unread
 let restoring = Boolean(man.state), appLists = 0;
-const fetches = { requests: 0, ms: 0, ahead: 0 };
+const fetches = { requests: 0, ms: 0, ahead: 0, late: 0 };
 const nand = new Nand(chips.length, chips[0]?.[1], NAND_KEPT / PAGE, (n) => {
   const t = performance.now(), run = fetchRun(`/${man.at}/nand/${n}`, PAGE);
   fetches.requests++;
   fetches.ms += performance.now() - t;
   return run;
 }, PAGE);
+// The same while the guest goes on (ipod_touch_fmss.c, fmss_lacks()): what its one thread reads is late, and nothing else.
+async function fetchLater(n) {
+  for (fetches.late++; ; await new Promise((done) => setTimeout(done, 1000))) {
+    try {
+      const reply = await fetch(`/${man.at}/nand/${n}`, { priority: 'high' }), file = new Uint8Array(await reply.arrayBuffer());
+      if (reply.ok && file.length === 1 + RUN * PAGE) return file.subarray(1);
+      log(`page: the disk's piece ${n}: ${reply.status}, ${file.length} bytes`);
+    } catch (e) {
+      log(`page: the disk's piece ${n}: ${e.message}`);  // offline, it may be: until the line is back
+    }
+  }
+}
 // A run of another disk than this device's own (rescue.mjs).
 const runsOf = (id) => async (n) => {
   const reply = await fetch(`/${id}/nand/${n}`, { priority: 'low' });
@@ -468,6 +479,7 @@ const M = await factory({
   onAgent: guest.onAgent,
   onTaken: guest.onTaken,
   onPacket: network?.onPacket,
+  onDiskWanted: (chip, page) => nand.want(placeOf(chips.length, chip, page), fetchLater),
   onModem: (is) => guest.onModem?.(JSON.parse(is)),
   preRun: [(M) => {
     FS = M.FS;
@@ -485,7 +497,7 @@ const M = await factory({
   }],
   print: () => {},
   printErr: (s) => {
-    if (s.startsWith('spike-stat')) s += ` nand_requests=${fetches.requests} nand_bytes=${fetches.requests * RUN * PAGE} nand_ms=${fetches.ms.toFixed(1)} nand_ahead=${fetches.ahead}`;
+    if (s.startsWith('spike-stat')) s += ` nand_requests=${fetches.requests} nand_bytes=${fetches.requests * RUN * PAGE} nand_ms=${fetches.ms.toFixed(1)} nand_ahead=${fetches.ahead} nand_late=${fetches.late}`;
     log(s);
     if (s.startsWith('spike: the kept iPod loaded')) {
       loadingKept = false;
@@ -508,6 +520,16 @@ const M = await factory({
   },
   onAbort: (what) => fail(reason(`${what}`), `abort: ${what}`, 'emulator'),
 });
+const here = M._fmss_pages_here(nand.pages);
+if (here) {  // which pages of the disk are here, a bit for each, chip after chip
+  const pages = nand.pages / chips.length;
+  nand.onHere = (place, is) => {
+    const [chip, page] = pageAt(chips.length, place), bit = chip * pages + page, map = new Uint8Array(M.HEAPU8.buffer, here + (bit >> 3), 1);
+    if (is) Atomics.or(map, 0, 1 << (bit & 7));
+    else Atomics.and(map, 0, ~(1 << (bit & 7)));
+  };
+  for (const place of nand.here()) nand.onHere(place, true);
+}
 ready = true;
 log(`page: module ready ${since()}`);
 watchGuest(M);

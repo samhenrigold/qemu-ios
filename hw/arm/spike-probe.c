@@ -425,19 +425,22 @@ static void live_modem(const char *set)
 static bool live_hidden;
 
 #define KEEP_FRAME_MS 50
+#define KEEP_PAGE_MS 1000
 
 /* A state has no depth buffers: what an app still draws into half a frame would lie in the wrong order. So an iPod is
- * kept at the end of its app's frame, if that comes soon. */
+ * kept at the end of its app's frame, if that comes soon. And once what it reads from its disk has come, which the stop
+ * would otherwise wait for with everything standing still. */
 static bool live_awaits_frame(int64_t now)
 {
-    static int64_t until;
-    bool waits = runstate_is_running() && gles_stop_when_drawn(true) && (!until || now < until);
+    static int64_t since;
+    bool waits = runstate_is_running() && ((fmss_awaits_page() && (!since || now < since + KEEP_PAGE_MS)) ||
+                                           (gles_stop_when_drawn(true) && (!since || now < since + KEEP_FRAME_MS)));
 
     if (!waits) {
         gles_stop_when_drawn(false);
-        until = 0;
-    } else if (!until) {
-        until = now + KEEP_FRAME_MS;
+        since = 0;
+    } else if (!since) {
+        since = now;
     }
     return waits;
 }

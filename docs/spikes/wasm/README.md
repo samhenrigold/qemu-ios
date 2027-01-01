@@ -221,6 +221,9 @@ from.
   to do and the page is seen, before the app is opened. `SHA1.nand.json` names the pages of the system that the app reads:
   they are fetched while it is installed, those of Home's list (`SPIKE_NAND`, which play.sh passes) before that, and neither
   while an app downloads. For an app without a list `common.nand.json` comes instead, once, which is what all the recorded ones read. A list fits only the NAND it was recorded with.
+  What no list has the page fetches when the guest reads it, and the guest goes on meanwhile (ipod_touch_fmss.c, fmss_lacks()): only
+  the thread that reads waits, as for a real chip. Before that everything stood still for each piece, and sound and picture broke
+  off some 60 times while an app opened for the first time. The boards with another disk controller still do that.
   What a site stores is files: the NAND in runs of 64 pages (`/nand/N`), and the pages a list names, 256 in a piece
   (`SHA1.nand.json.N`), each packed by itself (paged-file.mjs, runFile and listFile). Home's 17.6 MB are 5.4 that way. Files from before 2027 do not load, and the log says so.
 

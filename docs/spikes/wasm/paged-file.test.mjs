@@ -188,3 +188,30 @@ test('what a visit read late is there before the next one reads it, and of each 
   assert.deepEqual(buffer, new Int8Array(chipPage(...at(RUN + 3)).buffer));
   assert.equal(second.fetched.length, 0);
 });
+
+test('the guest is told of every page that comes and goes, and a piece it can wait for is asked for once', async () => {
+  const { n, fetched } = nand(70), here = new Set(), ops = [0, 1, 2, 3].map((c) => n.ops(c)), buffer = new Int8Array(PAGE);
+  n.onHere = (place, is) => (is ? here.add(place) : here.delete(place));
+  const agrees = () => { for (let place = 0; place < n.pages; place++) assert.equal(here.has(place), !n.lacks(place), `place ${place}`); };
+  let seed = 7;
+  const next = (most) => (seed = (seed * 1103515245 + 12345) % 2 ** 31) % most;
+  for (let i = 0; i < 300; i++) {
+    const at = next(512) * PAGE + next(2) * 64, length = Math.min(PAGE, size - at);
+    if (next(3)) ops[next(4)].read(null, buffer, 0, length, at);
+    else ops[next(4)].write(null, buffer, 0, length, at);
+    if (i % 20 === 0) agrees();
+  }
+  const place = [...Array(n.pages).keys()].find((p) => n.lacks(p)), runs = [];
+  const later = async (run) => {
+    runs.push(run);
+    return new Uint8Array(RUN * PAGE);
+  };
+  await assert.rejects(n.want(place, async () => { throw new Error('offline'); }));
+  const before = fetched.length;
+  await Promise.all([n.want(place, later), n.want(place, later)]);
+  assert.deepEqual(runs, [Math.floor(place / RUN)]);
+  agrees();
+  assert.ok(here.has(place));
+  ops[pageAt(CHIPS, place)[0]].read(null, buffer, 0, PAGE, pageAt(CHIPS, place)[1] * PAGE);
+  assert.equal(fetched.length, before);
+});
