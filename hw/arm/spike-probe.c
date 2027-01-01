@@ -35,6 +35,7 @@
 #include "qapi/qapi-commands-misc.h"
 #include "hw/arm/spike-probe.h"
 #include "hw/arm/ipod_touch_buttons.h"
+#include "hw/arm/ipod_touch_lis302dl.h"
 #include "hw/arm/ipod-agent.h"
 #include "hw/arm/guest-services/gles.h"
 #include "qemu/bitops.h"
@@ -220,9 +221,8 @@ static void probe_input(const char *op, int x, int y)
         s5l8920_press_button(button, down);
         ipad1_press_button(button, down);
     } else if (op[0] == 'a') {
-        g_autofree char *roll = g_strdup_printf("%d", x), *pitch = g_strdup_printf("%d", y);
-        object_property_parse(qdev_get_machine(), "accel-roll", roll, &error_fatal);
-        object_property_parse(qdev_get_machine(), "accel-pitch", pitch, &error_fatal);
+        LIS302DLState *accel = LIS302DL(object_resolve_path_type("", TYPE_LIS302DL, NULL));
+        lis302dl_apply_attitude(accel, y, x, accel->flat_pose);
     } else {
         DisplaySurface *s = qemu_console_surface(qemu_console_lookup_by_index(0));
         int scale = surface_width(s) == 640 ? 2 : 1;
