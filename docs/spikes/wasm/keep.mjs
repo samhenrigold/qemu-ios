@@ -286,21 +286,28 @@ function keeper({ guest, M, FS, withOps, nand, blank, nor, identity, kept, log }
 }
 
 const HOME_MS = 3500;  // from a press of Home until it is at rest
-const HOME_KEPT_MS = 60_000;  // between two saves at Home, for a phone's storage and battery
+const REST_MS = 5000;  // after the last touch
+const KEPT_MS = 60_000;  // between two saves while the page is in sight, for a phone's storage and battery
 
-// The iPod is kept when the page goes out of sight, for it may not come back, and when it has come to rest at Home.
+// The iPod is kept when the page goes out of sight, for it may not come back. A page that is loaded again or closed is gone
+// before such a save is written: so it is also kept when it has come to rest at Home, and when the visitor has done
+// something and rests, unless there is sound, which would stutter.
 export function keepIpod(guest, options) {
   if (options.kept) guest.goOn(options.kept.streams).catch((e) => options.log(`page: ${e.stack}`));
   const { save, erase } = keeper({ guest, ...options });
-  let last = -HOME_KEPT_MS;
+  let last = -KEPT_MS;
   const keep = () => {
     last = performance.now();
     save();
   };
   document.addEventListener('visibilitychange', () => { if (document.hidden) keep(); });
   const atHome = () => setTimeout(() => {
-    if (!guest.playing() && !document.hidden && performance.now() - last > HOME_KEPT_MS) keep();
+    if (!guest.playing() && !document.hidden && performance.now() - last > KEPT_MS) keep();
   }, HOME_MS);
+  setInterval(() => {
+    const now = performance.now();
+    if (!document.hidden && options.quiet() && guest.touched > Math.max(last, 0) && now - guest.touched > REST_MS && now - last > KEPT_MS) keep();
+  }, 1000);
   for (const home of document.querySelectorAll('#home, #shell .home')) home.addEventListener('click', atHome);
   document.getElementById('menu').append(eraseButton(erase));
 }

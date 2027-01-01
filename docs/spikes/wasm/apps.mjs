@@ -22,21 +22,21 @@ export class Guest {
   #requests = 0;
   #taken = 0;
   #hasTool = false;
-  #touched = -PLAYING_MS;
+  touched = -PLAYING_MS;
   streams = { last: 0, open: new Set() };  // the installs' numbers, and those not over, whose icons wait
   sideways = new Map();  // by an installed app's bundle, the degrees it is turned by if it starts on its side
 
   constructor() {
     const touched = (e) => {
       if (e.type === 'pointermove' && !e.buttons) return;
-      if (e.target.id === 'screen' || e.target.id === 'typed') this.#touched = performance.now();
+      if (e.target.id === 'screen' || e.target.id === 'typed') this.touched = performance.now();
     };
     for (const type of ['pointerdown', 'pointermove', 'pointerup', 'keydown', 'input']) addEventListener(type, touched, { capture: true, passive: true });
   }
 
   // The visitor is at the iPod: what can wait, waits.
   // shortcut: a game played by tilt alone does not count, use the app in front if that is ever felt
-  playing = () => performance.now() - this.#touched < PLAYING_MS;
+  playing = () => performance.now() - this.touched < PLAYING_MS;
 
   onAgent = (reply) => {
     const [, id, status, body] = /^(\S+) (-?\d+)\n(.*)$/s.exec(reply);

@@ -243,7 +243,7 @@ function drawnTimes() {
 
 // From audio/webaudio.c, once: the ring in the emulator's memory that the worklet plays. The browser keeps the context
 // suspended until the user touches the page, and the guest does not wait for that.
-const audio = { blocks: [], samples: [] };
+const audio = { blocks: [], samples: [], silent: true };
 const AUDIO_LEAD_MS = 25, AUDIO_MOST_MS = 70, SILENT_S = 5;
 let onSound = () => {};
 async function onAudio(memory, at, frames, rate) {
@@ -257,6 +257,7 @@ async function onAudio(memory, at, frames, rate) {
     const sounds = Atomics.load(new Int32Array(memory, at + 8 + 4 * frames, 1), 0);
     silent = sounds === heard ? silent + 1 : 0;
     heard = sounds;
+    audio.silent = silent > 0;
     if (silent < SILENT_S || context.state !== 'running') return;
     resting = true;
     context.suspend();
@@ -403,7 +404,7 @@ if (man.env.SPIKE_LIVE) {  // the page is played by hand
   new ResizeObserver(() => requestAnimationFrame(fitScreen)).observe(document.body);
   takeControls(M, log);
   connect(guest, M, man, log);
-  if (keeps) keepIpod(guest, { M, FS, withOps, nand, blank: ERASED, nor, identity: man.identity, kept, log });
+  if (keeps) keepIpod(guest, { M, FS, withOps, nand, blank: ERASED, nor, identity: man.identity, kept, log, quiet: () => audio.silent });
 }
 if (man.env.SPIKE_RECORD) import('./record.mjs').then(({ record }) => record(guest, man, log));
 else if (man.apps) listApps(guest, man, log, collectGarbage);
