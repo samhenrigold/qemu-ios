@@ -566,7 +566,17 @@ static int pcf50633_send(I2CSlave *i2c, uint8_t data)
     if (reg == s->backlight_enable_reg || (reg && (reg == s->backlight_level_reg || reg == s->backlight_switch_reg))) {
         pmu_update_backlight(s);
     }
-    if (reg == s->shutdown_reg) {
+    if (s->restart_reg && reg == s->restart_reg) {
+        /*
+         * AppleD1755PMUWatchDogTimer's restart method (vtable +0x358, 7A341 c0389804) writes 0x0b here, its
+         * neighbor (+0x354) 0x0f / 0x0e, as the D1815's 0x7B; the kernel then spins in halt_all_cpus until it is
+         * reset. A halt with a cable attached ("pmu restarting") ends here too, after PMU_STANDBY_CMD: that one
+         * stays off. shortcut: the watchdog's own timeout is not modeled, add it if a guest relies on it.
+         */
+        if (data == PMU_RESTART_GO && !pcf50633_guest_shutdown_confirmed()) {
+            qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+        }
+    } else if (reg == s->shutdown_reg) {
         /* Native 7E18 without USB power sets bit 0, then waits forever
          * in AppleD1759PMU's "pmu go stdby" path (c05fba80-c05fbacc). */
         if (data & PMU_SHUTDOWN_GO) {
@@ -732,6 +742,8 @@ static const Property pcf50633_properties[] = {
      * its fourth interrupt mask (writes 0xff there at start) and the
      * datasheet's OOCSHDWN at 0x0c for standby. */
     DEFINE_PROP_UINT8("shutdown-reg", Pcf50633State, shutdown_reg, PMU_SHUTDOWN_REG),
+    /* The PMU watchdog's control register, where 0x0b restarts the SoC (0: no such command). */
+    DEFINE_PROP_UINT8("restart-reg", Pcf50633State, restart_reg, 0),
     DEFINE_PROP_UINT8("usb-status-reg", Pcf50633State, usb_status_reg, PMU_PWRSRC_STATUS),
     DEFINE_PROP_UINT8("usb-status-bits", Pcf50633State, usb_status_bits, PMU_PWRSRC_USB),
     /* A PMU GPIO input read high: the battery's SWI line (none by default). */

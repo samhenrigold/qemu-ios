@@ -564,6 +564,7 @@ static void s5l8920_i2c_create(S5L8920MachineState *s, int n)
             qdev_prop_set_uint8(DEVICE(slave), "event-count", 4);
             qdev_prop_set_uint8(DEVICE(slave), "wake-event-reg", 0x01);
             qdev_prop_set_uint8(DEVICE(slave), "shutdown-reg", 0x0d);
+            qdev_prop_set_uint8(DEVICE(slave), "restart-reg", 0x5f);
             qdev_prop_set_uint8(DEVICE(slave), "usb-status-reg", 0x05);
             if (s->board->gauge_uart >= 0) {
                 /*
