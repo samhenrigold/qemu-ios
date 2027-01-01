@@ -125,7 +125,51 @@ export async function refusal(ipa, system) {
   return flaws.every(Boolean) ? flaws[0] : undefined;
 }
 
-// Yields { bytes }, and { total } first: at most that many bytes of files follow.
+// The values of a property list's top level that are a string or a list of strings.
+export function plist(bytes) {
+  const words = {}, view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+  if (text.decode(bytes.subarray(0, 6)) !== 'bplist') {
+    const strings = (s) => [...s.matchAll(/<string>([^<]*)<\/string>/g)].map((m) => m[1]);
+    for (const [, key, one, list] of text.decode(bytes).matchAll(/<key>([^<]*)<\/key>\s*(?:(<string>[^<]*<\/string>)|<array>(.*?)<\/array>)/gs)) words[key] ??= one ? strings(one)[0] : strings(list);
+    return words;
+  }
+  const number = (at, size) => bytes.subarray(at, at + size).reduce((n, b) => n * 256 + b, 0), end = bytes.length - 32;
+  const offsetSize = bytes[end + 6], size = bytes[end + 7], top = number(end + 16, 8), offsets = number(end + 24, 8);
+  function read(index, deep = 0) {
+    let at = number(offsets + index * offsetSize, offsetSize), count = bytes[at] & 15;
+    const kind = bytes[at++] >> 4;
+    if (count === 15 && kind > 3) {
+      const wide = 1 << (bytes[at++] & 15);
+      count = number(at, wide);
+      at += wide;
+    }
+    if (at + count > bytes.length) throw new Error('damaged property list');
+    const inside = (from) => Array.from({ length: count }, (_, i) => read(number(at + (from + i) * size, size), deep + 1));
+    if (kind === 5) return text.decode(bytes.subarray(at, at + count));
+    if (kind === 6) return String.fromCharCode(...Array.from({ length: count }, (_, i) => view.getUint16(at + 2 * i)));
+    if (kind > 9 && count > (deep ? 16 : 1000)) return;  // not one an app needs, and each entry may be as large
+    if (kind === 10 && deep === 1) return inside(0).filter((v) => typeof v === 'string');
+    if (kind === 13 && !deep) {
+      const values = inside(count);
+      return Object.fromEntries(inside(0).map((key, i) => [key, values[i]]));
+    }
+  }
+  return read(top) ?? {};
+}
+
+// The app's bundle, and the degrees its picture is turned by from its loading picture on, where it says it runs on its side:
+// 90 with Home on the right, 270 with Home on the left.
+export function sideways({ CFBundleIdentifier: bundle, UIInterfaceOrientation: first, UISupportedInterfaceOrientations: all }) {
+  const turns = { UIInterfaceOrientationLandscapeRight: 90, UIInterfaceOrientationLandscapeLeft: 270 };
+  return { bundle, turn: turns[first] ?? (Array.isArray(all) && all.every((o) => turns[o]) ? turns[all[0]] : undefined) };
+}
+export async function facing(ipa) {
+  const { app, files } = await appFiles(ipa), info = files.find((f) => f.path === `${app}/Info.plist` && f.size < 1 << 20), parts = [];
+  for await (const bytes of content(ipa, info)) parts.push(bytes);
+  return sideways(plist(new Uint8Array(await new Blob(parts).arrayBuffer())));
+}
+
+// Yields { bytes }, and { total } first: at most that many bytes of files follow. The app's executable has { program: true }.
 export async function* appStream(ipa) {
   const { app, files } = await appFiles(ipa);
   const total = files.reduce((sum, f) => sum + f.size, 0);
@@ -143,7 +187,8 @@ export async function* appStream(ipa) {
     for await (const bytes of chunks) whole.push(bytes);
     const code = thin(new Uint8Array(await new Blob(whole).arrayBuffer()));
     yield { bytes: encode(`${code.length} x ${f.path}\n`) };
-    yield { bytes: code };
+    const program = code.length > 16 && f.path.indexOf('/', app.length + 1) < 0 && new DataView(code.buffer, code.byteOffset).getUint32(12, true) === 2;
+    yield { bytes: code, program };
   }
   yield { bytes: encode('.\n') };
 }

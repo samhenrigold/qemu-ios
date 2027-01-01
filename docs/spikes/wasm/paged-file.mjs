@@ -11,6 +11,26 @@ export function pageAt(chips, place) {
   return [n % chips, (row >> 7) * 256 + (row & 127) + (n < chips ? 0 : 128)];
 }
 
+// A range of a file while its reader waits. A window's synchronous XHR can't return an ArrayBuffer, so the bytes come as
+// text; and text that starts with a byte order mark is read as its UTF, whatever the charset, and comes out too short.
+export function fetchBytes(url, start, end) {
+  const xhr = new XMLHttpRequest();
+  xhr.open('GET', url, false);
+  xhr.setRequestHeader('Range', `bytes=${start}-${end - 1}`);
+  xhr.overrideMimeType('text/plain; charset=x-user-defined');
+  xhr.send();
+  const text = xhr.responseText, bytes = new Uint8Array(end - start);
+  if (xhr.status !== 206) throw new Error(`${url} ${start}-${end}: ${xhr.status}`);
+  if (text.length === bytes.length) {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = text.charCodeAt(i);
+  } else {
+    if (bytes.length === 1) throw new Error(`${url} ${start}: ${text.length} bytes`);
+    bytes.set(fetchBytes(url, start, start + 1));
+    bytes.set(fetchBytes(url, start + 1, end), 1);
+  }
+  return bytes;
+}
+
 export class Nand {
   written = new Map();
   held = new Map();  // the least recently used first

@@ -129,7 +129,15 @@ The wasm build draws the guest's GL with WebGL 2: gles-host.c as its ANGLE build
   every picture presented stayed allocated: 36 MB a second in Chrome 152.
 - A finished display frame goes to the page from the GPU; gles-host.c's "What the panel scans out" says when it is read
   back to guest memory. `webgl reads:` in stderr.log counts that by cause, `bridge call_ms` the vCPU's time in GL calls.
+  `IT_GLES_READBACK=1` sends every presented frame through guest memory instead, to compare.
 - States saved natively with the bridge (`GL=1 build-native.sh`) restore with their textures and contexts.
+- PVRTC goes to the page's GPU as it is where there is `WEBGL_compressed_texture_pvrtc`, which takes square powers of two
+  only; anything else is decoded, and everything with `IT_GLES_DECODE_PVRTC=1`. Saved states keep the compressed blocks, so
+  they load either way. Save an app's state again to shrink it: an older state holds its textures decoded, and they stay so.
+- A browser takes 75 to 200 ms for a shader it has not seen, and keeps it for later visits. `IT_WEBGL_RECORD=FILE` writes
+  down the shaders an app uses; `IT_WEBGL_PROGRAMS=FILE` has the page compile such a list, all at once, before the emulator
+  starts. Record again after a change to the shaders' text in gles-host-webgl.c. `IT_WEBGL_SALT=N` makes every shader
+  unseen, to measure a first visit.
 - `compare.py` draws a scene natively and in Chrome and compares every refresh. `IT_WEBGL_CHECK=1` asks WebGL for an
   error after each command. What WebGL cannot do is logged once and counted as `webgl:...` among the bridge's refusals.
 
@@ -170,8 +178,11 @@ only has to move them. `save-app.py ... install:IPA` does the same natively. app
 from.
 - The requests go from the page to contrib/it-agent through `spike_send` (hw/arm/spike-probe.c); nothing waits for them.
 - What the guest writes stays in the tab's memory, a NAND page at a time (paged-file.mjs).
-- A recorded block set is good after an install for everything but the app itself and what it loads first, if it was
-  recorded from the same saved state: blocks are found by physical address.
+- Recorded blocks (accel/tcg/tb-trace.c) are compiled before they are needed. `record.sh` makes them all: Home's set
+  (`IT_TB_PRELOAD`), a set for each app beside it, and those of saved states. A page of code is found by its address and
+  content, so a set is good for any device state. The page asks for `/sets/SHA1.tbs`, by the SHA-1 of the app's executable
+  (`SETS=DIR`), and for `SHA1.jsonl`, its WebGL programs, and hands the blocks over once the app is installed: what is in memory is then compiled while the iPod has nothing
+  to do and the page is seen, before the app is opened. Files from before 2027 do not load, and the log says so.
 
 ## Sound
 
@@ -215,7 +226,10 @@ put in the guest at the start: apps opened after that have it, SpringBoard keeps
 - Typing goes to the guest while one of its fields has the focus. A computer needs nothing for it; a phone shows its
   keyboard only for a tap, so it gets a button.
 - A copy in the guest reaches the page after the clipboard worker is up, 40 s after the guest booted.
-- `#open=com.apple.mobilesafari` in the address opens an app. R turns the iPod on a computer.
+- `#open=com.apple.mobilesafari` in the address opens an app.
+- On a phone that tells its tilt the picture stays put. Elsewhere it turns with the app in front: first as the app's
+  Info.plist says (ipa.mjs, facing()), then as the guest reports (SBGetUIOrientation). Many games never tell the guest,
+  and some name the wrong side, so neither is enough alone. The iPod is held the same way. R turns it by hand.
 - Out of sight, the page holds the machine. A test can define document.hidden and dispatch visibilitychange.
 
 ## Recommendation

@@ -570,7 +570,6 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
      */
     existing_tb = tb_link_page(tb);
     assert_no_pages_locked();
-    tb_trace_gen(cpu, existing_tb, get_clock() - trace_t0);
 
     /* if the TB already exists, discard what we just translated */
     if (unlikely(existing_tb != tb)) {
@@ -581,6 +580,7 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
         tcg_tb_remove(tb);
         return existing_tb;
     }
+    tb_trace_gen(cpu, tb, get_clock() - trace_t0); /* may translate more, so nothing is taken back after it */
     return tb;
 }
 

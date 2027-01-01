@@ -18,7 +18,7 @@ body.with-archive {
 }
 /* Home stays where it is, whichever of these stand on its two sides: Add Files, or Keyboard and Paste. */
 .with-archive #hooks { display: contents; }
-.with-archive #hooks button { margin: .25rem 0 .5rem; padding: .6rem .75rem; color-scheme: dark; touch-action: manipulation; }
+.with-archive #hooks button { font: inherit; margin: .25rem 0 .5rem; padding: .6rem .75rem; color-scheme: dark; touch-action: manipulation; }
 .with-archive #keyboard, .with-archive #files { grid-area: 2 / 1; justify-self: end; }
 .with-archive #paste { grid-area: 2 / 3; justify-self: start; }
 @container (max-height: 34rem) {

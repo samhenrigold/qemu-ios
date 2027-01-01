@@ -19,6 +19,7 @@
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/param.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
@@ -119,6 +120,7 @@ int main(int argc, char **argv)
         _exit(posix_spawn(0, argv[0], &closed, &apart, again, environment));
     }
     if (argc != 3 || !read_token()) _exit(1);
+    setpriority(PRIO_PROCESS, 0, PRIO_MAX);   /* whoever plays meanwhile goes first */
     st_id = strtoul(argv[1], 0, 10);
     unsigned start = now_ms(), received = start;
     progress_begin(st_id);
