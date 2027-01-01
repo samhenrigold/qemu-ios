@@ -1,0 +1,315 @@
+// The network that the guest's Wi-Fi is on, in the page (net/web.c hands over its Ethernet frames). It leases the guest an
+// address as slirp does, and gives every name the proxy's address. A connection to the proxy of the guest's PAC
+// (10.0.2.100:3128), or to port 80 anywhere, ends here: its request goes to answer(), whose reply it gets. All else is refused.
+// What the guest sends is untrusted: it is read within bounds, and it holds at most MOST_CONNECTIONS, each with little memory.
+const GUEST = [10, 0, 2, 15], ROUTER = [10, 0, 2, 2], NAMES = [10, 0, 2, 3], PROXY = [10, 0, 2, 100], EVERYONE = [255, 255, 255, 255];
+const MAC = [0x52, 0x55, 10, 0, 2, 2];
+const PORTS = [80, 3128];
+const MOST_CONNECTIONS = 48, MOST_ASKED = 64 << 10;
+const MOST_BODY = 16 << 20, MOST_UNSENT = 128 << 10;   // bytes, of one reply
+const SEGMENT = 1460, WINDOW = 0xffff;
+const TICK_MS = 1000, TRIES = 10, IDLE_TICKS = 90;
+const FIN = 1, SYN = 2, RST = 4, PSH = 8, ACK = 16;
+const latin1 = (bytes) => bytes.reduce((text, byte) => text + String.fromCharCode(byte), ''), encode = (text) => Uint8Array.from(text, (c) => c.charCodeAt(0));
+const same = (a, b) => b.every((byte, i) => a[i] === byte);
+
+function checksum(...parts) {
+  let sum = 0;
+  for (const bytes of parts) for (let i = 0; i < bytes.length; i++) sum += i & 1 ? bytes[i] : bytes[i] << 8;
+  while (sum > 0xffff) sum = (sum & 0xffff) + Math.floor(sum / 0x10000);
+  return ~sum & 0xffff;
+}
+
+class Connection {
+  // Of ours: the sequence number after all that is queued, what is queued as segments, and how many of them are on their way.
+  #end = Math.floor(Math.random() * 2 ** 32);
+  #queue = [];
+  #away = 0;
+  #window = WINDOW;
+  #tries = 0;
+  #idle = 0;
+  #waiting = [];
+  #said = '';
+  #start = -1;
+  #size = 0;
+  #asked = false;
+  #closed = { here: false, there: false };
+  gone = new AbortController();
+
+  constructor(send, serve, next) {
+    Object.assign(this, { send, serve, next });
+    this.#add(SYN);
+  }
+
+  #add(flags, data = new Uint8Array()) {
+    const at = this.#end;
+    this.#end = (at + data.length + (flags & (SYN | FIN) ? 1 : 0)) >>> 0;
+    this.#queue.push({ at, end: this.#end, flags, data });
+    this.#pump();
+  }
+  #emit({ at, flags, data }) {
+    this.send(at, this.next, flags | ACK, data);
+  }
+  #pump() {
+    while (this.#away < this.#queue.length) {
+      const segment = this.#queue[this.#away], ahead = (segment.end - this.#queue[0].at) >>> 0;
+      if (this.#away && ahead > this.#window) return;
+      if (!this.#away && !this.#window && !this.#tries) return;  // #tick tries a closed window
+      this.#emit(segment);
+      this.#away++;
+    }
+  }
+  get unsent() {
+    return this.#queue.length * SEGMENT;
+  }
+  async write(bytes) {
+    this.gone.signal.throwIfAborted();
+    for (let at = 0; at < bytes.length; at += SEGMENT) this.#add(PSH, bytes.slice(at, at + SEGMENT));
+    while (this.unsent > MOST_UNSENT && !this.gone.signal.aborted) await new Promise((done) => this.#waiting.push(done));
+    this.gone.signal.throwIfAborted();
+  }
+  end() {
+    if (this.#closed.here || this.gone.signal.aborted) return;
+    this.#closed.here = true;
+    this.#add(FIN);
+  }
+  reset() {
+    this.send(this.#end, this.next, RST | ACK);
+    this.drop();
+  }
+  drop() {
+    this.gone.abort();
+    this.#queue = [];
+    this.#wake();
+  }
+  #wake() {
+    for (const done of this.#waiting.splice(0)) done();
+  }
+
+  take(at, acked, flags, window, data) {
+    this.#idle = 0;
+    if (flags & RST) return this.drop();
+    if (flags & SYN) return this.#queue[0]?.flags & SYN ? this.#emit(this.#queue[0]) : undefined;
+    if (flags & ACK) {
+      this.#window = window;
+      while (this.#away && ((acked - this.#queue[0].end) | 0) >= 0) {
+        this.#queue.shift();
+        this.#away--;
+        this.#tries = 0;
+      }
+      if (this.unsent <= MOST_UNSENT) this.#wake();
+    }
+    if (data.length || flags & FIN) {
+      if (at === this.next) {
+        this.next = (this.next + data.length + (flags & FIN ? 1 : 0)) >>> 0;
+        if (flags & FIN) this.#closed.there = true;
+        if (data.length && !this.#asked) this.#hear(data);
+      }
+      this.send(this.#end, this.next, ACK);
+    }
+    this.#pump();
+    if (this.#closed.there && !this.#asked) this.reset();
+    else if (this.#closed.there && this.#closed.here && !this.#queue.length) this.drop();
+  }
+  // The request: its head, and then as many bytes as that says.
+  #hear(data) {
+    const seen = Math.max(0, this.#said.length - 3);
+    this.#said += latin1(data);
+    if (this.#start < 0) {
+      const end = this.#said.indexOf('\r\n\r\n', seen);
+      if (end >= 0) [this.#start, this.#size] = [end + 4, Number(/\r\ncontent-length: *(\d{1,9})\r\n/i.exec(this.#said)?.[1] ?? 0)];
+    }
+    const whole = this.#start >= 0 && this.#said.length >= this.#start + this.#size;
+    if (!whole && this.#said.length <= MOST_ASKED) return;
+    this.#asked = true;
+    this.serve(this, whole ? this.#said.slice(0, this.#start - 4) : null, this.#said.slice(this.#start, this.#start + this.#size));
+    this.#said = '';
+  }
+
+  tick() {
+    if (++this.#idle > IDLE_TICKS) return this.reset();
+    if (!this.#queue.length || this.#idle < 2) return;
+    if (++this.#tries > TRIES) return this.reset();
+    this.#away = 0;
+    this.#pump();
+  }
+}
+
+// A request as the guest's proxy or a web server gets it: of its fields, only who asks.
+export function readRequest(head, body = '') {
+  const refuse = (status, text) => { throw Object.assign(new Error(text), { status }); };
+  const [first, ...lines] = (head ?? refuse(431, 'Request Header Fields Too Large')).split('\r\n');
+  const [, method, target] = /^([A-Z]+) (\S+) HTTP\/1\.[01]$/.exec(first) ?? refuse(400, 'Bad Request');
+  if (!['GET', 'HEAD', 'POST'].includes(method)) refuse(501, 'Not Implemented');
+  const field = (name) => lines.find((line) => line.toLowerCase().startsWith(`${name}:`))?.slice(name.length + 1).trim();
+  const url = URL.parse(target.startsWith('/') ? `http://${field('host')}${target}` : target);
+  if (url?.protocol !== 'http:' || url.username || url.password) refuse(400, 'Bad Request');
+  url.hash = '';
+  return { method, url: url.href, agent: field('user-agent') ?? '', body: encode(body) };
+}
+
+// answer({ method, url, agent, body }, signal) -> { status, headers, body }, a fetch's Response or the like.
+export class Network {
+  #connections = new Map();
+  #guestMac = EVERYONE;
+  #ticking;
+
+  // send(frame) is false while the emulator has no room.
+  constructor(send, answer, log) {
+    Object.assign(this, { send, answer, log });
+  }
+
+  onPacket = (frame) => {
+    try {
+      this.#ethernet(frame, new DataView(frame.buffer, frame.byteOffset, frame.byteLength));
+    } catch (e) {
+      if (!(e instanceof RangeError)) throw e;  // a frame that ends too soon
+    }
+  };
+
+  #waiting = [];
+  #send(type, parts) {
+    const frame = new Uint8Array(14 + parts.reduce((sum, part) => sum + part.length, 0));
+    frame.set(this.#guestMac);
+    frame.set(MAC, 6);
+    frame.set([type >> 8, type & 0xff], 12);
+    let at = 14;
+    for (const part of parts) {
+      frame.set(part, at);
+      at += part.length;
+    }
+    this.#waiting.push(frame);
+    if (this.#waiting.length === 1) this.#flush();
+  }
+  #flush() {
+    while (this.#waiting.length && this.send(this.#waiting[0])) this.#waiting.shift();
+    if (this.#waiting.length) setTimeout(() => this.#flush(), 4);
+  }
+
+  #ethernet(frame, view) {
+    const type = view.getUint16(12);
+    this.#guestMac = frame.slice(6, 12);
+    if (type === 0x0806) this.#arp(frame, view);
+    if (type !== 0x0800 || view.getUint8(14) >> 4 !== 4 || view.getUint16(20) & 0x3fff) return;
+    const start = 14 + (view.getUint8(14) & 15) * 4, end = 14 + view.getUint16(16), from = frame.slice(26, 30), to = frame.slice(30, 34);
+    if (end > frame.length || end < start + 8) return;
+    const packet = frame.subarray(start, end), inner = new DataView(frame.buffer, frame.byteOffset + start, end - start);
+    if (frame[23] === 17) this.#udp(packet, inner, from, to);
+    if (frame[23] === 6) this.#tcp(packet, inner, from, to);
+  }
+  #arp(frame, view) {
+    const wanted = frame.subarray(38, 42);
+    if (view.getUint16(20) !== 1 || ![ROUTER, NAMES, PROXY].some((ip) => same(wanted, ip))) return;
+    this.#send(0x0806, [[0, 1, 8, 0, 6, 4, 0, 2], MAC, wanted, frame.subarray(22, 32)]);
+  }
+  #ip(protocol, from, to, parts) {
+    const size = 20 + parts.reduce((sum, part) => sum + part.length, 0);
+    const head = [0x45, 0, size >> 8, size & 0xff, 0, 0, 0x40, 0, 64, protocol, 0, 0, ...from, ...to], sum = checksum(head);
+    head[10] = sum >> 8;
+    head[11] = sum & 0xff;
+    this.#send(0x0800, [head, ...parts]);
+  }
+
+  #udp(packet, view, from, to) {
+    const port = view.getUint16(0), service = view.getUint16(2), said = packet.subarray(8);
+    const reply = service === 67 ? this.#dhcp(said) : service === 53 ? this.#name(said) : null;
+    if (!reply) return;
+    const size = 8 + reply.length, head = [service >> 8, service & 0xff, port >> 8, port & 0xff, size >> 8, size & 0xff, 0, 0];
+    this.#ip(17, service === 67 ? ROUTER : to, service === 67 ? EVERYONE : from, [head, reply]);
+  }
+  #dhcp(said) {
+    const options = new Map();
+    for (let at = 240; at < said.length && said[at] !== 255; at += said[at] ? 2 + said[at + 1] : 1) {
+      if (said[at]) options.set(said[at], said.subarray(at + 2, at + 2 + said[at + 1]));
+    }
+    const asks = options.get(53)?.[0], wants = options.get(50);
+    if (said[0] !== 1 || ![1, 3, 8].includes(asks)) return null;
+    const refused = asks === 3 && wants && !same(wants, GUEST);
+    const reply = new Uint8Array(300);
+    reply.set([2, 1, 6, 0]);
+    reply.set(said.subarray(4, 8), 4);
+    if (!refused) reply.set(GUEST, 16);
+    reply.set(said.subarray(28, 34), 28);
+    reply.set([99, 130, 83, 99, 53, 1, asks === 1 ? 2 : refused ? 6 : 5, 54, 4, ...ROUTER,
+      ...(refused ? [] : [51, 4, 0, 1, 0x51, 0x80, 1, 4, 255, 255, 255, 0, 3, 4, ...ROUTER, 6, 4, ...NAMES]), 255], 236);
+    return reply;
+  }
+  #name(said) {
+    let at = 12, labels = 0;
+    for (; said[at]; at += 1 + said[at]) labels++;
+    const question = said.subarray(12, at + 5), type = said[at + 1] << 8 | said[at + 2];
+    if (said.length < at + 5 || said[2] & 0xf8 || said[5] !== 1) return null;
+    const known = labels > 1, address = known && type === 1;
+    return Uint8Array.from([...said.subarray(0, 2), 0x81, known ? 0x80 : 0x83, 0, 1, 0, Number(address), 0, 0, 0, 0, ...question,
+      ...(address ? [0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, ...PROXY] : [])]);
+  }
+
+  #tcp(packet, view, from, to) {
+    const ports = packet.slice(0, 4), port = view.getUint16(2), at = view.getUint32(4), acked = view.getUint32(8), flags = packet[13];
+    const data = packet.subarray((packet[12] >> 4) * 4), key = `${to}:${view.getUint32(0)}`;
+    const send = (seq, ack, sends, bytes = []) => {
+      const head = new Uint8Array(20), fields = new DataView(head.buffer), size = 20 + bytes.length;
+      head.set([ports[2], ports[3], ports[0], ports[1]]);
+      fields.setUint32(4, seq);
+      fields.setUint32(8, ack);
+      head.set([0x50, sends, WINDOW >> 8, WINDOW & 0xff], 12);
+      fields.setUint16(16, checksum([...to, ...from, 0, 6, size >> 8, size & 0xff], head, bytes));
+      this.#ip(6, to, from, [head, bytes]);
+    };
+    let connection = this.#connections.get(key);
+    if (!connection) {
+      if (flags & RST) return;
+      if (!(flags & SYN) || flags & ACK || !PORTS.includes(port) || this.#connections.size >= MOST_CONNECTIONS) {
+        send(flags & ACK ? acked : 0, at + data.length + (flags & (SYN | FIN) ? 1 : 0), flags & ACK ? RST : RST | ACK);
+        return;
+      }
+      connection = new Connection(send, this.#serve, (at + 1) >>> 0);
+      this.#connections.set(key, connection);
+      connection.gone.signal.addEventListener('abort', () => this.#connections.delete(key));
+      this.#ticking ??= setInterval(() => this.#tick(), TICK_MS);
+      return;
+    }
+    connection.take(at, acked, flags, view.getUint16(14), data);
+  }
+  #tick() {
+    if (globalThis.document?.hidden) return;  // the machine rests too (hooks.mjs)
+    for (const connection of this.#connections.values()) connection.tick();
+    if (this.#connections.size) return;
+    clearInterval(this.#ticking);
+    this.#ticking = null;
+  }
+
+  #serve = async (connection, head, body) => {
+    const { signal } = connection.gone, began = performance.now();
+    const start = (status, text, headers) => encode(`HTTP/1.0 ${status} ${text}\r\n${headers.map(([name, value]) => `${name}: ${value}\r\n`).join('')}Connection: close\r\n\r\n`);
+    let request, size = 0, status;
+    try {
+      request = readRequest(head, body);
+      const reply = await this.answer(request, signal);
+      ({ status } = reply);
+      await connection.write(start(status, 'OK', [...reply.headers]));
+      const reader = request.method !== 'HEAD' ? reply.body?.getReader() : null;
+      for (let part; reader && !(part = await reader.read()).done;) {
+        size += part.value.length;
+        if (size > MOST_BODY) throw new Error('too long');
+        await connection.write(part.value);
+      }
+      connection.end();
+    } catch (e) {
+      if (signal.aborted) return;
+      if (status) return connection.reset();
+      status = e.status ?? 502;
+      await connection.write(start(status, 'Error', [['Content-Type', 'text/plain']])).then(() => connection.end(), () => {});
+    } finally {
+      this.log(`page: network: ${request ? `${request.method} ${request.url}` : 'not served'}: ${status}, ${size} bytes in ${(performance.now() - began).toFixed(0)} ms`);
+    }
+  };
+}
+
+// The site's own way out (relay.mjs), which decides what may be read. Its replies are marked as data: no browser opens one as a page
+// of the site. What they were is in the X-Net- headers.
+export const byWayOf = (relay) => async ({ url }, signal) => {
+  const reply = await fetch(`${relay}?url=${encodeURIComponent(url)}`, { signal, redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer' });
+  const headers = [['content-type', 'x-net-type'], ['location', 'x-net-location']].map(([name, as]) => [name, reply.headers.get(as)]);
+  return { status: Number(reply.headers.get('x-net-status') ?? reply.status), headers: headers.filter(([, value]) => value), body: reply.body };
+};

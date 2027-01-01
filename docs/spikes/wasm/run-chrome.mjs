@@ -12,6 +12,8 @@
 //   [{ name, bundle, size, sha1, file, icon? }, or { name, copy } for legacystore.app's copy of that number]
 // ARCHIVE=ORIGIN lists all of legacystore.app's apps, from there or from a copy of the site. A copy at http: is asked through
 //   this server, as /archive/: a phone could not reach it. SYMBOLS=FILE: symbols.py's output, to check an app against.
+// WEB=PLACE gives the guest's Safari a network (network.mjs), through this server as the site would be (relay.mjs). A PLACE is a day,
+//   20100401, for the web as web.archive.org has it from then, or NAME=ORIGIN for one server; several with spaces between.
 // MEM_EVERY=SECONDS logs the page process's memory footprint that often (WebKit: then each of page and GPU process).
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -20,10 +22,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { PAGE, pageAt, RUN } from './paged-file.mjs';
+import { archive, bucket, hosts, relay } from './relay.mjs';
 
 const argv = process.argv.slice(2);
 const chromeFlags = argv.splice(0, argv.findIndex((a) => !a.startsWith('--')));
 const [modPath, ...args] = argv;
+const places = process.env.WEB?.split(' ').map((place) => (/^\d{8}$/.test(place) ? archive(place) : hosts(Object.fromEntries([place.split('=')]))));
+const allow = bucket(5, 60), answer = places && relay({ places, allow: () => allow('') });
+if (places) {
+  args[args.indexOf('-M') + 1] += ',wifi=on';
+  args.push('-netdev', 'user,id=wifi0');
+}
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(SPIKE|IT)_/.test(k)));
 
 const files = [], paged = {}, dirs = new Set();
@@ -39,7 +48,7 @@ for (const p of new Set([...args, ...Object.values(env)].flatMap((a) => a.split(
 }
 const apps = process.env.APPS && JSON.parse(fs.readFileSync(process.env.APPS));
 const site = process.env.ARCHIVE, through = site?.startsWith('http:'), symbols = process.env.SYMBOLS && '/symbols.txt';
-const manifest = JSON.stringify({ archive: through ? '/archive' : site, symbols, apps, args, env, files, paged, state, stateSize: state && fs.statSync(state).size, dirs: [...dirs] });
+const manifest = JSON.stringify({ relay: places && '/net', archive: through ? '/archive' : site, symbols, apps, args, env, files, paged, state, stateSize: state && fs.statSync(state).size, dirs: [...dirs] });
 const here = import.meta.dirname, build = path.dirname(path.resolve(modPath));
 const routes = new Map([
   ['/', path.join(here, 'page.html')],
@@ -47,6 +56,8 @@ const routes = new Map([
   ['/apps.mjs', path.join(here, 'apps.mjs')],
   ['/hooks.mjs', path.join(here, 'hooks.mjs')],
   ['/ipa.mjs', path.join(here, 'ipa.mjs')],
+  ['/network.mjs', path.join(here, 'network.mjs')],
+  ['/services.mjs', path.join(here, 'services.mjs')],
   ['/archive.mjs', path.join(here, 'archive.mjs')],
   ['/archive.css', path.join(here, 'archive.css')],
   ...(symbols ? [[symbols, process.env.SYMBOLS]] : []),
@@ -105,6 +116,13 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
   if (through && req.method === 'GET' && req.url.startsWith('/archive/')) return askSite(req, res);
+  if (answer && req.url.startsWith('/net?')) {
+    const gone = new AbortController();
+    res.on('close', () => gone.abort());
+    const reply = await answer(new Request(`http://${req.headers.host}${req.url}`, { method: req.method, headers: req.headers, signal: gone.signal }));
+    res.writeHead(reply.status, Object.fromEntries(reply.headers));
+    return reply.body ? pipeline(reply.body, res).catch(() => {}) : res.end();
+  }
   const url = decodeURIComponent(req.url);
   if (req.method === 'POST') {
     const body = await req.toArray().then(Buffer.concat, () => null);

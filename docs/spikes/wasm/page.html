@@ -40,6 +40,8 @@ import { drainOps, Nand, PAGE, RUN } from './paged-file.mjs';
 import { Guest, listApps } from './apps.mjs';
 import { showArchive } from './archive.mjs';
 import { connect } from './hooks.mjs';
+import { byWayOf, Network } from './network.mjs';
+import { answers } from './services.mjs';
 
 if (leaving) await new Promise(() => {});
 
@@ -365,6 +367,14 @@ function playLive(M) {
 
 let lit = false, FS;
 const guest = new Guest();
+// What the guest's Wi-Fi leads to, if it is switched on.
+const network = man.relay && new Network((frame) => {
+  const buffer = M._spike_buffer(frame.length);
+  M.HEAPU8.set(frame, buffer);
+  if (M._spike_send('e'.charCodeAt(0), buffer, frame.length)) return true;
+  M._spike_free(buffer);
+  return false;
+}, answers(byWayOf(man.relay)), log);
 const { default: factory } = await import('/qemu-system-arm.js');
 const M = await factory({
   arguments: man.args,
@@ -373,6 +383,7 @@ const M = await factory({
   onAudio,
   onAgent: guest.onAgent,
   onTaken: guest.onTaken,
+  onPacket: network?.onPacket,
   preRun: [(M) => {
     FS = M.FS;
     for (const d of man.dirs) FS.mkdirTree(d);
