@@ -302,7 +302,9 @@ export function connect(guest, M, { env, device }, log) {
       });
     }
     if (failures) await say(`${failures === 1 ? 'One photo' : `${failures} photos`} could not be brought over.`);
-    if (photos.length) guest.given.add(PHOTOS);
+    if (!photos.length) return;
+    guest.given.add(PHOTOS);
+    (await guest.stash).delete(PHOTOS);
   };
   const take = async (files) => {
     media.disabled = true;

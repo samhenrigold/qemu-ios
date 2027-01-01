@@ -214,7 +214,7 @@ export class Guest {
   async giveBack(bundle, tool, patience = 60) {
     const files = (await this.stash).get(bundle);
     if (!files) return;
-    for (let i = 0; (await this.agent('frontmost')).startsWith(`${bundle}\n`); i++) {
+    for (let i = 0; bundle !== 'com.apple.springboard' && (await this.agent('frontmost')).startsWith(`${bundle}\n`); i++) {
       if (i >= patience) throw new Error('it is open');
       await new Promise((done) => setTimeout(done, 1000));
     }

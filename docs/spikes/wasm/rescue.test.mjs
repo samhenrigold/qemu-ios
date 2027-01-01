@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { placeOf } from './paged-file.mjs';
 import { RUN } from './paged-file.mjs';
-import { blockReader, FIRST_BLOCK, lostText, PHOTOS, readDisk, SYSTEM } from './rescue.mjs';
+import { blockReader, FIRST_BLOCK, hasRows, lostText, PHOTOS, readDisk, SYSTEM } from './rescue.mjs';
 
 const [NOTES] = SYSTEM.keys();
 
@@ -15,6 +15,30 @@ test('the disk lies where the emulator puts it', () => {
   for (const n of [0, 1, 5, 1023, 1024, 2047, 99999, 1835008]) {  // fmss_generated_layout()
     const r = Math.floor(n / 4), block = 2 * Math.floor(r / 256) + 2 + r % 2;
     assert.equal(placeOf(4, n % 4, block * 128 + Math.floor((r % 256) / 2)), FIRST_BLOCK + n);
+  }
+});
+
+test('a database has rows or it has none', (t) => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'rows.')), db = path.join(work, 'db');
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  // Enough tables that the list of them takes several pages, as in the iPod's calendar.
+  const make = (sql) => execFileSync('python3', ['-c', `
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1], isolation_level=None); c.execute('pragma page_size=2048')
+[c.execute('create table if not exists t%d(a, b, c, "a long name to fill the page with %d")' % (i, i)) for i in range(90)]
+c.execute('create table if not exists Event(a, b)'); c.execute('insert into t5 values(1, 2, 3, 4)')
+${sql}`, db]);
+  make('');
+  assert.equal(hasRows(fs.readFileSync(db), ['Event']), false);
+  assert.equal(hasRows(fs.readFileSync(db), ['t5']), true);
+  assert.equal(hasRows(fs.readFileSync(db), ['not there']), true);
+  make("c.executemany('insert into Event values(?, ?)', [(i, 'x' * 900) for i in range(50)])");
+  const bytes = fs.readFileSync(db);
+  assert.equal(hasRows(bytes, ['Event']), true);
+  for (let i = 0; i < 300; i++) {  // damaged: an answer, and soon
+    const bad = Buffer.from(bytes);
+    for (let k = 0; k < 20; k++) bad[Math.floor(Math.random() * bad.length * (k % 2 ? 1 : .05))] = Math.random() * 256;
+    assert.equal(typeof hasRows(bad, ['Event']), 'boolean');
   }
 });
 
@@ -102,10 +126,10 @@ shutil.copy(sys.argv[1], sys.argv[1] + '.copy'); shutil.copy(sys.argv[1] + '-jou
   };
   lay(volume);
   const { got, said, lost } = await read();
-  assert.deepEqual(Object.keys(got).sort(), ['com.a.game', NOTES, 'com.apple.mobilesafari', PHOTOS, 'com.apple.weather', 'com.b.broken']);
+  assert.deepEqual(Object.keys(got).sort(), ['com.a.game', NOTES, 'com.apple.mobilesafari', PHOTOS, 'com.apple.springboard', 'com.apple.weather', 'com.b.broken']);
   assert.deepEqual(got[NOTES], { 'Notes/notes.db': Buffer.from('the notes') });
   assert.deepEqual(got['com.apple.mobilesafari'], { 'Bookmarks.plist': Buffer.from('bookmarks'), 'com.apple.mobilesafari.plist': Buffer.from('deleted ones') });
-  assert.match(said.at(-1), /Library: AddressBook\/AddressBook.sqlitedb, Preferences\/com.apple.springboard.plist$/);
+  assert.match(said.at(-1), /Library: AddressBook\/AddressBook.sqlitedb$/);
   assert.deepEqual(got['com.apple.weather'], { 'com.apple.weather.plist': Buffer.from('cities') });
   assert.deepEqual(got[PHOTOS], { '100APPLE/IMG_0002.JPG': Buffer.from('a new one') });
   assert.equal(lostText('iPod', lost), 'Your iPod was updated. Settings and the Home screen start over. Files of The Game and contacts could not be brought over.');
