@@ -39,6 +39,14 @@
 #define TARGET_OS_IPHONE 0
 #endif
 
+/* A texture's level as a hash table's key. Four bits up, a name from GLES_PRIVATE_NAME (bit 30) on would lose that bit and
+ * be a guest's: its deletion took the guest's texture out of the next saved state. Those go to the end of 32 bits. */
+static gpointer gles_level_key(uint32_t name, unsigned level)
+{
+    uint32_t key = name >> 30 ? (name & 0x3fffffff) + 0x0f000000 : name;
+    return GUINT_TO_POINTER(key << 4 | level);
+}
+
 #if TARGET_OS_IPHONE || defined(GLES_HOST_ANGLE)
 #define GLES_HOST_EAGL 1
 #endif
@@ -6388,7 +6396,7 @@ static bool gles_fbo_color_size(uint32_t guest_fbo, GLint *w, GLint *h)
                                                  GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL_EXT, &level);
 #ifdef GLES_HOST_ANGLE
         GLESAngleTexMeta *m = angle_current
-            ? g_hash_table_lookup(angle_current->tex_meta, GUINT_TO_POINTER(((GLuint)name << 4) | (unsigned)level))
+            ? g_hash_table_lookup(angle_current->tex_meta, gles_level_key(name, level))
             : NULL;
         if (m) {
             *w = m->w;

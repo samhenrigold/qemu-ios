@@ -265,7 +265,7 @@ static bool gles_fetch_copy(GLESFetchProgram *program)
             GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE_EXT, &face);
 #ifdef GLES_HOST_ANGLE
         GLESAngleTexMeta *m = angle_current
-            ? g_hash_table_lookup(angle_current->tex_meta, GUINT_TO_POINTER(((GLuint)object << 4) | (unsigned)level))
+            ? g_hash_table_lookup(angle_current->tex_meta, gles_level_key(object, level))
             : NULL;
         if (m) {
             width = m->w;
@@ -322,7 +322,7 @@ static bool gles_fetch_copy(GLESFetchProgram *program)
     GLint allocated_width = 0, allocated_height = 0, allocated_format = 0;
 #ifdef GLES_HOST_ANGLE
     GLESAngleTexMeta *fm = angle_current
-        ? g_hash_table_lookup(angle_current->tex_meta, GUINT_TO_POINTER((gh.feedback_tex << 4) | 0u))
+        ? g_hash_table_lookup(angle_current->tex_meta, gles_level_key(gh.feedback_tex, 0))
         : NULL;
     if (fm) {
         allocated_width = fm->w;
