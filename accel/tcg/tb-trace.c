@@ -409,7 +409,12 @@ bool tb_trace_idle(CPUState *cpu)
     int64_t t0 = get_clock();
     bool more;
 
-    if (!pages || !g_hash_table_size(pages) || qatomic_read(&resting) || !runstate_is_running()) {
+    /*
+     * The queues and the sets are the first CPU's: another one, an I/O processor asleep for good, has its own memory map
+     * and no such pages in it. shortcut: nor does a second core of the same kind translate ahead, give each its queues
+     * once a board with two is in the browser.
+     */
+    if (cpu != first_cpu || !pages || !g_hash_table_size(pages) || qatomic_read(&resting) || !runstate_is_running()) {
         return false;
     }
     find_all_ram(cpu);
@@ -534,7 +539,7 @@ void tb_trace_gen(CPUState *cpu, TranslationBlock *tb, int64_t ns)
             hashes[slot] = page_hash(host - tb->pc % PAGE);
         }
         record(tb, page, hashes[slot]);
-        if (first) {
+        if (first && cpu == first_cpu) {
             look_up_page(cpu, tb, hashes[slot], full->phys_addr);
         }
     }
