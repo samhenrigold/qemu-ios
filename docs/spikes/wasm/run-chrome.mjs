@@ -86,6 +86,7 @@ const routes = new Map([
   ['/keep.mjs', path.join(here, 'keep.mjs')],
   ['/rescue.mjs', path.join(here, 'rescue.mjs')],
   ['/downloads.mjs', path.join(here, 'downloads.mjs')],
+  ['/sqlite.mjs', path.join(here, 'sqlite.mjs')],
   ['/disk.mjs', path.join(here, 'disk.mjs')],
   ['/controls.mjs', path.join(here, 'controls.mjs')],
   ['/ipa.mjs', path.join(here, 'ipa.mjs')],
@@ -111,13 +112,14 @@ const goesOn = ({ device: { id } }) => Object.fromEntries(homes.filter((d) => d.
 // build-NAME: the page reads what apps saved from a kept device of an older build (rescue.mjs), which has only what was
 // written over its state's disk. A save names the state by its contents; those first ones named build and state together.
 const disks = {}, olds = {}, had = process.env.DISKS ? fs.readdirSync(process.env.DISKS) : [];
+const builds = had.filter((f) => f.startsWith('build-')).map((f) => path.join(process.env.DISKS, f, 'qemu-system-arm.wasm')).filter((f) => fs.existsSync(f));
 for (const name of had.filter((f) => f.startsWith('page-home-'))) {
   const dir = path.join(process.env.DISKS, name), state = path.join(dir, 'state.bin'), nand = path.join(dir, 'nand');
   if (!fs.existsSync(state)) continue;
   const home = hashOf(state), chips = fs.readdirSync(nand).filter((f) => f.endsWith('.pages')).sort(), { page_bytes, spare_bytes } = JSON.parse(fs.readFileSync(path.join(nand, 'geometry.json')));
   const nandPage = page_bytes + spare_bytes;
   disks[home] = { device: { id: home, nandPage }, chips: chips.map((f) => ({ fd: fs.openSync(path.join(nand, f)), pages: fs.statSync(path.join(nand, f)).size / nandPage })) };
-  for (const made of had.filter((f) => f.startsWith('build-'))) olds[hashOf(path.join(process.env.DISKS, made, 'qemu-system-arm.wasm'), state)] = home;
+  for (const wasm of builds) olds[hashOf(wasm, state)] = home;
 }
 // The NAND in the order of paged-file.mjs, as a site would serve it from one file.
 for (const d of homes) {
