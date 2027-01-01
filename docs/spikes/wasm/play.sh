@@ -33,11 +33,8 @@ if [ "$1" = devices ]; then
       [ -f "${BLOCKS%.tbs}.jsonl" ] && export IT_WEBGL_PROGRAMS=${BLOCKS%.tbs}.jsonl
       [ -f "${BLOCKS%.tbs}.nand.json" ] && export SPIKE_NAND=${BLOCKS%.tbs}.nand.json
       [ -n "$SYMBOLS" ] && export SYMBOLS || unset SYMBOLS
-      if [ -f "$W/run/$STATE/places.bin" ]; then  # the first iPhone's, in a state with the agent (agent-1x.sh)
-        export IT_PHOTO=$T/itphoto1x IT_SONG=$T/itsong1x IT_PLACES=$W/run/$STATE/places.bin
-      fi
       [ -n "$TYPEIN" ] && export IT_TYPEIN=$TYPEIN
-      [ -n "$FILES" ] && export IT_PHOTO=$T/itphoto IT_MEDIA=$T/itmedia
+      [ -n "$FILES" ] && export IT_PHOTO=$T/itphoto  # for rescue.mjs
       SETS=$SETS IT_INSTALL=$T/it_install IT_REGION=$T/it_region DESCRIBE=$W/run/$NAME.json FROM=$STATE SPIKE_CONT=1 SPIKE_LIVE=1 SPIKE_CANVAS=1 SPIKE_FRAMES=flip \
         AUDIO=webaudio,timer-period=5000 ./run.sh "$NAME" 0 -- node run-chrome.mjs "$BUILD/qemu-system-arm.mjs" -- -incoming "file:$W/run/$STATE/state.bin" > /dev/null
     )
@@ -58,7 +55,7 @@ for app; do
     STATE=page-home2 BLOCKS=$W/sets/page-home2.tbs
     [ "$app" = install ] && LIST=${APPS:-$W/install/apps.json} || SITE=${ARCHIVE:-https://legacystore.app}
     T=${TOOLS:-$W/tools}  # built from contrib/it-install, it-region and it-media
-    export IT_INSTALL=$T/it_install IT_REGION=$T/it_region IT_PHOTO=$T/itphoto IT_MEDIA=$T/itmedia SETS=$W/sets/apps
+    export IT_INSTALL=$T/it_install IT_REGION=$T/it_region IT_PHOTO=$T/itphoto SETS=$W/sets/apps
     [ "$app" = archive ] && export SPIKE_KEEP=1 DISKS=${DISKS-$W/keep-forever}   # the iPod is kept between visits (keep.mjs)
   fi
   [ -f "$BLOCKS" ] && export IT_TB_PRELOAD=$BLOCKS || unset IT_TB_PRELOAD

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { edit, facingNext, region, songPlist, webLink } from './hooks.mjs';
+import { edit, facingNext, region, webLink } from './hooks.mjs';
 
 test('typing: what a key, a deletion, an accent and an emoji change', () => {
   assert.deepEqual(edit('.', '.a'), { remove: 0, add: 'a' });
@@ -22,15 +22,6 @@ test('region: the visitor\'s zone, offset, formats and clock', () => {
   assert.deepEqual(region({ timeZone: 'Europe/London', locale: 'en-GB' }, now), ['Europe/London', `${-now.getTimezoneOffset() * 60}`, 'en_GB', '1']);
   assert.deepEqual(region({ timeZone: 'America/New_York', locale: 'en-US' }, now).slice(2), ['en_US', '0']);
   assert.equal(region({ timeZone: 'UTC', locale: 'zh-Hant-TW' }, now)[2], 'zh_TW');
-});
-
-test('a song: its name cannot add to the description', () => {
-  assert.equal(songPlist('x.ogg', 3), null);
-  assert.equal(songPlist('x.mp3', NaN), null);
-  const { filename, plist } = songPlist('A</string><key>&\n.b.MP3', 1.5);
-  assert.equal(filename, 'audio.mp3');
-  assert.match(plist, /<string>A&#60;\/string&#62;&#60;key&#62;&#38; \.b<\/string>/);
-  assert.match(plist, /<integer>1500</);
 });
 
 test('which way up: an app on its side from the start, what the guest says later, and a turn by hand', () => {

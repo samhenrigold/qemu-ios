@@ -1,7 +1,6 @@
 // The iPod in the visitor's hands: fingers on the glass, a computer's trackpad and keys, tilt and shake, and the buttons.
 // Places on the glass are the guest's, in points, upright however the picture is turned.
 
-import { kindOf } from './devices.mjs';
 
 export const GLASS = { width: 320, height: 480 };
 const FINGERS = 5;            // the digitizer's
@@ -269,8 +268,6 @@ export function takeControls(guest, { device }, log) {
     else element.onclick = does;
     return element;
   };
-  item('Screenshot', () => takePicture(canvas, kindOf(device)).catch((e) => log(`page: screenshot: ${e}`))).id = 'picture';
-  menu.append(document.createElement('hr'));
   const louder = hasVolume ? [item('Volume Up', '+'), item('Volume Down', '-')] : [], onBody = [...louder];
   if (device.buttons.includes('ringer')) onBody.push(ringer(item('Silent', () => {})));
   for (const element of onBody) element.className = 'on-body';
@@ -313,29 +310,6 @@ export function takeControls(guest, { device }, log) {
       tilt();
     });
   }
-}
-
-// The picture as it is seen, in the iPod's own pixels: shared from a phone, saved on a computer.
-// To the visitor: a phone can put pictures with its photos, if their tap is not too long ago.
-export async function give(files) {
-  if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files })) {
-    const shared = await navigator.share({ files }).then(() => true, (e) => e.name === 'AbortError');
-    if (shared) return;
-  }
-  for (const file of files) {
-    const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(file), download: file.name });
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-  }
-}
-async function takePicture(canvas, kind) {
-  const turned = Number(canvas.dataset.turn ?? 0), [w, h] = turned % 180 ? [canvas.height, canvas.width] : [canvas.width, canvas.height];
-  const picture = new OffscreenCanvas(w, h), context = picture.getContext('2d');
-  context.translate(w / 2, h / 2);
-  context.rotate(-turned * Math.PI / 180);
-  context.drawImage(canvas, -canvas.width / 2, -canvas.height / 2);
-  const time = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace('T', ' at ').replaceAll(':', '.');
-  await give([new File([await picture.convertToBlob({ type: 'image/png' })], `${kind} ${time}.png`, { type: 'image/png' })]);
 }
 
 // What a phone feels, which the iPod then feels, once a touch has let Safari ask for it.
