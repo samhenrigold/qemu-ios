@@ -374,6 +374,7 @@ ready = true;
 log(`page: module ready ${since()}`);
 collectGarbage();
 guest.M = M;
+document.addEventListener('visibilitychange', () => guest.send('q', null, Number(document.hidden)));
 if (man.env.SPIKE_LIVE) {
   playLive(M);
   connect(guest, M, man, log);

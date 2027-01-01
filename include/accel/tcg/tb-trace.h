@@ -7,8 +7,12 @@
 
 void tb_trace_gen(CPUState *cpu, TranslationBlock *tb, int64_t ns);
 void tb_trace_invalidated(const TranslationBlock *tb);
-/* On @cpu's thread, which has nothing to do: a millisecond of what waits for that. True if more does. */
+/* On @cpu's thread, which has nothing to do: a millisecond of what waits for that. True if there is more now. */
 bool tb_trace_idle(CPUState *cpu);
+/* And when it goes on. */
+void tb_trace_woke(void);
+/* Nothing of that while @rest: nobody looks. */
+void tb_trace_rest(bool rest);
 /* Before @cpu runs: compiles what the IT_TB_PRELOAD set says will run often. */
 void tb_trace_preload(CPUState *cpu);
 /* Copies @data, a set: an app's, before it first runs. */

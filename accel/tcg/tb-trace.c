@@ -15,7 +15,8 @@
  * memory it is. Memory is searched for a new set's pages, and a page that comes
  * later is looked up when it first runs. The blocks that ran often are compiled
  * at once: those of IT_TB_PRELOAD before the guest runs. The rest, and what a
- * later search finds, wait until the guest is idle, which costs it nothing.
+ * later search finds, wait until the guest has little to do, as on its Home
+ * screen: not between the frames of a game, and not while tb_trace_rest().
  *
  * With IT_TB_PRELOAD given a recording leaves out what that set has.
  *
@@ -24,6 +25,7 @@
  * blocks; a block u16 offset / 2 | hot << 15, u8 state.
  */
 #include "qemu/osdep.h"
+#include <math.h>
 #include "qemu/bitops.h"
 #include "qemu/bswap.h"
 #include "qemu/error-report.h"
@@ -41,6 +43,7 @@
 #include "exec/icount.h"
 #include "system/memory.h"
 #include "system/ramblock.h"
+#include "system/runstate.h"
 #include "accel/tcg/tb-trace.h"
 #include "tcg/tcg.h"
 #include "tb-internal.h"
@@ -92,6 +95,7 @@ static struct RAM {
 } ram[16];
 static unsigned ram_parts;
 static uint32_t ram_pages, searched;
+static bool resting;
 
 /*
  * The pages looked up already, by RAM page: that page's number << 32 | the
@@ -164,8 +168,8 @@ static void init_tables(void)
     }
 }
 
-/* Takes @data. */
-static void add_set(uint8_t *data, size_t len, bool own)
+/* Takes @data, which came from @from. */
+static void add_set(uint8_t *data, size_t len, bool own, const char *from)
 {
     size_t at = 16;
     uint32_t nstates, npages;
@@ -217,7 +221,8 @@ static void add_set(uint8_t *data, size_t len, bool own)
     searched = 0;
     return;
 bad:
-    error_report("tb-trace: not a set of blocks");
+    error_report("tb-trace: no blocks compiled ahead: %s is not a whole set in the ITBS1 format. One recorded before 2027 "
+                 "has to be made again: docs/spikes/wasm/record.sh", from);
     g_free(data);
 }
 
@@ -233,7 +238,7 @@ static void read_set(const char *variable, bool own)
         error_report("tb-trace: cannot read %s", getenv(variable));
         exit(2);
     }
-    add_set((uint8_t *)data, len, own);
+    add_set((uint8_t *)data, len, own, getenv(variable));
 }
 
 static void record(TranslationBlock *tb, uint32_t page, uint64_t hash)
@@ -375,12 +380,40 @@ static void search(uint32_t n)
     }
 }
 
+/* Of the last half second or so, how much the guest ran: below that it is not at play. */
+#define BUSY_PERCENT 10
+#define BUSY_WINDOW_NS (500 * SCALE_MS)
+
+static int64_t woke;
+
+static bool guest_is_busy(int64_t now)
+{
+    static double busy;
+    static int64_t last;
+
+    /* A moving sum: what came before counts less the longer ago it is. */
+    busy = busy * exp(-(double)(now - last) / BUSY_WINDOW_NS) + (woke ? now - woke : 0);
+    last = now;
+    woke = 0;
+    return busy > BUSY_WINDOW_NS / 100 * BUSY_PERCENT;
+}
+
+void tb_trace_woke(void)
+{
+    woke = get_clock();
+}
+
+void tb_trace_rest(bool rest)
+{
+    qatomic_set(&resting, rest);
+}
+
 bool tb_trace_idle(CPUState *cpu)
 {
     int64_t t0 = get_clock();
     bool more;
 
-    if (!pages || !g_hash_table_size(pages)) {
+    if (!pages || !g_hash_table_size(pages) || guest_is_busy(t0) || qatomic_read(&resting) || !runstate_is_running()) {
         return false;
     }
     find_all_ram(cpu);
@@ -614,7 +647,7 @@ static void add_new_set(CPUState *cpu, run_on_cpu_data arg)
     g_autofree NewSet *set = arg.host_ptr;
 
     init_tables();
-    add_set(g_memdup2(set->data, set->len), set->len, false);
+    add_set(g_memdup2(set->data, set->len), set->len, false, "the app's set");
 }
 
 void tb_trace_add(CPUState *cpu, const void *data, size_t len)

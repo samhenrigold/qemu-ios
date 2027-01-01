@@ -10,6 +10,7 @@
  * SLICE:photo-head contrib/it-media/itphoto.c range /* A bounded native | #define ROOT
  * SLICE:photo contrib/it-media/itphoto.c range typedef void *ID; | __attribute__((naked))
  * SLICE:photo-main contrib/it-media/itphoto.c range int main(int argc, char **argv) { | void *objc = dlopen
+ * SLICE:stage contrib/it-media/stage.h file
  * SLICE:sql contrib/it-media/itmedia.c range const char *sql = ml3 | ;
  * CFLAGS -lsqlite3
  */
