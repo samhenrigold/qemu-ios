@@ -197,6 +197,7 @@ CASES |= {
     "twitterfon": CASES["notes"],
     "tabs": lambda: (segment("open New Tweet", lambda: (ev("d", 297, 42), wait(100), ev("u", 297, 42), wait(1500))),
                      segment("typing", lambda: presses((KEYS * 2)[:N], hold=120, gap=280))),
+    "videos": lambda: segment("movie", lambda: (ev("d", 160, 397), wait(100), ev("u", 160, 397), wait(30000))),
     "sketchbook": lambda: segment("strokes", lambda: strokes(6, 3)),
     "beatmaker": lambda: segment("pads", lambda: presses([(320 - y, x) for y in (280, 200, 120, 40) for x in (200, 280, 360, 440)] * 4, hold=60, gap=140)),
     "pvz": lambda: segment("lawn", lambda: planting(20)),

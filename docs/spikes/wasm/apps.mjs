@@ -24,6 +24,8 @@ export class Guest {
   #hasTool = false;
   touched = -PLAYING_MS;
   streams = { last: 0, open: new Set() };  // the installs' numbers, and those not over, whose icons wait
+  downloads = 0;  // how many apps come over the line now
+  onProgram = () => {};  // told the SHA-1 of an app's executable while it is installed
   sideways = new Map();  // by an installed app's bundle, the degrees it is turned by if it starts on its side
 
   constructor() {
@@ -110,6 +112,7 @@ export class Guest {
     const name = hex(await crypto.subtle.digest('SHA-1', program)), worker = new Worker('/warm-programs.mjs', { type: 'module' });
     worker.onmessage = worker.onerror = () => worker.terminate();
     worker.postMessage(setUrl(name, 'jsonl'));
+    this.onProgram(name);
     return fetchAtMost(setUrl(name, 'tbs'), SET_MAX);
   }
 
@@ -153,13 +156,14 @@ export class Guest {
       filled = 0;
     };
     try {
+      this.downloads++;
       const ipa = await getApp((part) => {
         const percent = Math.floor(part * 100), line = new TextEncoder().encode(`% ${percent}\n`);
         if (percent === shown) return;
         shown = percent;
         sent += line.length;
         this.send('b', line);
-      });
+      }).finally(() => { this.downloads--; });
       await this.learnFacing(ipa);
       for await (const { bytes, program } of appStream(ipa, this.cpu)) {
         if (program) blocks = this.#recorded(bytes).catch(() => {});

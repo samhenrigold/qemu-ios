@@ -9,7 +9,7 @@
  * first tick that finds the machine running, so that with -icount every build
  * does the same guest work: d/m/u touch down/move/up at X,Y (in points: 320x480, an iPad 1024x768), and with
  * a digit after it that finger's (d1: the second), hd/hu Home down/up, ld/lu the
- * sleep button, +d/+u and -d/-u the volume buttons, a tilt to X degrees of roll
+ * sleep button, +d/+u and -d/-u the volume buttons, id/iu an iPhone's ring switch (d: silent), a tilt to X degrees of roll
  * and Y of pitch, s write the screen to SPIKE_SHOT-MS.ppm, q quit, p translate the IT_TB_PRELOAD set
  * (accel/tcg/tb-trace.c; without a p it is done before the machine runs).
  * Each prints a "spike-mark" line and a "spike-stat" line of translation
@@ -244,6 +244,8 @@ static void probe_input(const char *op, int x, int y)
         lis302dl_apply_attitude(accel, y, x, accel->flat_pose);
     } else if (op[0] == '+' || op[0] == '-') {
         press(op[0] == '+' ? IPOD_TOUCH_BUTTON_VOLUP : IPOD_TOUCH_BUTTON_VOLDOWN, op[1] == 'd');
+    } else if (op[0] == 'i') {
+        object_property_set_bool(qdev_get_machine(), "ring-switch", op[1] == 'd', NULL);    /* only an iPhone has it */
     } else if (op[1] > '0' && op[1] < '0' + MT_MAX_FINGERS) {
         int finger = op[1] - '0';
 
@@ -363,20 +365,20 @@ static void live_tell_guest(IPodAgent *agent)
     if (!live_tells || live_held || now < live_tells_from) {
         return;
     }
-    if ((text = ipod_agent_report(agent, now, &reported))) {
+    if (agent && (text = ipod_agent_report(agent, now, &reported))) {
         live_tell("report", text);
     }
     if ((text = guest_pb_guest_text(&copied))) {
         live_tell("copy", text);
     }
-    if (live_tells > 1 && (text = ipod_agent_take_link(agent))) {
+    if (agent && live_tells > 1 && (text = ipod_agent_take_link(agent))) {
         live_tell("link", text);
     }
     if (lcd_backlight_is_off() != dark) {     /* the last picture stays with the page */
         dark = lcd_backlight_is_off();
         live_tell("dark", g_strdup(dark ? "1" : ""));
     }
-    bool wants = ipod_agent_wants_text(agent, now);
+    bool wants = agent && ipod_agent_wants_text(agent, now);
     if (wants != wanted) {
         wanted = wants;
         live_tell("text", g_strdup(wants ? "1" : ""));
@@ -477,6 +479,8 @@ static void live_poll(void *opaque)
         } else if (e->op[0] == 'e') {
             tb_trace_save();
             probe_quit();
+        } else if (!agent && strchr("rbn", e->op[0])) {
+            g_free(e->data);
         } else if (strchr("rbngkvwzstq", e->op[0])) {
             live_agent(e, agent);
         } else {
@@ -484,7 +488,11 @@ static void live_poll(void *opaque)
         }
         qatomic_store_release(&live_got, live_got + 1);
     }
-    tb_trace_rest(live_hidden || !ipod_agent_at_rest(agent));
+    tb_trace_rest(live_hidden || (agent && !ipod_agent_at_rest(agent)));
+    if (!agent) {               /* 1.x has none */
+        live_tell_guest(NULL);
+        return;
+    }
     uint64_t taken = ipod_agent_stream_taken(agent);
     if (taken != told) {
         told = taken;

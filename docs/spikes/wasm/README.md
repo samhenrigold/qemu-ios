@@ -93,10 +93,11 @@ Sizes:
 7. Browser: `bench.py launch NAME -- node run-chrome.mjs build-wasm/qemu-system-arm.mjs` runs `page.html` in
    headless Chrome with the Node runner's command line. A server on 127.0.0.1 sends COOP and COEP and serves only
    the files the command line names. The page loads the state and boot files into MEMFS first. It fetches the NAND
-   as the guest reads it, 16 pages at a time with synchronous requests, and keeps writes in the tab.
+   as the guest reads it, with synchronous requests of 16 pages, twice as many each time it reads on, and keeps writes
+   in the tab.
 8. The NAND over a slow line: every run leaves the pages its guest read in `nand.json`. `SPIKE_NAND=FILE` fetches those
-   in the background from the start, and the run adds its own; give it two or three runs of a scene, for no two read
-   the same. `NET=50:20` serves the NAND with a 50 ms round trip at 20 Mbit/s.
+   in the background once the saved state is there, and the run adds its own; give it two or three runs of a scene, for no
+   two read the same. `NET=50:20` serves the NAND with a 50 ms round trip at 20 Mbit/s.
 
 ## The wasm TCG backend (qemu-wasm)
 
@@ -182,7 +183,9 @@ from.
   (`IT_TB_PRELOAD`), a set for each app beside it, and those of saved states. A page of code is found by its address and
   content, so a set is good for any device state. The page asks for `/sets/SHA1.tbs`, by the SHA-1 of the app's executable
   (`SETS=DIR`), and for `SHA1.jsonl`, its WebGL programs, and hands the blocks over once the app is installed: what is in memory is then compiled while the iPod has nothing
-  to do and the page is seen, before the app is opened. Files from before 2027 do not load, and the log says so.
+  to do and the page is seen, before the app is opened. `SHA1.nand.json` names the pages of the system that the app reads:
+  they are fetched while it is installed, those of Home's list (`SPIKE_NAND`, which play.sh passes) before that, and neither
+  while an app downloads. A list fits only the NAND it was recorded with. Files from before 2027 do not load, and the log says so.
 
 ## Sound
 
@@ -219,13 +222,24 @@ three reloads, and as much a minute later. iOS ends a page at 2 GB. So that load
 Cross-Origin-Opener-Policy: each way is then another browsing context group, for which WebKit takes a new process, and the
 old one ends. A site has to serve such a page too, without that header. It keeps the address's fragment.
 
+## Devices
+
+`play.sh BUILD devices` serves every prepared device from one port, with machine.py's description of each. devices.mjs has the
+choice: `#device=n18ap-9B206` in the address shows that one, without it the first is shown (the iPod touch 2G with 3.1.3).
+Another device is a new page, through /again. `#open=BUNDLE` and `#q=SEARCH` go with it.
+- A device without an App Store (1.0, 1.1.4) has no list. A search goes on with what only another device here runs, and its
+  button switches there.
+- What a device lacks is not offered: typing, files, volume, shake.
+- To add one: a saved state NAME-home as save-home.py makes it, its board in machine.py, and a body in controls.mjs (BODIES)
+  and archive.css, or none.
+
 ## Controls
 
 controls.mjs is the iPod in the visitor's hands.
 - Up to five fingers touch. On a computer the trackpad's pinch is two fingers around the pointer (also the mouse's wheel
   with Ctrl), and its scroll is one finger that drags: the browser doesn't tell when the fingers leave, so ever smaller
   steps at speed count as that, and the guest's own inertia takes over.
-- H is Home, L sleep, + and - the volume, S a shake, the arrow keys tilt, R turns. A phone is
+- H is Home, L sleep, + and - the volume, S a shake, the arrow keys tilt, R turns. The first iPhone has its ring switch. A phone is
   tilted and shaken itself: the iPod reads what the phone's accelerometer does, and a shake as one that 3.1.3 takes.
 - With a mouse and enough room the iPod is drawn around its picture, and its own buttons work. Otherwise Home stands below
   or beside it and the rest is behind the button with three dots, where the screenshot is too.

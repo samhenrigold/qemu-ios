@@ -1,7 +1,10 @@
 // The iPod between visits, in the browser's private files; nothing of it leaves the browser. Two files take turns, each a
 // description and then the memory, the devices, the GL bridge's pictures and the NOR of one moment. What the NAND held goes
-// to the end of two logs, the page's and its controller's (spike-keep.c), each time only what was written since. A description is written last, and names all that belongs to it: what was
-// cut short leaves the one before. It only fits the build and the saved state that IDENTITY names.
+// to the end of two logs, the page's and its controller's (spike-keep.c), each time only what was written since. A
+// description is written last, and names all that belongs to it: what was cut short leaves the one before. It only fits the
+// build and the saved state that IDENTITY names.
+import { kindOf, leaving } from './devices.mjs';
+
 const SLOTS = ['kept-0', 'kept-1'];
 const LOGS = { nand: ['kept-nand-0', 'kept-nand-1'], phys: ['kept-phys-0', 'kept-phys-1'] };
 const HEAD = 256 << 10, MOST_CHUNKS = 400;  // bytes of a description, and the chunks of a log it always has room for
@@ -229,6 +232,7 @@ export function readOps(blocks) {
 // never changed, only replaced.
 function keeper({ guest, M, FS, withOps, nand, blank, nor, identity, kept, log }) {
   const worker = new Worker(`/keep.mjs#${device.id}`, { type: 'module', name: 'keep' }), tell = (message, ...given) => worker.postMessage(message, given);
+  const waiting = [];
   let after = kept?.at, busy = false, again = false, ended = false, sizes, files, pages;
   const give = (step, name) => (bytes) => {
     sizes[name] = (sizes[name] ?? 0) + bytes.length;
@@ -260,6 +264,7 @@ function keeper({ guest, M, FS, withOps, nand, blank, nor, identity, kept, log }
     if (data.error) log(`page: not kept: ${data.error}`);
     else log(`page: kept ${(data.bytes / 1e6).toFixed(1)} MB in ${data.ms.toFixed(0)} ms, the NAND's logs are ${(data.logged / 1e6).toFixed(1)} MB in ${data.chunks}`);
     if (again || retry) save();
+    if (!busy) for (const done of waiting.splice(0)) done();
   };
   // COUNT pages of memory as spike-keep.c lists them AT; 0: the emulator could not.
   M.onKept = (at, count) => {
@@ -282,6 +287,7 @@ function keeper({ guest, M, FS, withOps, nand, blank, nor, identity, kept, log }
   };
   return {
     save,
+    saved: () => new Promise((done) => (busy ? waiting.push(done) : done())),
     erase() {
       ended = true;
       return new Promise((done, fail) => {
@@ -297,6 +303,7 @@ function keeper({ guest, M, FS, withOps, nand, blank, nor, identity, kept, log }
 }
 
 const HOME_MS = 3500;  // from a press of Home until it is at rest
+const LEAVE_MS = 2000;  // at most, for a save before another device is shown
 const REST_MS = 5000;  // after the last touch
 const KEPT_MS = 60_000;  // between two saves while the page is in sight, for a phone's storage and battery
 
@@ -305,13 +312,17 @@ const KEPT_MS = 60_000;  // between two saves while the page is in sight, for a 
 // something and rests, unless there is sound, which would stutter.
 export function keepIpod(guest, options) {
   if (options.kept) guest.goOn(options.kept.streams).catch((e) => options.log(`page: ${e.stack}`));
-  const { save, erase } = keeper({ guest, ...options });
+  const { save, saved, erase } = keeper({ guest, ...options });
   let last = -KEPT_MS;
   const keep = () => {
     last = performance.now();
     save();
   };
   document.addEventListener('visibilitychange', () => { if (document.hidden) keep(); });
+  leaving.first = () => {
+    keep();
+    return Promise.race([saved(), new Promise((done) => setTimeout(done, LEAVE_MS))]);
+  };
   const atHome = () => setTimeout(() => {
     if (!guest.playing() && !document.hidden && performance.now() - last > KEPT_MS) keep();
   }, HOME_MS);
@@ -324,7 +335,7 @@ export function keepIpod(guest, options) {
 }
 
 export function eraseButton(erase) {
-  const [name] = device.name.split(' '), button = Object.assign(document.createElement('button'), { id: 'erase', textContent: `Erase ${name}` });
+  const name = kindOf(device), button = Object.assign(document.createElement('button'), { id: 'erase', textContent: `Erase ${name}` });
   button.onclick = async () => {
     if (!confirm(`Erase all apps, notes and other data on this ${name}?`)) return;
     await erase();

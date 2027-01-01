@@ -9,9 +9,12 @@
 // FILE. CHROME_SECS (900) is the time limit.
 // SERVE=PORT only serves the page there, for a browser of your own, until it is stopped (play.sh).
 // DEVICE=FILE describes the device to the page (machine.py, which run.sh calls).
+// DEVICES=FILE,FILE... serves several, each as DESCRIBE=FILE wrote it instead of serving it: the page shows the first, or the one
+//   its address names (devices.mjs). play.sh devices does both.
 // APPS=FILE lists apps beside the iPod, to be installed while it runs (IT_INSTALL: contrib/it-install's build), as JSON:
 //   [{ name, bundle, size, sha1, file, icon? }, or { name, copy } for legacystore.app's copy of that number]
-// SETS=DIR has what was recorded for apps, SHA1-OF-THE-EXECUTABLE.tbs and .jsonl (sets.mjs).
+// SETS=DIR has what was recorded for apps, SHA1-OF-THE-EXECUTABLE.tbs, .jsonl and .nand.json (sets.mjs). The last is a device's own,
+//   from the SETS that DESCRIBE was given.
 // ARCHIVE=ORIGIN lists all of legacystore.app's apps, from there or from a copy of the site. A copy at http: is asked through
 //   this server, as /archive/: a phone could not reach it. SYMBOLS=FILE: symbols.py's output, to check an app against
 //   (default: the device's install.symbols).
@@ -30,25 +33,30 @@ const chromeFlags = argv.splice(0, argv.findIndex((a) => !a.startsWith('--')));
 const [modPath, ...args] = argv;
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(SPIKE|IT)_/.test(k)));
 
-const files = [], paged = {}, dirs = new Set();
-const state = args[args.indexOf('-incoming') + 1]?.match(/^file:(.*)/)?.[1];
-for (const p of new Set([...args, ...Object.values(env)].flatMap((a) => a.split(/[,=:]/)).filter((a) => a.startsWith('/')))) {
-  const isDir = fs.statSync(p, { throwIfNoEntry: false })?.isDirectory();
-  dirs.add(isDir ? p : path.dirname(p));
-  for (const f of isDir ? fs.readdirSync(p).map((n) => path.join(p, n)) : [p]) {
-    if (!fs.existsSync(f)) continue;
-    if (f.endsWith('.pages')) paged[f] = fs.statSync(f).size;
-    else if (f !== state && f !== env.SPIKE_NAND) files.push(f);
+function describe() {
+  const files = [], paged = {}, dirs = new Set();
+  const state = args[args.indexOf('-incoming') + 1]?.match(/^file:(.*)/)?.[1];
+  for (const p of new Set([...args, ...Object.values(env)].flatMap((a) => a.split(/[,=:]/)).filter((a) => a.startsWith('/')))) {
+    const isDir = fs.statSync(p, { throwIfNoEntry: false })?.isDirectory();
+    dirs.add(isDir ? p : path.dirname(p));
+    for (const f of isDir ? fs.readdirSync(p).map((n) => path.join(p, n)) : [p]) {
+      if (!fs.existsSync(f)) continue;
+      if (f.endsWith('.pages')) paged[f] = fs.statSync(f).size;
+      else if (f !== state && f !== env.SPIKE_NAND) files.push(f);
+    }
   }
+  const apps = process.env.APPS && JSON.parse(fs.readFileSync(process.env.APPS)), device = JSON.parse(fs.readFileSync(process.env.DEVICE));
+  const symbols = process.env.SYMBOLS ?? device.install?.symbols;
+  return { device, symbols, sets: process.env.SETS, apps, args, env, files, paged, state, stateSize: state && fs.statSync(state).size, dirs: [...dirs] };
 }
-const apps = process.env.APPS && JSON.parse(fs.readFileSync(process.env.APPS));
-const device = JSON.parse(fs.readFileSync(process.env.DEVICE)), PAGE = device.nandPage;
-const site = process.env.ARCHIVE, through = site?.startsWith('http:'),
-  symbolsFile = process.env.SYMBOLS ?? device.install?.symbols, symbols = symbolsFile && '/symbols.txt';
-// What a kept iPod (keep.mjs) has to come from: this build and this saved state, by what is in them, so that a copy does.
-const identity = [path.join(path.dirname(path.resolve(modPath)), 'qemu-system-arm.wasm'), ...(state ? [state] : [])].reduce((hash, file) => hash.update(fs.readFileSync(file)), crypto.createHash('sha256')).digest('hex');
-const manifest = JSON.stringify({ device, identity, archive: through ? '/archive' : site, symbols, apps, args, env, files, paged, state, stateSize: state && fs.statSync(state).size, dirs: [...dirs] });
-const here = import.meta.dirname, build = path.dirname(path.resolve(modPath));
+if (process.env.DESCRIBE) {
+  fs.writeFileSync(process.env.DESCRIBE, JSON.stringify(describe()));
+  process.exit();
+}
+const site = process.env.ARCHIVE, through = site?.startsWith('http:');
+const served = process.env.DEVICES ? process.env.DEVICES.split(',').map((f) => JSON.parse(fs.readFileSync(f))) : [describe()];
+const devices = served.map(({ device: { id, name, os, install } }) => ({ id, name, os, install: install && { device: install.device, os: install.os } }));
+const shot = served[0].env.SPIKE_SHOT, here = import.meta.dirname, build = path.dirname(path.resolve(modPath));
 const routes = new Map([
   ['/', path.join(here, 'page.html')],
   ['/paged-file.mjs', path.join(here, 'paged-file.mjs')],
@@ -62,21 +70,28 @@ const routes = new Map([
   ['/warm-programs.mjs', path.join(here, 'warm-programs.mjs')],
   ['/archive.mjs', path.join(here, 'archive.mjs')],
   ['/archive.css', path.join(here, 'archive.css')],
-  ...(symbols ? [[symbols, symbolsFile]] : []),
+  ['/devices.mjs', path.join(here, 'devices.mjs')],
   ['/watch.mjs', path.join(here, 'watch.mjs')],
   ['/audio-worklet.mjs', path.join(here, 'audio-worklet.mjs')],
   ['/qemu-system-arm.js', path.join(build, 'qemu-system-arm.js')],
   ['/qemu-system-arm.wasm', path.join(build, 'qemu-system-arm.wasm')],
-  ...[...files, ...(state ? [state] : []), ...(env.SPIKE_NAND ? [env.SPIKE_NAND] : []), ...(apps || []).flatMap((a) => [a.file, a.icon]).filter(Boolean)].map((f) => [`/f${f}`, f]),
+  ...served.flatMap(({ files, state, env, apps }) => [...files, state, env.SPIKE_NAND, ...(apps || []).flatMap((a) => [a.file, a.icon])].filter(Boolean)).map((f) => [`/f${f}`, f]),
 ]);
-// The NAND in the order of paged-file.mjs, as a site would serve it from one file; and only the pages of SPIKE_NAND.
+// What a kept device (keep.mjs) has to come from: this build and its saved state, by what is in them, so that a copy does.
+const identity = ({ state }) => [path.join(build, 'qemu-system-arm.wasm'), ...(state ? [state] : [])].reduce((hash, file) => hash.update(fs.readFileSync(file)), crypto.createHash('sha256')).digest('hex');
+// The NAND in the order of paged-file.mjs, as a site would serve it from one file.
 // NET=MS:MBIT serves it as over a line with that round trip and speed.
-const chips = Object.entries(paged).map(([f, size]) => ({ fd: fs.openSync(f), pages: size / PAGE }));
-const ahead = env.SPIKE_NAND ? JSON.parse(fs.readFileSync(env.SPIKE_NAND)) : [];
+for (const d of served) {
+  const symbols = d.symbols && `/${d.device.id}/symbols.txt`;
+  if (symbols) routes.set(symbols, d.symbols);
+  if (process.env.SPIKE_KEEP) d.env.SPIKE_KEEP = process.env.SPIKE_KEEP;
+  d.manifest = JSON.stringify({ ...d, identity: identity(d), symbols, devices, archive: through ? '/archive' : site });
+  d.chips = Object.entries(d.paged).map(([f, size]) => ({ fd: fs.openSync(f), pages: size / d.device.nandPage }));
+}
 const [roundTrip, mbit] = (process.env.NET ?? '0:Infinity').split(':').map(Number);
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 let lineFree = 0;
-function readPages(count, placeAt) {
+function readPages({ chips, device: { nandPage: PAGE } }, count, placeAt) {
   const run = Buffer.alloc(count * PAGE);
   for (let i = 0; i < count; i++) {
     const [chip, page] = pageAt(chips.length, placeAt(i));
@@ -84,10 +99,10 @@ function readPages(count, placeAt) {
   }
   return run;
 }
-async function sendPages(res, count, placeAt) {
+async function sendPages(d, res, first, count) {
   if (roundTrip) await wait(roundTrip);
   for (let i = 0; i < count && !res.destroyed; i += RUN) {
-    const run = readPages(Math.min(RUN, count - i), (at) => placeAt(i + at));
+    const run = readPages(d, Math.min(RUN, count - i), (at) => first + i + at);
     lineFree = Math.max(lineFree, performance.now()) + run.length * 8 / mbit / 1000;
     if (lineFree > performance.now()) await wait(lineFree - performance.now());
     res.write(run);
@@ -136,32 +151,34 @@ const server = http.createServer(async (req, res) => {
     if (!body) return;  // the page went away while it sent this
     res.end();
     if (url === '/log') process.stderr.write(body);
-    if (url.startsWith('/save/')) fs.writeFileSync(path.join(path.dirname(env.SPIKE_SHOT), path.basename(url)), body);
-    if (url === '/shot') fs.writeFileSync(env.SPIKE_SHOT.replace(/\.ppm$/, '') + '.png', body);
+    if (url.startsWith('/save/')) fs.writeFileSync(path.join(path.dirname(shot), path.basename(url)), body);
+    if (url === '/shot') fs.writeFileSync(shot.replace(/\.ppm$/, '') + '.png', body);
     if (url === '/done' && !process.env.SERVE) {
       ended = Number(body);
       setTimeout(stop, 5000, ended).unref();  // a page that failed stays
     }
     return;
   }
-  if (url === '/manifest.json') return res.end(manifest);
+  const [, id, asked] = /^\/(?:([\w-]+)\/)?(manifest\.json|nand)$/.exec(url) ?? [];
+  const d = id ? served.find(({ device }) => device.id === id) : served[0];
+  if (asked && !d) return res.writeHead(404).end();
+  if (asked === 'manifest.json') return res.end(d.manifest);
   if (url === '/alive' && !process.env.SERVE) {
     res.on('close', () => ended ?? stop(1, 'the page died'));
     return res.writeHead(200).flushHeaders();
   }
   const range = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? '');
-  if (url === '/nand') {
+  if (asked === 'nand') {
+    const { chips, device: { nandPage: PAGE } } = d;
     const total = chips.length * chips[0].pages * PAGE, [start, end] = [Number(range[1]), Number(range[2]) + 1];
     const first = Math.floor(start / PAGE), count = Math.ceil(end / PAGE) - first;
     res.writeHead(206, { 'Content-Length': end - start, 'Content-Range': `${range[0].replace('=', ' ')}/${total}` });
-    if (end - start < count * PAGE) return res.end(readPages(count, (i) => first + i).subarray(start - first * PAGE, end - first * PAGE));
-    return sendPages(res, count, (i) => first + i);
+    if (end - start < count * PAGE) return res.end(readPages(d, count, (i) => first + i).subarray(start - first * PAGE, end - first * PAGE));
+    return sendPages(d, res, first, count);
   }
-  if (url === '/nand-ahead') {
-    res.writeHead(200, { 'Content-Length': ahead.length * PAGE });
-    return sendPages(res, ahead.length, (i) => ahead[i]);
-  }
-  const set = process.env.SETS && /^\/sets\/[0-9a-f]{40}\.(tbs|jsonl)$/.test(url) && path.join(process.env.SETS, path.basename(url));
+  const [, of, list] = /^\/([\w-]+)\/sets\/([0-9a-f]{40}\.nand\.json)$/.exec(url) ?? [], lists = served.find(({ device }) => device.id === of)?.sets;
+  const set = list ? lists && path.join(lists, list)
+    : process.env.SETS && /^\/sets\/[0-9a-f]{40}\.(tbs|jsonl)$/.test(url) && path.join(process.env.SETS, path.basename(url));
   const file = set || routes.get(url);
   if (!file || !fs.existsSync(file)) return res.writeHead(404).end();
   const size = fs.statSync(file).size;

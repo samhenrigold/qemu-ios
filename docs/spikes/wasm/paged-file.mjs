@@ -1,5 +1,6 @@
 // The NAND, too big to load: a run of pages is fetched the first time one of them is read, and writes stay in memory.
-export const RUN = 16;  // pages that come at a time
+export const RUN = 16;  // pages that come at a time,
+const LONGEST = 256;  // and twice as many each time the guest reads on from there
 
 // The guest's pages go round the chips, a page of each, first in one block and then in the next. The NAND is served in
 // that order, so that what the guest reads in a row is one range: a page's place in it, and what is at a place.
@@ -34,12 +35,18 @@ export class Nand {
   written = new Map();
   held = new Map();  // the least recently used first
   unsaved = new Set();  // the places written since the last save (keep.mjs)
-  read = new Set();  // every place the guest read, in order
+  read = new Set();  // every place the guest read that it had not written, in order
+  next = Infinity;  // where the last run ended, and how long it was
+  run = RUN;
 
-  // fetchRun(place) returns the RUN pages from there; LIMIT is how many pages that were not written are kept; BYTES is a
+  // fetchRun(place, count) returns the pages from there; LIMIT is how many pages that were not written are kept; BYTES is a
   // page's size with the spare after it, which is the device's.
   constructor(chips, size, limit, fetchRun, bytes) {
     Object.assign(this, { chips, size, limit, fetchRun, bytes, erased: new Uint8Array(bytes) });
+  }
+
+  lacks(place) {
+    return !this.written.has(place) && !this.held.has(place);
   }
 
   hold(place, page) {
@@ -52,9 +59,12 @@ export class Nand {
     let page = this.written.get(place);
     if (page) return page;
     if (!this.held.has(place)) {
-      const first = place - place % RUN, run = this.fetchRun(first);
-      for (let i = 0; i < RUN; i++) {
-        if (!this.held.has(first + i)) this.hold(first + i, run.slice(i * this.bytes, (i + 1) * this.bytes));
+      const first = place - place % RUN, goesOn = first >= this.next && first < this.next + this.run;
+      this.run = goesOn ? Math.min(this.run * 2, LONGEST, this.limit, this.chips * this.size / this.bytes - first) : RUN;
+      this.next = first + this.run;
+      const run = this.fetchRun(first, this.run);
+      for (let i = 0; i < this.run; i++) {
+        if (this.lacks(first + i)) this.hold(first + i, run.slice(i * this.bytes, (i + 1) * this.bytes));
       }
     }
     page = this.held.get(place);
@@ -76,7 +86,7 @@ export class Nand {
     return {
       read: (stream, buffer, offset, length, position) =>
         transfer(position, length, (place, at, n, done) => {
-          this.read.add(place);
+          if (!this.written.has(place)) this.read.add(place);
           buffer.set(this.page(place).subarray(at, at + n), offset + done);
         }),
       write: (stream, buffer, offset, length, position) =>
@@ -93,6 +103,67 @@ export class Nand {
           this.unsaved.add(place);
         }),
     };
+  }
+}
+
+const TOGETHER = 64, GAP = 8, AT_ONCE = 3;  // pages in one request, pages between two worth fetching with them, and requests
+const LIST_PAGES = 8192;
+export const LIST_MAX = 128 << 10;
+
+// The places a list names, a hint from a network, of a NAND with that many pages.
+export function placesIn(text, pages) {
+  const list = JSON.parse(text);
+  return Array.isArray(list) ? [...new Set(list.filter((p) => Number.isInteger(p) && p >= 0 && p < pages))].slice(0, LIST_PAGES) : [];
+}
+
+// Fetches recorded places before the guest reads them. fetchPages(first, count) promises their bytes; while busy() says so,
+// nothing more is asked for.
+export class Ahead {
+  #ranges = [];
+  #asked = 0;
+
+  constructor(nand, fetchPages, busy) {
+    Object.assign(this, { nand, fetchPages, busy });
+  }
+
+  // Before those of earlier lists, and in the order the guest read them.
+  add(places) {
+    const ranges = [], order = new Map(places.map((p, i) => [p, i]));
+    for (const place of places.filter((p) => this.nand.lacks(p)).sort((a, b) => a - b)) {
+      const last = ranges.at(-1);
+      if (last && place - last.at(-1) <= GAP && place - last[0] < TOGETHER) last.push(place);
+      else ranges.push([place]);
+    }
+    const first = (range) => Math.min(...range.map((p) => order.get(p)));
+    this.#ranges.unshift(...ranges.map((range) => [first(range), range]).sort((a, b) => a[0] - b[0]).map(([, range]) => range));
+    const asking = [];
+    for (let i = this.#asked; i < AT_ONCE; i++) asking.push(this.#ask());
+    return Promise.all(asking);
+  }
+
+  async #ask() {
+    this.#asked++;
+    try {
+      while (this.#ranges.length) {
+        if (this.busy()) {
+          await new Promise((done) => setTimeout(done, 200));
+          continue;
+        }
+        const size = this.nand.bytes, range = this.#ranges.shift().filter((p) => this.nand.lacks(p)), count = range.at(-1) + 1 - range[0];
+        if (!range.length) continue;
+        const bytes = await this.fetchPages(range[0], count);
+        if (bytes.length !== count * size) throw new Error(`${bytes.length} bytes of ${count} pages`);
+        for (const place of range) {
+          const at = (place - range[0]) * size;
+          if (this.nand.lacks(place)) this.nand.hold(place, bytes.slice(at, at + size));
+        }
+      }
+    } catch (e) {
+      this.#ranges = [];
+      throw e;
+    } finally {
+      this.#asked--;
+    }
   }
 }
 
