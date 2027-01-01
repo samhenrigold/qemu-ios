@@ -235,7 +235,55 @@ static int agent_statusbarget(const char *args)
     return 0;
 }
 
-#define AG_HELLO "it_agent v7\nops ping exec spawn sync put putpart get getrange chown unlink settime " \
+/* `preference DOMAIN KEY`, the body a property list: an array holding the key's new value, or an empty one to remove
+ * it. Mobile's own domain, through cfprefsd, which from 8.0 holds every domain and writes its file whole, so a change
+ * to the file under it is lost or never seen. Replies "1" when that changed the value, "0" when it was so already.
+ * -ENOSYS before 8.0, which runs no cfprefsd: there the host writes the file. v8 */
+static int agent_preference(const char *args, const char *body, unsigned body_len)
+{
+    char domain[256];
+    const char *key = strchr(args, ' ');
+    if (!key || key == args || !key[1] || key - args >= sizeof(domain)) return -EINVAL;
+    memcpy(domain, args, key - args);
+    domain[key++ - args] = 0;
+    void *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", 2);
+    /* 8.0's is 1140.1, 7.1's 847. Positive doubles compare as their bits do. */
+    const long long *version = cf ? dlsym(cf, "kCFCoreFoundationVersionNumber") : 0;
+    if (!version || *version < 0x4091D00000000000LL) return -ENOSYS;
+    void *(*string)(void *, const char *, unsigned) = dlsym(cf, "CFStringCreateWithCString");
+    void *(*data)(void *, const void *, long) = dlsym(cf, "CFDataCreate");
+    void *(*plist)(void *, void *, unsigned long, void **) = dlsym(cf, "CFPropertyListCreateFromXMLData");
+    long (*count)(void *) = dlsym(cf, "CFArrayGetCount");
+    void *(*at)(void *, long) = dlsym(cf, "CFArrayGetValueAtIndex");
+    void *(*get)(void *, void *, void *, void *) = dlsym(cf, "CFPreferencesCopyValue");
+    void (*set)(void *, void *, void *, void *, void *) = dlsym(cf, "CFPreferencesSetValue");
+    unsigned char (*sync)(void *, void *, void *) = dlsym(cf, "CFPreferencesSynchronize");
+    unsigned char (*equal)(void *, void *) = dlsym(cf, "CFEqual");
+    void (*release)(void *) = dlsym(cf, "CFRelease");
+    void **host = dlsym(cf, "kCFPreferencesAnyHost");
+    if (!string || !data || !plist || !count || !at || !get || !set || !sync || !equal || !release || !host) return -ENOSYS;
+    void *bytes = data(0, body, body_len), *array = bytes ? plist(0, bytes, 0, 0) : 0;
+    if (bytes) release(bytes);
+    if (!array) return -EINVAL;
+    void *value = count(array) ? at(array, 0) : 0;
+    void *app = string(0, domain, 0x08000100), *name = string(0, key, 0x08000100), *user = string(0, "mobile", 0x08000100);
+    void *old = get(name, app, user, *host);
+    int changed = old ? !value || !equal(old, value) : value != 0, status = 0;
+    if (changed) {
+        set(name, value, app, user, *host);
+        if (!sync(app, user, *host)) status = -EIO;
+    }
+    if (old) release(old);
+    release(user);
+    release(name);
+    release(app);
+    release(array);
+    ag_response[0] = '0' + changed;
+    ag_response_len = 1;
+    return status;
+}
+
+#define AG_HELLO "it_agent v8\nops ping exec spawn signal preference sync put putpart get getrange chown unlink settime " \
     "launch frontmost lockstatus orientation dlicon halt type backspace uidump cadebug statusbar statusbarget\n"
 
 static void agent_dispatch(unsigned size)
@@ -264,6 +312,17 @@ static void agent_dispatch(unsigned size)
         status = agent_spawn((char *)body, body_len);
         if (!status) return;
         status = -status;
+    } else if (!strcmp(op, "signal")) {
+        /* `number name`: kill(2) the process with that command name. 9.x and 10.x ship no launchctl to stop a job
+         * with; launchd brings a daemon back as after any other end. v8 */
+        char *name;
+        long number = strtol(args, &name, 10);
+        int pid = number > 0 && *name == ' ' ? process_id(name + 1) : 0;
+        if (number <= 0 || *name != ' ') status = -EINVAL;
+        else if (!pid) status = -ESRCH;
+        else if (kill(pid, number)) status = -errno;
+    } else if (!strcmp(op, "preference")) {
+        status = agent_preference(args, body, body_len);
     } else if (!strcmp(op, "sync")) {
         sync();
     } else if (!strcmp(op, "type") || !strcmp(op, "backspace") || !strcmp(op, "uidump")) {
