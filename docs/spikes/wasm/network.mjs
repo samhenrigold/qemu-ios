@@ -334,7 +334,7 @@ export class Network {
       reader?.cancel().catch(() => {});
       if (hasTurn && !this.#turns.length) this.#replies--;
       if (hasTurn) this.#turns.shift()?.();
-      this.log(`page: network: ${request ? `${request.method} ${request.url}` : 'not served'}: ${status}, ${size} bytes in ${(performance.now() - began).toFixed(0)} ms`);
+      this.log(`page: network: ${request ? `${request.method} ${request.url}` : `not served: ${head?.split('\r\n', 1)[0].slice(0, 100)}`}: ${status}, ${size} bytes in ${(performance.now() - began).toFixed(0)} ms`);
     }
   };
 }
