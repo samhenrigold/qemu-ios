@@ -1196,6 +1196,16 @@ static bool gles_guest_name_ok(uint32_t name)
     return name < GLES_PRIVATE_NAME;
 }
 
+/* Every texture name a guest has bound, in any share group: a guest may make up its own (GTA: Chinatown Wars binds 1993
+ * and 65535), and GL can't list them for a snapshot. */
+static GHashTable *gles_texture_names;
+
+static void gles_texture_named(GLuint name)
+{
+    if (!gles_texture_names) gles_texture_names = g_hash_table_new(g_direct_hash, g_direct_equal);
+    if (name) g_hash_table_add(gles_texture_names, GUINT_TO_POINTER(name));
+}
+
 static bool gles_guest_names(GLuint *ids, uint32_t n)
 {
     bool ok = true;
@@ -1590,6 +1600,13 @@ static int64_t gles_set_pointer(GLESArray *a, uint32_t size, uint32_t type,
     return 0;
 }
 
+/* No pointer: nothing is in the guest's first page. A zero `ptr` alone is not that: it is a legitimate offset into a
+ * bound buffer, and GTA: Chinatown Wars sets its arrays at 0 and draws from first = address / stride. */
+static bool gles_array_null(const GLESArray *a, uint32_t first, uint32_t stride)
+{
+    return !a->vbo && a->ptr + (uint64_t)first * stride < 4096;
+}
+
 /* The bytes of elements [first, first + count) of an enabled array, from its
  * buffer or read from the guest into its scratch, and its stride; NULL if it
  * has none or they cannot be had. */
@@ -1600,10 +1617,7 @@ static const uint8_t *gles_array_bytes(CPUState *cpu, GLESArray *a, uint32_t fir
     uint64_t need, off;
     const uint8_t *base;
 
-    /* A zero `ptr` is a legitimate offset into a bound buffer -- offset 0 is
-     * where geometry usually starts -- so the null-pointer guard only applies
-     * to the guest-VA case. */
-    if (!a->enabled || (!a->ptr && !a->vbo) || !count) {
+    if (!a->enabled || !count) {
         return NULL;
     }
     esz = gles_type_size(a->type) * a->size;
@@ -1611,6 +1625,9 @@ static const uint8_t *gles_array_bytes(CPUState *cpu, GLESArray *a, uint32_t fir
         return NULL;
     }
     stride = a->stride ? a->stride : esz;
+    if (gles_array_null(a, first, stride)) {
+        return NULL;
+    }
 
     if (a->vbo) {
         /*
@@ -1805,8 +1822,8 @@ static void gles_draw_sized_points(CPUState *cpu, uint32_t first,
     GLfloat saved = 1.0f;
     uint32_t i;
 
-    if ((!a->ptr && !a->vbo) || (a->type != GL_FLOAT && a->type != 0x140C)) {
-        if (a->ptr || a->vbo) gles_refuse("pointsize:type:0x%x", a->type);
+    if (gles_array_null(a, first, stride) || (a->type != GL_FLOAT && a->type != 0x140C)) {
+        if (!gles_array_null(a, first, stride)) gles_refuse("pointsize:type:0x%x", a->type);
         glDrawArrays(GL_POINTS, 0, count);
         return;
     }
@@ -6746,7 +6763,7 @@ static bool gles_es2_bind_attr(CPUState *cpu, unsigned i, uint32_t first,
     const uint8_t *base;
     GLenum type = a->type;
 
-    if (!a->enabled || (!a->ptr && !a->vbo) || !count) {
+    if (!a->enabled || !count || (esz && gles_array_null(a, first, a->stride ? a->stride : esz))) {
         return false;
     }
     if (!esz) {
@@ -8499,6 +8516,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
             return gles_reject(GL_INVALID_OPERATION);
         }
         glBindTexture(a[0], a[1]);
+        gles_texture_named(a[1]);
         return 0;
 
     case GLES_SLOT_GET_LIGHTFV:

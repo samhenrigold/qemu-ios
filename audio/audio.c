@@ -220,6 +220,9 @@ static void audio_create_pdos(Audiodev *dev)
         CASE(SPICE, spice, );
 #endif
         CASE(WAV, wav, );
+#ifdef CONFIG_AUDIO_WEBAUDIO
+        CASE(WEBAUDIO, webaudio, );
+#endif
 
     case AUDIODEV_DRIVER__MAX:
         abort();
@@ -318,6 +321,10 @@ static AudiodevPerDirectionOptions *audio_get_pdo_out(Audiodev *dev)
 #endif
     case AUDIODEV_DRIVER_WAV:
         return dev->u.wav.out;
+#ifdef CONFIG_AUDIO_WEBAUDIO
+    case AUDIODEV_DRIVER_WEBAUDIO:
+        return dev->u.webaudio.out;
+#endif
 
     case AUDIODEV_DRIVER__MAX:
         break;
@@ -377,6 +384,10 @@ static AudiodevPerDirectionOptions *audio_get_pdo_in(Audiodev *dev)
 #endif
     case AUDIODEV_DRIVER_WAV:
         return dev->u.wav.in;
+#ifdef CONFIG_AUDIO_WEBAUDIO
+    case AUDIODEV_DRIVER_WEBAUDIO:
+        return dev->u.webaudio.in;
+#endif
 
     case AUDIODEV_DRIVER__MAX:
         break;

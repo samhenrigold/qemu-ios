@@ -224,7 +224,10 @@ void qemu_call(CPUARMState *env, const struct ARMCPRegInfo *ri, uint64_t value)
         case QC_UI_READ:
         case QC_UI_WRITE:
         case QC_UI_DONE:
-        case QC_AG_UI_ROUTE: {
+        case QC_AG_UI_ROUTE:
+        case QC_AG_STREAM_READ:
+        case QC_AG_STREAM_DONE:
+        case QC_UI_LINK: {
             IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(qdev_get_machine());
             uint64_t candidate = 0;
             if (qcall.call_number == QC_AG_HELLO || qcall.call_number == QC_AG_UI_ROUTE) {

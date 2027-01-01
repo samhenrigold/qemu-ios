@@ -68,6 +68,17 @@ test('fetches only what is not there', () => {
   assert.deepEqual([...n.read], [[0, 0], [1, 300], [1, 0], [3, 129]].map((p) => placeOf(CHIPS, ...p)));
 });
 
+test('erased pages share their zeroes, and writing into one leaves the others', () => {
+  const { n, fetched } = nand(100), ops = n.ops(0), heap = new Int8Array(PAGE);
+  ops.write(null, new Int8Array(2 * PAGE), 0, 2 * PAGE, 4 * PAGE);
+  ops.write(null, new Int8Array([7]), 0, 1, 4 * PAGE + 3);
+  ops.read(null, heap, 0, PAGE, 4 * PAGE);
+  assert.deepEqual([...heap.subarray(0, 5)], [0, 0, 0, 7, 0]);
+  ops.read(null, heap, 0, PAGE, 5 * PAGE);
+  assert.ok(heap.every((b) => b === 0));
+  assert.deepEqual(fetched, []);
+});
+
 test('drains a file read in order, and refuses to go back', () => {
   const chunks = [source.slice(0, 5), source.slice(5, 5000), source.slice(5000, 5001), source.slice(5001, 9000)];
   const ops = drainOps(chunks), heap = new Int8Array(new SharedArrayBuffer(9000));

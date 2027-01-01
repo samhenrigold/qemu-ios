@@ -162,6 +162,65 @@ device in its work directory; its NAND and NOR, as a run directory, are what `FR
 `IT_TB_PRELOAD`: without them the first touch waits seconds for code the page has not compiled. An app whose music goes
 through the AMC must be saved by a build with FFmpeg, or it stays silent after the restore.
 
+## Installing apps while it runs
+
+`play.sh BUILD install` is an iPod beside a list of apps: `APPS` and `IT_INSTALL`, see run-chrome.mjs. apps.mjs downloads an
+.ipa and checks it, ipa.mjs unpacks it in the page, and contrib/it-install in the guest writes the files where installd
+only has to move them. `save-app.py ... install:IPA` does the same natively. apps.mjs's `DOWNLOAD` is where the files come
+from.
+- The requests go from the page to contrib/it-agent through `spike_send` (hw/arm/spike-probe.c); nothing waits for them.
+- What the guest writes stays in the tab's memory, a NAND page at a time (paged-file.mjs).
+- A recorded block set is good after an install for everything but the app itself and what it loads first, if it was
+  recorded from the same saved state: blocks are found by physical address.
+
+## Sound
+
+`-audio webaudio,timer-period=5000` (run.sh: `AUDIO=`) plays through the page. audio/webaudio.c overwrites a ring in shared
+memory and never waits; audio-worklet.mjs stays 25 ms behind the newest frame, starts a stream again after it ran dry,
+and jumps ahead when more than 70 ms has gathered. The browser starts the page's audio at the first tap or key; what the
+guest played before that is not caught up on. The audio context runs at the guest's 44.1 kHz, so nothing resamples it here.
+- Compressed sound: deps.sh builds FFmpeg 9.0.1's AAC, MP3 and ALAC decoders alone, LGPL 2.1 or later as configured. A
+  release has to carry COPYING.LGPLv2.1 and contrib/ffmpeg/alac-several-frames.patch. No encoder (voice memos), no H.264.
+- States: this build loads states saved without FFmpeg, and its own load in a build without FFmpeg until a compressed
+  sound has played. States of a build with a whole FFmpeg (the Mac app's) still don't load: they carry H.264 fields.
+  `AVCODEC=1 build-native.sh` has the same decoders and fields as this one.
+- `audio.py` measures it, silently: samples against the native wav backend, delay, dropouts, touch to sound. it_play.c
+  plays a file in the guest. `node --test audio-worklet.test.mjs` checks the ring's reader.
+
+## The archive
+
+`symbols.py dyld_shared_cache_armv6 > ~/Developer/ltm-scratch.noindex/wasm/archive/symbols.txt`, once, then `play.sh BUILD
+archive`: all of legacystore.app beside the iPod (archive.mjs, archive.css), and its apps install into it.
+- `ARCHIVE` is where the site is. It has to page the catalogue (`cursor=` on /api/emulator/apps), send
+  Cross-Origin-Resource-Policy with its icons, and pass downloads through (/api/emulator/ipa/ID, `IPA_PASSTHROUGH=1`).
+  A copy of it at http: is asked through run-chrome.mjs, so that a phone on the network needs only the page's address.
+- An app has to have the size and sha1 the archive lists. Then ipa.mjs refuses one that is encrypted, has no armv6 code,
+  or needs a library, class or block runtime that 3.1.3 lacks.
+- Some builds say that they run on 3.1 and need iOS 4 (Doodle Jump 3.6.1). In place of one, the newest build that asks for
+  an older iOS is installed, and its row says which version that is.
+- Installed apps come back on the next visit, without what they saved.
+
+## Loading the page again
+
+WebKit keeps the emulator's memory when its page is loaded again in the same tab: on a Mac 655, 960, 1343 and 1744 MB over
+three reloads, and as much a minute later. iOS ends a page at 2 GB. So that load goes through /again, which has no
+Cross-Origin-Opener-Policy: each way is then another browsing context group, for which WebKit takes a new process, and the
+old one ends. A site has to serve such a page too, without that header. It keeps the address's fragment.
+
+## Hooks
+
+hooks.mjs connects what is neither picture, sound, touch nor tilt. It needs IT_TYPEIN (contrib/it-agent's it_typein.dylib,
+put in the guest at the start: apps opened after that have it, SpringBoard keeps the state's), IT_REGION
+(contrib/it-region), IT_PHOTO and IT_MEDIA (contrib/it-media).
+- Typing goes to the guest while one of its fields has the focus. A computer needs nothing for it; a phone shows its
+  keyboard only for a tap, so it gets a button.
+- A copy in the guest reaches the page after the clipboard worker is up, 40 s after the guest booted.
+- `#open=com.apple.mobilesafari` in the address opens an app.
+- On a phone that tells its tilt the picture stays put. Elsewhere it turns with the app in front: first as the app's
+  Info.plist says (ipa.mjs, facing()), then as the guest reports (SBGetUIOrientation). Many games never tell the guest,
+  and some name the wrong side, so neither is enough alone. The iPod is held the same way. R turns it by hand.
+- Out of sight, the page holds the machine. A test can define document.hidden and dispatch visibilitychange.
+
 ## Recommendation
 
 **No-go for building on TCI.** About 22 guest MIPS (4% of the device, 25x slower than native) is a demo, not an

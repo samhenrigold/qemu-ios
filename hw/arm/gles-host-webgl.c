@@ -1053,6 +1053,8 @@ static uint8_t *to_rgba(unsigned base, GLsizei w, GLsizei h, GLenum fmt, GLenum 
         }
     }
     if (opaque) for (size_t i = 0; i < (size_t)w * h; i++) out[i * 4 + 3] = 255;
+    /* A state saved on the Mac holds a luminance as red alone, as desktop GL reads it back. */
+    if (base == BASE_LUMINANCE || base == BASE_LA) for (size_t i = 0; i < (size_t)w * h; i++) out[i * 4 + 1] = out[i * 4 + 2] = out[i * 4];
     return g_steal_pointer(&out);
 }
 
@@ -1203,7 +1205,11 @@ void es1_glDeleteFramebuffersOES(GLsizei n, const GLuint *names)
 GLboolean es1_glIsRenderbufferOES(GLuint name) { return named(es->group->rb, name) != NULL; }
 GLboolean es1_glIsFramebufferOES(GLuint name) { return named(es->group->fbo, name) != NULL; }
 
-static bool depth_format(GLenum f) { return f == GL_DEPTH_COMPONENT16_OES || f == GL_DEPTH_COMPONENT24_OES || f == GL_DEPTH_COMPONENT; }
+/* 0x81A7 is DEPTH_COMPONENT32, which the Mac's GL gives a guest that asks for 24 bits and a saved state then names. */
+static bool depth_format(GLenum f)
+{
+    return f == GL_DEPTH_COMPONENT16_OES || f == GL_DEPTH_COMPONENT24_OES || f == GL_DEPTH_COMPONENT || f == 0x81A7;
+}
 static bool stencil_format(GLenum f) { return f == GL_STENCIL_INDEX8_OES; }
 
 void es1_glRenderbufferStorageOES(GLenum target, GLenum format, GLsizei w, GLsizei h)

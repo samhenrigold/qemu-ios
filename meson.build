@@ -878,6 +878,7 @@ elif host_os == 'emscripten'
     emulator_link_args += ['-O' + get_option('optimization')]
   endif
   emulator_link_args += ['-Wl,--wrap=exit'] # util/oslib-posix.c
+  emulator_link_args += ['--js-library=' + meson.current_source_dir() / 'util/mailbox-wasm.js']
 endif
 
 ###############################################
@@ -2407,6 +2408,7 @@ if have_system
     'pipewire': pipewire.found(),
     'sdl': sdl.found(),
     'sndio': sndio.found(),
+    'webaudio': host_os == 'emscripten',
   }
   foreach k, v: audio_drivers_available
     config_host_data.set('CONFIG_AUDIO_' + k.to_upper(), v)
@@ -2414,7 +2416,7 @@ if have_system
 
   # Default to native drivers first, OSS second, SDL third
   audio_drivers_priority = \
-    [ 'pa', 'coreaudio', 'dsound', 'sndio', 'oss' ] + \
+    [ 'pa', 'coreaudio', 'dsound', 'sndio', 'webaudio', 'oss' ] + \
     (host_os == 'linux' ? [] : [ 'sdl' ])
   audio_drivers_default = []
   foreach k: audio_drivers_priority
