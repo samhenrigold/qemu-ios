@@ -196,6 +196,16 @@ archive`: all of legacystore.app beside the iPod (archive.mjs, archive.css), and
   A copy of it at http: is asked through run-chrome.mjs, so that a phone on the network needs only the page's address.
 - An app has to have the size and sha1 the archive lists. Then ipa.mjs refuses one that is encrypted, has no armv6 code,
   or needs a library, class or block runtime that 3.1.3 lacks.
+- Some builds say that they run on 3.1 and need iOS 4 (Doodle Jump 3.6.1). In place of one, the newest build that asks for
+  an older iOS is installed, and its row says which version that is.
+- Installed apps come back on the next visit, without what they saved.
+
+## Loading the page again
+
+WebKit keeps the emulator's memory when its page is loaded again in the same tab: on a Mac 655, 960, 1343 and 1744 MB over
+three reloads, and as much a minute later. iOS ends a page at 2 GB. So that load goes through /again, which has no
+Cross-Origin-Opener-Policy: each way is then another browsing context group, for which WebKit takes a new process, and the
+old one ends. A site has to serve such a page too, without that header.
 ## Hooks
 
 hooks.mjs connects what is neither picture, sound, touch nor tilt. It needs IT_TYPEIN (contrib/it-agent's it_typein.dylib,
