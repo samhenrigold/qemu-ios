@@ -53,7 +53,7 @@ test('nothing is made up: a city nobody knows, a hole in the forecast, a questio
 
 test('a search goes where it is answered, and nothing else of Google does', async () => {
   const get = (url) => answers(async () => new Response('there'))({ method: 'GET', url, headers: [], body: new Uint8Array() });
-  for (const url of ['http://www.google.com/search?q=caf%C3%A9+%26+co&client=safari', 'http://www.google.co.uk/search?hl=en&q=caf%C3%A9+%26+co', 'http://google.de/m/search?q=caf%C3%A9+%26+co']) {
+  for (const url of ['http://www.google.com/search?q=caf%C3%A9+%26+co&client=safari', 'http://www.google.co.uk/search?hl=en&q=caf%C3%A9+%26+co', 'http://search.google.com/search?q=caf%C3%A9+%26+co&ie=UTF-8', 'http://google.de/m/search?q=caf%C3%A9+%26+co']) {
     assert.equal((await get(url)).headers.get('location'), 'http://lite.duckduckgo.com/lite/?q=caf%C3%A9+%26+co');
   }
   for (const url of ['http://www.google.com/', 'http://www.google.com/search?tbm=isch&q=a', 'http://www.google.com/searchbyimage?q=a', 'http://scholar.google.com/search?q=a', 'http://www.google.com.evil.test/search?q=a']) assert.equal(await (await get(url)).text(), 'there');
