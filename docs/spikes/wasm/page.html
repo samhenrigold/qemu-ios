@@ -9,12 +9,16 @@
   const leaving = type === 'reload' || (sessionStorage.ran && !came);
   sessionStorage.ran = 1;
   if (leaving) location.replace(`/again${location.hash}`);
+  const shownId = new URLSearchParams(location.hash.slice(1)).get('device'), homePicture = `${shownId ? `/${encodeURIComponent(shownId)}` : ''}/home.png`;
+  if (!leaving) new Image().src = homePicture;  // ahead of all else
 </script>
 <meta name="viewport" content="width=device-width, viewport-fit=cover">
 <style>
-  .live { margin: 0; height: 100vh; display: grid; place-items: center; background: #222; }
+  html { background: #222; }
+  .live { margin: 0; height: 100vh; display: grid; place-items: center; }
   .live canvas { image-rendering: pixelated; touch-action: none; user-select: none; }
   #screen.dark { filter: brightness(0); }
+  #screen[inert] { filter: brightness(.35); background-size: 100% 100%; }
   #coming { position: absolute; left: 50%; top: 50%; translate: -50% -50%; width: 10rem; color-scheme: dark; }
   #home, #more { display: none; }
   .live:has(#apps:not([hidden])) { grid-template-columns: 1fr 20rem; }
@@ -40,7 +44,7 @@
 <ul id="apps" hidden></ul>
 <script type="module">
 import { drainOps, fetchListed, fetchRun, Nand, PIECE, RUN } from './paged-file.mjs';
-import { claimKept, eraseButton, eraseKept, findKept, forgetOld, isThere, keepIn, keepIpod, readOps } from './keep.mjs';
+import { claimKept, eraseButton, eraseKept, findKept, forgetOld, isThere, keepIn, keepIpod, keptPicture, readOps } from './keep.mjs';
 import { Guest, listApps } from './apps.mjs';
 import { layOut, showArchive } from './archive.mjs';
 import { fitScreen, GLASS, takeControls } from './controls.mjs';
@@ -73,7 +77,7 @@ globalThis.Worker = class extends Worker {
     threads.push(this);
   }
 };
-let failure, keeps = false, loadingKept = false;
+let failure, kept = null, keeps = false, loadingKept = false;
 async function fail(text, why) {
   if (failure) return;
   failure = text;
@@ -88,7 +92,7 @@ async function fail(text, why) {
   document.getElementById('screen').hidden = document.getElementById('coming').hidden = true;
   const shown = document.getElementById('failed');
   shown.firstChild.textContent = text;
-  if (keeps) shown.append(' ', eraseButton(eraseKept));  // in case it's the kept iPod that can't go on
+  if (kept) shown.append(' ', eraseButton(eraseKept));  // in case it's the kept iPod that can't go on
   shown.hidden = false;
   log(`page: failed ${since()}: ${why}`);
   log(`page: shows "${text}"`);
@@ -116,6 +120,7 @@ if (!crossOriginIsolated || !new OffscreenCanvas(1, 1).getContext('webgl2')) {
   await new Promise(() => {});
 }
 
+const reply = fetch('/qemu-system-arm.wasm'), counted = reply.then((r) => r.clone()), emulator = WebAssembly.compileStreaming(reply);
 man = await fetchManifest();
 document.title = nameOf(man.device);
 Object.assign(GLASS, { width: man.device.screen.width, height: man.device.screen.height });
@@ -127,14 +132,52 @@ const warmed = man.env.IT_WEBGL_PROGRAMS && new Promise((done) => {
   worker.postMessage(`/f${man.env.IT_WEBGL_PROGRAMS}`);
   setTimeout(done, 10000, 'not ready');
 });
-const data = await Promise.all(man.files.map((p) => fetch(`/f${p}`).then((r) => r.arrayBuffer())));
-// How much of the saved state has come, until the guest draws from it.
-const coming = document.getElementById('coming');
+
+let lit = false, FS;
+const guest = new Guest();
+guest.cpu = man.device.cpu;
+if (man.device.body) document.body.dataset.body = man.device.body;
+keepIn(man.device);
+const canKeep = async () => navigator.storage?.getDirectory?.().then(() => true, () => false);  // not in WebKit's private browsing
+keeps = !!man.env.SPIKE_KEEP && !!await canKeep() && await claimKept();
+// The device as it will be, dimmed until its first picture is drawn over the one it was saved with.
+const coming = document.getElementById('coming'), canvas = document.getElementById('screen');
+const startsLive = (is) => {
+  for (const id of ['screen', 'shell']) document.getElementById(id).inert = !is;
+  for (const id of ['home', 'more']) document.getElementById(id).disabled = !is;
+  if (is) canvas.style.backgroundImage = '';
+};
+if (man.env.SPIKE_LIVE) {  // the page is played by hand
+  const last = keeps && await keptPicture(man.identity).catch((e) => log(`page: ${e.stack}`));
+  canvas.style.backgroundImage = `url(${last ? URL.createObjectURL(last.picture) : homePicture})`;
+  if (last?.facing) canvas.dataset.turn = last.facing.turn;
+  document.body.classList.add('live');
+  addEventListener('resize', fitScreen);
+  new ResizeObserver(() => requestAnimationFrame(fitScreen)).observe(document.body);
+  takeControls(guest, man, log);
+  startsLive(false);
+}
+if (man.archive && man.device.install) showArchive(guest, man, log, collectGarbage);
+else if (man.archive) layOut(man.device);
+
+// How much has come of all it needs to start.
+let came = 0;
+const arrived = (bytes) => { coming.value = (came += bytes) / man.bytes; };
+async function countEmulator() {
+  const reader = (await counted).body.getReader();
+  for (let part; !(part = await reader.read()).done;) arrived(part.value.length);
+}
+countEmulator().catch(() => {});  // what starts it has the same trouble, and says so
+const data = await Promise.all(man.files.map(async (p) => {
+  const bytes = await (await fetch(`/f${p}`)).arrayBuffer();
+  arrived(bytes.byteLength);
+  return bytes;
+}));
 async function fetchState(start, end) {
   const reply = await fetch(`/${man.device.id}/state/${start / PIECE}`);
   if (!reply.ok) throw new Error(`the state: ${reply.status}`);
   const piece = new Uint8Array(await reply.arrayBuffer());
-  coming.value = end / man.stateSize;
+  arrived(piece.length);
   if (end === man.stateSize) restoring = false;
   return piece;
 }
@@ -160,7 +203,7 @@ const runsOf = (id) => async (n) => {
   if (!reply.ok || file.length !== 1 + RUN * PAGE) throw new Error(`the old disk: ${reply.status}, ${file.length} bytes`);
   return file.subarray(1);
 };
-const guest = new Guest(), lineTaken = () => restoring || guest.downloads > 0;
+const lineTaken = () => restoring || guest.downloads > 0;
 // Whether there is such a list.
 async function fetchAhead(name, waits) {
   const list = `/${man.device.id}/sets/${name}.nand.json`;
@@ -221,6 +264,7 @@ function countPicture() {
   if (minute.last && gap > 100) minute.gaps.push(`${gap.toFixed(0)} ms at ${(t / 1000).toFixed(1)} s`);
   minute.last = t;
   coming.hidden = true;
+  if (canvas.inert) startsLive(true);
   minute.pictures++;
 }
 setInterval(() => {
@@ -346,14 +390,7 @@ if (warmed) {
   log(`page: WebGL ${result}; waited ${(performance.now() - t).toFixed(0)} ms for that, ${since()}`);
 }
 
-let lit = false, FS;
-guest.cpu = man.device.cpu;
-if (man.device.body) document.body.dataset.body = man.device.body;
-keepIn(man.device);
 const nor = man.files.find((p) => p.endsWith('/nor-rw.bin'));
-let kept = null;
-const canKeep = async () => navigator.storage?.getDirectory?.().then(() => true, () => false);  // not in WebKit's private browsing
-keeps = !!man.env.SPIKE_KEEP && !!await canKeep() && await claimKept();
 if (keeps) {
   const begun = performance.now();
   kept = await findKept(man.identity, nand.erased, log).catch((e) => log(`page: ${e.stack}`));
@@ -370,6 +407,9 @@ const withOps = (p, size, ops) => {
 const { default: factory } = await import('/qemu-system-arm.js');
 const M = await factory({
   arguments: man.args,
+  instantiateWasm: (imports, done) => {
+    emulator.then(async (module) => done(await WebAssembly.instantiate(module, imports), module)).catch((e) => fail(reason(`${e}`), `${e.stack}`));
+  },
   onFrame,
   onPicture,
   onAudio,
@@ -419,12 +459,8 @@ watchGuest(M);
 collectGarbage();
 guest.M = M;
 document.addEventListener('visibilitychange', () => guest.send('q', null, Number(document.hidden)));
-if (man.env.SPIKE_LIVE) {  // the page is played by hand
-  document.body.classList.add('live');
-  addEventListener('resize', fitScreen);
-  new ResizeObserver(() => requestAnimationFrame(fitScreen)).observe(document.body);
+if (man.env.SPIKE_LIVE) {
   guest.facing = kept?.facing;
-  takeControls(M, man, log);
   connect(guest, M, man, log);
   let unseen = null;
   const sayLost = async (is) => {
@@ -455,6 +491,5 @@ if (man.env.SPIKE_LIVE) {  // the page is played by hand
 }
 if (man.env.SPIKE_RECORD) import('./record.mjs').then(({ record }) => record(guest, man, log));
 else if (man.apps) listApps(guest, man, log, collectGarbage);
-if (man.archive && man.device.install) showArchive(guest, man, log, collectGarbage);
-else if (man.archive) layOut(man.device);
+guest.arrival.resolve();
 </script>
