@@ -11,6 +11,7 @@
  */
 typedef enum Doing {
     DOING_RUN, DOING_SLEEP, DOING_LOCK, DOING_GC, DOING_MODULE, DOING_GRAPHICS, DOING_SHADER,
+    DOING_VISIT,
 } Doing;
 
 enum {

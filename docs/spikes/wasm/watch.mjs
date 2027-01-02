@@ -4,7 +4,7 @@ import { COLLECT_EVERY_MS, collectGarbage } from './collect.mjs';
 // the graphics thread were doing (include/qemu/doing.h, whose numbers these are), or that the page's own thread stopped.
 // A worker, as the page's thread may be what hangs. WebKit sends a worker's requests through that thread too, so what it
 // says also goes to a file, which the next visit's watcher reads back.
-const DOING = ['runs', 'sleeps', 'waits for the BQL', 'collects garbage', 'compiles a module', 'waits for graphics', 'compiles a shader'];
+const DOING = ['runs', 'sleeps', 'waits for the BQL', 'collects garbage', 'compiles a module', 'waits for graphics', 'compiles a shader', 'visits the event loop'];
 const SLEEP = 1, CHANGES = 3, RUNS = 6, RUNNING = 7, MAIN_UNTIL = 8, INTERRUPTS = 9, BQL = 10, BQL_LINE = 11, PAGE = 12, POWER = 13;
 const SECONDS = 5;
 

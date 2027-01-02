@@ -788,7 +788,7 @@ static __thread bool jit_thread;
 static int BATCH = 64; /* IT_WASM_BATCH */
 static int BATCH_AHEAD = BATCH_MAX; /* IT_WASM_BATCH_AHEAD */
 static int MODULES = 512; /* IT_WASM_MODULES */
-static int BLOCKS = 48 * 1024; /* IT_WASM_BLOCKS: in all modules together */
+static int BLOCKS = 80 * 1024; /* IT_WASM_BLOCKS: in all modules together */
 
 /*
  * Once they are full, make_room() drops those that were not used since it last
@@ -817,16 +817,23 @@ static uintptr_t module_table_base(const struct WasmModule *m)
 static int modules_dropped; /* since the last visit to the event loop */
 static int modules_live, blocks_live;
 
-static void drop_module(struct WasmModule *m)
+static void drop_module_count(struct WasmModule *m, bool evicted)
 {
     if (m->num) {
         clear_table(module_table_base(m), m->num);
-        wasm_stats.evicted += m->num;
+        if (evicted) {
+            wasm_stats.evicted += m->num;
+        }
         blocks_live -= m->num;
         modules_live--;
         m->num = 0;
         modules_dropped++;
     }
+}
+
+static void drop_module(struct WasmModule *m)
+{
+    drop_module_count(m, true);
 }
 
 static void out8(GByteArray *b, uint8_t v)
@@ -1606,19 +1613,115 @@ static bool full(int modules_more, int blocks_more)
     return modules_live + modules_more > MODULES || blocks_live + blocks_more > BLOCKS;
 }
 
+static GByteArray *wasm_buf;
+static GArray *wasm_helpers;
+
+static void build_into_module(struct WasmModule *m, struct WasmTBHeader **tbs, int num)
+{
+    if (!wasm_buf) {
+        wasm_buf = g_byte_array_new();
+        wasm_helpers = g_array_new(false, false, sizeof(uintptr_t));
+    }
+    g_byte_array_set_size(wasm_buf, 0);
+    g_array_set_size(wasm_helpers, 0);
+    if (!run) { /* not sooner: the first TB says where its PC is */
+        run = (void *)(table_base + MODULES * BATCH_MAX);
+        build_run(wasm_buf, wasm_helpers, (uintptr_t)run);
+        instantiate_wasm(wasm_buf->data, wasm_buf->len,
+                         (uintptr_t *)wasm_helpers->data, wasm_helpers->len);
+        g_byte_array_set_size(wasm_buf, 0);
+        g_array_set_size(wasm_helpers, 0);
+    }
+    wasm_stats.functions += build_module(wasm_buf, wasm_helpers, module_table_base(m),
+                                         m->exits, m->cells, tbs, num);
+    if (getenv("IT_WASM_DUMP")) {
+        g_autofree char *path = g_strdup_printf("%s/%" PRIu64 ".wasm",
+                                                getenv("IT_WASM_DUMP"),
+                                                wasm_stats.modules);
+        dump_module(wasm_buf->data, wasm_buf->len, path);
+    }
+    instantiate_wasm(wasm_buf->data, wasm_buf->len, (uintptr_t *)wasm_helpers->data,
+                     wasm_helpers->len);
+    for (int i = 0; i < num; i++) {
+        m->tbs[i] = tbs[i];
+        m->tbs[i]->func += module_table_base(m);
+    }
+    m->num = num;
+    blocks_live += m->num;
+    modules_live++;
+    warm_module(m);
+    wasm_stats.modules++;
+    if (modules_dropped >= MODULES_PER_VISIT) {
+        modules_dropped = 0;
+        visit_due = true;
+        cpu_exit(current_cpu);
+    }
+    wasm_stats.module_bytes += wasm_buf->len;
+    wasm_stats.instantiated += m->num;
+}
+
+/*
+ * Pack surviving small modules into full ones so MODULES slots hold BLOCKS TBs
+ * instead of filling with 1..64-TB modules. Returns true if any slot was freed.
+ */
+static bool compact_small_modules(void)
+{
+    int target = MAX(MODULES / 16, 1), freed = 0;
+
+    while (freed < target) {
+        struct WasmModule *src[BATCH_MAX];
+        struct WasmTBHeader *pack[BATCH_MAX];
+        int k = 0, pack_num = 0;
+        bool used = false;
+
+        for (int i = 0; i < MODULES; i++) {
+            struct WasmModule *m = &modules[i];
+
+            if (m->num > 0 && m->num < BATCH_MAX / 2 &&
+                pack_num + m->num <= BATCH_MAX) {
+                src[k++] = m;
+                used |= m->used;
+                for (int j = 0; j < m->num; j++) {
+                    pack[pack_num++] = m->tbs[j];
+                }
+                if (pack_num == BATCH_MAX) {
+                    break;
+                }
+            }
+        }
+        if (k < 2) {
+            break;
+        }
+        for (int j = 0; j < pack_num; j++) {
+            pack[j]->func = 0;
+            pack[j]->cells = NULL;
+        }
+        for (int j = 0; j < k; j++) {
+            drop_module_count(src[j], false);
+        }
+        build_into_module(src[0], pack, pack_num);
+        src[0]->used = used;
+        freed += k - 1;
+    }
+    return freed > 0;
+}
+
 /*
  * A place for a module of @num TBs. Were the oldest to go, those compiled first,
  * which are the hottest, would be compiled again at once, and others for them. A
  * sixteenth goes at a time, as every link and the jump cache have to be filled
  * again after it; that is also what tells which modules are in use. Their TBs
- * start anew and come back only if they still run often.
+ * keep part of their count so hot ones return sooner.
  */
 static struct WasmModule *make_room(int num)
 {
     static unsigned hand;
-    bool dropped = false;
+    bool flushed = false, dropped = false;
     struct WasmModule *m;
 
+    if (modules_live + 1 > MODULES && blocks_live + num <= BLOCKS) {
+        flushed = compact_small_modules();
+    }
     while (dropped ? full(MAX(MODULES / 16, 1), num + BLOCKS / 16) : full(1, num)) {
         m = &modules[hand++ % MODULES];
         if (m->used || !m->num) {
@@ -1628,12 +1731,12 @@ static struct WasmModule *make_room(int num)
         for (int i = 0; i < m->num; i++) {
             m->tbs[i]->func = 0;
             m->tbs[i]->cells = NULL;
-            m->tbs[i]->counter = 0;
+            m->tbs[i]->counter = INSTANTIATE_NUM * 3 / 4;
         }
         drop_module(m);
         dropped = true;
     }
-    if (dropped) {
+    if (dropped || flushed) {
         for (int i = 0; i < MODULES; i++) {
             memset(modules[i].cells, 0, sizeof(modules[i].cells));
         }
@@ -1646,59 +1749,23 @@ static struct WasmModule *make_room(int num)
 
 static void instantiate_waiting(void)
 {
-    static GByteArray *wasm;
-    static GArray *helpers;
-    struct WasmModule *m = make_room(waiting_num);
     double t0 = emscripten_get_now();
     Doing before = doing(DOING_MODULE);
+    struct WasmModule *m = make_room(waiting_num);
+    int num = waiting_num;
 
-    if (!wasm) {
-        wasm = g_byte_array_new();
-        helpers = g_array_new(false, false, sizeof(uintptr_t));
-    }
-    g_byte_array_set_size(wasm, 0);
-    g_array_set_size(helpers, 0);
-    if (!run) { /* not sooner: the first TB says where its PC is */
-        run = (void *)(table_base + MODULES * BATCH_MAX);
-        build_run(wasm, helpers, (uintptr_t)run);
-        instantiate_wasm(wasm->data, wasm->len, (uintptr_t *)helpers->data, helpers->len);
-        g_byte_array_set_size(wasm, 0);
-        g_array_set_size(helpers, 0);
-    }
-    wasm_stats.functions += build_module(wasm, helpers, module_table_base(m),
-                                         m->exits, m->cells, waiting, waiting_num);
-    if (getenv("IT_WASM_DUMP")) {
-        g_autofree char *path = g_strdup_printf("%s/%" PRIu64 ".wasm",
-                                                getenv("IT_WASM_DUMP"),
-                                                wasm_stats.modules);
-        dump_module(wasm->data, wasm->len, path);
-    }
-    instantiate_wasm(wasm->data, wasm->len, (uintptr_t *)helpers->data,
-                     helpers->len);
-    for (int i = 0; i < waiting_num; i++) {
-        m->tbs[i] = waiting[i];
-        m->tbs[i]->func += module_table_base(m);
+    for (int i = 0; i < num; i++) {
         waiting[i]->queued = false;
     }
-    m->num = waiting_num;
-    blocks_live += m->num;
-    modules_live++;
     waiting_num = 0;
-    warm_module(m);
-    wasm_stats.modules++;
-    if (modules_dropped >= MODULES_PER_VISIT) {
-        modules_dropped = 0;
-        visit_due = true;
-        cpu_exit(current_cpu);
-    }
-    wasm_stats.module_bytes += wasm->len;
-    wasm_stats.instantiated += m->num;
+    build_into_module(m, waiting, num);
     wasm_stats.instantiate_ms += emscripten_get_now() - t0;
     doing(before);
 }
 
 static void enter_vcpu_loop(void *cpu)
 {
+    doing(DOING_RUN);
     bql_lock();
     vcpu_loop(cpu);
 }
@@ -1711,9 +1778,9 @@ bool tcg_wasm_leave_thread(void (*loop)(void *), CPUState *cpu)
     visit_due = false;
     vcpu_loop = loop;
     bql_unlock();
-    Doing before = doing(DOING_GC);
+    doing(DOING_GC);
     collect_garbage();
-    doing(before);
+    doing(DOING_VISIT);
     emscripten_set_timeout(enter_vcpu_loop, 0, cpu);
     return true;
 }
@@ -1802,6 +1869,14 @@ void tcg_wasm_instantiate_tb(const void *tc_ptr)
     } else if (!header->func && !header->queued && !full(1, waiting_num + 1)) {
         wait_for_module(header, BATCH_AHEAD);
     }
+}
+
+bool tcg_wasm_can_preload_home(void);
+bool tcg_wasm_can_preload_home(void)
+{
+    sync_instances();
+    return jit_thread && modules_live < MODULES / 2 &&
+           blocks_live + waiting_num < BLOCKS / 2;
 }
 
 bool tcg_wasm_tb_is_hot(const void *tc_ptr);

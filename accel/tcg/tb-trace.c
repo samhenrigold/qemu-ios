@@ -122,10 +122,12 @@ static struct {
 
 #if defined(EMSCRIPTEN) && !defined(CONFIG_TCG_INTERPRETER)
 void tcg_wasm_instantiate_tb(const void *tc_ptr);
+bool tcg_wasm_can_preload_home(void);
 bool tcg_wasm_tb_is_hot(const void *tc_ptr);
 void tcg_wasm_report(void);
 #else
 static void tcg_wasm_instantiate_tb(const void *tc_ptr) {}
+static bool tcg_wasm_can_preload_home(void) { return true; }
 static bool tcg_wasm_tb_is_hot(const void *tc_ptr) { return true; }
 static void tcg_wasm_report(void) {}
 #endif
@@ -342,7 +344,13 @@ static void do_work(CPUState *cpu, GQueue *queue)
         if (w->p->hot_at == w->at + 1) { /* look_up_page() put it in front */
             return;
         }
+        if (w->p->own && !tcg_wasm_can_preload_home()) {
+            return;
+        }
         w->p->hot_at = w->at + 1;
+    } else if (w->p->own && w->p->hot_at != w->at + 1) {
+        /* Hot blocks were skipped for room: leave looked_up clear for look_up_page(). */
+        return;
     }
     /* As in tb_trace_gen(): and then it has nothing to look up. */
     qatomic_set_mb(&looked_up[slot], ram_page << 32 | (page_of(w->p) + 1));
@@ -471,6 +479,7 @@ static void look_up_page(CPUState *cpu, TranslationBlock *tb, uint64_t hash, hwa
             translate_page(cpu, p, true, tb);
             translating = false;
             if (ram_page_host(pa / PAGE)) {
+                p->hot_at = pa / PAGE + 1;
                 add_work(&work, p, pa / PAGE);
             }
             stats.pages_ahead++;
