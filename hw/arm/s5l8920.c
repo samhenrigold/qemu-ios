@@ -564,6 +564,7 @@ static void s5l8920_i2c_create(S5L8920MachineState *s, int n)
             qdev_prop_set_uint8(DEVICE(slave), "event-count", 4);
             qdev_prop_set_uint8(DEVICE(slave), "wake-event-reg", 0x01);
             qdev_prop_set_uint8(DEVICE(slave), "shutdown-reg", 0x0d);
+            qdev_prop_set_uint8(DEVICE(slave), "restart-reg", 0x5f);
             qdev_prop_set_uint8(DEVICE(slave), "usb-status-reg", 0x05);
             if (s->board->gauge_uart >= 0) {
                 /*
@@ -583,11 +584,12 @@ static void s5l8920_i2c_create(S5L8920MachineState *s, int n)
             qdev_prop_set_uint8(DEVICE(slave), "adc-reg", 0x30);
             qdev_prop_set_uint8(DEVICE(slave), "brick-mux", 6);   /* the dock data lines, as the D1815's */
             qdev_prop_set_uint8(DEVICE(slave), "rtc-reg", 0x4c);
-            /* ponytail: the backlight is not decoded (DT backlight, SWI?);
-             * keep the panel lit by pointing the enable at a scratch byte
-             * the reset sets. Replace when the D1755 backlight is found. */
-            qdev_prop_set_uint8(DEVICE(slave), "backlight-enable-reg", 0xfe);
-            qdev_prop_set_uint8(DEVICE(slave), "backlight-enable-bit", 0x01);
+            /* The display's supply, 0x10 bit 3, and the light's own switch, 0x26 bit 0. 5.1.1 on the iPod touch 3G
+             * clears the first when it locks; 3.1.3 on the iPhone 3GS leaves that on and clears only the second.
+             * shortcut: on or off only; 0x27 looks like the level, decode it when a dimmed screen matters. */
+            qdev_prop_set_uint8(DEVICE(slave), "backlight-enable-reg", 0x10);
+            qdev_prop_set_uint8(DEVICE(slave), "backlight-enable-bit", 0x08);
+            qdev_prop_set_uint8(DEVICE(slave), "backlight-switch-reg", 0x26);
             qdev_prop_set_uint8(DEVICE(slave), "backlight-level-reg", 0);
             qdev_prop_set_uint8(DEVICE(slave), "backlight-led-reg", 0);
         }

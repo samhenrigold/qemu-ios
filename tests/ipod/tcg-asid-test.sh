@@ -21,6 +21,7 @@ j the same, TLBIASID
 kl the current ASID's code remapped, TLBIASID, then TLBIMVA
 m more ASIDs than jump caches
 nopq a global mapping kept across switches, then remapped (TLBIMVA, TLBIALL)
+6 a global mapping remapped with a TLBIASID of ASID 0 alone, as XNU does for more than 68 KB
 rst code rewritten through another mapping, in another ASID and in its own
 u ASID 1's code remapped while ASID 2 runs, TLBIALL
 v user (PL0) pages read unprivileged in two ASIDs

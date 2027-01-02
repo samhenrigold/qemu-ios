@@ -91,7 +91,7 @@ stage() {   # DIR SOURCE [NAME]
 mkdir "$OUT/guest-tools.incomplete" "$OUT/ipad-guest-tools.incomplete"
 for p in it-instprogress/sbdlicon it-halt/ithalt it-agent/it_agent it-agent/it_typein.dylib \
          it-agent/com.qemu.it-agent.plist it-status/itstatus it-media/itmedia it-media/itphoto it-proxy/itproxy \
-         it-proxy/ittrust it-orientation/itorient; do
+         it-proxy/ittrust it-orientation/itorient it-location/itlocation; do
     stage guest-tools "$C/$p"
 done
 # The iPad set, by the file names firmwarekit reads (SystemEdits.Helpers, Preparer's it_keybag).

@@ -17,6 +17,9 @@ the next reader; nothing keys on them.
 locationd picks the controller from the hardware model (`N82`, `N88` -> 82; `N90`, `K48M` -> 90; 0xbedf8,
 "Firing up GPS HW version"). The iPhone 3G (N82) would take the same path as the 3GS.
 
+Any device on iOS 5 or later, with a receiver or none, can also be told where it is: locationd has a simulated location
+of its own, which Xcode's Simulate Location uses. contrib/it-location's `itlocation` sets it from inside the guest.
+
 ## The 3GS: `+XLSR`
 
 What CLGpsController82 sends once the modem is up (`onBasebandOpened`, 0xc3306), each answered with a bare OK:

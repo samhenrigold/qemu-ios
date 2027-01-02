@@ -82,6 +82,7 @@ typedef struct Pcf50633State {
 	bool usb_cable;       // report a USB cable as present (usb_status_reg's usb_status_bits)
 	bool shutdown_armed;  // obsolete host flag; retained for snapshot wire compatibility
 	uint8_t shutdown_reg;   /* "shutdown-reg" property */
+	uint8_t restart_reg;    /* "restart-reg": the D1755's 0x5f; 0 = none */
 	uint8_t usb_status_reg, usb_status_bits;   /* "usb-status-reg"/"-bits": the cable level */
 	uint8_t battery_swi_reg, battery_swi_bits; /* "battery-swi-reg"/"-bits": the SWI line, high */
 	bool rtc_bcd;           /* "rtc-bcd": the PCF50633 calendar at 0x59 (1.x) */
@@ -92,7 +93,7 @@ typedef struct Pcf50633State {
 	uint8_t rtc_reg;        /* "rtc-reg": the 32-bit LE seconds counter */
     uint8_t gpio;          /* the "gpio" inputs' levels */
     bool exton1;           /* PCF50635 wake input level; both edges latch INT2 */
-	uint8_t backlight_enable_reg, backlight_enable_bit, backlight_level_reg, backlight_led_reg;   /* "backlight-*" */
+	uint8_t backlight_enable_reg, backlight_enable_bit, backlight_level_reg, backlight_switch_reg, backlight_led_reg;   /* "backlight-*" */
     qemu_irq irq;
     qemu_irq ap_power;     /* "ap-power" out: the AP's rails, 0 while it hibernates */
     bool ap_off;           /* hibernating: the AP is unpowered, DRAM in self-refresh */
@@ -134,6 +135,7 @@ typedef struct Pcf50633State {
  */
 #define PMU_SHUTDOWN_REG 0x0a
 #define PMU_SHUTDOWN_GO  0x01
+#define PMU_RESTART_GO   0x0b
 #define PMU_STANDBY_CMD  0x6f
 #define PMU_STANDBY_GO   0x90
 /* Power command bit 1: hibernate ("pmu go hib"). 7E18 writes 0x0a = 0x0a after

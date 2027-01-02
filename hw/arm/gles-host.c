@@ -19,6 +19,7 @@
 #include "accel/tcg/probe.h"
 #include "accel/tcg/cpu-mmu-index.h"
 #include "exec/tlb-flags.h"
+#include "exec/translation-block.h"
 #include "system/ram_addr.h"
 #include "system/ramblock.h"
 #include "system/ramlist.h"
@@ -38,6 +39,14 @@
 #else
 #define TARGET_OS_IPHONE 0
 #endif
+
+/* A texture's level as a hash table's key. Four bits up, a name from GLES_PRIVATE_NAME (bit 30) on would lose that bit and
+ * be a guest's: its deletion took the guest's texture out of the next saved state. Those go to the end of 32 bits. */
+static gpointer gles_level_key(uint32_t name, unsigned level)
+{
+    uint32_t key = name >> 30 ? (name & 0x3fffffff) + 0x0f000000 : name;
+    return GUINT_TO_POINTER(key << 4 | level);
+}
 
 #if TARGET_OS_IPHONE || defined(GLES_HOST_ANGLE)
 #define GLES_HOST_EAGL 1
@@ -5014,6 +5023,16 @@ static int64_t gles_sync_surface_1(CPUState *cpu)
     return 0;
 }
 
+/* A write through a host pointer, as a device's: code translated from these bytes goes, or the next program in the page
+ * would run what was there before. */
+static void gles_ram_written(ram_addr_t ram, unsigned len)
+{
+    if (physical_memory_range_includes_clean(ram, len, 1 << DIRTY_MEMORY_CODE)) {
+        tb_invalidate_phys_range(NULL, ram, ram + len - 1);
+    }
+    physical_memory_set_dirty_range(ram, len, DIRTY_CLIENTS_NOCODE);
+}
+
 /* Texture `texture`'s pixels into its surface's guest memory. */
 static int gles_surface_writeback(CPUState *cpu, GLuint texture, GLESSurface *s)
 {
@@ -5094,7 +5113,7 @@ static int gles_surface_writeback(CPUState *cpu, GLuint texture, GLESSurface *s)
                     WITH_RCU_READ_LOCK_GUARD() {
                         memcpy(qemu_map_ram_ptr(NULL, ram + in), src + (size_t)row * s->width + done, n);
                     }
-                    physical_memory_set_dirty_range(ram + in, n, DIRTY_CLIENTS_ALL);
+                    gles_ram_written(ram + in, n);
                     done += n;
                 }
             }
@@ -5158,7 +5177,7 @@ static int gles_surface_writeback(CPUState *cpu, GLuint texture, GLESSurface *s)
             WITH_RCU_READ_LOCK_GUARD() {
                 memcpy(qemu_map_ram_ptr(NULL, ram), src + done, n);
             }
-            physical_memory_set_dirty_range(ram, n, DIRTY_CLIENTS_ALL);
+            gles_ram_written(ram, n);
             done += n;
         }
     }
@@ -5465,6 +5484,13 @@ static char *gles_es2_fetch_glsl(const char *src)
         g_string_replace(out, "gl_LastFragData[0]", "texture2D(gles_fetch, gl_FragCoord.xy / gles_fetch_size)", 0);
     }
     return g_string_free(out, false);
+}
+
+/* Whether the program now in use reads its own target, and where its copy goes. */
+static void gles_es2_fetch_use(GLuint program)
+{
+    gh.fetch_sampler = program ? glGetUniformLocation(program, "gles_fetch") : -1;
+    gh.fetch_size = program ? glGetUniformLocation(program, "gles_fetch_size") : -1;
 }
 
 /* The framebuffer as far as the viewport reaches, for the draw about to run, on a unit past the guest's 8. */
@@ -6388,7 +6414,7 @@ static bool gles_fbo_color_size(uint32_t guest_fbo, GLint *w, GLint *h)
                                                  GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL_EXT, &level);
 #ifdef GLES_HOST_ANGLE
         GLESAngleTexMeta *m = angle_current
-            ? g_hash_table_lookup(angle_current->tex_meta, GUINT_TO_POINTER(((GLuint)name << 4) | (unsigned)level))
+            ? g_hash_table_lookup(angle_current->tex_meta, gles_level_key(name, level))
             : NULL;
         if (m) {
             *w = m->w;
@@ -6725,8 +6751,7 @@ static bool gles_es2_call(CPUState *cpu, uint32_t slot, uint32_t argc,
     }
     case 600:                                      /* gh.program set above */
         gles_es2_use_program(a[0]);
-        gh.fetch_sampler = a[0] ? glGetUniformLocation(a[0], "gles_fetch") : -1;
-        gh.fetch_size = a[0] ? glGetUniformLocation(a[0], "gles_fetch_size") : -1;
+        gles_es2_fetch_use(a[0]);
         break;
     case 601: glValidateProgram(a[0]); break;
 

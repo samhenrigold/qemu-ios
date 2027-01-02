@@ -702,7 +702,7 @@ static void snap_put_textures(SnapW *w)
             GLint wd = 0, ht = 0, ifmt = 0;
 #ifdef GLES_HOST_ANGLE
             GLESAngleTexMeta *meta = angle_current
-                ? g_hash_table_lookup(angle_current->tex_meta, GUINT_TO_POINTER((name << 4) | (unsigned)lvl))
+                ? g_hash_table_lookup(angle_current->tex_meta, gles_level_key(name, lvl))
                 : NULL;
             if (!meta || meta->w <= 0 || meta->h <= 0) break;
             wd = meta->w;
@@ -1617,7 +1617,9 @@ static bool gles_snapshot_load(const uint8_t *p, size_t n)
         h->iosurface = false;
         if (!handle) qatomic_inc(&gles_live_contexts);
         if (objects) snap_get_objects(&r);
+        s.program = gles_glsl_host(h->program);     /* the saved one is the name it had then */
         snap_apply_gl(&s);
+        gles_es2_fetch_use(s.program);
         snap_restore_queries(h);
     }
     gh_current = &gh_legacy;

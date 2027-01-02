@@ -54,7 +54,7 @@ typedef struct GLESAngleContext {
     GLuint rect[8];
     bool rect_on[8];
     GHashTable *rect_size;
-    GHashTable *tex_meta;   /* (name << 4) | lvl -> GLESAngleTexMeta*, for ES snapshot readback */
+    GHashTable *tex_meta;   /* gles_level_key -> GLESAngleTexMeta*, for ES snapshot readback */
 } *CGLContextObj;
 static EGLDisplay angle_display = EGL_NO_DISPLAY;
 static EGLConfig angle_config;
@@ -424,7 +424,7 @@ static void gles_angle_DeleteTextures(GLsizei n, const GLuint *names)
         }
         g_hash_table_remove(angle_current->rect_size, GUINT_TO_POINTER(names[i]));
         for (unsigned lvl = 0; lvl < 13; lvl++) {
-            g_hash_table_remove(angle_current->tex_meta, GUINT_TO_POINTER((names[i] << 4) | lvl));
+            g_hash_table_remove(angle_current->tex_meta, gles_level_key(names[i], lvl));
         }
     }
     glDeleteTextures(n, names);
@@ -504,7 +504,7 @@ static void gles_angle_tex_meta_set(GLenum target, GLint level, GLsizei w, GLsiz
     if (!name) return;
     GLESAngleTexMeta *m = g_new(GLESAngleTexMeta, 1);
     m->w = w; m->h = h; m->ifmt = ifmt;
-    g_hash_table_replace(angle_current->tex_meta, GUINT_TO_POINTER((name << 4) | (unsigned)level), m);
+    g_hash_table_replace(angle_current->tex_meta, gles_level_key(name, level), m);
 }
 static void gles_angle_rect_sized(GLenum target, GLint level, GLsizei w, GLsizei h)
 {

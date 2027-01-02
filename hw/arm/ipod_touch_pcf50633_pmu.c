@@ -38,9 +38,15 @@ static void pmu_trace_access(const char *what, uint8_t reg, uint8_t val)
 
 /* What the panel gets: the WLED level, only while its rail is enabled. With no
  * level register ("backlight-level-reg" 0, the 1G) the light is on/off only. */
+static bool pmu_backlight_on(Pcf50633State *s)
+{
+    return (s->regs[s->backlight_enable_reg] & s->backlight_enable_bit)
+        && (!s->backlight_switch_reg || (s->regs[s->backlight_switch_reg] & 1));
+}
+
 static void pmu_update_backlight(Pcf50633State *s)
 {
-    bool on = s->regs[s->backlight_enable_reg] & s->backlight_enable_bit;
+    bool on = pmu_backlight_on(s);
     lcd_changebrightness(!on ? 0 : s->backlight_level_reg ? s->regs[s->backlight_level_reg] : 255);
 }
 
@@ -557,10 +563,20 @@ static int pcf50633_send(I2CSlave *i2c, uint8_t data)
         pmu_trace_access("write", reg, data);
     }
 
-    if (reg == s->backlight_enable_reg || (reg && reg == s->backlight_level_reg)) {
+    if (reg == s->backlight_enable_reg || (reg && (reg == s->backlight_level_reg || reg == s->backlight_switch_reg))) {
         pmu_update_backlight(s);
     }
-    if (reg == s->shutdown_reg) {
+    if (s->restart_reg && reg == s->restart_reg) {
+        /*
+         * AppleD1755PMUWatchDogTimer's restart method (vtable +0x358, 7A341 c0389804) writes 0x0b here, its
+         * neighbor (+0x354) 0x0f / 0x0e, as the D1815's 0x7B; the kernel then spins in halt_all_cpus until it is
+         * reset. A halt with a cable attached ("pmu restarting") ends here too, after PMU_STANDBY_CMD: that one
+         * stays off. shortcut: the watchdog's own timeout is not modeled, add it if a guest relies on it.
+         */
+        if (data == PMU_RESTART_GO && !pcf50633_guest_shutdown_confirmed()) {
+            qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+        }
+    } else if (reg == s->shutdown_reg) {
         /* Native 7E18 without USB power sets bit 0, then waits forever
          * in AppleD1759PMU's "pmu go stdby" path (c05fba80-c05fbacc). */
         if (data & PMU_SHUTDOWN_GO) {
@@ -621,7 +637,7 @@ static void pcf50633_init(Object *obj)
 static int pmu_backlight_level(void *opaque)
 {
     Pcf50633State *s = opaque;
-    return s->regs[s->backlight_enable_reg] & s->backlight_enable_bit ? s->regs[s->backlight_led_reg] : 0;
+    return pmu_backlight_on(s) ? s->regs[s->backlight_led_reg] : 0;
 }
 
 static void pcf50633_reset(DeviceState *dev)
@@ -643,6 +659,9 @@ static void pcf50633_reset(DeviceState *dev)
     /* The backlight rail is on out of reset (iBoot lights its logo without
      * touching 0x10); the level is whatever the guest programs. */
     s->regs[s->backlight_enable_reg] |= s->backlight_enable_bit;
+    if (s->backlight_switch_reg) {
+        s->regs[s->backlight_switch_reg] |= 1;
+    }
     if (s->backlight_led_reg) {
         ios_backlight_register(pmu_backlight_level, s);
     }
@@ -673,6 +692,9 @@ static int pcf50633_post_load(void *opaque, int version_id)
                !isfinite(s->drain_level) || s->drain_level < 0 || s->drain_level > 100) {
         return -EINVAL;
     }
+    if (version_id < 8 && s->backlight_switch_reg) {
+        s->regs[s->backlight_switch_reg] |= 1;      /* not read then: 0 in a state saved with the screen lit */
+    }
     pmu_update_irq(opaque);
     return 0;
 }
@@ -687,7 +709,7 @@ static void pcf50633_finalize(Object *obj)
  * press outstanding restores with it still outstanding. */
 static const VMStateDescription vmstate_pcf50633 = {
     .name = "pcf50633",
-    .version_id = 7,
+    .version_id = 8,
     .minimum_version_id = 1,
     .post_load = pcf50633_post_load,
     .fields = (const VMStateField[]) {
@@ -720,6 +742,8 @@ static const Property pcf50633_properties[] = {
      * its fourth interrupt mask (writes 0xff there at start) and the
      * datasheet's OOCSHDWN at 0x0c for standby. */
     DEFINE_PROP_UINT8("shutdown-reg", Pcf50633State, shutdown_reg, PMU_SHUTDOWN_REG),
+    /* The PMU watchdog's control register, where 0x0b restarts the SoC (0: no such command). */
+    DEFINE_PROP_UINT8("restart-reg", Pcf50633State, restart_reg, 0),
     DEFINE_PROP_UINT8("usb-status-reg", Pcf50633State, usb_status_reg, PMU_PWRSRC_STATUS),
     DEFINE_PROP_UINT8("usb-status-bits", Pcf50633State, usb_status_bits, PMU_PWRSRC_USB),
     /* A PMU GPIO input read high: the battery's SWI line (none by default). */
@@ -733,6 +757,7 @@ static const Property pcf50633_properties[] = {
     DEFINE_PROP_UINT8("backlight-level-reg", Pcf50633State, backlight_level_reg, PMU_DSBL1),
     /* The LED level register reported to the host as the programmed backlight level (0: none decoded):
      * the D1759's 0x30, the PCF50633's LEDOUT 0x28. */
+    DEFINE_PROP_UINT8("backlight-switch-reg", Pcf50633State, backlight_switch_reg, 0),
     DEFINE_PROP_UINT8("backlight-led-reg", Pcf50633State, backlight_led_reg, PMU_DSBL1),
     /* The PCF50633's BCD calendar at 0x59 (1.x) instead of the D1759's counter at 0x5c. */
     DEFINE_PROP_BOOL("rtc-bcd", Pcf50633State, rtc_bcd, false),

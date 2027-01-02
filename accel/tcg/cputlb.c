@@ -493,23 +493,11 @@ void tlb_flush_switch_context(CPUState *cpu, uint64_t key)
 void tlb_flush_context(CPUState *cpu, uint64_t key)
 {
     assert_cpu_is_self(cpu);
-    switch (tcg_flush_jmp_cache_key(cpu, key)) {
-    case 1:
-        tlb_flush_by_mmuidx_async_work(cpu, RUN_ON_CPU_HOST_INT(ALL_MMUIDX_BITS |
-                                                            TLB_FLUSH_KEEP_JMP_CACHE));
-        break;
-    case 0:
-        /* another address space: only the kept index can hold any of it */
-        qemu_spin_lock(&cpu->neg.tlb.c.lock);
-        if (cpu->tlb_parked->key == key) {
-            cpu->tlb_parked->valid = false;
-        }
-        qemu_spin_unlock(&cpu->neg.tlb.c.lock);
-        break;
-    default:
-        tlb_flush(cpu);
-        break;
-    }
+    bool known = tcg_flush_jmp_cache_key(cpu, key) >= 0;
+
+    /* Global entries too: see the header. */
+    tlb_flush_by_mmuidx_async_work(cpu, RUN_ON_CPU_HOST_INT(ALL_MMUIDX_BITS |
+                                                            (known ? TLB_FLUSH_KEEP_JMP_CACHE : 0)));
 }
 
 void tlb_flush_by_mmuidx_all_cpus_synced(CPUState *src_cpu, MMUIdxMap idxmap)

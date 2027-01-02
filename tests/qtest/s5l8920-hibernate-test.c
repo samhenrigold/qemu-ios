@@ -25,6 +25,7 @@ typedef struct {
     const char *machine;
     uint8_t scratch, power, hib;    /* the suspend marker, the power command and its hibernate value */
     uint32_t ticks;                 /* the PMGR timebase's low word */
+    uint8_t restart, halt;          /* where 0x0b restarts; where 0x90 powers off at once (0: it doesn't) */
 } Board;
 
 static void pmu_write(QTestState *q, uint8_t reg, uint8_t val)
@@ -102,10 +103,31 @@ static void check(const void *data)
     qtest_quit(q);
 }
 
+/* RB_AUTOBOOT ends in the PMU watchdog's restart command and a spin: no reset and the guest hangs for good. A halt
+ * with a cable attached writes the standby command first, and stays off. */
+static void check_restart(const void *data)
+{
+    const Board *b = data;
+    QTestState *q = qtest_initf("-machine %s,kboot=%s,wifi=off -display none -audio driver=none -nic none "
+                                "-no-shutdown", b->machine, kboot);
+
+    qtest_writel(q, DRAM, 0);
+    pmu_write(q, b->restart, 0x0b);
+    g_assert_cmphex(wait_word(q, DRAM, IMAGE_WORD), ==, IMAGE_WORD);
+
+    if (b->halt) {
+        qtest_writel(q, DRAM, 0);
+        pmu_write(q, b->halt, 0x90);
+        pmu_write(q, b->restart, 0x0b);
+        g_assert_cmphex(wait_word(q, DRAM, IMAGE_WORD), ==, 0);
+    }
+    qtest_quit(q);
+}
+
 static const Board boards[] = {
-    { "n88", 0x6f, 0x0d, 0x26, 0xbf100200 },   /* D1755: 8C148 "pmu go hib" sets 0x26 in 0x0d */
-    { "n18", 0x6f, 0x0d, 0x26, 0xbf100200 },
-    { "iPhone-4", 0x8f, 0x12, 0x02, 0xbf102000 },  /* D1815: 0x8F, then 0x12 bit 1 */
+    { "n88", 0x6f, 0x0d, 0x26, 0xbf100200, 0x5f, 0x6f },   /* D1755: 8C148 "pmu go hib" sets 0x26 in 0x0d */
+    { "n18", 0x6f, 0x0d, 0x26, 0xbf100200, 0x5f, 0x6f },
+    { "iPhone-4", 0x8f, 0x12, 0x02, 0xbf102000, 0x7b, 0 },  /* D1815: 0x8F, then 0x12 bit 1 */
 };
 
 int main(int argc, char **argv)
@@ -127,6 +149,8 @@ int main(int argc, char **argv)
     for (int i = 0; i < ARRAY_SIZE(boards); i++) {
         g_autofree char *path = g_strdup_printf("/s5l8920/hibernate/%s", boards[i].machine);
         qtest_add_data_func(path, &boards[i], check);
+        g_autofree char *restart = g_strdup_printf("/s5l8920/restart/%s", boards[i].machine);
+        qtest_add_data_func(restart, &boards[i], check_restart);
     }
     ret = g_test_run();
     unlink(kboot);
