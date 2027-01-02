@@ -1431,7 +1431,7 @@ static void a6_ae2_control_write(void *opaque, hwaddr offset, uint64_t value,
     s->ae2_regs[offset / 4] = value;
     qemu_log_mask(LOG_UNIMP, "A6 AE2 control write +%03x = %08x\n",
                   (unsigned)offset, (unsigned)value);
-    if (offset == 4 && !(value & 3)) {
+    if (offset == 4 && !(value & 1)) {
         a6_ae2_hold(s, true);
     }
     if (offset == 0x1020) {
@@ -1445,13 +1445,13 @@ static void a6_ae2_control_write(void *opaque, hwaddr offset, uint64_t value,
         s->ae2_host_pending &= ~value;
         a6_irq(s, 97, s->ae2_host_pending != 0);
     }
-    /* AppleA5AE2::startCPU, original 11A465 at 80462c54..80462d46:
-     * hold control+4 at zero, write firmware entry to +8, then release it
-     * with 00ff0003. The AP's EmbeddedIOP control pointers reference the
-     * firmware's data/BSS in this same allocation, so the low firmware
-     * window must share that memory rather than use a disconnected copy.
-     * This does not manufacture the EmbeddedIOP 'nop ' response. */
-    if (offset == 4 && (value & 3) == 3 && (previous & 3) != 3) {
+    /* AppleA5AE2::startCPU: hold control+4 at zero, write firmware entry to
+     * +8, then release it (iOS 4.3 writes 1; iOS 5+ writes 00ff0003). The
+     * AP's EmbeddedIOP control pointers reference the firmware's data/BSS in
+     * this same allocation, so the low firmware window must share that memory
+     * rather than use a disconnected copy. This does not manufacture the
+     * EmbeddedIOP 'nop ' response. */
+    if (offset == 4 && (value & 1) && !(previous & 1)) {
         uint32_t entry = s->ae2_regs[8 / 4];
         if (entry < A6_RAM_BASE ||
             (uint64_t)entry + 0x100000 > A6_RAM_BASE + s->board->ram_size) {
