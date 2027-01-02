@@ -799,12 +799,13 @@ static void h2fmi_transfer(H2FMIBus *b, int ce, bool queued)
         b->data_off = 0; b->data_len = bytes;
     } else if (b->mode == MODE_ID) {
         uint8_t idb[8] = { 0 };
-        if (ce >= 0 && (ce_mask & (1u << ce))) {
-            stl_le_p(idb, id);
-        }
-        if (s->ppn) {
-            const uint8_t ppn_id[8] = {0x50, 0x50, 0x4e, 1, 5, 5, 0, 0};
-            memcpy(idb, ppn_id, sizeof(idb));
+        if (ce >= 0 && ce < 8 && (ce_mask & (1u << ce))) {
+            if (s->ppn) {
+                const uint8_t ppn_id[8] = {0x50, 0x50, 0x4e, 1, 5, 5, 0, 0};
+                memcpy(idb, ppn_id, sizeof(idb));
+            } else {
+                stl_le_p(idb, id);
+            }
         }
         memcpy(b->data, idb, sizeof(idb));
         b->data_len = sizeof(idb);
@@ -911,9 +912,11 @@ static void h2fmi_write_check(H2FMIBus *b)
     bool ppn_boot = b->s->ppn && h2fmi_raw_read(b);
     if (ppn_boot) {
         /* The PPN boot path uses FMI's byte-count format and generated BCH,
-         * not the ordinary 4 KiB+metadata task. Original IOP 6660 programs
-         * three 512-byte phases (FORMAT=0x20001) before one NAND confirm. */
-        page_bytes = (h2fmi_format(b) >> 8) & 0xffff;
+         * not the ordinary 4 KiB+metadata task. iOS 5+ IOP programs three
+         * 512-byte phases (FORMAT=0x20001) before one NAND confirm, while
+         * iOS 4.3 IOP programs all three sectors in one transfer (0x20003). */
+        uint32_t fmt = h2fmi_format(b);
+        page_bytes = ((fmt >> 8) & 0xffff) * (fmt & 0xff);
         mper = 0;
     }
     if (page_bytes && b->wdata_len >= page_bytes && b->wmeta_len >= mper &&
