@@ -823,11 +823,15 @@ static void snap_get_textures(SnapR *r)
         for (int k = 0; k < 6; k++) p[k] = sr32(r);
         glBindTexture(target, name);
         if (name < GLES_PRIVATE_NAME) gles_texture_named(name);
+        uint32_t max_lvl = 0;
+        bool had_pvrtc = false;
         for (uint32_t lvl; (lvl = sr32(r)) && !r->bad;) {
+            if (lvl > max_lvl) max_lvl = lvl;
             GLint wd = sr32(r), ht = sr32(r), ifmt = sr32(r);
             uint32_t len;
             const uint8_t *px = srbytes(r, &len);
             if (gles_is_pvrtc(ifmt)) {
+                had_pvrtc = true;
                 int bpp = ifmt == PVRTC_RGB_2BPP || ifmt == PVRTC_RGBA_2BPP ? 2 : 4;
                 if (px && target == GL_TEXTURE_2D && lvl <= 13 && wd > 0 && ht > 0 && wd <= 4096 && ht <= 4096 && len &&
                     (len == pvrtc_size(wd, ht, bpp) || len == pvrtc_size(MAX(wd, bpp == 2 ? 16 : 8), MAX(ht, 8), bpp))) {
@@ -851,6 +855,11 @@ static void snap_get_textures(SnapR *r)
             glTexParameteri(target, GL_GENERATE_MIPMAP, p[4]);
         }
         glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, p[5]);
+        if (target == GL_TEXTURE_2D && max_lvl == 1 && !had_pvrtc &&
+            (p[4] || p[0] == GL_NEAREST_MIPMAP_NEAREST || p[0] == GL_LINEAR_MIPMAP_NEAREST ||
+             p[0] == GL_NEAREST_MIPMAP_LINEAR || p[0] == GL_LINEAR_MIPMAP_LINEAR)) {
+            glGenerateMipmapEXT(GL_TEXTURE_2D);
+        }
     }
 }
 
