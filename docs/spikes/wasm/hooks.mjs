@@ -6,7 +6,7 @@ import { address } from './devices.mjs';
 import { PHOTOS, tell as say } from './rescue.mjs';
 import { view } from './stage.mjs';
 
-const TYPEIN = '/usr/lib/it_typein.dylib', REGION = '/var/tmp/it_region';
+const TYPEIN = '/usr/lib/it_typein.dylib', REGION = '/var/tmp/it_region', TRUST = '/var/tmp/ittrust', CA_CERT = '/var/tmp/it_ca.der';
 const PASTE_MOST = 65535;   // bytes: it_agent's, for a text and for the pasteboard
 const PART = 128 << 10;     // bytes of a file given to it_agent at once
 const PHOTO_MOST = 1024;    // pixels on a photo's longer side: the iPod shows 480
@@ -62,7 +62,7 @@ function add(parent, tag, properties) {
 // What a turn of the interface is called: in SpringBoard's degrees, or as a UIInterfaceOrientation (it_agent's report).
 const TURNED = { uidegrees: { 0: 0, 90: 90, 180: 180, '-90': 270 }, interface: { 1: 0, 2: 180, 3: 90, 4: 270 } };
 
-export function connect(guest, M, { env, device }, log) {
+export function connect(guest, M, { env, device }, log, ca = null) {
   const canvas = document.getElementById('screen'), coarse = matchMedia('(pointer: coarse)');
   const tell = (op, number) => M._spike_send(op.charCodeAt(0), 0, number);
   const failed = (what) => (e) => log(`page: ${what}: ${e.message}`);
@@ -312,6 +312,14 @@ export function connect(guest, M, { env, device }, log) {
     const bundle = address().get('open');
     if (bundle && /^[\w.-]{1,255}$/.test(bundle)) await guest.agent(`launch ${bundle}`).catch(failed('open'));
     if (env.IT_REGION && device.agent) await guest.agent(`put ${REGION} 755`, await file(env.IT_REGION)).then(() => { hasRegion = true; });
+    if (env.IT_TRUST && ca && device.agent) {
+      try {
+        const { caDer } = await ca;
+        await guest.agent(`put ${TRUST} 755`, await file(env.IT_TRUST));
+        await guest.agent(`put ${CA_CERT} 644`, caDer);
+        log(`page: trust ${(await run(TRUST, 'add', CA_CERT)).trim()}`);
+      } catch (e) { failed('trust')(e); }
+    }
     await nobodyTouches();
     hasClock = true;
     await follow();

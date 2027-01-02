@@ -35,6 +35,7 @@ if [ "$1" = devices ]; then
       [ -n "$SYMBOLS" ] && export SYMBOLS || unset SYMBOLS
       [ -n "$TYPEIN" ] && export IT_TYPEIN=$TYPEIN
       [ -n "$FILES" ] && export IT_PHOTO=$T/itphoto  # for rescue.mjs
+      [ -n "$FILES" ] && [ -f "$T/ittrust" ] && export IT_TRUST=$T/ittrust || unset IT_TRUST
       SETS=$SETS IT_INSTALL=$T/it_install IT_REGION=$T/it_region DESCRIBE=$W/run/$NAME.json FROM=$STATE SPIKE_CONT=1 SPIKE_LIVE=1 SPIKE_CANVAS=1 SPIKE_FRAMES=flip \
         AUDIO=webaudio,timer-period=5000 ./run.sh "$NAME" 0 -- node run-chrome.mjs "$BUILD/qemu-system-arm.mjs" -- -incoming "file:$W/run/$STATE/state.bin" > /dev/null
     )

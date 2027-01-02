@@ -40,6 +40,7 @@ import { connect } from './hooks.mjs';
 import { connectCarrier } from './carrier.mjs';
 import { bringBack, byBundle, lostText, tell } from './rescue.mjs';
 import { byWayOf, Network } from './network.mjs';
+import { createCA } from './tls.mjs';
 import { answers } from './services.mjs';
 import { fitScreen, layOut } from './stage.mjs';
 
@@ -457,13 +458,14 @@ const withOps = (p, size, ops) => {
   node.stream_ops = { ...node.stream_ops, ...ops };
 };
 // What the guest's Wi-Fi leads to, if it is switched on.
+const ca = man.relay ? createCA() : null;
 const network = man.relay && new Network((frame) => {
   const buffer = M._spike_buffer(frame.length);
   M.HEAPU8.set(frame, buffer);
   if (M._spike_send('y'.charCodeAt(0), buffer, frame.length)) return true;
   M._spike_free(buffer);
   return false;
-}, answers(byWayOf(man.relay)), (what, address) => log(`page: network: ${man.env.SPIKE_NET ? `${address}: ` : ''}${what}`));
+}, answers(byWayOf(man.relay)), (what, address) => log(`page: network: ${man.env.SPIKE_NET ? `${address}: ` : ''}${what}`), ca);
 const { default: factory } = await import('/qemu-system-arm.js');
 const M = await factory({
   arguments: man.args,
@@ -537,7 +539,7 @@ document.addEventListener('visibilitychange', () => guest.send('q', null, Number
 if (man.env.SPIKE_LIVE) {
   guest.facing = kept?.facing;
   guest.wakes = Boolean(kept);
-  connect(guest, M, man, log);
+  connect(guest, M, man, log, ca);
   connectCarrier(guest);
   let unseen = null;
   const sayLost = async ({ aside, ...is }) => {

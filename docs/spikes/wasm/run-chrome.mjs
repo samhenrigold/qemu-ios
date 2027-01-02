@@ -100,6 +100,7 @@ const routes = new Map([
   ['/receive.mjs', path.join(here, 'receive.mjs')],
   ['/sha1.mjs', path.join(here, 'sha1.mjs')],
   ['/network.mjs', path.join(here, 'network.mjs')],
+  ['/tls.mjs', path.join(here, 'tls.mjs')],
   ['/services.mjs', path.join(here, 'services.mjs')],
   ['/warm-programs.mjs', path.join(here, 'warm-programs.mjs')],
   ['/archive.mjs', path.join(here, 'archive.mjs')],

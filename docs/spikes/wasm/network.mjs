@@ -2,6 +2,8 @@
 // address as slirp does, and gives every name the proxy's address. A connection to the proxy of the guest's PAC
 // (10.0.2.100:3128), or to any other port where a web server can be, ends here: its request goes to answer(), whose reply it gets.
 // What the guest sends is untrusted: it is read within bounds, and it holds at most MOST_CONNECTIONS, each with little memory.
+import { TlsServer } from './tls.mjs';
+
 const GUEST = [10, 0, 2, 15], ROUTER = [10, 0, 2, 2], NAMES = [10, 0, 2, 3], PROXY = [10, 0, 2, 100], EVERYONE = [255, 255, 255, 255];
 const MAC = [0x52, 0x55, 10, 0, 2, 2];
 const OTHERS = [21, 22, 23, 25, 110, 143, 443, 465, 587, 993, 995, 5223];  // speak something else: apps are told at once
@@ -47,12 +49,17 @@ class Connection {
   #start = -1;
   #size = 0;
   #asked = false;
+  #raw = null;
   #closed = { here: false, there: false };
   gone = new AbortController();
 
   constructor(send, serve, next, segment) {
     Object.assign(this, { send, serve, next, segment });
     this.#add(SYN);
+  }
+  tunnel(onData) {
+    this.#raw = onData;
+    this.#asked = true;
   }
 
   #add(flags, data = new Uint8Array()) {
@@ -129,7 +136,10 @@ class Connection {
       if (at === this.next) {
         this.next = (this.next + data.length + (flags & FIN ? 1 : 0)) >>> 0;
         if (flags & FIN) this.#closed.there = true;
-        if (data.length && !this.#asked) this.#hear(data);
+        if (data.length) {
+          if (this.#raw) this.#raw(data);
+          else if (!this.#asked) this.#hear(data);
+        }
       }
       this.send(this.#now, this.next, ACK);
     }
@@ -164,14 +174,15 @@ class Connection {
 }
 
 // A request as the guest's proxy or a web server gets it.
-export function readRequest(head, body = '') {
+export function readRequest(head, body = '', scheme = 'http:', defaultHost = '') {
   const refuse = (status, text) => { throw Object.assign(new Error(text), { status }); };
   const [first, ...lines] = (head ?? refuse(431, 'Request Header Fields Too Large')).split('\r\n');
   const [, method, target] = /^([A-Z]+) (\S+) HTTP\/1\.[01]$/.exec(first) ?? refuse(400, 'Bad Request');
   if (method === 'CONNECT') refuse(501, 'Not Implemented');
   const headers = lines.map((line) => /^([\w-]+): *(.*?) *$/.exec(line)?.slice(1)).filter(Boolean);
-  const url = URL.parse(target.startsWith('/') ? `http://${headers.find(([name]) => /^host$/i.test(name))?.[1]}${target}` : target);
-  if (url?.protocol !== 'http:') refuse(400, 'Bad Request');
+  const host = headers.find(([name]) => /^host$/i.test(name))?.[1] || defaultHost;
+  const url = URL.parse(target.startsWith('/') ? `${scheme}//${host}${target}` : target);
+  if (url?.protocol !== scheme) refuse(400, 'Bad Request');
   url.hash = url.username = url.password = '';
   return { method, url: url.href, headers, body: encode(body) };
 }
@@ -188,8 +199,8 @@ export class Network {
 
   // send(frame) is false while the emulator has no room.
   // log(what, address): the address only for a log that stays with the visitor.
-  constructor(send, answer, log) {
-    Object.assign(this, { send, answer, log });
+  constructor(send, answer, log, ca = null) {
+    Object.assign(this, { send, answer, log, ca });
   }
 
   onPacket = (frame) => {
@@ -292,7 +303,8 @@ export class Network {
     let connection = this.#connections.get(key);
     if (!connection) {
       if (flags & RST) return;
-      if (!(flags & SYN) || flags & ACK || OTHERS.includes(port) || this.#connections.size >= MOST_CONNECTIONS || this.#new >= MOST_NEW) {
+      const blocked = OTHERS.includes(port) && !(port === 443 && this.ca);
+      if (!(flags & SYN) || flags & ACK || blocked || this.#connections.size >= MOST_CONNECTIONS || this.#new >= MOST_NEW) {
         send(flags & ACK ? acked : 0, at + data.length + (flags & (SYN | FIN) ? 1 : 0), flags & ACK ? RST : RST | ACK);
         return;
       }
@@ -301,6 +313,7 @@ export class Network {
       this.#connections.set(key, connection);
       connection.gone.signal.addEventListener('abort', () => this.#connections.delete(key));
       this.#ticking ??= setInterval(() => this.#tick(), TICK_MS);
+      if (port === 443 && this.ca) this.#serveTls(connection, '');
       return;
     }
     connection.take(at, acked, flags, view.getUint16(14), data);
@@ -314,12 +327,49 @@ export class Network {
     this.#ticking = null;
   }
 
+  #serveTls = async (connection, host) => {
+    const { signal } = connection.gone;
+    let said = '', start = -1, bodySize = 0, asked = false, srv;
+    const onPlain = (bytes) => {
+      if (asked) return;
+      const seen = Math.max(0, said.length - 3);
+      said += latin1(bytes);
+      if (start < 0) {
+        const end = said.indexOf('\r\n\r\n', seen);
+        if (end >= 0) [start, bodySize] = [end + 4, Number(/\r\ncontent-length: *(\d{1,9})\r\n/i.exec(said)?.[1] ?? 0)];
+      }
+      const whole = start >= 0 && said.length >= start + bodySize;
+      if (!whole && said.length <= MOST_ASKED) return;
+      asked = true;
+      const head = whole ? said.slice(0, start - 4) : null, body = said.slice(start, start + bodySize);
+      said = '';
+      this.#respond(connection, head, body, 'https:', srv.host, (b) => { srv.write(b); return Promise.resolve(); }, () => { srv.close(); connection.end(); });
+    };
+    try {
+      const ca = await this.ca;
+      signal.throwIfAborted();
+      srv = new TlsServer(ca, host, (b) => { connection.write(b).catch(() => {}); }, onPlain, () => connection.reset());
+      connection.tunnel((data) => srv.feed(data));
+    } catch {
+      if (!signal.aborted) connection.reset();
+    }
+  };
+
   #serve = async (connection, head, body) => {
+    const connect = this.ca && head && /^CONNECT ([^\s:]+)(?::\d+)? HTTP\/1\.[01](?:\r\n|$)/.exec(head);
+    if (connect) {
+      await connection.write(encode('HTTP/1.0 200 Connection Established\r\n\r\n')).catch(() => {});
+      return this.#serveTls(connection, connect[1]);
+    }
+    return this.#respond(connection, head, body, 'http:', '', (b) => connection.write(b), () => connection.end());
+  };
+
+  #respond = async (connection, head, body, scheme, defaultHost, write, end) => {
     const { signal } = connection.gone, began = performance.now();
     const start = (status, text, headers) => encode(`HTTP/1.0 ${status} ${text}\r\n${headers.map(([name, value]) => `${name}: ${value}\r\n`).join('')}Connection: close\r\n\r\n`);
     let request, size = 0, status, type = '', hasTurn, reader;
     try {
-      request = readRequest(head, body);
+      request = readRequest(head, body, scheme, defaultHost);
       if (this.#replies >= MOST_REPLIES) await new Promise((done) => this.#turns.push(done));
       else this.#replies++;
       hasTurn = true;
@@ -327,18 +377,18 @@ export class Network {
       const reply = await this.answer(request, signal);
       ({ status } = reply);
       type = [...reply.headers].find(([name]) => /^content-type$/i.test(name))?.[1].split(';')[0].slice(0, 40) ?? '';
-      await connection.write(start(status, 'OK', [...reply.headers]));
+      await write(start(status, 'OK', [...reply.headers]));
       reader = request.method !== 'HEAD' ? reply.body?.getReader() : null;
       for (let part; reader && !(part = await reader.read()).done;) {
         size += part.value.length;
-        await connection.write(part.value);
+        await write(part.value);
       }
-      connection.end();
+      end();
     } catch (e) {
       if (signal.aborted) return;
       if (status) return connection.reset();
       status = e.status ?? 502;
-      await connection.write(start(status, 'Error', [['Content-Type', 'text/plain']])).then(() => connection.end(), () => {});
+      await write(start(status, 'Error', [['Content-Type', 'text/plain']])).then(end, () => {});
     } finally {
       reader?.cancel().catch(() => {});
       if (hasTurn && !this.#turns.length) this.#replies--;
@@ -412,19 +462,21 @@ async function older(bytes, type) {
 export function byWayOf(relay) {
   const ways = new Map(), MOST_WAYS = 1000;
   return async ({ method, url, headers, body }, signal) => {
-    const { host } = new URL(url), asked = JSON.stringify({ method, url, headers, by: ways.get(host) });
+    const secure = url.startsWith('https:'), { host } = new URL(url);
+    const asked = JSON.stringify({ method, url, headers, by: secure ? 'https:' : ways.get(host) });
     const reply = await fetch(relay, { method: 'POST', body: new Blob([asked, '\n', body]), headers: { 'Content-Type': 'application/octet-stream' }, signal, redirect: 'error', referrerPolicy: 'no-referrer' });
     if (!reply.ok) ways.delete(host);
     if (!reply.ok) return { status: reply.status, headers: [['Content-Type', 'text/html']], body: new Response(saying(await reply.text())).body };
     const [line, rest] = await firstLine(reply.body), said = JSON.parse(line), type = said.headers.find(([name]) => name === 'content-type')?.[1];
     if (ways.size >= MOST_WAYS) ways.clear();
     ways.set(host, said.by);
+    const mapHeader = secure ? (h) => h : asHere;
     if (NEWER.test(type) && said.status === 200 && method !== 'HEAD') {
       const bytes = await new Response(rest).bytes(), picture = await older(bytes, type).catch(() => null);
-      const kept = said.headers.filter(([name]) => !/^content-(type|length)$/.test(name)).map(asHere), as = picture ?? new Blob([bytes], { type });
+      const kept = said.headers.filter(([name]) => !/^content-(type|length)$/.test(name)).map(mapHeader), as = picture ?? new Blob([bytes], { type });
       return { status: 200, headers: [...kept, ['content-type', as.type], ['content-length', `${as.size}`]], body: as.stream() };
     }
-    const text = TEXT.test(type), shown = said.headers.filter(([name]) => !text || name !== 'content-length').map(asHere);
-    return { status: said.status, headers: shown, body: text ? rest.pipeThrough(withoutTls()) : rest };
+    const rewrite = !secure && TEXT.test(type), shown = said.headers.filter(([name]) => !rewrite || name !== 'content-length').map(mapHeader);
+    return { status: said.status, headers: shown, body: rewrite ? rest.pipeThrough(withoutTls()) : rest };
   };
 }
