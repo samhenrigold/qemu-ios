@@ -427,6 +427,7 @@ typedef struct {
     GHashTable *charged;        /* gles_charge_key -> bytes, the group's named objects */
     uint32_t next_buffer_name;
     GHashTable *glsl;           /* guest shader/program id -> host id */
+    GHashTable *glsl_src;       /* host shader id -> original guest ES GLSL source */
     uint32_t glsl_next;
     GHashTable *uloc;           /* guest program id -> uniform location map */
     GHashTable *fetch_programs; /* host program id -> translated fetch metadata */
@@ -591,6 +592,7 @@ typedef struct {
     GLuint fetch_tex;
     GLint fetch_tex_size[2];
     GHashTable *glsl;           /* shader/program names, without a group */
+    GHashTable *glsl_src;       /* host shader id -> original guest ES GLSL source */
     uint32_t glsl_next;
     GHashTable *uloc;
     GHashTable *fetch_programs;
@@ -6289,6 +6291,35 @@ static uint32_t gles_glsl_guest(GLuint host)
     return 0;
 }
 
+/* Original guest ES GLSL sources, keyed by host shader id, so snapshots can
+ * recompile shaders cleanly when restored on a different renderer (CGL <-> ANGLE). */
+static GHashTable **gles_glsl_src_table(void)
+{
+    return gh.group ? &gh.group->glsl_src : &gh.glsl_src;
+}
+
+static void gles_glsl_src_set(GLuint host, const char *src)
+{
+    GHashTable **t = gles_glsl_src_table();
+    if (!host || !src) return;
+    if (!*t) *t = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
+    g_hash_table_replace(*t, GUINT_TO_POINTER(host), g_strdup(src));
+}
+
+static const char *gles_glsl_src_get(GLuint host)
+{
+    GHashTable **t = gles_glsl_src_table();
+    return host && *t ? g_hash_table_lookup(*t, GUINT_TO_POINTER(host)) : NULL;
+}
+
+static void gles_glsl_src_prune(GLuint host)
+{
+    GHashTable **t = gles_glsl_src_table();
+    if (host && *t && !glIsShader(host)) {
+        g_hash_table_remove(*t, GUINT_TO_POINTER(host));
+    }
+}
+
 /* Uniform locations. The guest caches them, and a program relinked on restore may number its uniforms differently:
  * per program, guest location -> host location where they differ. Empty for a program that was never restored. */
 static GHashTable **gles_uloc_table(void)
@@ -6789,6 +6820,40 @@ static char *gles_angle_rect_glsl(const char *src)
 }
 #endif
 
+static char *gles_rewrite_glsl(GLenum shader_type, const char *guest_src)
+{
+    g_autofree char *fetched = gles_es2_fetch_glsl(guest_src);
+    char *glsl;
+#ifdef GLES_HOST_ANGLE
+    glsl = gles_angle_rect_glsl(fetched);   /* ES host compiles ES GLSL directly, with rect rewrite */
+    if (shader_type == GL_VERTEX_SHADER) {
+        char *clipped = gles_clip_vertex_glsl(glsl);
+        g_free(glsl);
+        glsl = clipped;
+    }
+    {
+        char *adapted = gles_fetch_glsl(glsl);
+        g_free(glsl);
+        glsl = adapted;
+    }
+#else
+    glsl = gles_es2_glsl(fetched);
+#if !defined(GLES_HOST_EAGL)
+    if (shader_type == GL_VERTEX_SHADER) {
+        char *clipped = gles_clip_vertex_glsl(glsl);
+        g_free(glsl);
+        glsl = clipped;
+    }
+    {
+        char *adapted = gles_fetch_glsl(glsl);
+        g_free(glsl);
+        glsl = adapted;
+    }
+#endif
+#endif
+    return glsl;
+}
+
 static bool gles_es2_call(CPUState *cpu, uint32_t slot, uint32_t argc,
                           const uint32_t *ga, int64_t *r)
 {
@@ -6895,13 +6960,25 @@ static bool gles_es2_call(CPUState *cpu, uint32_t slot, uint32_t argc,
         uint32_t *next;
         GHashTable **t = gles_glsl_table(&next);
         if (!a[0]) break;
-        if (glIsProgram(a[0])) { gles_fetch_forget(a[0]); glDeleteProgram(a[0]); }
-        else glDeleteShader(a[0]);
+        if (glIsProgram(a[0])) {
+            GLuint shs[16];
+            GLsizei nsh = 0;
+            glGetAttachedShaders(a[0], ARRAY_SIZE(shs), &nsh, shs);
+            gles_fetch_forget(a[0]);
+            glDeleteProgram(a[0]);
+            for (GLsizei k = 0; k < nsh; k++) gles_glsl_src_prune(shs[k]);
+        } else {
+            glDeleteShader(a[0]);
+            gles_glsl_src_prune(a[0]);
+        }
         g_hash_table_remove(*t, GUINT_TO_POINTER(ga[0]));
         if (*gles_uloc_table()) g_hash_table_remove(*gles_uloc_table(), GUINT_TO_POINTER(ga[0]));
         break;
     }
-    case 593: glDetachShader(a[0], a[1]); break;
+    case 593:
+        glDetachShader(a[0], a[1]);
+        gles_glsl_src_prune(a[1]);
+        break;
     case 594: *r = gles_glsl_new(glCreateShader(a[0])); break;
     case 595: {                                 /* shader, count, char**, int* */
         g_autofree uint32_t *strs = gles_es2_fetch(cpu, a[2], a[1]);
@@ -6909,38 +6986,16 @@ static bool gles_es2_call(CPUState *cpu, uint32_t slot, uint32_t argc,
         GString *src = g_string_new(NULL);
         g_autofree char *glsl = NULL;
         const char *p;
+        GLint shader_type = 0;
 
         /* GLES_MAX_STRING bounds the whole source, not each of its parts. */
         for (i = 0; strs && i < a[1] && src->len < GLES_MAX_STRING; i++) {
             g_autofree char *part = gles_es2_string(cpu, strs[i], lens ? lens[i] : -1);
             g_string_append_len(src, part, MIN(strlen(part), GLES_MAX_STRING - src->len));
         }
-        g_autofree char *fetched = gles_es2_fetch_glsl(src->str);
-#ifdef GLES_HOST_ANGLE
-        glsl = gles_angle_rect_glsl(fetched);   /* ES host compiles ES GLSL directly, with rect rewrite */
-        {
-            GLint shader_type = 0;
-            glGetShaderiv(a[0], GL_SHADER_TYPE, &shader_type);
-            if (shader_type == GL_VERTEX_SHADER) {
-                char *clipped = gles_clip_vertex_glsl(glsl);
-                g_free(glsl);
-                glsl = clipped;
-            }
-            char *adapted = gles_fetch_glsl(glsl);
-            g_free(glsl);
-            glsl = adapted;
-        }
-#else
-        glsl = gles_es2_glsl(fetched);
-#if !defined(GLES_HOST_EAGL)
-        GLint shader_type; glGetShaderiv(a[0], GL_SHADER_TYPE, &shader_type);
-        if (shader_type == GL_VERTEX_SHADER) {
-            char *clipped = gles_clip_vertex_glsl(glsl); g_free(glsl); glsl = clipped;
-        }
-        char *adapted = gles_fetch_glsl(glsl);
-        g_free(glsl); glsl = adapted;
-#endif
-#endif
+        gles_glsl_src_set(a[0], src->str);
+        glGetShaderiv(a[0], GL_SHADER_TYPE, &shader_type);
+        glsl = gles_rewrite_glsl((GLenum)shader_type, src->str);
         g_string_free(src, true);
         p = glsl;
         glShaderSource(a[0], 1, &p, NULL);
@@ -9362,6 +9417,7 @@ static void gles_group_unref(GLESGroup *group)
     g_hash_table_destroy(group->pvrtc);
     gles_charge_free(group->charged);
     if (group->glsl) g_hash_table_destroy(group->glsl);
+    if (group->glsl_src) g_hash_table_destroy(group->glsl_src);
     if (group->uloc) g_hash_table_destroy(group->uloc);
     if (group->fetch_programs) g_hash_table_destroy(group->fetch_programs);
     g_free(group);
@@ -9390,6 +9446,7 @@ static void gles_context_free(GLESHost *state)
     g_free(state->decbuf); g_free(state->readback); g_free(state->skin);
     if (state->fbo_drawable) g_hash_table_destroy(state->fbo_drawable);
     if (state->glsl) g_hash_table_destroy(state->glsl);
+    if (state->glsl_src) g_hash_table_destroy(state->glsl_src);
     if (state->uloc) g_hash_table_destroy(state->uloc);
     if (state->fetch_programs) g_hash_table_destroy(state->fetch_programs);
     if (state->cgl) {

@@ -379,15 +379,41 @@ static const void *gles_angle_unpack(GLsizei w, GLsizei h, GLenum fmt, GLenum ty
     return dst;
 }
 
+static GLint gles_angle_effective_ifmt(GLint ifmt, GLenum fmt)
+{
+    if (ifmt == GL_RGBA && (fmt == GL_BGRA_EXT || fmt == GL_RGB || fmt == GL_ALPHA ||
+                            fmt == GL_LUMINANCE || fmt == GL_LUMINANCE_ALPHA)) {
+        return (GLint)fmt;
+    }
+    return ifmt;
+}
+
 static void gles_angle_tex_image_2d(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h,
                                     GLint border, GLenum fmt, GLenum type, const void *pixels)
 {
-    if (ifmt == GL_RGBA && (fmt == GL_BGRA_EXT || fmt == GL_RGB || fmt == GL_ALPHA ||
-                            fmt == GL_LUMINANCE || fmt == GL_LUMINANCE_ALPHA)) ifmt = fmt;
+    ifmt = gles_angle_effective_ifmt(ifmt, fmt);
     glTexImage2D(target, level, ifmt, w, h, border, fmt, type, gles_angle_unpack(w, h, fmt, type, pixels));
 }
 #undef glTexImage2D
 #define glTexImage2D gles_angle_tex_image_2d
+
+static void gles_angle_tex_meta_gen_mips(GLuint name, GLsizei w, GLsizei h, GLint ifmt, GLint max_level)
+{
+    if (!angle_current || !name || w <= 0 || h <= 0) return;
+    if (max_level > 12) max_level = 12;
+    GLint lvl = 1;
+    while ((w > 1 || h > 1) && lvl <= max_level) {
+        w = MAX(w / 2, 1);
+        h = MAX(h / 2, 1);
+        GLESAngleTexMeta *m = g_new(GLESAngleTexMeta, 1);
+        m->w = w; m->h = h; m->ifmt = ifmt;
+        g_hash_table_replace(angle_current->tex_meta, gles_level_key(name, lvl), m);
+        lvl++;
+    }
+    for (; lvl < 13; lvl++) {
+        g_hash_table_remove(angle_current->tex_meta, gles_level_key(name, lvl));
+    }
+}
 
 /* The framebuffer objects are OES_framebuffer_object in an ES1 context and core in an ES 2.0 one,
  * and ANGLE takes each name only where it belongs. */
@@ -396,7 +422,25 @@ static bool gles_angle_es3(void) { return angle_current && angle_current->es3; }
 #define gles_fixed_host() (!gles_angle_es2())
 static GLboolean gles_angle_IsFramebuffer(GLuint a) { return gles_angle_es2() ? glIsFramebuffer(a) : glIsFramebufferOES(a); }
 static GLboolean gles_angle_IsRenderbuffer(GLuint a) { return gles_angle_es2() ? glIsRenderbuffer(a) : glIsRenderbufferOES(a); }
-static void gles_angle_GenerateMipmap(GLenum a) { if (gles_angle_es2()) glGenerateMipmap(a); else glGenerateMipmapOES(a); }
+static void gles_angle_GenerateMipmap(GLenum a)
+{
+    if (gles_angle_es2()) glGenerateMipmap(a); else glGenerateMipmapOES(a);
+    if (a == GL_TEXTURE_2D && angle_current) {
+        GLint bound = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+        GLESAngleTexMeta *m = bound
+            ? g_hash_table_lookup(angle_current->tex_meta, gles_level_key((GLuint)bound, 0))
+            : NULL;
+        if (m && m->w > 0 && m->h > 0) {
+            GLint max_lvl = 12;
+            if (angle_current->es2) {
+                glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, &max_lvl);
+                if (max_lvl < 0) max_lvl = 0;
+            }
+            gles_angle_tex_meta_gen_mips((GLuint)bound, m->w, m->h, m->ifmt, max_lvl);
+        }
+    }
+}
 static void gles_angle_GenFramebuffers(GLsizei a, GLuint *b) { if (gles_angle_es2()) glGenFramebuffers(a, b); else glGenFramebuffersOES(a, b); }
 static void gles_angle_BindFramebuffer(GLenum a, GLuint b) { if (gles_angle_es2()) glBindFramebuffer(a, b); else glBindFramebufferOES(a, b); }
 static void gles_angle_FramebufferTexture2D(GLenum a, GLenum b, GLenum c, GLuint d, GLint e)
@@ -750,10 +794,10 @@ static void gles_angle_GetBooleanv(GLenum pname, GLboolean *v)
             call;                                                     \
         }                                                             \
     } while (0)
-static void gles_angle_tex_meta_set(GLenum target, GLint level, GLsizei w, GLsizei h, GLint ifmt)
+static GLuint gles_angle_tex_meta_set(GLenum target, GLint level, GLsizei w, GLsizei h, GLint ifmt)
 {
-    if (!angle_current || level < 0 || level >= 13) return;
-    if (target != GL_TEXTURE_2D && target != GL_TEXTURE_RECTANGLE_ARB) return;
+    if (!angle_current || level < 0 || level >= 13) return 0;
+    if (target != GL_TEXTURE_2D && target != GL_TEXTURE_RECTANGLE_ARB) return 0;
     GLuint name = 0;
     if (target == GL_TEXTURE_RECTANGLE_ARB) {
         name = angle_current->rect[gles_angle_unit()];
@@ -762,10 +806,28 @@ static void gles_angle_tex_meta_set(GLenum target, GLint level, GLsizei w, GLsiz
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
         name = (GLuint)bound;
     }
-    if (!name) return;
+    if (!name) return 0;
+    if (w <= 0 || h <= 0) {
+        g_hash_table_remove(angle_current->tex_meta, gles_level_key(name, level));
+        return name;
+    }
     GLESAngleTexMeta *m = g_new(GLESAngleTexMeta, 1);
     m->w = w; m->h = h; m->ifmt = ifmt;
     g_hash_table_replace(angle_current->tex_meta, gles_level_key(name, level), m);
+    return name;
+}
+static void gles_angle_tex_meta_es1_auto_mip(GLenum target, GLint level, GLuint name,
+                                             GLsizei w, GLsizei h, GLint ifmt)
+{
+    if (target != GL_TEXTURE_2D || level != 0 || !name || w <= 0 || h <= 0 ||
+        !angle_current || angle_current->es2) {
+        return;
+    }
+    GLint gen = 0;
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_GENERATE_MIPMAP, &gen);
+    if (gen) {
+        gles_angle_tex_meta_gen_mips(name, w, h, ifmt, 12);
+    }
 }
 static void gles_angle_rect_sized(GLenum target, GLint level, GLsizei w, GLsizei h)
 {
@@ -778,9 +840,11 @@ static void gles_angle_rect_sized(GLenum target, GLint level, GLsizei w, GLsizei
 static void gles_angle_TexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h,
                                   GLint border, GLenum fmt, GLenum type, const void *pixels)
 {
+    GLint eff_ifmt = gles_angle_effective_ifmt(ifmt, fmt);
     gles_angle_rect_sized(target, level, w, h);
-    gles_angle_tex_meta_set(target, level, w, h, ifmt);
-    GLES_ANGLE_ON_RECT(target, gles_angle_tex_image_2d(t_, level, ifmt, w, h, border, fmt, type, pixels));
+    GLuint name = gles_angle_tex_meta_set(target, level, w, h, eff_ifmt);
+    GLES_ANGLE_ON_RECT(target, gles_angle_tex_image_2d(t_, level, eff_ifmt, w, h, border, fmt, type, pixels));
+    gles_angle_tex_meta_es1_auto_mip(target, level, name, w, h, eff_ifmt);
 }
 static void gles_angle_TexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h,
                                      GLenum fmt, GLenum type, const void *pixels)
@@ -792,8 +856,9 @@ static void gles_angle_CopyTexImage2D(GLenum target, GLint level, GLenum ifmt, G
                                       GLsizei w, GLsizei h, GLint border)
 {
     gles_angle_rect_sized(target, level, w, h);
-    gles_angle_tex_meta_set(target, level, w, h, (GLint)ifmt);
+    GLuint name = gles_angle_tex_meta_set(target, level, w, h, (GLint)ifmt);
     GLES_ANGLE_ON_RECT(target, glCopyTexImage2D(t_, level, ifmt, x, y, w, h, border));
+    gles_angle_tex_meta_es1_auto_mip(target, level, name, w, h, (GLint)ifmt);
 }
 static void gles_angle_CopyTexSubImage2D(GLenum target, GLint level, GLint xo, GLint yo, GLint x, GLint y,
                                          GLsizei w, GLsizei h)
