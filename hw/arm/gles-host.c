@@ -5425,7 +5425,7 @@ static void gles_bind_layout_locations(GLuint program)
     }
 }
 #endif
-#if !defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
 
 /* Capture only a private built-in position output, without adding guest
  * attributes/uniforms. An unsupported capture link falls back to normal link. */
@@ -5446,15 +5446,24 @@ static void gles_link_program(GLuint program)
             }
         }
         const char *position = "gl_Position";
+#ifdef GLES_HOST_ANGLE
+        glTransformFeedbackVaryings(program, capture ? 1 : 0, &position,
+                                    GL_INTERLEAVED_ATTRIBS);
+#else
         glTransformFeedbackVaryingsEXT(program, capture ? 1 : 0, &position,
                                        GL_INTERLEAVED_ATTRIBS_EXT);
+#endif
     }
     gles_clip_link(program);
     if (capture) {
         GLint linked = 0;
         glGetProgramiv(program, GL_LINK_STATUS, &linked);
         if (!linked) {
+#ifdef GLES_HOST_ANGLE
+            glTransformFeedbackVaryings(program, 0, NULL, GL_INTERLEAVED_ATTRIBS);
+#else
             glTransformFeedbackVaryingsEXT(program, 0, NULL, GL_INTERLEAVED_ATTRIBS_EXT);
+#endif
             gles_clip_link(program);
         }
     }
@@ -6963,11 +6972,8 @@ static bool gles_es2_call(CPUState *cpu, uint32_t slot, uint32_t argc,
         if (*gles_uloc_table()) {   /* a fresh link: the guest queries anew */
             g_hash_table_remove(*gles_uloc_table(), GUINT_TO_POINTER(ga[0]));
         }
-#if !defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
         gles_link_program(a[0]);
-#elif defined(GLES_HOST_ANGLE)
-        gles_bind_layout_locations(a[0]);
-        gles_clip_link(a[0]);
 #else
         glLinkProgram(a[0]);
 #endif

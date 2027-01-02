@@ -43,11 +43,20 @@ typedef struct {
     GLsizei w, h;
     GLint ifmt;
 } GLESAngleTexMeta;
+typedef struct {
+    GLint size;
+    GLenum type;
+    GLsizei stride;
+    GLboolean normalized;
+    const void *ptr;
+    bool enabled;
+} GLESAngleArray;
 typedef struct GLESAngleContext {
     EGLContext context;
     EGLSurface surface;
     unsigned refs;
     bool es2;
+    bool es3;
     uint8_t active_unit;    /* cached GL_ACTIVE_TEXTURE - GL_TEXTURE0 (0..7) */
     uint8_t rect_on_mask;   /* bitmask of rect_on[0..7] for O(1) draw fast path */
     GLint row_length;       /* GL_UNPACK_ROW_LENGTH in an ES1 context, which keeps it here (below) */
@@ -58,7 +67,25 @@ typedef struct GLESAngleContext {
     bool rect_on[8];
     GHashTable *rect_size;
     GHashTable *tex_meta;   /* gles_level_key -> GLESAngleTexMeta*, for ES snapshot readback */
+    /* Drawing parity state: wide/smooth line expansion and ES1 color logic ops. */
+    GLfloat host_max_line_width;
+    GLfloat line_width;
+    bool line_smooth;
+    bool logic_op_on;
+    GLenum logic_op;
+    int8_t has_native_logic_op;
+    uint8_t es1_client_unit;
+    GLESAngleArray es1_vertex, es1_color, es1_normal, es1_tex[4];
+    GLESAngleArray es2_attr[16];
+    GLuint cur_program;
+    GHashTable *line_progs;
+    GLuint line_tf_buf;
+    size_t line_tf_bytes;
+    GLuint logic_tex;
+    GLint logic_tex_w, logic_tex_h;
 } *CGLContextObj;
+static void gles_angle_draw_cleanup(CGLContextObj c);
+static void gles_angle_line_prog_invalidate(GLuint orig_prog);
 static EGLDisplay angle_display = EGL_NO_DISPLAY;
 static EGLConfig angle_config;
 static __thread CGLContextObj angle_current;
@@ -192,11 +219,16 @@ static bool gles_angle_create(CGLContextObj share, bool es2, CGLContextObj *out)
     CGLContextObj c = g_new0(struct GLESAngleContext, 1);
     c->refs = 1;
     c->es2 = es2;
+    c->line_width = 1.0f;
+    c->logic_op = GL_COPY;
+    c->has_native_logic_op = -1;
     c->rect_size = share ? g_hash_table_ref(share->rect_size) : g_hash_table_new(g_direct_hash, g_direct_equal);
     c->tex_meta = share ? g_hash_table_ref(share->tex_meta)
                         : g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
     c->context = eglCreateContext(angle_display, angle_config, share ? share->context : EGL_NO_CONTEXT, ctx);
-    if (c->context == EGL_NO_CONTEXT && es2) {
+    if (c->context != EGL_NO_CONTEXT && es2) {
+        c->es3 = true;
+    } else if (c->context == EGL_NO_CONTEXT && es2) {
         ctx[1] = 2;
         c->context = eglCreateContext(angle_display, angle_config, share ? share->context : EGL_NO_CONTEXT, ctx);
     }
@@ -279,6 +311,7 @@ static CGLContextObj CGLRetainContext(CGLContextObj c) { c->refs++; return c; }
 static void CGLReleaseContext(CGLContextObj c)
 {
     if (--c->refs) return;
+    gles_angle_draw_cleanup(c);
     if (angle_current == c) CGLSetCurrentContext(NULL);
     eglDestroyContext(angle_display, c->context);
     eglDestroySurface(angle_display, c->surface);
@@ -359,6 +392,7 @@ static void gles_angle_tex_image_2d(GLenum target, GLint level, GLint ifmt, GLsi
 /* The framebuffer objects are OES_framebuffer_object in an ES1 context and core in an ES 2.0 one,
  * and ANGLE takes each name only where it belongs. */
 static bool gles_angle_es2(void) { return angle_current && angle_current->es2; }
+static bool gles_angle_es3(void) { return angle_current && angle_current->es3; }
 #define gles_fixed_host() (!gles_angle_es2())
 static GLboolean gles_angle_IsFramebuffer(GLuint a) { return gles_angle_es2() ? glIsFramebuffer(a) : glIsFramebufferOES(a); }
 static GLboolean gles_angle_IsRenderbuffer(GLuint a) { return gles_angle_es2() ? glIsRenderbuffer(a) : glIsRenderbufferOES(a); }
@@ -503,7 +537,13 @@ static void gles_angle_Enable(GLenum cap)
         unsigned u = gles_angle_unit();
         angle_current->rect_on[u] = true;
         angle_current->rect_on_mask |= (uint8_t)(1u << u);
-    } else glEnable(cap);
+        return;
+    }
+    if (angle_current) {
+        if (cap == GL_LINE_SMOOTH) angle_current->line_smooth = true;
+        else if (cap == GL_COLOR_LOGIC_OP) angle_current->logic_op_on = true;
+    }
+    glEnable(cap);
 }
 static void gles_angle_Disable(GLenum cap)
 {
@@ -511,7 +551,151 @@ static void gles_angle_Disable(GLenum cap)
         unsigned u = gles_angle_unit();
         angle_current->rect_on[u] = false;
         angle_current->rect_on_mask &= (uint8_t)~(1u << u);
-    } else glDisable(cap);
+        return;
+    }
+    if (angle_current) {
+        if (cap == GL_LINE_SMOOTH) angle_current->line_smooth = false;
+        else if (cap == GL_COLOR_LOGIC_OP) angle_current->logic_op_on = false;
+    }
+    glDisable(cap);
+}
+static void gles_angle_LineWidth(GLfloat width)
+{
+    if (angle_current && width > 0.0f) {
+        angle_current->line_width = width;
+    }
+    glLineWidth(width);
+}
+static void gles_angle_LogicOp(GLenum opcode)
+{
+    if (angle_current && opcode >= GL_CLEAR && opcode <= GL_SET) {
+        angle_current->logic_op = opcode;
+    }
+    glLogicOp(opcode);
+}
+static void gles_angle_ClientActiveTexture(GLenum texture)
+{
+    if (angle_current && texture >= GL_TEXTURE0 && texture < GL_TEXTURE0 + 4) {
+        angle_current->es1_client_unit = (uint8_t)(texture - GL_TEXTURE0);
+    }
+    glClientActiveTexture(texture);
+}
+static void gles_angle_EnableClientState(GLenum array)
+{
+    if (angle_current) {
+        switch (array) {
+        case GL_VERTEX_ARRAY: angle_current->es1_vertex.enabled = true; break;
+        case GL_COLOR_ARRAY: angle_current->es1_color.enabled = true; break;
+        case GL_NORMAL_ARRAY: angle_current->es1_normal.enabled = true; break;
+        case GL_TEXTURE_COORD_ARRAY:
+            angle_current->es1_tex[angle_current->es1_client_unit].enabled = true;
+            break;
+        default: break;
+        }
+    }
+    glEnableClientState(array);
+}
+static void gles_angle_DisableClientState(GLenum array)
+{
+    if (angle_current) {
+        switch (array) {
+        case GL_VERTEX_ARRAY: angle_current->es1_vertex.enabled = false; break;
+        case GL_COLOR_ARRAY: angle_current->es1_color.enabled = false; break;
+        case GL_NORMAL_ARRAY: angle_current->es1_normal.enabled = false; break;
+        case GL_TEXTURE_COORD_ARRAY:
+            angle_current->es1_tex[angle_current->es1_client_unit].enabled = false;
+            break;
+        default: break;
+        }
+    }
+    glDisableClientState(array);
+}
+static void gles_angle_VertexPointer(GLint size, GLenum type, GLsizei stride, const void *ptr)
+{
+    if (angle_current) {
+        angle_current->es1_vertex.size = size;
+        angle_current->es1_vertex.type = type;
+        angle_current->es1_vertex.stride = stride;
+        angle_current->es1_vertex.ptr = ptr;
+    }
+    glVertexPointer(size, type, stride, ptr);
+}
+static void gles_angle_ColorPointer(GLint size, GLenum type, GLsizei stride, const void *ptr)
+{
+    if (angle_current) {
+        angle_current->es1_color.size = size;
+        angle_current->es1_color.type = type;
+        angle_current->es1_color.stride = stride;
+        angle_current->es1_color.ptr = ptr;
+    }
+    glColorPointer(size, type, stride, ptr);
+}
+static void gles_angle_NormalPointer(GLenum type, GLsizei stride, const void *ptr)
+{
+    if (angle_current) {
+        angle_current->es1_normal.size = 3;
+        angle_current->es1_normal.type = type;
+        angle_current->es1_normal.stride = stride;
+        angle_current->es1_normal.ptr = ptr;
+    }
+    glNormalPointer(type, stride, ptr);
+}
+static void gles_angle_TexCoordPointer(GLint size, GLenum type, GLsizei stride, const void *ptr)
+{
+    if (angle_current) {
+        GLESAngleArray *t = &angle_current->es1_tex[angle_current->es1_client_unit];
+        t->size = size;
+        t->type = type;
+        t->stride = stride;
+        t->ptr = ptr;
+    }
+    glTexCoordPointer(size, type, stride, ptr);
+}
+static void gles_angle_VertexAttribPointer(GLuint index, GLint size, GLenum type,
+                                           GLboolean normalized, GLsizei stride, const void *ptr)
+{
+    if (angle_current && index < 16) {
+        angle_current->es2_attr[index].size = size;
+        angle_current->es2_attr[index].type = type;
+        angle_current->es2_attr[index].normalized = normalized;
+        angle_current->es2_attr[index].stride = stride;
+        angle_current->es2_attr[index].ptr = ptr;
+    }
+    glVertexAttribPointer(index, size, type, normalized, stride, ptr);
+}
+static void gles_angle_EnableVertexAttribArray(GLuint index)
+{
+    if (angle_current && index < 16) {
+        angle_current->es2_attr[index].enabled = true;
+    }
+    glEnableVertexAttribArray(index);
+}
+static void gles_angle_DisableVertexAttribArray(GLuint index)
+{
+    if (angle_current && index < 16) {
+        angle_current->es2_attr[index].enabled = false;
+    }
+    glDisableVertexAttribArray(index);
+}
+static void gles_angle_UseProgram(GLuint program)
+{
+    if (angle_current) {
+        angle_current->cur_program = program;
+    }
+    glUseProgram(program);
+}
+static void gles_angle_DeleteProgram(GLuint program)
+{
+    gles_angle_line_prog_invalidate(program);
+    if (angle_current && angle_current->cur_program == program) {
+        angle_current->cur_program = 0;
+    }
+    glDeleteProgram(program);
+}
+static void gles_angle_LinkProgram(GLuint program)
+{
+    gles_angle_line_prog_invalidate(program);
+    glLinkProgram(program);
 }
 static GLboolean gles_angle_IsEnabled(GLenum cap)
 {
@@ -531,13 +715,22 @@ static bool gles_angle_rect_get(GLenum pname, GLint *v)
 }
 static void gles_angle_GetIntegerv(GLenum pname, GLint *v)
 {
-    if (!gles_angle_rect_get(pname, v)) glGetIntegerv(pname, v);
+    if (gles_angle_rect_get(pname, v)) return;
+    glGetIntegerv(pname, v);
+    if (angle_current && (pname == GL_ALIASED_LINE_WIDTH_RANGE ||
+                          (!angle_current->es2 && pname == GL_SMOOTH_LINE_WIDTH_RANGE))) {
+        if (v[1] < 64) v[1] = 64;
+    }
 }
 static void gles_angle_GetFloatv(GLenum pname, GLfloat *v)
 {
     GLint i;
-    if (gles_angle_rect_get(pname, &i)) *v = i;
-    else glGetFloatv(pname, v);
+    if (gles_angle_rect_get(pname, &i)) { *v = i; return; }
+    glGetFloatv(pname, v);
+    if (angle_current && (pname == GL_ALIASED_LINE_WIDTH_RANGE ||
+                          (!angle_current->es2 && pname == GL_SMOOTH_LINE_WIDTH_RANGE))) {
+        if (v[1] < 64.0f) v[1] = 64.0f;
+    }
 }
 static void gles_angle_GetBooleanv(GLenum pname, GLboolean *v)
 {
@@ -702,13 +895,50 @@ static void gles_angle_rect_draw_end(unsigned swapped, const GLint old[], const 
         call;                                                                   \
         gles_angle_rect_draw_end(swapped_, old_, on_, m_);                      \
     } while (0)
+#include "gles-angle-draw.h"
+
+static void gles_angle_draw_inner(bool elements, GLenum mode, GLint first,
+                                  GLsizei count, GLenum itype,
+                                  const void *indices)
+{
+    if (angle_current && gles_angle_is_line_mode(mode) && count > 0) {
+        GLfloat max_w = gles_angle_host_max_line_width();
+        bool need_wide = angle_current->line_width > max_w;
+        bool need_smooth = !angle_current->es2 && angle_current->line_smooth &&
+                           (*gles_angle_fn_glIsEnabled)(GL_BLEND);
+        if (need_wide || need_smooth) {
+            bool done = angle_current->es2
+                ? gles_angle_draw_lines_es2(elements, mode, first, count, itype, indices)
+                : gles_angle_draw_lines_es1(elements, mode, first, count, itype, indices);
+            if (done) return;
+        }
+    }
+    if (elements) {
+        GLES_ANGLE_RECT_DRAW((*gles_angle_fn_glDrawElements)(mode, count, itype, indices));
+    } else {
+        GLES_ANGLE_RECT_DRAW((*gles_angle_fn_glDrawArrays)(mode, first, count));
+    }
+}
+
+static void gles_angle_draw_dispatch(bool elements, GLenum mode, GLint first,
+                                     GLsizei count, GLenum itype,
+                                     const void *indices)
+{
+    if (angle_current && !angle_current->es2 && angle_current->logic_op_on &&
+        !gles_angle_has_native_logic_op()) {
+        gles_angle_draw_logic_op(elements, mode, first, count, itype, indices);
+        return;
+    }
+    gles_angle_draw_inner(elements, mode, first, count, itype, indices);
+}
+
 static void gles_angle_DrawArrays(GLenum mode, GLint first, GLsizei count)
 {
-    GLES_ANGLE_RECT_DRAW(glDrawArrays(mode, first, count));
+    gles_angle_draw_dispatch(false, mode, first, count, 0, NULL);
 }
 static void gles_angle_DrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices)
 {
-    GLES_ANGLE_RECT_DRAW(glDrawElements(mode, count, type, indices));
+    gles_angle_draw_dispatch(true, mode, 0, count, type, indices);
 }
 #undef glActiveTexture
 #define glActiveTexture gles_angle_ActiveTexture
@@ -761,3 +991,33 @@ static inline void gles_angle_TexEnvi(GLenum t, GLenum p, GLint v) { glTexEnviv(
 #define glDrawArrays gles_angle_DrawArrays
 #undef glDrawElements
 #define glDrawElements gles_angle_DrawElements
+#undef glLineWidth
+#define glLineWidth gles_angle_LineWidth
+#undef glLogicOp
+#define glLogicOp gles_angle_LogicOp
+#undef glClientActiveTexture
+#define glClientActiveTexture gles_angle_ClientActiveTexture
+#undef glEnableClientState
+#define glEnableClientState gles_angle_EnableClientState
+#undef glDisableClientState
+#define glDisableClientState gles_angle_DisableClientState
+#undef glVertexPointer
+#define glVertexPointer gles_angle_VertexPointer
+#undef glColorPointer
+#define glColorPointer gles_angle_ColorPointer
+#undef glNormalPointer
+#define glNormalPointer gles_angle_NormalPointer
+#undef glTexCoordPointer
+#define glTexCoordPointer gles_angle_TexCoordPointer
+#undef glVertexAttribPointer
+#define glVertexAttribPointer gles_angle_VertexAttribPointer
+#undef glEnableVertexAttribArray
+#define glEnableVertexAttribArray gles_angle_EnableVertexAttribArray
+#undef glDisableVertexAttribArray
+#define glDisableVertexAttribArray gles_angle_DisableVertexAttribArray
+#undef glUseProgram
+#define glUseProgram gles_angle_UseProgram
+#undef glDeleteProgram
+#define glDeleteProgram gles_angle_DeleteProgram
+#undef glLinkProgram
+#define glLinkProgram gles_angle_LinkProgram

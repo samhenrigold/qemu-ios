@@ -11,11 +11,16 @@
     F(eglGetProcAddress) \
     F(eglInitialize) \
     F(eglMakeCurrent) \
+    F(eglQuerySurface) \
     F(glActiveTexture) \
     F(glAlphaFunc) \
     F(glAttachShader) \
     F(glBeginQuery) \
+    F(glBeginTransformFeedback) \
     F(glBindAttribLocation) \
+    F(glBindBuffer) \
+    F(glBindBufferBase) \
+    F(glBindBufferRange) \
     F(glBindFramebuffer) \
     F(glBindFramebufferOES) \
     F(glBindRenderbuffer) \
@@ -27,6 +32,7 @@
     F(glBlendFunc) \
     F(glBlendFuncSeparate) \
     F(glBlitFramebuffer) \
+    F(glBufferData) \
     F(glCheckFramebufferStatus) \
     F(glCheckFramebufferStatusOES) \
     F(glClear) \
@@ -45,6 +51,7 @@
     F(glCreateProgram) \
     F(glCreateShader) \
     F(glCullFace) \
+    F(glDeleteBuffers) \
     F(glDeleteFencesNV) \
     F(glDeleteFramebuffers) \
     F(glDeleteFramebuffersOES) \
@@ -68,6 +75,7 @@
     F(glEnableClientState) \
     F(glEnableVertexAttribArray) \
     F(glEndQuery) \
+    F(glEndTransformFeedback) \
     F(glFinish) \
     F(glFinishFenceNV) \
     F(glFlush) \
@@ -81,6 +89,7 @@
     F(glFrustumf) \
     F(glGenerateMipmap) \
     F(glGenerateMipmapOES) \
+    F(glGenBuffers) \
     F(glGenFencesNV) \
     F(glGenFramebuffers) \
     F(glGenFramebuffersOES) \
@@ -98,6 +107,8 @@
     F(glGetFloatv) \
     F(glGetFramebufferAttachmentParameteriv) \
     F(glGetFramebufferAttachmentParameterivOES) \
+    F(glGetInteger64i_v) \
+    F(glGetIntegeri_v) \
     F(glGetIntegerv) \
     F(glGetLightfv) \
     F(glGetMaterialfv) \
@@ -122,6 +133,7 @@
     F(glGetVertexAttribfv) \
     F(glGetVertexAttribiv) \
     F(glHint) \
+    F(glIsBuffer) \
     F(glIsEnabled) \
     F(glIsFenceNV) \
     F(glIsFramebuffer) \
@@ -140,6 +152,7 @@
     F(glLoadIdentity) \
     F(glLoadMatrixf) \
     F(glLogicOp) \
+    F(glMapBufferRange) \
     F(glMaterialf) \
     F(glMaterialfv) \
     F(glMatrixMode) \
@@ -182,6 +195,7 @@
     F(glTexParameteri) \
     F(glTexParameteriv) \
     F(glTexSubImage2D) \
+    F(glTransformFeedbackVaryings) \
     F(glTranslatef) \
     F(glUniform1f) \
     F(glUniform1fv) \
@@ -202,6 +216,7 @@
     F(glUniformMatrix2fv) \
     F(glUniformMatrix3fv) \
     F(glUniformMatrix4fv) \
+    F(glUnmapBuffer) \
     F(glUseProgram) \
     F(glValidateProgram) \
     F(glVertexAttrib1f) \
@@ -225,11 +240,16 @@ GLES_ANGLE_FUNCTIONS(GLES_ANGLE_DECLARE)
 #define eglGetProcAddress (*gles_angle_fn_eglGetProcAddress)
 #define eglInitialize (*gles_angle_fn_eglInitialize)
 #define eglMakeCurrent (*gles_angle_fn_eglMakeCurrent)
+#define eglQuerySurface (*gles_angle_fn_eglQuerySurface)
 #define glActiveTexture (*gles_angle_fn_glActiveTexture)
 #define glAlphaFunc (*gles_angle_fn_glAlphaFunc)
 #define glAttachShader (*gles_angle_fn_glAttachShader)
 #define glBeginQuery (*gles_angle_fn_glBeginQuery)
+#define glBeginTransformFeedback (*gles_angle_fn_glBeginTransformFeedback)
 #define glBindAttribLocation (*gles_angle_fn_glBindAttribLocation)
+#define glBindBuffer (*gles_angle_fn_glBindBuffer)
+#define glBindBufferBase (*gles_angle_fn_glBindBufferBase)
+#define glBindBufferRange (*gles_angle_fn_glBindBufferRange)
 #define glBindFramebuffer (*gles_angle_fn_glBindFramebuffer)
 #define glBindFramebufferOES (*gles_angle_fn_glBindFramebufferOES)
 #define glBindRenderbuffer (*gles_angle_fn_glBindRenderbuffer)
@@ -241,6 +261,7 @@ GLES_ANGLE_FUNCTIONS(GLES_ANGLE_DECLARE)
 #define glBlendFunc (*gles_angle_fn_glBlendFunc)
 #define glBlendFuncSeparate (*gles_angle_fn_glBlendFuncSeparate)
 #define glBlitFramebuffer (*gles_angle_fn_glBlitFramebuffer)
+#define glBufferData (*gles_angle_fn_glBufferData)
 #define glCheckFramebufferStatus (*gles_angle_fn_glCheckFramebufferStatus)
 #define glCheckFramebufferStatusOES (*gles_angle_fn_glCheckFramebufferStatusOES)
 #define glClear (*gles_angle_fn_glClear)
@@ -259,6 +280,7 @@ GLES_ANGLE_FUNCTIONS(GLES_ANGLE_DECLARE)
 #define glCreateProgram (*gles_angle_fn_glCreateProgram)
 #define glCreateShader (*gles_angle_fn_glCreateShader)
 #define glCullFace (*gles_angle_fn_glCullFace)
+#define glDeleteBuffers (*gles_angle_fn_glDeleteBuffers)
 #define glDeleteFencesNV (*gles_angle_fn_glDeleteFencesNV)
 #define glDeleteFramebuffers (*gles_angle_fn_glDeleteFramebuffers)
 #define glDeleteFramebuffersOES (*gles_angle_fn_glDeleteFramebuffersOES)
@@ -282,6 +304,7 @@ GLES_ANGLE_FUNCTIONS(GLES_ANGLE_DECLARE)
 #define glEnableClientState (*gles_angle_fn_glEnableClientState)
 #define glEnableVertexAttribArray (*gles_angle_fn_glEnableVertexAttribArray)
 #define glEndQuery (*gles_angle_fn_glEndQuery)
+#define glEndTransformFeedback (*gles_angle_fn_glEndTransformFeedback)
 #define glFinish (*gles_angle_fn_glFinish)
 #define glFinishFenceNV (*gles_angle_fn_glFinishFenceNV)
 #define glFlush (*gles_angle_fn_glFlush)
@@ -295,6 +318,7 @@ GLES_ANGLE_FUNCTIONS(GLES_ANGLE_DECLARE)
 #define glFrustumf (*gles_angle_fn_glFrustumf)
 #define glGenerateMipmap (*gles_angle_fn_glGenerateMipmap)
 #define glGenerateMipmapOES (*gles_angle_fn_glGenerateMipmapOES)
+#define glGenBuffers (*gles_angle_fn_glGenBuffers)
 #define glGenFencesNV (*gles_angle_fn_glGenFencesNV)
 #define glGenFramebuffers (*gles_angle_fn_glGenFramebuffers)
 #define glGenFramebuffersOES (*gles_angle_fn_glGenFramebuffersOES)
@@ -312,6 +336,8 @@ GLES_ANGLE_FUNCTIONS(GLES_ANGLE_DECLARE)
 #define glGetFloatv (*gles_angle_fn_glGetFloatv)
 #define glGetFramebufferAttachmentParameteriv (*gles_angle_fn_glGetFramebufferAttachmentParameteriv)
 #define glGetFramebufferAttachmentParameterivOES (*gles_angle_fn_glGetFramebufferAttachmentParameterivOES)
+#define glGetInteger64i_v (*gles_angle_fn_glGetInteger64i_v)
+#define glGetIntegeri_v (*gles_angle_fn_glGetIntegeri_v)
 #define glGetIntegerv (*gles_angle_fn_glGetIntegerv)
 #define glGetLightfv (*gles_angle_fn_glGetLightfv)
 #define glGetMaterialfv (*gles_angle_fn_glGetMaterialfv)
@@ -336,6 +362,7 @@ GLES_ANGLE_FUNCTIONS(GLES_ANGLE_DECLARE)
 #define glGetVertexAttribfv (*gles_angle_fn_glGetVertexAttribfv)
 #define glGetVertexAttribiv (*gles_angle_fn_glGetVertexAttribiv)
 #define glHint (*gles_angle_fn_glHint)
+#define glIsBuffer (*gles_angle_fn_glIsBuffer)
 #define glIsEnabled (*gles_angle_fn_glIsEnabled)
 #define glIsFenceNV (*gles_angle_fn_glIsFenceNV)
 #define glIsFramebuffer (*gles_angle_fn_glIsFramebuffer)
@@ -354,6 +381,7 @@ GLES_ANGLE_FUNCTIONS(GLES_ANGLE_DECLARE)
 #define glLoadIdentity (*gles_angle_fn_glLoadIdentity)
 #define glLoadMatrixf (*gles_angle_fn_glLoadMatrixf)
 #define glLogicOp (*gles_angle_fn_glLogicOp)
+#define glMapBufferRange (*gles_angle_fn_glMapBufferRange)
 #define glMaterialf (*gles_angle_fn_glMaterialf)
 #define glMaterialfv (*gles_angle_fn_glMaterialfv)
 #define glMatrixMode (*gles_angle_fn_glMatrixMode)
@@ -396,6 +424,7 @@ GLES_ANGLE_FUNCTIONS(GLES_ANGLE_DECLARE)
 #define glTexParameteri (*gles_angle_fn_glTexParameteri)
 #define glTexParameteriv (*gles_angle_fn_glTexParameteriv)
 #define glTexSubImage2D (*gles_angle_fn_glTexSubImage2D)
+#define glTransformFeedbackVaryings (*gles_angle_fn_glTransformFeedbackVaryings)
 #define glTranslatef (*gles_angle_fn_glTranslatef)
 #define glUniform1f (*gles_angle_fn_glUniform1f)
 #define glUniform1fv (*gles_angle_fn_glUniform1fv)
@@ -416,6 +445,7 @@ GLES_ANGLE_FUNCTIONS(GLES_ANGLE_DECLARE)
 #define glUniformMatrix2fv (*gles_angle_fn_glUniformMatrix2fv)
 #define glUniformMatrix3fv (*gles_angle_fn_glUniformMatrix3fv)
 #define glUniformMatrix4fv (*gles_angle_fn_glUniformMatrix4fv)
+#define glUnmapBuffer (*gles_angle_fn_glUnmapBuffer)
 #define glUseProgram (*gles_angle_fn_glUseProgram)
 #define glValidateProgram (*gles_angle_fn_glValidateProgram)
 #define glVertexAttrib1f (*gles_angle_fn_glVertexAttrib1f)
