@@ -1568,12 +1568,7 @@ static void snap_get_glsl(SnapR *r, uint32_t version)
             if (loc >= 0) glBindAttribLocation(pr, loc, name);
         }
         if (linked) {
-#ifdef GLES_HOST_ANGLE
-            gles_bind_layout_locations(pr);
-            gles_clip_link(pr);
-#else
             gles_link_program(pr);
-#endif
             gles_fetch_link(pr);
         }
         for (uint32_t k = 0; k < MIN(nsh, 16); k++) glDeleteShader(shs[k]);  /* freed with the program */

@@ -272,7 +272,8 @@ static bool gles_fetch_copy_rect(GLESFetchProgram *program,
         if (m) {
             width = m->w;
             height = m->h;
-            format = m->ifmt;
+            /* ES glCopyTexImage2D rejects GL_BGRA_EXT; feedback_tex is sampled as RGBA. */
+            format = m->ifmt == 0x80E1 /* GL_BGRA_EXT */ ? GL_RGBA : m->ifmt;
         }
 #else
         GLint saved;

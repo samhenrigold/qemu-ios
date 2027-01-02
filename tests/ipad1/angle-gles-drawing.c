@@ -222,8 +222,18 @@ static void test_es1_logic_ops(void)
     glFramebufferRenderbufferOES(GL_FRAMEBUFFER_OES, GL_COLOR_ATTACHMENT0_OES, GL_RENDERBUFFER_OES, rb);
     assert(glCheckFramebufferStatusOES(GL_FRAMEBUFFER_OES) == GL_FRAMEBUFFER_COMPLETE_OES);
 
-    GLuint fbos[2] = {fbo_t, fbo_rb};
-    for (int f = 0; f < 2; f++) {
+    /* BGRA texture-backed FBO (matches ANGLE RGBA drawable storage from angle-core). */
+    GLuint fbo_bgra = 0, tex_bgra = 0;
+    glGenFramebuffersOES(1, &fbo_bgra);
+    glGenTextures(1, &tex_bgra);
+    glBindTexture(GL_TEXTURE_2D, tex_bgra);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 32, 32, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, NULL);
+    glBindFramebufferOES(GL_FRAMEBUFFER_OES, fbo_bgra);
+    glFramebufferTexture2DOES(GL_FRAMEBUFFER_OES, GL_COLOR_ATTACHMENT0_OES, GL_TEXTURE_2D, tex_bgra, 0);
+    assert(glCheckFramebufferStatusOES(GL_FRAMEBUFFER_OES) == GL_FRAMEBUFFER_COMPLETE_OES);
+
+    GLuint fbos[3] = {fbo_t, fbo_bgra, fbo_rb};
+    for (int f = 0; f < 3; f++) {
         glBindFramebufferOES(GL_FRAMEBUFFER_OES, fbos[f]);
         glViewport(0, 0, 32, 32);
         glMatrixMode(GL_PROJECTION);
@@ -534,6 +544,35 @@ static void test_angle_fetch_batching(void)
     assert(gles_fetch_draw_impl(fp, GL_TRIANGLES, n, NULL, 0, true));
     glReadPixels(0, 0, 256, 256, GL_RGBA, GL_UNSIGNED_BYTE, actual);
     assert(!memcmp(baseline, actual, 256 * 256 * 4));
+
+    /* BGRA drawable target: framebuffer fetch normalizes GL_BGRA_EXT -> GL_RGBA for glCopyTexImage2D */
+    {
+        GLuint fbo_bgra = 0, tex_bgra = 0;
+        glGenFramebuffersEXT(1, &fbo_bgra);
+        glGenTextures(1, &tex_bgra);
+        glBindTexture(GL_TEXTURE_2D, tex_bgra);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 256, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, NULL);
+        glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fbo_bgra);
+        glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, GL_TEXTURE_2D, tex_bgra, 0);
+        assert(glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT) == GL_FRAMEBUFFER_COMPLETE_EXT);
+        float loc[2 * 3 * 4] = {
+            -0.8f, -0.8f, 0.25f, 1,  0.8f, -0.8f, 0.25f, 1,  -0.8f, 0.8f, 0.25f, 1,
+            -0.8f, -0.8f, 0.50f, 1,  0.8f, -0.8f, 0.50f, 1,  -0.8f, 0.8f, 0.50f, 1,
+        };
+        glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, loc);
+        glClearColor(0.2f, 0.4f, 0.6f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        assert(gles_fetch_draw_impl(fp, GL_TRIANGLES, 6, NULL, 0, false));
+        glReadPixels(0, 0, 256, 256, GL_RGBA, GL_UNSIGNED_BYTE, baseline);
+        glClear(GL_COLOR_BUFFER_BIT);
+        assert(gles_fetch_draw_impl(fp, GL_TRIANGLES, 6, NULL, 0, true));
+        glReadPixels(0, 0, 256, 256, GL_RGBA, GL_UNSIGNED_BYTE, actual);
+        assert(!memcmp(baseline, actual, 256 * 256 * 4));
+        assert(glGetError() == GL_NO_ERROR);
+        glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fbo);
+        glDeleteFramebuffersEXT(1, &fbo_bgra);
+        glDeleteTextures(1, &tex_bgra);
+    }
 
     gles_fetch_forget(p);
     glDeleteProgram(p);

@@ -484,8 +484,6 @@ static void glUniform1iv(GLint l, GLsizei c, const GLint *v) { (void)l; (void)c;
 static void glUniform2iv(GLint l, GLsizei c, const GLint *v) { (void)l; (void)c; (void)v; }
 static void glUniform3iv(GLint l, GLsizei c, const GLint *v) { (void)l; (void)c; (void)v; }
 static void glUniform4iv(GLint l, GLsizei c, const GLint *v) { (void)l; (void)c; (void)v; }
-static void gles_bind_layout_locations(GLuint pr) { (void)pr; }
-static void gles_clip_link(GLuint pr) { (void)pr; }
 static void gles_link_program(GLuint pr) { (void)pr; }
 static void gles_fetch_link(GLuint pr) { (void)pr; }
 

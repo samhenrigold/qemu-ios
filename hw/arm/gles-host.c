@@ -9459,7 +9459,7 @@ static void gles_context_free(GLESHost *state)
         if (state->copy_fbo) glDeleteFramebuffersEXT(1, &state->copy_fbo);
         if (state->resolve_fbo) glDeleteFramebuffersEXT(1, &state->resolve_fbo);
         if (state->fetch_barrier_fbo) glDeleteFramebuffersEXT(1, &state->fetch_barrier_fbo);
-#if !defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
+#if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
         if (state->fetch_position_buffer) glDeleteBuffers(1, &state->fetch_position_buffer);
 #endif
         glDeleteTextures(1, &state->tex);

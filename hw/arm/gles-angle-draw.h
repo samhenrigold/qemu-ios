@@ -1478,7 +1478,7 @@ static void gles_angle_draw_logic_op(bool elements, GLenum mode, GLint first,
     }
 
     GLint draw_fb = 0, kind = GL_NONE, obj = 0, level = 0, face = 0;
-    GLint fb_w = 0, fb_h = 0;
+    GLint fb_w = 0, fb_h = 0, fb_ifmt = GL_RGBA;
     (*gles_angle_fn_glGetIntegerv)(GL_FRAMEBUFFER_BINDING_OES, &draw_fb);
     if (draw_fb != 0) {
         (*gles_angle_fn_glGetFramebufferAttachmentParameterivOES)(
@@ -1499,6 +1499,7 @@ static void gles_angle_draw_logic_op(bool elements, GLenum mode, GLint first,
             if (m) {
                 fb_w = m->w;
                 fb_h = m->h;
+                fb_ifmt = m->ifmt;
             }
         } else if (kind == GL_RENDERBUFFER_OES) {
             GLint saved_rb = 0;
@@ -1659,11 +1660,21 @@ static void gles_angle_draw_logic_op(bool elements, GLenum mode, GLint first,
         }
     }
 
-    if (draw_fb != 0 && kind == GL_TEXTURE && face == 0) {
+    if (draw_fb != 0 && kind == GL_TEXTURE && face == 0 &&
+        (fb_ifmt == GL_RGBA || fb_ifmt == GL_BGRA_EXT)) {
+        GLenum upload_fmt = GL_RGBA;
+        if (fb_ifmt == GL_BGRA_EXT) {
+            for (size_t i = 0; i < npix; i++) {
+                uint8_t r = dst[i * 4 + 0];
+                dst[i * 4 + 0] = dst[i * 4 + 2];
+                dst[i * 4 + 2] = r;
+            }
+            upload_fmt = GL_BGRA_EXT;
+        }
         (*gles_angle_fn_glActiveTexture)(GL_TEXTURE0);
         (*gles_angle_fn_glBindTexture)(GL_TEXTURE_2D, (GLuint)obj);
         (*gles_angle_fn_glTexSubImage2D)(GL_TEXTURE_2D, level, rx0, ry0, rw, rh,
-                                         GL_RGBA, GL_UNSIGNED_BYTE, dst);
+                                         upload_fmt, GL_UNSIGNED_BYTE, dst);
         (*gles_angle_fn_glBindTexture)(GL_TEXTURE_2D, (GLuint)tex0);
         (*gles_angle_fn_glActiveTexture)((GLenum)active);
     } else {

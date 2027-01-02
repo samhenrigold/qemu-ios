@@ -6,7 +6,7 @@
  * On Metal, gles_angle_open_display passes EGL_FEATURE_OVERRIDES_ENABLED_ANGLE with
  * copyTextureToBufferForReadOptimization.
  *
- * SLICE:open hw/arm/gles-host-angle.c.inc range #ifndef EGL_FEATURE_OVERRIDES_ENABLED_ANGLE | #define CGLContextObj
+ * SLICE:open hw/arm/gles-host-angle.c.inc range #ifndef EGL_FEATURE_OVERRIDES_ENABLED_ANGLE | #ifndef EGL_ANDROID_blob_cache
  * SLICE:open hw/arm/gles-host-angle.c.inc fn gles_angle_open_display
  * SLICE:handover hw/arm/gles-host-angle.c.inc range static CPUState *angle_holder; | #else
  * CFLAGS -pthread
