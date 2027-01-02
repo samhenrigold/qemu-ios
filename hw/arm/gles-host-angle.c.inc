@@ -5,10 +5,19 @@
  * ANGLE runs no fixed function in a programmable context, nor shaders in an ES1 one. */
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <glib/gstdio.h>
 #ifdef _WIN32
+#include <io.h>
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <unistd.h>
 #endif
 #include "gles-host-angle-gl.h"
 #ifndef EGL_FEATURE_OVERRIDES_ENABLED_ANGLE
@@ -34,6 +43,16 @@
 #endif
 #ifndef EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE
 #define EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE 0x3489
+#endif
+#ifndef EGL_ANDROID_blob_cache
+typedef intptr_t EGLsizeiANDROID;
+typedef void (*EGLSetBlobFuncANDROID)(const void *key, EGLsizeiANDROID keySize,
+                                      const void *value, EGLsizeiANDROID valueSize);
+typedef EGLsizeiANDROID (*EGLGetBlobFuncANDROID)(const void *key, EGLsizeiANDROID keySize,
+                                                 void *value, EGLsizeiANDROID valueSize);
+typedef void (EGLAPIENTRYP PFNEGLSETBLOBCACHEFUNCSANDROIDPROC)(EGLDisplay dpy,
+                                                               EGLSetBlobFuncANDROID set,
+                                                               EGLGetBlobFuncANDROID get);
 #endif
 #define CGLContextObj GLESAngleContextRef
 #define CGLSetCurrentContext gles_angle_set_current
@@ -198,6 +217,413 @@ static EGLDisplay gles_angle_open_display(PFNEGLGETPLATFORMDISPLAYPROC get)
     return EGL_NO_DISPLAY;
 }
 
+/* Persistent shader/program disk cache via EGL_ANDROID_blob_cache.
+ * Enabled only when LTM_ANGLE_CACHE_DIR is set; zero effect when unset. */
+#define GLES_ANGLE_BLOB_CACHE_ENV "LTM_ANGLE_CACHE_DIR"
+#define GLES_ANGLE_BLOB_CACHE_DEFAULT_MAX_BYTES (64ULL * 1024ULL * 1024ULL)
+#define GLES_ANGLE_BLOB_MAGIC 0x4342544cu /* 'LTBC' */
+#define GLES_ANGLE_BLOB_VERSION 1u
+#define GLES_ANGLE_BLOB_MAX_KEY_BYTES (1u << 20)
+
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t key_size;
+    uint32_t value_size;
+    uint64_t checksum; /* FNV-1a 64-bit over key bytes followed by value bytes */
+} GLESAngleBlobHeader;
+
+typedef struct {
+    char *path;
+    uint64_t size;
+    int64_t mtime_sec;
+    int64_t mtime_nsec;
+} GLESAngleBlobEntry;
+
+static GMutex angle_blob_lock;
+static char *angle_blob_dir;
+static uint64_t angle_blob_max_bytes = GLES_ANGLE_BLOB_CACHE_DEFAULT_MAX_BYTES;
+static uint64_t angle_blob_total_bytes;
+static bool angle_blob_sized;
+static uint64_t angle_blob_tmp_seq;
+
+static uint64_t gles_angle_blob_fnv1a(const uint8_t *data, size_t len, uint64_t hash)
+{
+    for (size_t i = 0; i < len; i++) {
+        hash ^= data[i];
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+static uint64_t gles_angle_blob_checksum(const void *key, size_t key_size,
+                                         const void *value, size_t value_size)
+{
+    uint64_t h = 14695981039346656037ULL;
+    h = gles_angle_blob_fnv1a((const uint8_t *)key, key_size, h);
+    h = gles_angle_blob_fnv1a((const uint8_t *)value, value_size, h);
+    return h;
+}
+
+static bool gles_angle_blob_stat_file(const char *path, uint64_t *size,
+                                      int64_t *mtime_sec, int64_t *mtime_nsec)
+{
+#ifdef _WIN32
+    GStatBuf st;
+    if (g_stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) return false;
+    if (size) *size = (uint64_t)st.st_size;
+    if (mtime_sec) *mtime_sec = (int64_t)st.st_mtime;
+    if (mtime_nsec) *mtime_nsec = 0;
+#else
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) return false;
+    if (size) *size = (uint64_t)st.st_size;
+#if defined(__APPLE__)
+    if (mtime_sec) *mtime_sec = (int64_t)st.st_mtimespec.tv_sec;
+    if (mtime_nsec) *mtime_nsec = (int64_t)st.st_mtimespec.tv_nsec;
+#else
+    if (mtime_sec) *mtime_sec = (int64_t)st.st_mtim.tv_sec;
+    if (mtime_nsec) *mtime_nsec = (int64_t)st.st_mtim.tv_nsec;
+#endif
+#endif
+    return true;
+}
+
+static void gles_angle_blob_touch(const char *path)
+{
+#ifndef _WIN32
+    (void)utimensat(AT_FDCWD, path, NULL, 0);
+#else
+    (void)path;
+#endif
+}
+
+static bool gles_angle_blob_replace(const char *tmp_path, const char *dst_path)
+{
+#ifdef _WIN32
+    return MoveFileExA(tmp_path, dst_path, MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return rename(tmp_path, dst_path) == 0;
+#endif
+}
+
+static bool gles_angle_blob_write_all(int fd, const void *buf, size_t len)
+{
+    const uint8_t *p = (const uint8_t *)buf;
+    while (len > 0) {
+#ifdef _WIN32
+        int chunk = len > INT_MAX ? INT_MAX : (int)len;
+        int n = _write(fd, p, chunk);
+#else
+        ssize_t n = write(fd, p, len);
+#endif
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (n == 0) return false;
+        p += n;
+        len -= (size_t)n;
+    }
+    return true;
+}
+
+static bool gles_angle_blob_read_all(int fd, void *buf, size_t len)
+{
+    uint8_t *p = (uint8_t *)buf;
+    while (len > 0) {
+#ifdef _WIN32
+        int chunk = len > INT_MAX ? INT_MAX : (int)len;
+        int n = _read(fd, p, chunk);
+#else
+        ssize_t n = read(fd, p, len);
+#endif
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (n == 0) return false;
+        p += n;
+        len -= (size_t)n;
+    }
+    return true;
+}
+
+static char *gles_angle_blob_path(const char *dir, const void *key, size_t key_size, char **out_name)
+{
+    g_autofree char *hex = g_compute_checksum_for_data(G_CHECKSUM_SHA256, (const guchar *)key, (gsize)key_size);
+    if (!hex) return NULL;
+    char *name = g_strdup_printf("%s.blob", hex);
+    char *path = g_build_filename(dir, name, NULL);
+    if (out_name) {
+        *out_name = name;
+    } else {
+        g_free(name);
+    }
+    return path;
+}
+
+static gint gles_angle_blob_entry_cmp(gconstpointer a, gconstpointer b)
+{
+    const GLESAngleBlobEntry *ea = (const GLESAngleBlobEntry *)a;
+    const GLESAngleBlobEntry *eb = (const GLESAngleBlobEntry *)b;
+    if (ea->mtime_sec != eb->mtime_sec) return ea->mtime_sec < eb->mtime_sec ? -1 : 1;
+    if (ea->mtime_nsec != eb->mtime_nsec) return ea->mtime_nsec < eb->mtime_nsec ? -1 : 1;
+    return strcmp(ea->path, eb->path);
+}
+
+static void gles_angle_blob_scan_locked(void)
+{
+    uint64_t total = 0;
+    GDir *d = g_dir_open(angle_blob_dir, 0, NULL);
+    if (d) {
+        const char *name;
+        while ((name = g_dir_read_name(d)) != NULL) {
+            if (!g_str_has_suffix(name, ".blob")) continue;
+            g_autofree char *path = g_build_filename(angle_blob_dir, name, NULL);
+            uint64_t sz = 0;
+            if (gles_angle_blob_stat_file(path, &sz, NULL, NULL)) total += sz;
+        }
+        g_dir_close(d);
+    }
+    angle_blob_total_bytes = total;
+    angle_blob_sized = true;
+}
+
+static void gles_angle_blob_prune_locked(const char *keep_name)
+{
+    GDir *d = g_dir_open(angle_blob_dir, 0, NULL);
+    if (!d) return;
+    GArray *entries = g_array_new(FALSE, FALSE, sizeof(GLESAngleBlobEntry));
+    uint64_t total = 0;
+    int64_t stale_cutoff = (int64_t)(g_get_real_time() / G_USEC_PER_SEC) - 3600;
+    const char *name;
+    while ((name = g_dir_read_name(d)) != NULL) {
+        char *path = g_build_filename(angle_blob_dir, name, NULL);
+        uint64_t sz = 0;
+        int64_t sec = 0, nsec = 0;
+        if (!gles_angle_blob_stat_file(path, &sz, &sec, &nsec)) {
+            g_free(path);
+            continue;
+        }
+        if (g_str_has_prefix(name, ".tmp.")) {
+            if (sec < stale_cutoff) (void)g_unlink(path);
+            g_free(path);
+            continue;
+        }
+        if (!g_str_has_suffix(name, ".blob")) {
+            g_free(path);
+            continue;
+        }
+        total += sz;
+        if (keep_name && !strcmp(name, keep_name)) {
+            g_free(path);
+            continue;
+        }
+        GLESAngleBlobEntry e = { path, sz, sec, nsec };
+        g_array_append_val(entries, e);
+    }
+    g_dir_close(d);
+    if (total > angle_blob_max_bytes) {
+        uint64_t target = (angle_blob_max_bytes * 3ULL) / 4ULL;
+        g_array_sort(entries, gles_angle_blob_entry_cmp);
+        for (guint i = 0; i < entries->len && total > target; i++) {
+            GLESAngleBlobEntry *e = &g_array_index(entries, GLESAngleBlobEntry, i);
+            if (g_unlink(e->path) == 0) {
+                total = total >= e->size ? total - e->size : 0;
+            }
+        }
+    }
+    for (guint i = 0; i < entries->len; i++) {
+        g_free(g_array_index(entries, GLESAngleBlobEntry, i).path);
+    }
+    g_array_free(entries, TRUE);
+    angle_blob_total_bytes = total;
+    angle_blob_sized = true;
+}
+
+static void gles_angle_blob_set(const void *key, EGLsizeiANDROID key_size,
+                                const void *value, EGLsizeiANDROID value_size)
+{
+    if (!key || !value || key_size <= 0 || value_size <= 0) return;
+    if ((uint64_t)key_size > GLES_ANGLE_BLOB_MAX_KEY_BYTES) return;
+    g_mutex_lock(&angle_blob_lock);
+    if (!angle_blob_dir || !angle_blob_dir[0]) {
+        g_mutex_unlock(&angle_blob_lock);
+        return;
+    }
+    uint64_t file_size = sizeof(GLESAngleBlobHeader) + (uint64_t)key_size + (uint64_t)value_size;
+    if (file_size > angle_blob_max_bytes || (uint64_t)value_size > UINT32_MAX) {
+        g_mutex_unlock(&angle_blob_lock);
+        return;
+    }
+    g_autofree char *dst_name = NULL;
+    g_autofree char *dst_path = gles_angle_blob_path(angle_blob_dir, key, (size_t)key_size, &dst_name);
+    if (!dst_path) {
+        g_mutex_unlock(&angle_blob_lock);
+        return;
+    }
+    int fd = -1;
+    g_autofree char *tmp_path = NULL;
+    for (int attempt = 0; attempt < 8 && fd < 0; attempt++) {
+        g_free(tmp_path);
+#ifdef _WIN32
+        unsigned long pid = (unsigned long)GetCurrentProcessId();
+        tmp_path = g_strdup_printf("%s\\.tmp.%lu.%llu", angle_blob_dir, pid,
+                                   (unsigned long long)++angle_blob_tmp_seq);
+        fd = _open(tmp_path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, 0600);
+#else
+        tmp_path = g_strdup_printf("%s/.tmp.%ld.%llu", angle_blob_dir, (long)getpid(),
+                                   (unsigned long long)++angle_blob_tmp_seq);
+        fd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+#endif
+        if (fd < 0 && errno != EEXIST) break;
+    }
+    if (fd < 0) {
+        g_mutex_unlock(&angle_blob_lock);
+        return;
+    }
+    GLESAngleBlobHeader hdr = {
+        .magic = GLES_ANGLE_BLOB_MAGIC,
+        .version = GLES_ANGLE_BLOB_VERSION,
+        .key_size = (uint32_t)key_size,
+        .value_size = (uint32_t)value_size,
+        .checksum = gles_angle_blob_checksum(key, (size_t)key_size, value, (size_t)value_size),
+    };
+    bool ok = gles_angle_blob_write_all(fd, &hdr, sizeof(hdr)) &&
+              gles_angle_blob_write_all(fd, key, (size_t)key_size) &&
+              gles_angle_blob_write_all(fd, value, (size_t)value_size);
+#ifdef _WIN32
+    if (_close(fd) != 0) ok = false;
+#else
+    if (close(fd) != 0) ok = false;
+#endif
+    uint64_t old_size = 0;
+    if (ok) (void)gles_angle_blob_stat_file(dst_path, &old_size, NULL, NULL);
+    if (!ok || !gles_angle_blob_replace(tmp_path, dst_path)) {
+        (void)g_unlink(tmp_path);
+        g_mutex_unlock(&angle_blob_lock);
+        return;
+    }
+    if (!angle_blob_sized) {
+        gles_angle_blob_scan_locked();
+    } else {
+        angle_blob_total_bytes =
+            (angle_blob_total_bytes >= old_size ? angle_blob_total_bytes - old_size : 0) + file_size;
+    }
+    if (angle_blob_total_bytes > angle_blob_max_bytes) {
+        gles_angle_blob_prune_locked(dst_name);
+    }
+    g_mutex_unlock(&angle_blob_lock);
+}
+
+static EGLsizeiANDROID gles_angle_blob_get(const void *key, EGLsizeiANDROID key_size,
+                                           void *value, EGLsizeiANDROID value_size)
+{
+    if (!key || key_size <= 0 || (uint64_t)key_size > GLES_ANGLE_BLOB_MAX_KEY_BYTES) return 0;
+    if (value && value_size < 0) return 0;
+    g_mutex_lock(&angle_blob_lock);
+    if (!angle_blob_dir || !angle_blob_dir[0]) {
+        g_mutex_unlock(&angle_blob_lock);
+        return 0;
+    }
+    g_autofree char *path = gles_angle_blob_path(angle_blob_dir, key, (size_t)key_size, NULL);
+    uint64_t file_size = 0;
+    if (!path || !gles_angle_blob_stat_file(path, &file_size, NULL, NULL)) {
+        g_mutex_unlock(&angle_blob_lock);
+        return 0;
+    }
+    uint64_t read_limit = MAX(angle_blob_max_bytes, GLES_ANGLE_BLOB_CACHE_DEFAULT_MAX_BYTES);
+    if (file_size < sizeof(GLESAngleBlobHeader) || file_size > read_limit) {
+        (void)g_unlink(path);
+        if (angle_blob_sized) {
+            angle_blob_total_bytes = angle_blob_total_bytes >= file_size ? angle_blob_total_bytes - file_size : 0;
+        }
+        g_mutex_unlock(&angle_blob_lock);
+        return 0;
+    }
+#ifdef _WIN32
+    int fd = _open(path, _O_RDONLY | _O_BINARY);
+#else
+    int fd = open(path, O_RDONLY);
+#endif
+    if (fd < 0) {
+        g_mutex_unlock(&angle_blob_lock);
+        return 0;
+    }
+    GLESAngleBlobHeader hdr;
+    bool valid = gles_angle_blob_read_all(fd, &hdr, sizeof(hdr)) &&
+                 hdr.magic == GLES_ANGLE_BLOB_MAGIC &&
+                 hdr.version == GLES_ANGLE_BLOB_VERSION &&
+                 hdr.key_size == (uint32_t)key_size &&
+                 hdr.value_size > 0 &&
+                 sizeof(hdr) + (uint64_t)hdr.key_size + (uint64_t)hdr.value_size == file_size;
+    g_autofree uint8_t *payload = NULL;
+    if (valid) {
+        size_t payload_size = (size_t)hdr.key_size + (size_t)hdr.value_size;
+        payload = g_malloc(payload_size);
+        valid = gles_angle_blob_read_all(fd, payload, payload_size) &&
+                memcmp(payload, key, hdr.key_size) == 0 &&
+                gles_angle_blob_checksum(payload, hdr.key_size, payload + hdr.key_size, hdr.value_size) == hdr.checksum;
+    }
+#ifdef _WIN32
+    _close(fd);
+#else
+    close(fd);
+#endif
+    if (!valid) {
+        (void)g_unlink(path);
+        if (angle_blob_sized) {
+            angle_blob_total_bytes = angle_blob_total_bytes >= file_size ? angle_blob_total_bytes - file_size : 0;
+        }
+        g_mutex_unlock(&angle_blob_lock);
+        return 0;
+    }
+    if (value && value_size >= (EGLsizeiANDROID)hdr.value_size) {
+        memcpy(value, payload + hdr.key_size, hdr.value_size);
+        gles_angle_blob_touch(path);
+    }
+    EGLsizeiANDROID ret = (EGLsizeiANDROID)hdr.value_size;
+    g_mutex_unlock(&angle_blob_lock);
+    return ret;
+}
+
+static bool gles_angle_blob_cache_configure(const char *dir, uint64_t max_bytes)
+{
+    g_mutex_lock(&angle_blob_lock);
+    g_clear_pointer(&angle_blob_dir, g_free);
+    angle_blob_total_bytes = 0;
+    angle_blob_sized = false;
+    angle_blob_max_bytes = max_bytes ? max_bytes : GLES_ANGLE_BLOB_CACHE_DEFAULT_MAX_BYTES;
+    if (!dir || !dir[0]) {
+        g_mutex_unlock(&angle_blob_lock);
+        return false;
+    }
+    if (g_mkdir_with_parents(dir, 0700) != 0) {
+        fprintf(stderr, "[gles-angle] blob cache dir %s unavailable: %s\n", dir, g_strerror(errno));
+        g_mutex_unlock(&angle_blob_lock);
+        return false;
+    }
+    angle_blob_dir = g_strdup(dir);
+    g_mutex_unlock(&angle_blob_lock);
+    return true;
+}
+
+static void gles_angle_blob_cache_attach(EGLDisplay dpy)
+{
+    const char *dir = getenv(GLES_ANGLE_BLOB_CACHE_ENV);
+    if (!gles_angle_blob_cache_configure(dir, GLES_ANGLE_BLOB_CACHE_DEFAULT_MAX_BYTES)) {
+        return;
+    }
+    PFNEGLSETBLOBCACHEFUNCSANDROIDPROC set_funcs =
+        (PFNEGLSETBLOBCACHEFUNCSANDROIDPROC)eglGetProcAddress("eglSetBlobCacheFuncsANDROID");
+    if (!set_funcs) {
+        gles_angle_blob_cache_configure(NULL, GLES_ANGLE_BLOB_CACHE_DEFAULT_MAX_BYTES);
+        return;
+    }
+    set_funcs(dpy, gles_angle_blob_set, gles_angle_blob_get);
+}
+
 static bool gles_angle_create(CGLContextObj share, bool es2, CGLContextObj *out)
 {
     if (!gles_angle_load()) return false;
@@ -213,6 +639,7 @@ static bool gles_angle_create(CGLContextObj share, bool es2, CGLContextObj *out)
             angle_display = EGL_NO_DISPLAY;
             return false;
         }
+        gles_angle_blob_cache_attach(angle_display);
     }
     EGLint ctx[] = {EGL_CONTEXT_CLIENT_VERSION, es2 ? 3 : 1, EGL_NONE};
     EGLint surface[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
