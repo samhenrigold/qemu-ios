@@ -21,6 +21,11 @@ int64_t gles_host_call(CPUState *cpu, uint32_t slot, uint32_t ctx,
     return -1;
 }
 
+bool gles_host_claim(void)
+{
+    return true;
+}
+
 void gles_host_leave(void)
 {
 }

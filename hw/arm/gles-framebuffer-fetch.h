@@ -246,7 +246,9 @@ typedef struct {
     GLint active, binding;
 } GLESFetchBinding;
 
-static bool gles_fetch_copy(GLESFetchProgram *program)
+static bool gles_fetch_copy_rect(GLESFetchProgram *program,
+                                 GLint rx, GLint ry, GLsizei rw, GLsizei rh,
+                                 bool full)
 {
     GLint kind, object, width = 0, height = 0, format = GL_RGBA8;
     glGetFramebufferAttachmentParameterivEXT(
@@ -270,7 +272,8 @@ static bool gles_fetch_copy(GLESFetchProgram *program)
         if (m) {
             width = m->w;
             height = m->h;
-            format = m->ifmt;
+            /* ES glCopyTexImage2D rejects GL_BGRA_EXT; feedback_tex is sampled as RGBA. */
+            format = m->ifmt == 0x80E1 /* GL_BGRA_EXT */ ? GL_RGBA : m->ifmt;
         }
 #else
         GLint saved;
@@ -339,19 +342,36 @@ static bool gles_fetch_copy(GLESFetchProgram *program)
 #endif
     if (allocated_width == width && allocated_height == height &&
         allocated_format == format) {
-        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
+        if (full) {
+            glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
+        } else {
+            GLint x0 = MAX(0, rx);
+            GLint y0 = MAX(0, ry);
+            GLint x1 = MIN(width, rx + rw);
+            GLint y1 = MIN(height, ry + rh);
+            if (x1 > x0 && y1 > y0) {
+                glCopyTexSubImage2D(GL_TEXTURE_2D, 0, x0, y0, x0, y0,
+                                    x1 - x0, y1 - y0);
+            }
+        }
     } else {
         glCopyTexImage2D(GL_TEXTURE_2D, 0, format, 0, 0, width, height, 0);
     }
     GLenum error = glGetError();
     glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, read_fb);
     if (error != GL_NO_ERROR) {
+        gles_refuse("fetch:copy:0x%x", error);
         gles_reject(error);
         return false;
     }
     glUniform1i(program->sampler, GLES_MAX_TEXUNITS);
     glUniform2f(program->scale, 1.0f / width, 1.0f / height);
     return true;
+}
+
+static bool gles_fetch_copy(GLESFetchProgram *program)
+{
+    return gles_fetch_copy_rect(program, 0, 0, 0, 0, true);
 }
 
 #ifndef GLES_HOST_ANGLE
@@ -458,9 +478,9 @@ static bool gles_fetch_barrier_end(const GLESFetchTarget *t)
     }
     return true;
 }
+#endif
 
 #include "gles-fetch-batch.h"
-#endif
 
 /* Each primitive sees all prior primitives, including overlapping geometry in
  * one draw. A single snapshot per draw would not implement the coherent EXT. */
@@ -483,9 +503,9 @@ static bool gles_fetch_draw_impl(GLESFetchProgram *program, GLenum mode,
                    : mode == GL_LINE_LOOP ? count
                                           : count - size + 1;
 #ifdef GLES_HOST_ANGLE
-    (void)barriers;
     int barrier = 0;
-    bool batched = false;
+    bool batched =
+        barriers && end && gles_fetch_batch_draw(program, mode, count, indices, index_bytes);
     bool unlocked = false;
 #else
     GLESFetchTarget target = {0};
@@ -497,7 +517,7 @@ static bool gles_fetch_draw_impl(GLESFetchProgram *program, GLenum mode,
      * executor gate retains the context and scratch state while I/O and other
      * vCPUs use the BQL. Preparation, fallback copies and resolve stay locked. */
     bool batched =
-        barrier > 0 && gles_fetch_batch_draw(mode, count, indices, index_bytes);
+        barrier > 0 && gles_fetch_batch_draw(program, mode, count, indices, index_bytes);
     bool unlocked = !batched && barrier > 0 && gles_native_begin();
 #endif
     for (unsigned i = 0; !batched && ok && i < end; i += step) {
@@ -549,7 +569,8 @@ static bool gles_fetch_draw(GLESFetchProgram *program, GLenum mode,
                             unsigned index_bytes)
 {
 #ifdef GLES_HOST_ANGLE
-    return gles_fetch_draw_impl(program, mode, count, indices, index_bytes, false);
+    return gles_fetch_draw_impl(program, mode, count, indices, index_bytes,
+                                gles_fetch_capture_supported());
 #else
     return gles_fetch_draw_impl(program, mode, count, indices, index_bytes,
                                 gles_fetch_barriers_supported());

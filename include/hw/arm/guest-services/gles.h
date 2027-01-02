@@ -174,6 +174,7 @@ bool gles_native_begin(void);
 void gles_native_end(bool unlocked);
 int64_t gles_host_call(CPUState *cpu, uint32_t slot, uint32_t ctx,
                        uint32_t argc, const uint32_t *args);
+bool gles_host_claim(void);
 void gles_host_leave(void);
 void gles_host_reset(void);
 int gles_host_context_count(void);

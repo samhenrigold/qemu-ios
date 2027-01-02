@@ -5,12 +5,24 @@
  * ANGLE runs no fixed function in a programmable context, nor shaders in an ES1 one. */
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <glib/gstdio.h>
 #ifdef _WIN32
+#include <io.h>
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <unistd.h>
 #endif
 #include "gles-host-angle-gl.h"
+#ifndef EGL_FEATURE_OVERRIDES_ENABLED_ANGLE
+#define EGL_FEATURE_OVERRIDES_ENABLED_ANGLE 0x3466
+#endif
 #ifndef EGL_PLATFORM_ANGLE_ANGLE
 #define EGL_PLATFORM_ANGLE_ANGLE 0x3202
 #endif
@@ -32,6 +44,16 @@
 #ifndef EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE
 #define EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE 0x3489
 #endif
+#ifndef EGL_ANDROID_blob_cache
+typedef intptr_t EGLsizeiANDROID;
+typedef void (*EGLSetBlobFuncANDROID)(const void *key, EGLsizeiANDROID keySize,
+                                      const void *value, EGLsizeiANDROID valueSize);
+typedef EGLsizeiANDROID (*EGLGetBlobFuncANDROID)(const void *key, EGLsizeiANDROID keySize,
+                                                 void *value, EGLsizeiANDROID valueSize);
+typedef void (EGLAPIENTRYP PFNEGLSETBLOBCACHEFUNCSANDROIDPROC)(EGLDisplay dpy,
+                                                               EGLSetBlobFuncANDROID set,
+                                                               EGLGetBlobFuncANDROID get);
+#endif
 #define CGLContextObj GLESAngleContextRef
 #define CGLSetCurrentContext gles_angle_set_current
 #define CGLRetainContext gles_angle_retain
@@ -40,11 +62,20 @@ typedef struct {
     GLsizei w, h;
     GLint ifmt;
 } GLESAngleTexMeta;
+typedef struct {
+    GLint size;
+    GLenum type;
+    GLsizei stride;
+    GLboolean normalized;
+    const void *ptr;
+    bool enabled;
+} GLESAngleArray;
 typedef struct GLESAngleContext {
     EGLContext context;
     EGLSurface surface;
     unsigned refs;
     bool es2;
+    bool es3;
     uint8_t active_unit;    /* cached GL_ACTIVE_TEXTURE - GL_TEXTURE0 (0..7) */
     uint8_t rect_on_mask;   /* bitmask of rect_on[0..7] for O(1) draw fast path */
     GLint row_length;       /* GL_UNPACK_ROW_LENGTH in an ES1 context, which keeps it here (below) */
@@ -55,7 +86,25 @@ typedef struct GLESAngleContext {
     bool rect_on[8];
     GHashTable *rect_size;
     GHashTable *tex_meta;   /* gles_level_key -> GLESAngleTexMeta*, for ES snapshot readback */
+    /* Drawing parity state: wide/smooth line expansion and ES1 color logic ops. */
+    GLfloat host_max_line_width;
+    GLfloat line_width;
+    bool line_smooth;
+    bool logic_op_on;
+    GLenum logic_op;
+    int8_t has_native_logic_op;
+    uint8_t es1_client_unit;
+    GLESAngleArray es1_vertex, es1_color, es1_normal, es1_tex[4];
+    GLESAngleArray es2_attr[16];
+    GLuint cur_program;
+    GHashTable *line_progs;
+    GLuint line_tf_buf;
+    size_t line_tf_bytes;
+    GLuint logic_tex;
+    GLint logic_tex_w, logic_tex_h;
 } *CGLContextObj;
+static void gles_angle_draw_cleanup(CGLContextObj c);
+static void gles_angle_line_prog_invalidate(GLuint orig_prog);
 static EGLDisplay angle_display = EGL_NO_DISPLAY;
 static EGLConfig angle_config;
 static __thread CGLContextObj angle_current;
@@ -136,7 +185,7 @@ static bool gles_angle_load(void)
     return loaded;
 }
 
-static EGLDisplay gles_angle_open_display(PFNEGLGETPLATFORMDISPLAYEXTPROC get)
+static EGLDisplay gles_angle_open_display(PFNEGLGETPLATFORMDISPLAYPROC get)
 {
     static const EGLint backends[] = {
 #if defined(__APPLE__)
@@ -151,18 +200,435 @@ static EGLDisplay gles_angle_open_display(PFNEGLGETPLATFORMDISPLAYEXTPROC get)
         EGL_PLATFORM_ANGLE_TYPE_DEFAULT_ANGLE,
     };
     for (unsigned i = 0; i < G_N_ELEMENTS(backends); i++) {
-        EGLint attrs[] = { EGL_PLATFORM_ANGLE_TYPE_ANGLE, backends[i], EGL_NONE };
+        /* Read a frame back through a buffer the GPU copies it to: Metal's getBytes: untiles on the CPU row by row. */
+        static const char *const metal_on[] = { "copyTextureToBufferForReadOptimization", NULL };
+        EGLAttrib attrs[5];
+        unsigned n = 0;
+        attrs[n++] = EGL_PLATFORM_ANGLE_TYPE_ANGLE;
+        attrs[n++] = backends[i];
+        if (backends[i] == EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE) {
+            attrs[n++] = EGL_FEATURE_OVERRIDES_ENABLED_ANGLE;
+            attrs[n++] = (EGLAttrib)metal_on;
+        }
+        attrs[n] = EGL_NONE;
         EGLDisplay d = get(EGL_PLATFORM_ANGLE_ANGLE, NULL, attrs);
         if (d != EGL_NO_DISPLAY && eglInitialize(d, NULL, NULL)) return d;
     }
     return EGL_NO_DISPLAY;
 }
 
+/* Persistent shader/program disk cache via EGL_ANDROID_blob_cache.
+ * Enabled only when LTM_ANGLE_CACHE_DIR is set; zero effect when unset. */
+#define GLES_ANGLE_BLOB_CACHE_ENV "LTM_ANGLE_CACHE_DIR"
+#define GLES_ANGLE_BLOB_CACHE_DEFAULT_MAX_BYTES (64ULL * 1024ULL * 1024ULL)
+#define GLES_ANGLE_BLOB_MAGIC 0x4342544cu /* 'LTBC' */
+#define GLES_ANGLE_BLOB_VERSION 1u
+#define GLES_ANGLE_BLOB_MAX_KEY_BYTES (1u << 20)
+
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t key_size;
+    uint32_t value_size;
+    uint64_t checksum; /* FNV-1a 64-bit over key bytes followed by value bytes */
+} GLESAngleBlobHeader;
+
+typedef struct {
+    char *path;
+    uint64_t size;
+    int64_t mtime_sec;
+    int64_t mtime_nsec;
+} GLESAngleBlobEntry;
+
+static GMutex angle_blob_lock;
+static char *angle_blob_dir;
+static uint64_t angle_blob_max_bytes = GLES_ANGLE_BLOB_CACHE_DEFAULT_MAX_BYTES;
+static uint64_t angle_blob_total_bytes;
+static bool angle_blob_sized;
+static uint64_t angle_blob_tmp_seq;
+
+static uint64_t gles_angle_blob_fnv1a(const uint8_t *data, size_t len, uint64_t hash)
+{
+    for (size_t i = 0; i < len; i++) {
+        hash ^= data[i];
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+static uint64_t gles_angle_blob_checksum(const void *key, size_t key_size,
+                                         const void *value, size_t value_size)
+{
+    uint64_t h = 14695981039346656037ULL;
+    h = gles_angle_blob_fnv1a((const uint8_t *)key, key_size, h);
+    h = gles_angle_blob_fnv1a((const uint8_t *)value, value_size, h);
+    return h;
+}
+
+static bool gles_angle_blob_stat_file(const char *path, uint64_t *size,
+                                      int64_t *mtime_sec, int64_t *mtime_nsec)
+{
+#ifdef _WIN32
+    GStatBuf st;
+    if (g_stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) return false;
+    if (size) *size = (uint64_t)st.st_size;
+    if (mtime_sec) *mtime_sec = (int64_t)st.st_mtime;
+    if (mtime_nsec) *mtime_nsec = 0;
+#else
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) return false;
+    if (size) *size = (uint64_t)st.st_size;
+#if defined(__APPLE__)
+    if (mtime_sec) *mtime_sec = (int64_t)st.st_mtimespec.tv_sec;
+    if (mtime_nsec) *mtime_nsec = (int64_t)st.st_mtimespec.tv_nsec;
+#else
+    if (mtime_sec) *mtime_sec = (int64_t)st.st_mtim.tv_sec;
+    if (mtime_nsec) *mtime_nsec = (int64_t)st.st_mtim.tv_nsec;
+#endif
+#endif
+    return true;
+}
+
+static void gles_angle_blob_touch(const char *path)
+{
+#ifndef _WIN32
+    (void)utimensat(AT_FDCWD, path, NULL, 0);
+#else
+    (void)path;
+#endif
+}
+
+static bool gles_angle_blob_replace(const char *tmp_path, const char *dst_path)
+{
+#ifdef _WIN32
+    return MoveFileExA(tmp_path, dst_path, MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return rename(tmp_path, dst_path) == 0;
+#endif
+}
+
+static bool gles_angle_blob_write_all(int fd, const void *buf, size_t len)
+{
+    const uint8_t *p = (const uint8_t *)buf;
+    while (len > 0) {
+#ifdef _WIN32
+        int chunk = len > INT_MAX ? INT_MAX : (int)len;
+        int n = _write(fd, p, chunk);
+#else
+        ssize_t n = write(fd, p, len);
+#endif
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (n == 0) return false;
+        p += n;
+        len -= (size_t)n;
+    }
+    return true;
+}
+
+static bool gles_angle_blob_read_all(int fd, void *buf, size_t len)
+{
+    uint8_t *p = (uint8_t *)buf;
+    while (len > 0) {
+#ifdef _WIN32
+        int chunk = len > INT_MAX ? INT_MAX : (int)len;
+        int n = _read(fd, p, chunk);
+#else
+        ssize_t n = read(fd, p, len);
+#endif
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (n == 0) return false;
+        p += n;
+        len -= (size_t)n;
+    }
+    return true;
+}
+
+static char *gles_angle_blob_path(const char *dir, const void *key, size_t key_size, char **out_name)
+{
+    g_autofree char *hex = g_compute_checksum_for_data(G_CHECKSUM_SHA256, (const guchar *)key, (gsize)key_size);
+    if (!hex) return NULL;
+    char *name = g_strdup_printf("%s.blob", hex);
+    char *path = g_build_filename(dir, name, NULL);
+    if (out_name) {
+        *out_name = name;
+    } else {
+        g_free(name);
+    }
+    return path;
+}
+
+static gint gles_angle_blob_entry_cmp(gconstpointer a, gconstpointer b)
+{
+    const GLESAngleBlobEntry *ea = (const GLESAngleBlobEntry *)a;
+    const GLESAngleBlobEntry *eb = (const GLESAngleBlobEntry *)b;
+    if (ea->mtime_sec != eb->mtime_sec) return ea->mtime_sec < eb->mtime_sec ? -1 : 1;
+    if (ea->mtime_nsec != eb->mtime_nsec) return ea->mtime_nsec < eb->mtime_nsec ? -1 : 1;
+    return strcmp(ea->path, eb->path);
+}
+
+static void gles_angle_blob_scan_locked(void)
+{
+    uint64_t total = 0;
+    GDir *d = g_dir_open(angle_blob_dir, 0, NULL);
+    if (d) {
+        const char *name;
+        while ((name = g_dir_read_name(d)) != NULL) {
+            if (!g_str_has_suffix(name, ".blob")) continue;
+            g_autofree char *path = g_build_filename(angle_blob_dir, name, NULL);
+            uint64_t sz = 0;
+            if (gles_angle_blob_stat_file(path, &sz, NULL, NULL)) total += sz;
+        }
+        g_dir_close(d);
+    }
+    angle_blob_total_bytes = total;
+    angle_blob_sized = true;
+}
+
+static void gles_angle_blob_prune_locked(const char *keep_name)
+{
+    GDir *d = g_dir_open(angle_blob_dir, 0, NULL);
+    if (!d) return;
+    GArray *entries = g_array_new(FALSE, FALSE, sizeof(GLESAngleBlobEntry));
+    uint64_t total = 0;
+    int64_t stale_cutoff = (int64_t)(g_get_real_time() / G_USEC_PER_SEC) - 3600;
+    const char *name;
+    while ((name = g_dir_read_name(d)) != NULL) {
+        char *path = g_build_filename(angle_blob_dir, name, NULL);
+        uint64_t sz = 0;
+        int64_t sec = 0, nsec = 0;
+        if (!gles_angle_blob_stat_file(path, &sz, &sec, &nsec)) {
+            g_free(path);
+            continue;
+        }
+        if (g_str_has_prefix(name, ".tmp.")) {
+            if (sec < stale_cutoff) (void)g_unlink(path);
+            g_free(path);
+            continue;
+        }
+        if (!g_str_has_suffix(name, ".blob")) {
+            g_free(path);
+            continue;
+        }
+        total += sz;
+        if (keep_name && !strcmp(name, keep_name)) {
+            g_free(path);
+            continue;
+        }
+        GLESAngleBlobEntry e = { path, sz, sec, nsec };
+        g_array_append_val(entries, e);
+    }
+    g_dir_close(d);
+    if (total > angle_blob_max_bytes) {
+        uint64_t target = (angle_blob_max_bytes * 3ULL) / 4ULL;
+        g_array_sort(entries, gles_angle_blob_entry_cmp);
+        for (guint i = 0; i < entries->len && total > target; i++) {
+            GLESAngleBlobEntry *e = &g_array_index(entries, GLESAngleBlobEntry, i);
+            if (g_unlink(e->path) == 0) {
+                total = total >= e->size ? total - e->size : 0;
+            }
+        }
+    }
+    for (guint i = 0; i < entries->len; i++) {
+        g_free(g_array_index(entries, GLESAngleBlobEntry, i).path);
+    }
+    g_array_free(entries, TRUE);
+    angle_blob_total_bytes = total;
+    angle_blob_sized = true;
+}
+
+static void gles_angle_blob_set(const void *key, EGLsizeiANDROID key_size,
+                                const void *value, EGLsizeiANDROID value_size)
+{
+    if (!key || !value || key_size <= 0 || value_size <= 0) return;
+    if ((uint64_t)key_size > GLES_ANGLE_BLOB_MAX_KEY_BYTES) return;
+    g_mutex_lock(&angle_blob_lock);
+    if (!angle_blob_dir || !angle_blob_dir[0]) {
+        g_mutex_unlock(&angle_blob_lock);
+        return;
+    }
+    uint64_t file_size = sizeof(GLESAngleBlobHeader) + (uint64_t)key_size + (uint64_t)value_size;
+    if (file_size > angle_blob_max_bytes || (uint64_t)value_size > UINT32_MAX) {
+        g_mutex_unlock(&angle_blob_lock);
+        return;
+    }
+    g_autofree char *dst_name = NULL;
+    g_autofree char *dst_path = gles_angle_blob_path(angle_blob_dir, key, (size_t)key_size, &dst_name);
+    if (!dst_path) {
+        g_mutex_unlock(&angle_blob_lock);
+        return;
+    }
+    int fd = -1;
+    g_autofree char *tmp_path = NULL;
+    for (int attempt = 0; attempt < 8 && fd < 0; attempt++) {
+        g_free(tmp_path);
+#ifdef _WIN32
+        unsigned long pid = (unsigned long)GetCurrentProcessId();
+        tmp_path = g_strdup_printf("%s\\.tmp.%lu.%llu", angle_blob_dir, pid,
+                                   (unsigned long long)++angle_blob_tmp_seq);
+        fd = _open(tmp_path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, 0600);
+#else
+        tmp_path = g_strdup_printf("%s/.tmp.%ld.%llu", angle_blob_dir, (long)getpid(),
+                                   (unsigned long long)++angle_blob_tmp_seq);
+        fd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+#endif
+        if (fd < 0 && errno != EEXIST) break;
+    }
+    if (fd < 0) {
+        g_mutex_unlock(&angle_blob_lock);
+        return;
+    }
+    GLESAngleBlobHeader hdr = {
+        .magic = GLES_ANGLE_BLOB_MAGIC,
+        .version = GLES_ANGLE_BLOB_VERSION,
+        .key_size = (uint32_t)key_size,
+        .value_size = (uint32_t)value_size,
+        .checksum = gles_angle_blob_checksum(key, (size_t)key_size, value, (size_t)value_size),
+    };
+    bool ok = gles_angle_blob_write_all(fd, &hdr, sizeof(hdr)) &&
+              gles_angle_blob_write_all(fd, key, (size_t)key_size) &&
+              gles_angle_blob_write_all(fd, value, (size_t)value_size);
+#ifdef _WIN32
+    if (_close(fd) != 0) ok = false;
+#else
+    if (close(fd) != 0) ok = false;
+#endif
+    uint64_t old_size = 0;
+    if (ok) (void)gles_angle_blob_stat_file(dst_path, &old_size, NULL, NULL);
+    if (!ok || !gles_angle_blob_replace(tmp_path, dst_path)) {
+        (void)g_unlink(tmp_path);
+        g_mutex_unlock(&angle_blob_lock);
+        return;
+    }
+    if (!angle_blob_sized) {
+        gles_angle_blob_scan_locked();
+    } else {
+        angle_blob_total_bytes =
+            (angle_blob_total_bytes >= old_size ? angle_blob_total_bytes - old_size : 0) + file_size;
+    }
+    if (angle_blob_total_bytes > angle_blob_max_bytes) {
+        gles_angle_blob_prune_locked(dst_name);
+    }
+    g_mutex_unlock(&angle_blob_lock);
+}
+
+static EGLsizeiANDROID gles_angle_blob_get(const void *key, EGLsizeiANDROID key_size,
+                                           void *value, EGLsizeiANDROID value_size)
+{
+    if (!key || key_size <= 0 || (uint64_t)key_size > GLES_ANGLE_BLOB_MAX_KEY_BYTES) return 0;
+    if (value && value_size < 0) return 0;
+    g_mutex_lock(&angle_blob_lock);
+    if (!angle_blob_dir || !angle_blob_dir[0]) {
+        g_mutex_unlock(&angle_blob_lock);
+        return 0;
+    }
+    g_autofree char *path = gles_angle_blob_path(angle_blob_dir, key, (size_t)key_size, NULL);
+    uint64_t file_size = 0;
+    if (!path || !gles_angle_blob_stat_file(path, &file_size, NULL, NULL)) {
+        g_mutex_unlock(&angle_blob_lock);
+        return 0;
+    }
+    uint64_t read_limit = MAX(angle_blob_max_bytes, GLES_ANGLE_BLOB_CACHE_DEFAULT_MAX_BYTES);
+    if (file_size < sizeof(GLESAngleBlobHeader) || file_size > read_limit) {
+        (void)g_unlink(path);
+        if (angle_blob_sized) {
+            angle_blob_total_bytes = angle_blob_total_bytes >= file_size ? angle_blob_total_bytes - file_size : 0;
+        }
+        g_mutex_unlock(&angle_blob_lock);
+        return 0;
+    }
+#ifdef _WIN32
+    int fd = _open(path, _O_RDONLY | _O_BINARY);
+#else
+    int fd = open(path, O_RDONLY);
+#endif
+    if (fd < 0) {
+        g_mutex_unlock(&angle_blob_lock);
+        return 0;
+    }
+    GLESAngleBlobHeader hdr;
+    bool valid = gles_angle_blob_read_all(fd, &hdr, sizeof(hdr)) &&
+                 hdr.magic == GLES_ANGLE_BLOB_MAGIC &&
+                 hdr.version == GLES_ANGLE_BLOB_VERSION &&
+                 hdr.key_size == (uint32_t)key_size &&
+                 hdr.value_size > 0 &&
+                 sizeof(hdr) + (uint64_t)hdr.key_size + (uint64_t)hdr.value_size == file_size;
+    g_autofree uint8_t *payload = NULL;
+    if (valid) {
+        size_t payload_size = (size_t)hdr.key_size + (size_t)hdr.value_size;
+        payload = g_malloc(payload_size);
+        valid = gles_angle_blob_read_all(fd, payload, payload_size) &&
+                memcmp(payload, key, hdr.key_size) == 0 &&
+                gles_angle_blob_checksum(payload, hdr.key_size, payload + hdr.key_size, hdr.value_size) == hdr.checksum;
+    }
+#ifdef _WIN32
+    _close(fd);
+#else
+    close(fd);
+#endif
+    if (!valid) {
+        (void)g_unlink(path);
+        if (angle_blob_sized) {
+            angle_blob_total_bytes = angle_blob_total_bytes >= file_size ? angle_blob_total_bytes - file_size : 0;
+        }
+        g_mutex_unlock(&angle_blob_lock);
+        return 0;
+    }
+    if (value && value_size >= (EGLsizeiANDROID)hdr.value_size) {
+        memcpy(value, payload + hdr.key_size, hdr.value_size);
+        gles_angle_blob_touch(path);
+    }
+    EGLsizeiANDROID ret = (EGLsizeiANDROID)hdr.value_size;
+    g_mutex_unlock(&angle_blob_lock);
+    return ret;
+}
+
+static bool gles_angle_blob_cache_configure(const char *dir, uint64_t max_bytes)
+{
+    g_mutex_lock(&angle_blob_lock);
+    g_clear_pointer(&angle_blob_dir, g_free);
+    angle_blob_total_bytes = 0;
+    angle_blob_sized = false;
+    angle_blob_max_bytes = max_bytes ? max_bytes : GLES_ANGLE_BLOB_CACHE_DEFAULT_MAX_BYTES;
+    if (!dir || !dir[0]) {
+        g_mutex_unlock(&angle_blob_lock);
+        return false;
+    }
+    if (g_mkdir_with_parents(dir, 0700) != 0) {
+        fprintf(stderr, "[gles-angle] blob cache dir %s unavailable: %s\n", dir, g_strerror(errno));
+        g_mutex_unlock(&angle_blob_lock);
+        return false;
+    }
+    angle_blob_dir = g_strdup(dir);
+    g_mutex_unlock(&angle_blob_lock);
+    return true;
+}
+
+static void gles_angle_blob_cache_attach(EGLDisplay dpy)
+{
+    const char *dir = getenv(GLES_ANGLE_BLOB_CACHE_ENV);
+    if (!gles_angle_blob_cache_configure(dir, GLES_ANGLE_BLOB_CACHE_DEFAULT_MAX_BYTES)) {
+        return;
+    }
+    PFNEGLSETBLOBCACHEFUNCSANDROIDPROC set_funcs =
+        (PFNEGLSETBLOBCACHEFUNCSANDROIDPROC)eglGetProcAddress("eglSetBlobCacheFuncsANDROID");
+    if (!set_funcs) {
+        gles_angle_blob_cache_configure(NULL, GLES_ANGLE_BLOB_CACHE_DEFAULT_MAX_BYTES);
+        return;
+    }
+    set_funcs(dpy, gles_angle_blob_set, gles_angle_blob_get);
+}
+
 static bool gles_angle_create(CGLContextObj share, bool es2, CGLContextObj *out)
 {
     if (!gles_angle_load()) return false;
     if (angle_display == EGL_NO_DISPLAY) {
-        PFNEGLGETPLATFORMDISPLAYEXTPROC get = (void *)eglGetProcAddress("eglGetPlatformDisplayEXT");
+        PFNEGLGETPLATFORMDISPLAYPROC get = (void *)eglGetProcAddress("eglGetPlatformDisplay");
         EGLint ca[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES_BIT | EGL_OPENGL_ES2_BIT,
                        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE};
         EGLint count;
@@ -173,17 +639,23 @@ static bool gles_angle_create(CGLContextObj share, bool es2, CGLContextObj *out)
             angle_display = EGL_NO_DISPLAY;
             return false;
         }
+        gles_angle_blob_cache_attach(angle_display);
     }
     EGLint ctx[] = {EGL_CONTEXT_CLIENT_VERSION, es2 ? 3 : 1, EGL_NONE};
     EGLint surface[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
     CGLContextObj c = g_new0(struct GLESAngleContext, 1);
     c->refs = 1;
     c->es2 = es2;
+    c->line_width = 1.0f;
+    c->logic_op = GL_COPY;
+    c->has_native_logic_op = -1;
     c->rect_size = share ? g_hash_table_ref(share->rect_size) : g_hash_table_new(g_direct_hash, g_direct_equal);
     c->tex_meta = share ? g_hash_table_ref(share->tex_meta)
                         : g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
     c->context = eglCreateContext(angle_display, angle_config, share ? share->context : EGL_NO_CONTEXT, ctx);
-    if (c->context == EGL_NO_CONTEXT && es2) {
+    if (c->context != EGL_NO_CONTEXT && es2) {
+        c->es3 = true;
+    } else if (c->context == EGL_NO_CONTEXT && es2) {
         ctx[1] = 2;
         c->context = eglCreateContext(angle_display, angle_config, share ? share->context : EGL_NO_CONTEXT, ctx);
     }
@@ -199,6 +671,60 @@ static bool gles_angle_create(CGLContextObj share, bool es2, CGLContextObj *out)
     *out = c;
     return true;
 }
+/* A context stays current on the vCPU thread that used it: releasing one commits its command buffer and waits for it
+ * to be scheduled (ContextMtl::onUnMakeCurrent), which cost most of a frame when every guest trap ended with it.
+ * EGL lets one thread at a time have a context, so another thread asks the holder to let go first. */
+#ifdef RUN_ON_CPU_NULL
+static CPUState *angle_holder;
+static bool angle_asked;
+
+static void gles_angle_let_go(CPUState *cpu, run_on_cpu_data data)
+{
+    if (!angle_current) {
+        return;
+    }
+    eglMakeCurrent(angle_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    angle_current = NULL;
+    angle_holder = NULL;
+    angle_asked = false;
+}
+
+/* Whether this thread may use a context now. A vCPU must not wait here for another's: that one may itself be waiting
+ * for every vCPU to stop (start_exclusive / async_safe_run_on_cpu). It is asked to let go, and this vCPU exits its
+ * loop so exclusive work can proceed and retakes the trap (qc_handle_gles). */
+static bool gles_angle_claim(void)
+{
+    if (angle_current || !angle_holder) {
+        return true;
+    }
+    if (!angle_asked) {
+        angle_asked = true;
+        async_run_on_cpu(angle_holder, gles_angle_let_go, RUN_ON_CPU_NULL);
+    }
+    return false;
+}
+
+static int CGLSetCurrentContext(CGLContextObj c)
+{
+    if (angle_current == c) {
+        return 0;
+    }
+    while (!angle_current && angle_holder) {
+        /* vCPUs claim before entering here (qc_handle_gles); only the main thread waits (snapshot, reset). */
+        g_assert(!current_cpu);
+        run_on_cpu(angle_holder, gles_angle_let_go, RUN_ON_CPU_NULL);
+    }
+    if (!eglMakeCurrent(angle_display, c ? c->surface : EGL_NO_SURFACE,
+                        c ? c->surface : EGL_NO_SURFACE, c ? c->context : EGL_NO_CONTEXT)) {
+        return -1;
+    }
+    angle_current = c;
+    angle_holder = c ? current_cpu : NULL;
+    angle_asked = false;
+    return 0;
+}
+#else
+static bool gles_angle_claim(void) { return true; }
 static int CGLSetCurrentContext(CGLContextObj c)
 {
     if (angle_current == c) return 0;
@@ -207,10 +733,12 @@ static int CGLSetCurrentContext(CGLContextObj c)
     angle_current = c;
     return 0;
 }
+#endif
 static CGLContextObj CGLRetainContext(CGLContextObj c) { c->refs++; return c; }
 static void CGLReleaseContext(CGLContextObj c)
 {
     if (--c->refs) return;
+    gles_angle_draw_cleanup(c);
     if (angle_current == c) CGLSetCurrentContext(NULL);
     eglDestroyContext(angle_display, c->context);
     eglDestroySurface(angle_display, c->surface);
@@ -278,23 +806,68 @@ static const void *gles_angle_unpack(GLsizei w, GLsizei h, GLenum fmt, GLenum ty
     return dst;
 }
 
+static GLint gles_angle_effective_ifmt(GLint ifmt, GLenum fmt)
+{
+    if (ifmt == GL_RGBA && (fmt == GL_BGRA_EXT || fmt == GL_RGB || fmt == GL_ALPHA ||
+                            fmt == GL_LUMINANCE || fmt == GL_LUMINANCE_ALPHA)) {
+        return (GLint)fmt;
+    }
+    return ifmt;
+}
+
 static void gles_angle_tex_image_2d(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h,
                                     GLint border, GLenum fmt, GLenum type, const void *pixels)
 {
-    if (ifmt == GL_RGBA && (fmt == GL_BGRA_EXT || fmt == GL_RGB || fmt == GL_ALPHA ||
-                            fmt == GL_LUMINANCE || fmt == GL_LUMINANCE_ALPHA)) ifmt = fmt;
+    ifmt = gles_angle_effective_ifmt(ifmt, fmt);
     glTexImage2D(target, level, ifmt, w, h, border, fmt, type, gles_angle_unpack(w, h, fmt, type, pixels));
 }
 #undef glTexImage2D
 #define glTexImage2D gles_angle_tex_image_2d
 
+static void gles_angle_tex_meta_gen_mips(GLuint name, GLsizei w, GLsizei h, GLint ifmt, GLint max_level)
+{
+    if (!angle_current || !name || w <= 0 || h <= 0) return;
+    if (max_level > 12) max_level = 12;
+    GLint lvl = 1;
+    while ((w > 1 || h > 1) && lvl <= max_level) {
+        w = MAX(w / 2, 1);
+        h = MAX(h / 2, 1);
+        GLESAngleTexMeta *m = g_new(GLESAngleTexMeta, 1);
+        m->w = w; m->h = h; m->ifmt = ifmt;
+        g_hash_table_replace(angle_current->tex_meta, gles_level_key(name, lvl), m);
+        lvl++;
+    }
+    for (; lvl < 13; lvl++) {
+        g_hash_table_remove(angle_current->tex_meta, gles_level_key(name, lvl));
+    }
+}
+
 /* The framebuffer objects are OES_framebuffer_object in an ES1 context and core in an ES 2.0 one,
  * and ANGLE takes each name only where it belongs. */
 static bool gles_angle_es2(void) { return angle_current && angle_current->es2; }
+static bool gles_angle_es3(void) { return angle_current && angle_current->es3; }
 #define gles_fixed_host() (!gles_angle_es2())
 static GLboolean gles_angle_IsFramebuffer(GLuint a) { return gles_angle_es2() ? glIsFramebuffer(a) : glIsFramebufferOES(a); }
 static GLboolean gles_angle_IsRenderbuffer(GLuint a) { return gles_angle_es2() ? glIsRenderbuffer(a) : glIsRenderbufferOES(a); }
-static void gles_angle_GenerateMipmap(GLenum a) { if (gles_angle_es2()) glGenerateMipmap(a); else glGenerateMipmapOES(a); }
+static void gles_angle_GenerateMipmap(GLenum a)
+{
+    if (gles_angle_es2()) glGenerateMipmap(a); else glGenerateMipmapOES(a);
+    if (a == GL_TEXTURE_2D && angle_current) {
+        GLint bound = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+        GLESAngleTexMeta *m = bound
+            ? g_hash_table_lookup(angle_current->tex_meta, gles_level_key((GLuint)bound, 0))
+            : NULL;
+        if (m && m->w > 0 && m->h > 0) {
+            GLint max_lvl = 12;
+            if (angle_current->es2) {
+                glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, &max_lvl);
+                if (max_lvl < 0) max_lvl = 0;
+            }
+            gles_angle_tex_meta_gen_mips((GLuint)bound, m->w, m->h, m->ifmt, max_lvl);
+        }
+    }
+}
 static void gles_angle_GenFramebuffers(GLsizei a, GLuint *b) { if (gles_angle_es2()) glGenFramebuffers(a, b); else glGenFramebuffersOES(a, b); }
 static void gles_angle_BindFramebuffer(GLenum a, GLuint b) { if (gles_angle_es2()) glBindFramebuffer(a, b); else glBindFramebufferOES(a, b); }
 static void gles_angle_FramebufferTexture2D(GLenum a, GLenum b, GLenum c, GLuint d, GLint e)
@@ -435,7 +1008,13 @@ static void gles_angle_Enable(GLenum cap)
         unsigned u = gles_angle_unit();
         angle_current->rect_on[u] = true;
         angle_current->rect_on_mask |= (uint8_t)(1u << u);
-    } else glEnable(cap);
+        return;
+    }
+    if (angle_current) {
+        if (cap == GL_LINE_SMOOTH) angle_current->line_smooth = true;
+        else if (cap == GL_COLOR_LOGIC_OP) angle_current->logic_op_on = true;
+    }
+    glEnable(cap);
 }
 static void gles_angle_Disable(GLenum cap)
 {
@@ -443,7 +1022,151 @@ static void gles_angle_Disable(GLenum cap)
         unsigned u = gles_angle_unit();
         angle_current->rect_on[u] = false;
         angle_current->rect_on_mask &= (uint8_t)~(1u << u);
-    } else glDisable(cap);
+        return;
+    }
+    if (angle_current) {
+        if (cap == GL_LINE_SMOOTH) angle_current->line_smooth = false;
+        else if (cap == GL_COLOR_LOGIC_OP) angle_current->logic_op_on = false;
+    }
+    glDisable(cap);
+}
+static void gles_angle_LineWidth(GLfloat width)
+{
+    if (angle_current && width > 0.0f) {
+        angle_current->line_width = width;
+    }
+    glLineWidth(width);
+}
+static void gles_angle_LogicOp(GLenum opcode)
+{
+    if (angle_current && opcode >= GL_CLEAR && opcode <= GL_SET) {
+        angle_current->logic_op = opcode;
+    }
+    glLogicOp(opcode);
+}
+static void gles_angle_ClientActiveTexture(GLenum texture)
+{
+    if (angle_current && texture >= GL_TEXTURE0 && texture < GL_TEXTURE0 + 4) {
+        angle_current->es1_client_unit = (uint8_t)(texture - GL_TEXTURE0);
+    }
+    glClientActiveTexture(texture);
+}
+static void gles_angle_EnableClientState(GLenum array)
+{
+    if (angle_current) {
+        switch (array) {
+        case GL_VERTEX_ARRAY: angle_current->es1_vertex.enabled = true; break;
+        case GL_COLOR_ARRAY: angle_current->es1_color.enabled = true; break;
+        case GL_NORMAL_ARRAY: angle_current->es1_normal.enabled = true; break;
+        case GL_TEXTURE_COORD_ARRAY:
+            angle_current->es1_tex[angle_current->es1_client_unit].enabled = true;
+            break;
+        default: break;
+        }
+    }
+    glEnableClientState(array);
+}
+static void gles_angle_DisableClientState(GLenum array)
+{
+    if (angle_current) {
+        switch (array) {
+        case GL_VERTEX_ARRAY: angle_current->es1_vertex.enabled = false; break;
+        case GL_COLOR_ARRAY: angle_current->es1_color.enabled = false; break;
+        case GL_NORMAL_ARRAY: angle_current->es1_normal.enabled = false; break;
+        case GL_TEXTURE_COORD_ARRAY:
+            angle_current->es1_tex[angle_current->es1_client_unit].enabled = false;
+            break;
+        default: break;
+        }
+    }
+    glDisableClientState(array);
+}
+static void gles_angle_VertexPointer(GLint size, GLenum type, GLsizei stride, const void *ptr)
+{
+    if (angle_current) {
+        angle_current->es1_vertex.size = size;
+        angle_current->es1_vertex.type = type;
+        angle_current->es1_vertex.stride = stride;
+        angle_current->es1_vertex.ptr = ptr;
+    }
+    glVertexPointer(size, type, stride, ptr);
+}
+static void gles_angle_ColorPointer(GLint size, GLenum type, GLsizei stride, const void *ptr)
+{
+    if (angle_current) {
+        angle_current->es1_color.size = size;
+        angle_current->es1_color.type = type;
+        angle_current->es1_color.stride = stride;
+        angle_current->es1_color.ptr = ptr;
+    }
+    glColorPointer(size, type, stride, ptr);
+}
+static void gles_angle_NormalPointer(GLenum type, GLsizei stride, const void *ptr)
+{
+    if (angle_current) {
+        angle_current->es1_normal.size = 3;
+        angle_current->es1_normal.type = type;
+        angle_current->es1_normal.stride = stride;
+        angle_current->es1_normal.ptr = ptr;
+    }
+    glNormalPointer(type, stride, ptr);
+}
+static void gles_angle_TexCoordPointer(GLint size, GLenum type, GLsizei stride, const void *ptr)
+{
+    if (angle_current) {
+        GLESAngleArray *t = &angle_current->es1_tex[angle_current->es1_client_unit];
+        t->size = size;
+        t->type = type;
+        t->stride = stride;
+        t->ptr = ptr;
+    }
+    glTexCoordPointer(size, type, stride, ptr);
+}
+static void gles_angle_VertexAttribPointer(GLuint index, GLint size, GLenum type,
+                                           GLboolean normalized, GLsizei stride, const void *ptr)
+{
+    if (angle_current && index < 16) {
+        angle_current->es2_attr[index].size = size;
+        angle_current->es2_attr[index].type = type;
+        angle_current->es2_attr[index].normalized = normalized;
+        angle_current->es2_attr[index].stride = stride;
+        angle_current->es2_attr[index].ptr = ptr;
+    }
+    glVertexAttribPointer(index, size, type, normalized, stride, ptr);
+}
+static void gles_angle_EnableVertexAttribArray(GLuint index)
+{
+    if (angle_current && index < 16) {
+        angle_current->es2_attr[index].enabled = true;
+    }
+    glEnableVertexAttribArray(index);
+}
+static void gles_angle_DisableVertexAttribArray(GLuint index)
+{
+    if (angle_current && index < 16) {
+        angle_current->es2_attr[index].enabled = false;
+    }
+    glDisableVertexAttribArray(index);
+}
+static void gles_angle_UseProgram(GLuint program)
+{
+    if (angle_current) {
+        angle_current->cur_program = program;
+    }
+    glUseProgram(program);
+}
+static void gles_angle_DeleteProgram(GLuint program)
+{
+    gles_angle_line_prog_invalidate(program);
+    if (angle_current && angle_current->cur_program == program) {
+        angle_current->cur_program = 0;
+    }
+    glDeleteProgram(program);
+}
+static void gles_angle_LinkProgram(GLuint program)
+{
+    gles_angle_line_prog_invalidate(program);
+    glLinkProgram(program);
 }
 static GLboolean gles_angle_IsEnabled(GLenum cap)
 {
@@ -463,13 +1186,22 @@ static bool gles_angle_rect_get(GLenum pname, GLint *v)
 }
 static void gles_angle_GetIntegerv(GLenum pname, GLint *v)
 {
-    if (!gles_angle_rect_get(pname, v)) glGetIntegerv(pname, v);
+    if (gles_angle_rect_get(pname, v)) return;
+    glGetIntegerv(pname, v);
+    if (angle_current && (pname == GL_ALIASED_LINE_WIDTH_RANGE ||
+                          (!angle_current->es2 && pname == GL_SMOOTH_LINE_WIDTH_RANGE))) {
+        if (v[1] < 64) v[1] = 64;
+    }
 }
 static void gles_angle_GetFloatv(GLenum pname, GLfloat *v)
 {
     GLint i;
-    if (gles_angle_rect_get(pname, &i)) *v = i;
-    else glGetFloatv(pname, v);
+    if (gles_angle_rect_get(pname, &i)) { *v = i; return; }
+    glGetFloatv(pname, v);
+    if (angle_current && (pname == GL_ALIASED_LINE_WIDTH_RANGE ||
+                          (!angle_current->es2 && pname == GL_SMOOTH_LINE_WIDTH_RANGE))) {
+        if (v[1] < 64.0f) v[1] = 64.0f;
+    }
 }
 static void gles_angle_GetBooleanv(GLenum pname, GLboolean *v)
 {
@@ -489,10 +1221,10 @@ static void gles_angle_GetBooleanv(GLenum pname, GLboolean *v)
             call;                                                     \
         }                                                             \
     } while (0)
-static void gles_angle_tex_meta_set(GLenum target, GLint level, GLsizei w, GLsizei h, GLint ifmt)
+static GLuint gles_angle_tex_meta_set(GLenum target, GLint level, GLsizei w, GLsizei h, GLint ifmt)
 {
-    if (!angle_current || level < 0 || level >= 13) return;
-    if (target != GL_TEXTURE_2D && target != GL_TEXTURE_RECTANGLE_ARB) return;
+    if (!angle_current || level < 0 || level >= 13) return 0;
+    if (target != GL_TEXTURE_2D && target != GL_TEXTURE_RECTANGLE_ARB) return 0;
     GLuint name = 0;
     if (target == GL_TEXTURE_RECTANGLE_ARB) {
         name = angle_current->rect[gles_angle_unit()];
@@ -501,10 +1233,28 @@ static void gles_angle_tex_meta_set(GLenum target, GLint level, GLsizei w, GLsiz
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
         name = (GLuint)bound;
     }
-    if (!name) return;
+    if (!name) return 0;
+    if (w <= 0 || h <= 0) {
+        g_hash_table_remove(angle_current->tex_meta, gles_level_key(name, level));
+        return name;
+    }
     GLESAngleTexMeta *m = g_new(GLESAngleTexMeta, 1);
     m->w = w; m->h = h; m->ifmt = ifmt;
     g_hash_table_replace(angle_current->tex_meta, gles_level_key(name, level), m);
+    return name;
+}
+static void gles_angle_tex_meta_es1_auto_mip(GLenum target, GLint level, GLuint name,
+                                             GLsizei w, GLsizei h, GLint ifmt)
+{
+    if (target != GL_TEXTURE_2D || level != 0 || !name || w <= 0 || h <= 0 ||
+        !angle_current || angle_current->es2) {
+        return;
+    }
+    GLint gen = 0;
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_GENERATE_MIPMAP, &gen);
+    if (gen) {
+        gles_angle_tex_meta_gen_mips(name, w, h, ifmt, 12);
+    }
 }
 static void gles_angle_rect_sized(GLenum target, GLint level, GLsizei w, GLsizei h)
 {
@@ -517,9 +1267,11 @@ static void gles_angle_rect_sized(GLenum target, GLint level, GLsizei w, GLsizei
 static void gles_angle_TexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h,
                                   GLint border, GLenum fmt, GLenum type, const void *pixels)
 {
+    GLint eff_ifmt = gles_angle_effective_ifmt(ifmt, fmt);
     gles_angle_rect_sized(target, level, w, h);
-    gles_angle_tex_meta_set(target, level, w, h, ifmt);
-    GLES_ANGLE_ON_RECT(target, gles_angle_tex_image_2d(t_, level, ifmt, w, h, border, fmt, type, pixels));
+    GLuint name = gles_angle_tex_meta_set(target, level, w, h, eff_ifmt);
+    GLES_ANGLE_ON_RECT(target, gles_angle_tex_image_2d(t_, level, eff_ifmt, w, h, border, fmt, type, pixels));
+    gles_angle_tex_meta_es1_auto_mip(target, level, name, w, h, eff_ifmt);
 }
 static void gles_angle_TexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h,
                                      GLenum fmt, GLenum type, const void *pixels)
@@ -531,8 +1283,9 @@ static void gles_angle_CopyTexImage2D(GLenum target, GLint level, GLenum ifmt, G
                                       GLsizei w, GLsizei h, GLint border)
 {
     gles_angle_rect_sized(target, level, w, h);
-    gles_angle_tex_meta_set(target, level, w, h, (GLint)ifmt);
+    GLuint name = gles_angle_tex_meta_set(target, level, w, h, (GLint)ifmt);
     GLES_ANGLE_ON_RECT(target, glCopyTexImage2D(t_, level, ifmt, x, y, w, h, border));
+    gles_angle_tex_meta_es1_auto_mip(target, level, name, w, h, (GLint)ifmt);
 }
 static void gles_angle_CopyTexSubImage2D(GLenum target, GLint level, GLint xo, GLint yo, GLint x, GLint y,
                                          GLsizei w, GLsizei h)
@@ -634,13 +1387,50 @@ static void gles_angle_rect_draw_end(unsigned swapped, const GLint old[], const 
         call;                                                                   \
         gles_angle_rect_draw_end(swapped_, old_, on_, m_);                      \
     } while (0)
+#include "gles-angle-draw.h"
+
+static void gles_angle_draw_inner(bool elements, GLenum mode, GLint first,
+                                  GLsizei count, GLenum itype,
+                                  const void *indices)
+{
+    if (angle_current && gles_angle_is_line_mode(mode) && count > 0) {
+        GLfloat max_w = gles_angle_host_max_line_width();
+        bool need_wide = angle_current->line_width > max_w;
+        bool need_smooth = !angle_current->es2 && angle_current->line_smooth &&
+                           (*gles_angle_fn_glIsEnabled)(GL_BLEND);
+        if (need_wide || need_smooth) {
+            bool done = angle_current->es2
+                ? gles_angle_draw_lines_es2(elements, mode, first, count, itype, indices)
+                : gles_angle_draw_lines_es1(elements, mode, first, count, itype, indices);
+            if (done) return;
+        }
+    }
+    if (elements) {
+        GLES_ANGLE_RECT_DRAW((*gles_angle_fn_glDrawElements)(mode, count, itype, indices));
+    } else {
+        GLES_ANGLE_RECT_DRAW((*gles_angle_fn_glDrawArrays)(mode, first, count));
+    }
+}
+
+static void gles_angle_draw_dispatch(bool elements, GLenum mode, GLint first,
+                                     GLsizei count, GLenum itype,
+                                     const void *indices)
+{
+    if (angle_current && !angle_current->es2 && angle_current->logic_op_on &&
+        !gles_angle_has_native_logic_op()) {
+        gles_angle_draw_logic_op(elements, mode, first, count, itype, indices);
+        return;
+    }
+    gles_angle_draw_inner(elements, mode, first, count, itype, indices);
+}
+
 static void gles_angle_DrawArrays(GLenum mode, GLint first, GLsizei count)
 {
-    GLES_ANGLE_RECT_DRAW(glDrawArrays(mode, first, count));
+    gles_angle_draw_dispatch(false, mode, first, count, 0, NULL);
 }
 static void gles_angle_DrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices)
 {
-    GLES_ANGLE_RECT_DRAW(glDrawElements(mode, count, type, indices));
+    gles_angle_draw_dispatch(true, mode, 0, count, type, indices);
 }
 #undef glActiveTexture
 #define glActiveTexture gles_angle_ActiveTexture
@@ -693,3 +1483,33 @@ static inline void gles_angle_TexEnvi(GLenum t, GLenum p, GLint v) { glTexEnviv(
 #define glDrawArrays gles_angle_DrawArrays
 #undef glDrawElements
 #define glDrawElements gles_angle_DrawElements
+#undef glLineWidth
+#define glLineWidth gles_angle_LineWidth
+#undef glLogicOp
+#define glLogicOp gles_angle_LogicOp
+#undef glClientActiveTexture
+#define glClientActiveTexture gles_angle_ClientActiveTexture
+#undef glEnableClientState
+#define glEnableClientState gles_angle_EnableClientState
+#undef glDisableClientState
+#define glDisableClientState gles_angle_DisableClientState
+#undef glVertexPointer
+#define glVertexPointer gles_angle_VertexPointer
+#undef glColorPointer
+#define glColorPointer gles_angle_ColorPointer
+#undef glNormalPointer
+#define glNormalPointer gles_angle_NormalPointer
+#undef glTexCoordPointer
+#define glTexCoordPointer gles_angle_TexCoordPointer
+#undef glVertexAttribPointer
+#define glVertexAttribPointer gles_angle_VertexAttribPointer
+#undef glEnableVertexAttribArray
+#define glEnableVertexAttribArray gles_angle_EnableVertexAttribArray
+#undef glDisableVertexAttribArray
+#define glDisableVertexAttribArray gles_angle_DisableVertexAttribArray
+#undef glUseProgram
+#define glUseProgram gles_angle_UseProgram
+#undef glDeleteProgram
+#define glDeleteProgram gles_angle_DeleteProgram
+#undef glLinkProgram
+#define glLinkProgram gles_angle_LinkProgram

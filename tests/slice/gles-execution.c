@@ -47,10 +47,6 @@ static void qemu_cond_wait_bql(QemuCond *c)
     pthread_cond_wait(c, &bql);
     held = true;
 }
-static int fake_cpu[2];
-static int *first_cpu = &fake_cpu[0];
-static int *fake_next_cpu;
-#define CPU_NEXT(c) (fake_next_cpu)
 static int host_leaves;
 static void gles_host_leave(void)
 {
@@ -58,9 +54,29 @@ static void gles_host_leave(void)
     host_leaves++;
 }
 #include "gate.h"
+static bool claim_allow = true;
+static int claim_calls;
+static bool gles_host_claim(void)
+{
+    assert(held && gles_execution_owner);
+    claim_calls++;
+    return claim_allow;
+}
 typedef struct {
     unsigned kind;
 } CPUState;
+static int cpu_exits;
+static jmp_buf exit_return;
+static void cpu_exit(CPUState *cpu)
+{
+    (void)cpu;
+    cpu_exits++;
+}
+static void cpu_loop_exit_noexc(CPUState *cpu)
+{
+    (void)cpu;
+    longjmp(exit_return, 1);
+}
 typedef struct {
     unsigned unused;
 } qc_gles_args_t;
@@ -160,12 +176,25 @@ int main(void)
         assert(!"fault did not abort");
     }
     assert(!gles_execution_busy && held);
-    assert(host_leaves == 3);
-    fake_next_cpu = &fake_cpu[1];
+    /* Context stays current across uncontended traps; only the contended waiter called gles_host_leave. */
+    assert(host_leaves == 1);
+    assert(claim_calls == 3);
+
+    /* Unclaimed context (held by another vCPU): release the gate, exit cpu_exec, and do not enter gles_handle_call. */
+    claim_allow = false;
+    cpu.kind = 2; /* would assert(!second_entered) if gles_handle_call ran */
+    if (!setjmp(exit_return)) {
+        qc_handle_gles(&cpu, &args);
+        assert(!"unclaimed trap did not exit");
+    }
+    assert(!gles_execution_busy && !gles_execution_owner && held);
+    assert(cpu_exits == 1 && claim_calls == 4 && host_leaves == 1);
+    claim_allow = true;
+
     cpu.kind = 0;
     assert(qc_handle_gles(&cpu, &args) == 73);
-    assert(host_leaves == 4);
+    assert(host_leaves == 1 && claim_calls == 5);
     bql_unlock();
     puts(
-        "PASS: native draw permits I/O, GL wait releases BQL, renderer serialized, fault retry releases gate");
+        "PASS: native draw permits I/O, GL wait releases BQL, context kept across traps, unclaimed trap exits cleanly, fault retry releases gate");
 }

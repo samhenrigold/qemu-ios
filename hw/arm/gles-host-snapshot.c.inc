@@ -23,7 +23,7 @@
  */
 
 #define SNAP_MAGIC   0x534c4731u     /* "1GLS" */
-#define SNAP_VERSION 8                /* 8: OES_matrix_palette; 7: surfaces' page lists; 3 to 7 load without them */
+#define SNAP_VERSION 9                /* 9: raw guest GLSL + per-context FBOs; 8: OES_matrix_palette; 7: pages; 3-8 load */
 #define SNAP_SCAN_GAP 256            /* names probed past the last live one */
 
 #ifdef GLES_HOST_ANGLE
@@ -48,9 +48,27 @@
 #ifndef GL_LUMINANCE8_ALPHA8
 #define GL_LUMINANCE8_ALPHA8 0x8045
 #endif
+#ifndef GL_TEXTURE_BASE_LEVEL
+#define GL_TEXTURE_BASE_LEVEL 0x813C
+#endif
 #ifndef GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL_EXT
 #define GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL_EXT GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL_OES
 #endif
+#endif
+#ifndef GL_BGRA_EXT
+#define GL_BGRA_EXT 0x80E1
+#endif
+#ifndef GL_RED
+#define GL_RED 0x1903
+#endif
+#ifndef GL_RG
+#define GL_RG 0x8227
+#endif
+#ifndef GL_R8
+#define GL_R8 0x8229
+#endif
+#ifndef GL_RG8
+#define GL_RG8 0x822B
 #endif
 
 static uint32_t gles_group_handle(GLESGroup *group);
@@ -209,11 +227,13 @@ static void snap_capture_gl(GLESCtxGL *s)
         glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &s->blend_eq_a);
         glGetFloatv(GL_BLEND_COLOR, s->blend_color);
     } else {
+        s->stencil_back_wm = s->stencil_wm;
         glGetIntegerv(GL_BLEND_SRC, &s->blend_src_rgb);
         glGetIntegerv(GL_BLEND_DST, &s->blend_dst_rgb);
         s->blend_src_a = s->blend_src_rgb;
         s->blend_dst_a = s->blend_dst_rgb;
         glGetIntegerv(GL_BLEND_EQUATION_RGB, &s->blend_eq_rgb);
+        if (!s->blend_eq_rgb) s->blend_eq_rgb = GL_FUNC_ADD;
         s->blend_eq_a = s->blend_eq_rgb;
     }
 #else
@@ -239,6 +259,7 @@ static void snap_capture_gl(GLESCtxGL *s)
             glGetIntegerv(f[i], &s->st[0][i]);
 #ifdef GLES_HOST_ANGLE
             if (!fixed) glGetIntegerv(b[i], &s->st[1][i]);
+            else s->st[1][i] = s->st[0][i];
 #else
             glGetIntegerv(b[i], &s->st[1][i]);
 #endif
@@ -380,6 +401,13 @@ static void snap_set_enable(GLenum cap, GLboolean on)
 static void snap_apply_gl(const GLESCtxGL *s)
 {
     bool fixed = gles_fixed_host();
+#ifndef GLES_HOST_ANGLE
+    /* An ES 2.0 snapshot saved on ANGLE leaves fixed-function state zeroed (shade_model == 0);
+     * apply only ES 2.0 state so CGL's fixed-function defaults stay intact. */
+    bool apply_fixed = fixed && gh.api_version != 2 && s->shade_model != 0;
+#else
+    bool apply_fixed = fixed;
+#endif
     glViewport(s->viewport[0], s->viewport[1], s->viewport[2], s->viewport[3]);
     glScissor(s->scissor[0], s->scissor[1], s->scissor[2], s->scissor[3]);
     glDepthRange(s->depth_range[0], s->depth_range[1]);
@@ -393,7 +421,8 @@ static void snap_apply_gl(const GLESCtxGL *s)
         glStencilMaskSeparate(GL_FRONT, s->stencil_wm);
         glStencilMaskSeparate(GL_BACK, s->stencil_back_wm);
         glBlendFuncSeparate(s->blend_src_rgb, s->blend_dst_rgb, s->blend_src_a, s->blend_dst_a);
-        glBlendEquationSeparate(s->blend_eq_rgb, s->blend_eq_a);
+        glBlendEquationSeparate(s->blend_eq_rgb ? s->blend_eq_rgb : GL_FUNC_ADD,
+                                s->blend_eq_a ? s->blend_eq_a : GL_FUNC_ADD);
         glBlendColor(s->blend_color[0], s->blend_color[1], s->blend_color[2], s->blend_color[3]);
     } else {
         glStencilMask(s->stencil_wm);
@@ -404,7 +433,8 @@ static void snap_apply_gl(const GLESCtxGL *s)
     glStencilMaskSeparate(GL_FRONT, s->stencil_wm);
     glStencilMaskSeparate(GL_BACK, s->stencil_back_wm);
     glBlendFuncSeparate(s->blend_src_rgb, s->blend_dst_rgb, s->blend_src_a, s->blend_dst_a);
-    glBlendEquationSeparate(s->blend_eq_rgb, s->blend_eq_a);
+    glBlendEquationSeparate(s->blend_eq_rgb ? s->blend_eq_rgb : GL_FUNC_ADD,
+                            s->blend_eq_a ? s->blend_eq_a : GL_FUNC_ADD);
     glBlendColor(s->blend_color[0], s->blend_color[1], s->blend_color[2], s->blend_color[3]);
 #endif
     glDepthFunc(s->depth_func);
@@ -414,8 +444,9 @@ static void snap_apply_gl(const GLESCtxGL *s)
     if (!fixed) {
         for (int f = 0; f < 2; f++) {
             GLenum face = f ? GL_BACK : GL_FRONT;
-            glStencilFuncSeparate(face, s->st[f][0], s->st[f][1], s->st[f][2]);
-            glStencilOpSeparate(face, s->st[f][3], s->st[f][4], s->st[f][5]);
+            const GLint *st = (f && !s->st[1][0]) ? s->st[0] : s->st[f];
+            glStencilFuncSeparate(face, st[0], st[1], st[2]);
+            glStencilOpSeparate(face, st[3], st[4], st[5]);
         }
     } else {
         glStencilFunc(s->st[0][0], s->st[0][1], s->st[0][2]);
@@ -424,14 +455,15 @@ static void snap_apply_gl(const GLESCtxGL *s)
 #else
     for (int f = 0; f < 2; f++) {
         GLenum face = f ? GL_BACK : GL_FRONT;
-        glStencilFuncSeparate(face, s->st[f][0], s->st[f][1], s->st[f][2]);
-        glStencilOpSeparate(face, s->st[f][3], s->st[f][4], s->st[f][5]);
+        const GLint *st = (f && !s->st[1][0]) ? s->st[0] : s->st[f];
+        glStencilFuncSeparate(face, st[0], st[1], st[2]);
+        glStencilOpSeparate(face, st[3], st[4], st[5]);
     }
 #endif
     glPolygonOffset(s->poly_factor, s->poly_units);
     glLineWidth(s->line_width);
     glSampleCoverage(s->sample_cov, s->sample_inv);
-    if (fixed) {
+    if (apply_fixed) {
         glPointSize(s->point_size);
         glAlphaFunc(s->alpha_func, s->alpha_ref);
         glShadeModel(s->shade_model);
@@ -491,7 +523,7 @@ static void snap_apply_gl(const GLESCtxGL *s)
         glActiveTexture(GL_TEXTURE0 + u);
         glBindTexture(GL_TEXTURE_2D, t->bind2d);
         glBindTexture(GL_TEXTURE_RECTANGLE_ARB, t->bindrect);
-        if (fixed) {
+        if (apply_fixed) {
             glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, t->mode);
             glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, t->color);
             glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, t->combine_rgb);
@@ -512,19 +544,25 @@ static void snap_apply_gl(const GLESCtxGL *s)
         }
     }
     glActiveTexture(s->active_tex ? s->active_tex : GL_TEXTURE0);
-    if (fixed) {
+    if (apply_fixed) {
         snap_set_stack(GL_PROJECTION, GL_PROJECTION_STACK_DEPTH, s->proj_depth, (GLfloat (*)[16])s->proj);
         snap_set_stack(GL_MODELVIEW, GL_MODELVIEW_STACK_DEPTH, s->mv_depth, (GLfloat (*)[16])s->mv);
     }
     glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, s->fbo);
     glBindRenderbufferEXT(GL_RENDERBUFFER_EXT, s->rb);
 #ifdef GLES_HOST_ANGLE
-    if (!fixed)
-#endif
-    {
+    if (!fixed) {
         glUseProgram(s->program);
         for (unsigned i = 1; i < GLES_MAX_ATTRIBS; i++) glVertexAttrib4fv(i, s->vattr[i]);
     }
+#else
+    if (s->program || gh.api_version == 2) {
+        gles_es2_use_program(s->program);
+    } else {
+        glUseProgram(0);
+    }
+    for (unsigned i = 1; i < GLES_MAX_ATTRIBS; i++) glVertexAttrib4fv(i, s->vattr[i]);
+#endif
     while (glGetError() != GL_NO_ERROR) {
     }
 }
@@ -647,6 +685,209 @@ static bool snap_scan_textures(GLuint *name, GLuint *gap)
     return *gap < SNAP_SCAN_GAP;
 }
 
+#ifdef GLES_HOST_ANGLE
+/* Shared ES 3.0 (or fallback ES 2.0) helper context used during snapshot save
+ * to read back textures that the current context cannot attach to an FBO:
+ *   - non-color-renderable formats (GL_ALPHA, GL_LUMINANCE, GL_LUMINANCE_ALPHA);
+ *   - mip levels > 0 on an ES 1.1 context (OES_framebuffer_object allows level 0 only).
+ * Created lazily per snap_put_textures() call and destroyed before returning so
+ * live rendering pays zero memory or state overhead. */
+typedef struct {
+    CGLContextObj ctx;
+    GLuint fbo, rb, prog;
+    GLsizei rb_w, rb_h;
+    bool es3;
+    bool tried;
+} SnapAngleReader;
+
+static GLuint snap_angle_compile(GLenum type, const char *src)
+{
+    GLuint sh = glCreateShader(type);
+    GLint ok = 0;
+    glShaderSource(sh, 1, &src, NULL);
+    glCompileShader(sh);
+    glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        glDeleteShader(sh);
+        return 0;
+    }
+    return sh;
+}
+
+static GLuint snap_angle_link(const char *vs, const char *fs)
+{
+    GLuint v = snap_angle_compile(GL_VERTEX_SHADER, vs);
+    GLuint f = v ? snap_angle_compile(GL_FRAGMENT_SHADER, fs) : 0;
+    GLuint p = 0;
+    GLint ok = 0;
+    if (v && f) {
+        p = glCreateProgram();
+        glAttachShader(p, v);
+        glAttachShader(p, f);
+        glLinkProgram(p);
+        glGetProgramiv(p, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            glDeleteProgram(p);
+            p = 0;
+        }
+    }
+    if (v) glDeleteShader(v);
+    if (f) glDeleteShader(f);
+    return p;
+}
+
+static void snap_angle_reader_init(SnapAngleReader *rd, CGLContextObj share)
+{
+    static const char es3_vs[] =
+        "#version 300 es\n"
+        "void main() {\n"
+        "  vec2 p = vec2((gl_VertexID & 1) * 4 - 1, (gl_VertexID & 2) * 2 - 1);\n"
+        "  gl_Position = vec4(p, 0.0, 1.0);\n"
+        "}\n";
+    static const char es3_fs[] =
+        "#version 300 es\n"
+        "precision highp float;\n"
+        "uniform sampler2D u_tex;\n"
+        "out vec4 o_col;\n"
+        "void main() {\n"
+        "  o_col = texelFetch(u_tex, ivec2(gl_FragCoord.xy), 0);\n"
+        "}\n";
+    static const char es2_vs[] =
+        "attribute vec2 a_pos;\n"
+        "varying vec2 v_uv;\n"
+        "void main() {\n"
+        "  v_uv = a_pos * 0.5 + 0.5;\n"
+        "  gl_Position = vec4(a_pos, 0.0, 1.0);\n"
+        "}\n";
+    static const char es2_fs[] =
+        "precision highp float;\n"
+        "uniform sampler2D u_tex;\n"
+        "varying vec2 v_uv;\n"
+        "void main() {\n"
+        "  gl_FragColor = texture2D(u_tex, v_uv);\n"
+        "}\n";
+
+    rd->tried = true;
+    /* Make pending uploads/draws from the guest context visible to the shared helper. */
+    glFinish();
+    if (!gles_angle_create(share, true, &rd->ctx)) return;
+    if (CGLSetCurrentContext(rd->ctx) != 0) {
+        CGLReleaseContext(rd->ctx);
+        rd->ctx = NULL;
+        return;
+    }
+    glGenFramebuffersEXT(1, &rd->fbo);
+    glGenRenderbuffersEXT(1, &rd->rb);
+    rd->prog = snap_angle_link(es3_vs, es3_fs);
+    if (rd->prog) {
+        rd->es3 = true;
+    } else {
+        rd->prog = snap_angle_link(es2_vs, es2_fs);
+        rd->es3 = false;
+    }
+    while (glGetError() != GL_NO_ERROR) {
+    }
+    CGLSetCurrentContext(share);
+}
+
+static bool snap_angle_reader_read(SnapAngleReader *rd, CGLContextObj orig,
+                                   GLuint name, GLint lvl, GLsizei wd, GLsizei ht, uint8_t *px)
+{
+    bool ok = false;
+    if (!rd->tried) snap_angle_reader_init(rd, orig);
+    if (!rd->ctx || !rd->fbo) return false;
+    if (CGLSetCurrentContext(rd->ctx) != 0) return false;
+
+    while (glGetError() != GL_NO_ERROR) {
+    }
+    /* Fast path: ES 3.0 can directly attach mip levels > 0 of color-renderable textures. */
+    if (rd->es3 || lvl == 0) {
+        glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, rd->fbo);
+        glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, GL_TEXTURE_2D, name, lvl);
+        if (glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT) == GL_FRAMEBUFFER_COMPLETE_EXT) {
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glReadPixels(0, 0, wd, ht, GL_RGBA, GL_UNSIGNED_BYTE, px);
+            ok = glGetError() == GL_NO_ERROR;
+        }
+        glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, GL_TEXTURE_2D, 0, 0);
+    }
+
+    /* Draw path for unattachable formats (ALPHA, LUMINANCE, LUMINANCE_ALPHA, etc.). */
+    if (!ok && rd->prog && rd->rb) {
+        if (rd->rb_w != wd || rd->rb_h != ht) {
+            glBindRenderbufferEXT(GL_RENDERBUFFER_EXT, rd->rb);
+            glRenderbufferStorageEXT(GL_RENDERBUFFER_EXT, GL_RGBA8, wd, ht);
+            rd->rb_w = wd;
+            rd->rb_h = ht;
+        }
+        glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, rd->fbo);
+        glFramebufferRenderbufferEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT,
+                                     GL_RENDERBUFFER_EXT, rd->rb);
+        if (glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT) == GL_FRAMEBUFFER_COMPLETE_EXT) {
+            GLint old_min = 0, old_mag = 0, old_base = 0, old_max = 1000;
+            glViewport(0, 0, wd, ht);
+            glDisable(GL_SCISSOR_TEST);
+            glDisable(GL_BLEND);
+            glDisable(GL_DEPTH_TEST);
+            glDisable(GL_STENCIL_TEST);
+            glDisable(GL_CULL_FACE);
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, name);
+            glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &old_min);
+            glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, &old_mag);
+            if (rd->es3) {
+                glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, &old_base);
+                glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, &old_max);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, lvl);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, lvl);
+            }
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glUseProgram(rd->prog);
+            glUniform1i(glGetUniformLocation(rd->prog, "u_tex"), 0);
+            if (rd->es3) {
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+            } else {
+                static const GLfloat quad[8] = { -1, -1, 1, -1, -1, 1, 1, 1 };
+                glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
+                glEnableVertexAttribArray(0);
+                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+                glDisableVertexAttribArray(0);
+            }
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glReadPixels(0, 0, wd, ht, GL_RGBA, GL_UNSIGNED_BYTE, px);
+            ok = glGetError() == GL_NO_ERROR;
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, old_min);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, old_mag);
+            if (rd->es3) {
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, old_base);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, old_max);
+            }
+        }
+        glFramebufferRenderbufferEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT,
+                                     GL_RENDERBUFFER_EXT, 0);
+    }
+    while (glGetError() != GL_NO_ERROR) {
+    }
+    CGLSetCurrentContext(orig);
+    return ok;
+}
+
+static void snap_angle_reader_destroy(SnapAngleReader *rd, CGLContextObj orig)
+{
+    if (!rd->ctx) return;
+    if (CGLSetCurrentContext(rd->ctx) == 0) {
+        if (rd->prog) glDeleteProgram(rd->prog);
+        if (rd->rb) glDeleteRenderbuffersEXT(1, &rd->rb);
+        if (rd->fbo) glDeleteFramebuffersEXT(1, &rd->fbo);
+    }
+    CGLSetCurrentContext(orig);
+    CGLReleaseContext(rd->ctx);
+    memset(rd, 0, sizeof(*rd));
+}
+#endif
+
 static void snap_put_textures(SnapW *w)
 {
     GByteArray *body = g_byte_array_new();
@@ -655,6 +896,7 @@ static void snap_put_textures(SnapW *w)
     GLint unpack = 4;
 #ifdef GLES_HOST_ANGLE
     GLuint read_fbo = 0;
+    SnapAngleReader reader = { 0 };
     glGenFramebuffersEXT(1, &read_fbo);
 #endif
 
@@ -709,7 +951,10 @@ static void snap_put_textures(SnapW *w)
             ht = meta->h;
             ifmt = meta->ifmt;
             g_autofree uint8_t *px = g_malloc0((size_t)wd * ht * 4);
+            bool read_ok = false;
             if (read_fbo && (lvl == 0 || !gles_fixed_host())) {
+                while (glGetError() != GL_NO_ERROR) {
+                }
                 glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, read_fbo);
                 glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, GL_TEXTURE_2D, name, lvl);
                 if (glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT) == GL_FRAMEBUFFER_COMPLETE_EXT) {
@@ -717,8 +962,12 @@ static void snap_put_textures(SnapW *w)
                     glPixelStorei(GL_PACK_ALIGNMENT, 1);
                     glReadPixels(0, 0, wd, ht, GL_RGBA, GL_UNSIGNED_BYTE, px);
                     glPixelStorei(GL_PACK_ALIGNMENT, unpack);
+                    read_ok = glGetError() == GL_NO_ERROR;
                 }
                 glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, GL_TEXTURE_2D, 0, 0);
+            }
+            if (!read_ok && angle_current) {
+                snap_angle_reader_read(&reader, angle_current, name, lvl, wd, ht, px);
             }
 #else
             glGetTexLevelParameteriv(target, lvl, GL_TEXTURE_WIDTH, &wd);
@@ -741,6 +990,7 @@ static void snap_put_textures(SnapW *w)
         sw32(&tw, 0);
     }
 #ifdef GLES_HOST_ANGLE
+    snap_angle_reader_destroy(&reader, angle_current);
     if (read_fbo) {
         glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
         glDeleteFramebuffersEXT(1, &read_fbo);
@@ -751,6 +1001,7 @@ static void snap_put_textures(SnapW *w)
     g_byte_array_free(body, true);
 }
 
+#ifndef GLES_HOST_ANGLE
 /* Internal formats that can be recreated from RGBA8 bytes as they are;
  * anything else (compressed, host-private) comes back as RGBA. */
 static GLint snap_texture_ifmt(GLint ifmt)
@@ -759,10 +1010,93 @@ static GLint snap_texture_ifmt(GLint ifmt)
     case GL_RGBA: case GL_RGB: case GL_ALPHA: case GL_LUMINANCE:
     case GL_LUMINANCE_ALPHA: case GL_RGBA8: case GL_RGB8: case GL_ALPHA8:
     case GL_LUMINANCE8: case GL_LUMINANCE8_ALPHA8: case GL_RGB5_A1: case GL_RGBA4:
+    case GL_RED: case GL_RG: case GL_R8: case GL_RG8:
         return ifmt;
     default:
         return GL_RGBA;
     }
+}
+#endif
+
+/* Upload a snapshot level's RGBA8 pixels into the bound texture, preserving the
+ * original internal format. Desktop GL converts RGBA8 directly; OpenGL ES requires
+ * source format to match internal format, so ANGLE repacks into the target channels. */
+static void snap_upload_texture(GLenum target, GLint level, GLint ifmt,
+                                GLsizei wd, GLsizei ht, const uint8_t *px)
+{
+#ifdef GLES_HOST_ANGLE
+    size_t npix = (size_t)wd * ht;
+    switch (ifmt) {
+    case GL_ALPHA: case GL_ALPHA8: {
+        g_autofree uint8_t *buf = g_malloc(npix);
+        for (size_t i = 0; i < npix; i++) buf[i] = px[i * 4 + 3];
+        glTexImage2D(target, level, GL_ALPHA, wd, ht, 0, GL_ALPHA, GL_UNSIGNED_BYTE, buf);
+        return;
+    }
+    case GL_LUMINANCE: case GL_LUMINANCE8: {
+        g_autofree uint8_t *buf = g_malloc(npix);
+        for (size_t i = 0; i < npix; i++) buf[i] = px[i * 4];
+        glTexImage2D(target, level, GL_LUMINANCE, wd, ht, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, buf);
+        return;
+    }
+    case GL_LUMINANCE_ALPHA: case GL_LUMINANCE8_ALPHA8: {
+        g_autofree uint8_t *buf = g_malloc(npix * 2);
+        for (size_t i = 0; i < npix; i++) {
+            buf[i * 2] = px[i * 4];
+            buf[i * 2 + 1] = px[i * 4 + 3];
+        }
+        glTexImage2D(target, level, GL_LUMINANCE_ALPHA, wd, ht, 0,
+                     GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, buf);
+        return;
+    }
+    case GL_RGB: case GL_RGB8: {
+        g_autofree uint8_t *buf = g_malloc(npix * 3);
+        for (size_t i = 0; i < npix; i++) {
+            buf[i * 3] = px[i * 4];
+            buf[i * 3 + 1] = px[i * 4 + 1];
+            buf[i * 3 + 2] = px[i * 4 + 2];
+        }
+        glTexImage2D(target, level, GL_RGB, wd, ht, 0, GL_RGB, GL_UNSIGNED_BYTE, buf);
+        return;
+    }
+    case GL_BGRA_EXT: {
+        g_autofree uint8_t *buf = g_malloc(npix * 4);
+        for (size_t i = 0; i < npix; i++) {
+            buf[i * 4] = px[i * 4 + 2];
+            buf[i * 4 + 1] = px[i * 4 + 1];
+            buf[i * 4 + 2] = px[i * 4];
+            buf[i * 4 + 3] = px[i * 4 + 3];
+        }
+        glTexImage2D(target, level, GL_BGRA_EXT, wd, ht, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, buf);
+        return;
+    }
+    case GL_RED: case GL_R8:
+        if (!gles_fixed_host()) {
+            g_autofree uint8_t *buf = g_malloc(npix);
+            for (size_t i = 0; i < npix; i++) buf[i] = px[i * 4];
+            glTexImage2D(target, level, GL_R8, wd, ht, 0, GL_RED, GL_UNSIGNED_BYTE, buf);
+            return;
+        }
+        break;
+    case GL_RG: case GL_RG8:
+        if (!gles_fixed_host()) {
+            g_autofree uint8_t *buf = g_malloc(npix * 2);
+            for (size_t i = 0; i < npix; i++) {
+                buf[i * 2] = px[i * 4];
+                buf[i * 2 + 1] = px[i * 4 + 1];
+            }
+            glTexImage2D(target, level, GL_RG8, wd, ht, 0, GL_RG, GL_UNSIGNED_BYTE, buf);
+            return;
+        }
+        break;
+    default:
+        break;
+    }
+    glTexImage2D(target, level, GL_RGBA, wd, ht, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+#else
+    glTexImage2D(target, level, snap_texture_ifmt(ifmt), wd, ht, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, px);
+#endif
 }
 
 static void snap_get_textures(SnapR *r)
@@ -773,6 +1107,7 @@ static void snap_get_textures(SnapR *r)
         GLuint name = sr32(r);
         GLenum target = sr32(r);
         GLint p[6];
+        GLint max_lvl = -1;
         for (int k = 0; k < 6; k++) p[k] = sr32(r);
         glBindTexture(target, name);
         if (name < GLES_PRIVATE_NAME) gles_texture_named(name);
@@ -784,8 +1119,8 @@ static void snap_get_textures(SnapR *r)
             if (px && wd > 0 && ht > 0 && (uint64_t)wd * ht * 4 == len &&
                 gles_charge_texture(target, lvl - 1, len)) {
                 gles_tex_charge.table = NULL;
-                glTexImage2D(target, lvl - 1, snap_texture_ifmt(ifmt), wd, ht, 0,
-                             GL_RGBA, GL_UNSIGNED_BYTE, px);
+                snap_upload_texture(target, lvl - 1, ifmt, wd, ht, px);
+                if ((GLint)(lvl - 1) > max_lvl) max_lvl = (GLint)(lvl - 1);
             }
         }
         glTexParameteri(target, GL_TEXTURE_MIN_FILTER, p[0]);
@@ -795,7 +1130,10 @@ static void snap_get_textures(SnapR *r)
         if (target == GL_TEXTURE_2D && gles_fixed_host()) {
             glTexParameteri(target, GL_GENERATE_MIPMAP, p[4]);
         }
-        glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, p[5]);
+        /* Cap MAX_LEVEL to the highest restored level so an ANGLE ES 1.1 snapshot
+         * (which reports 1000) stays mipmap-complete when loaded onto CGL. */
+        glTexParameteri(target, GL_TEXTURE_MAX_LEVEL,
+                        max_lvl >= 0 && p[5] > max_lvl ? max_lvl : p[5]);
     }
 }
 
@@ -823,6 +1161,22 @@ static void snap_put_renderbuffers(SnapW *w)
     g_byte_array_free(body, true);
 }
 
+/* Normalize renderbuffer internal formats across CGL and ANGLE: CGL reports
+ * GL_DEPTH_COMPONENT32 (0x81A7) for DEPTH_COMPONENT24 and accepts unsized enums
+ * that OpenGL ES refuses, while ES's GL_RGB565 (0x8D62) is mapped by gles_rb_format. */
+static GLenum snap_rb_format(GLint ifmt)
+{
+    switch (ifmt) {
+    case GL_RGBA:  return GL_RGBA8;
+    case GL_RGB:   return GL_RGB8;
+    case 0x1902:   return GL_DEPTH_COMPONENT16;     /* GL_DEPTH_COMPONENT */
+    case 0x81A7:   return 0x81A6;                   /* GL_DEPTH_COMPONENT32 -> DEPTH_COMPONENT24 */
+    case 0x1901:   return 0x8D48;                   /* GL_STENCIL_INDEX -> STENCIL_INDEX8 */
+    case 0x84F9:   return GL_DEPTH24_STENCIL8_EXT;  /* GL_DEPTH_STENCIL */
+    default:       return gles_rb_format((uint32_t)ifmt);
+    }
+}
+
 static void snap_get_renderbuffers(SnapR *r)
 {
     uint32_t n = sr32(r);
@@ -833,7 +1187,7 @@ static void snap_get_renderbuffers(SnapR *r)
         if (wd > 0 && ht > 0 &&
             gles_charge(gles_charge_table(false), gles_charge_key(GLES_CHARGE_RENDERBUFFER, name, 0, 0),
                         (uint64_t)wd * ht * 4, NULL)) {
-            glRenderbufferStorageEXT(GL_RENDERBUFFER_EXT, ifmt, wd, ht);
+            glRenderbufferStorageEXT(GL_RENDERBUFFER_EXT, snap_rb_format(ifmt), wd, ht);
         }
     }
 }
@@ -887,14 +1241,48 @@ static void snap_put_framebuffers(SnapW *w)
     g_byte_array_free(body, true);
 }
 
-static void snap_get_framebuffers(SnapR *r)
+static void snap_get_framebuffers(SnapR *r, GLESHost *h, GLESCtxGL *s, bool sibling)
 {
     uint32_t n = sr32(r);
     for (uint32_t i = 0; i < n && !r->bad; i++) {
         GLuint name = sr32(r);
+        GLint att[ARRAY_SIZE(snap_attachments)][4];
+        for (unsigned k = 0; k < ARRAY_SIZE(snap_attachments); k++) {
+            att[k][0] = sr32(r);
+            att[k][1] = sr32(r);
+            att[k][2] = sr32(r);
+            att[k][3] = sr32(r);
+        }
+        if (r->bad) break;
+#ifndef GLES_HOST_ANGLE
+        /* ANGLE FBO names are per-context, so two sibling contexts in one share group
+         * can both hold private drawable FBO 0x40000000 pointing at different textures.
+         * CGL shares FBO names across the group: remap a colliding private drawable FBO
+         * to a fresh private name so sibling drawables never overwrite each other. */
+        if (sibling && h && name >= GLES_PRIVATE_NAME && name == h->fbo && glIsFramebufferEXT(name)) {
+            GLint cur_type = 0, cur_obj = 0;
+            glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, name);
+            glGetFramebufferAttachmentParameterivEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT,
+                GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE_EXT, &cur_type);
+            if (cur_type == GL_TEXTURE || cur_type == GL_RENDERBUFFER_EXT) {
+                glGetFramebufferAttachmentParameterivEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT,
+                    GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME_EXT, &cur_obj);
+            }
+            if (cur_type != att[0][0] || cur_obj != att[0][1]) {
+                GLuint fresh = gles_private_name(glIsFramebufferEXT);
+                if (s && (GLuint)s->fbo == name) s->fbo = (GLint)fresh;
+                h->fbo = fresh;
+                name = fresh;
+            }
+        }
+#else
+        (void)h;
+        (void)s;
+        (void)sibling;
+#endif
         glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, name);
         for (unsigned k = 0; k < ARRAY_SIZE(snap_attachments); k++) {
-            GLint type = sr32(r), obj = sr32(r), lvl = sr32(r), target = sr32(r);
+            GLint type = att[k][0], obj = att[k][1], lvl = att[k][2], target = att[k][3];
             if (type == GL_TEXTURE) {
                 glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT, snap_attachments[k], target, obj, lvl);
             } else if (type == GL_RENDERBUFFER_EXT) {
@@ -905,6 +1293,96 @@ static void snap_get_framebuffers(SnapR *r)
     }
 }
 
+/* Write one shader's type, raw-guest flag (v9), and source. */
+static void snap_put_shader_src(SnapW *w, GLuint sh)
+{
+    GLint type = 0;
+    const char *raw = gles_glsl_src_get(sh);
+    glGetShaderiv(sh, GL_SHADER_TYPE, &type);
+    sw32(w, type);
+    if (raw) {
+        sw32(w, 1);
+        swbytes(w, raw, strlen(raw));
+        return;
+    }
+    GLint len = 0;
+    glGetShaderiv(sh, GL_SHADER_SOURCE_LENGTH, &len);
+    g_autofree char *src = g_malloc0(len + 1);
+    if (len) glGetShaderSource(sh, len + 1, NULL, src);
+    sw32(w, 0);
+    swbytes(w, src, strlen(src));
+}
+
+#ifdef GLES_HOST_ANGLE
+/* Adapt a legacy (v3..v8) CGL desktop GLSL 1.20 shader for ANGLE ES 2.0/3.0:
+ * strip the GLSL 1.20 preamble lines gles_es2_glsl() added, restore ES texture
+ * LOD extension spelling, rewrite sampler2DRect, and add default fragment precision. */
+static char *snap_cgl_to_es_glsl(GLenum type, const char *src)
+{
+    GString *out = g_string_new(NULL);
+    const char *p = src;
+    while (*p) {
+        const char *eol = strchr(p, '\n');
+        size_t n = eol ? (size_t)(eol - p + 1) : strlen(p);
+        if (g_str_has_prefix(p, "#version 120") ||
+            g_str_has_prefix(p, "#define lowp\n") ||
+            g_str_has_prefix(p, "#define mediump\n") ||
+            g_str_has_prefix(p, "#define highp\n") ||
+            g_str_has_prefix(p, "#define texture2DLodEXT ") ||
+            g_str_has_prefix(p, "#define texture2DProjLodEXT ") ||
+            g_str_has_prefix(p, "#define textureCubeLodEXT ") ||
+            g_str_has_prefix(p, "#define texture2DGradEXT ") ||
+            g_str_has_prefix(p, "#define texture2DProjGradEXT ") ||
+            g_str_has_prefix(p, "#define textureCubeGradEXT ")) {
+            g_string_append_c(out, '\n');
+        } else {
+            g_string_append_len(out, p, n);
+        }
+        p += n;
+    }
+    for (char *hit = strstr(out->str, "GL_ARB_shader_texture_lod"); hit;
+         hit = strstr(hit + 6, "GL_ARB_shader_texture_lod")) {
+        memcpy(hit, "GL_EXT", 6);
+    }
+    g_autofree char *rect = gles_angle_rect_glsl(out->str);
+    g_string_free(out, true);
+    if (type == GL_FRAGMENT_SHADER && !strstr(rect, "precision ")) {
+        return gles_clip_insert(rect, "precision highp float;\n", "");
+    }
+    return g_steal_pointer(&rect);
+}
+#endif
+
+/* Compile one restored shader. A v9 raw guest source is stored in glsl_src and
+ * rewritten for the current renderer; a legacy (v3..v8) host source is compiled
+ * directly on its native renderer or adapted if loaded across CGL <-> ANGLE. */
+static GLuint snap_compile_shader(GLenum type, const char *src, bool raw)
+{
+    GLuint sh = glCreateShader(type);
+    g_autofree char *adapted = NULL;
+    const char *p = src;
+    if (raw) {
+        gles_glsl_src_set(sh, src);
+        adapted = gles_rewrite_glsl(type, src);
+        p = adapted;
+    } else {
+#ifdef GLES_HOST_ANGLE
+        if (g_str_has_prefix(src, "#version 120")) {
+            adapted = snap_cgl_to_es_glsl(type, src);
+            p = adapted;
+        }
+#else
+        if (!g_str_has_prefix(src, "#version 120")) {
+            adapted = gles_rewrite_glsl(type, src);
+            p = adapted;
+        }
+#endif
+    }
+    glShaderSource(sh, 1, &p, NULL);
+    glCompileShader(sh);
+    return sh;
+}
+
 /* Shaders and programs: saved under their guest ids, recreated with new host
  * ids. Programs link against their shaders, so shaders go first. */
 static void snap_put_glsl(SnapW *w)
@@ -913,16 +1391,25 @@ static void snap_put_glsl(SnapW *w)
     GHashTable **t = gles_glsl_table(&next);
     GHashTableIter it;
     gpointer k, v;
+#ifdef GLES_HOST_ANGLE
+    CGLContextObj orig = angle_current, helper = NULL;
+#endif
 
     sw32(w, *next);
-#ifdef GLES_HOST_ANGLE
-    if (gles_fixed_host()) {
+    if (!*t || !g_hash_table_size(*t)) {
         sw32(w, 0);
         return;
     }
+#ifdef GLES_HOST_ANGLE
+    if (gles_fixed_host()) {
+        if (!orig || !gles_angle_create(orig, true, &helper) || CGLSetCurrentContext(helper) != 0) {
+            if (helper) CGLReleaseContext(helper);
+            sw32(w, 0);
+            return;
+        }
+    }
 #endif
-    sw32(w, *t ? g_hash_table_size(*t) : 0);
-    if (!*t) return;
+    sw32(w, g_hash_table_size(*t));
     for (int pass = 0; pass < 2; pass++) {
         g_hash_table_iter_init(&it, *t);
         while (g_hash_table_iter_next(&it, &k, &v)) {
@@ -932,13 +1419,7 @@ static void snap_put_glsl(SnapW *w)
             sw32(w, GPOINTER_TO_UINT(k));
             sw32(w, prog);
             if (!prog) {
-                GLint type = 0, len = 0;
-                glGetShaderiv(host, GL_SHADER_TYPE, &type);
-                glGetShaderiv(host, GL_SHADER_SOURCE_LENGTH, &len);
-                g_autofree char *src = g_malloc0(len + 1);
-                if (len) glGetShaderSource(host, len + 1, NULL, src);
-                sw32(w, type);
-                swbytes(w, src, strlen(src));
+                snap_put_shader_src(w, host);
                 continue;
             }
             GLuint sh[16];
@@ -950,13 +1431,7 @@ static void snap_put_glsl(SnapW *w)
             glGetAttachedShaders(host, 16, &nsh, sh);
             sw32(w, nsh);
             for (GLsizei i = 0; i < nsh; i++) {
-                GLint type = 0, len = 0;
-                glGetShaderiv(sh[i], GL_SHADER_TYPE, &type);
-                glGetShaderiv(sh[i], GL_SHADER_SOURCE_LENGTH, &len);
-                g_autofree char *src = g_malloc0(len + 1);
-                if (len) glGetShaderSource(sh[i], len + 1, NULL, src);
-                sw32(w, type);
-                swbytes(w, src, strlen(src));
+                snap_put_shader_src(w, sh[i]);
             }
             glGetProgramiv(host, GL_LINK_STATUS, &linked);
             sw32(w, linked);
@@ -1009,6 +1484,12 @@ static void snap_put_glsl(SnapW *w)
             g_byte_array_free(body, true);
         }
     }
+#ifdef GLES_HOST_ANGLE
+    if (helper) {
+        CGLSetCurrentContext(orig);
+        CGLReleaseContext(helper);
+    }
+#endif
 }
 
 static void snap_set_uniform(GLint loc, GLenum type, const GLfloat *v)
@@ -1030,28 +1511,39 @@ static void snap_set_uniform(GLint loc, GLenum type, const GLfloat *v)
     }
 }
 
-static void snap_get_glsl(SnapR *r)
+static void snap_get_glsl(SnapR *r, uint32_t version)
 {
     uint32_t *next;
     GHashTable **t = gles_glsl_table(&next);
     uint32_t n;
+#ifdef GLES_HOST_ANGLE
+    CGLContextObj orig = angle_current, helper = NULL;
+#endif
 
     *next = sr32(r);
     n = sr32(r);
     if (!*t) *t = g_hash_table_new(g_direct_hash, g_direct_equal);
     g_hash_table_remove_all(*t);
     if (*gles_uloc_table()) g_hash_table_remove_all(*gles_uloc_table());
+    if (*gles_glsl_src_table()) g_hash_table_remove_all(*gles_glsl_src_table());
+#ifdef GLES_HOST_ANGLE
+    if (n && gles_fixed_host()) {
+        if (!orig || !gles_angle_create(orig, true, &helper) || CGLSetCurrentContext(helper) != 0) {
+            if (helper) CGLReleaseContext(helper);
+            r->bad = true;
+            return;
+        }
+    }
+#endif
     for (uint32_t i = 0; i < n && !r->bad; i++) {
         uint32_t guest = sr32(r), prog = sr32(r), len;
         if (!prog) {
             GLenum type = sr32(r);
+            bool raw = version >= 9 ? (sr32(r) != 0) : false;
             const uint8_t *src = srbytes(r, &len);
             if (!src) break;            /* truncated: r->bad, and no NULL source reaches GL */
             g_autofree char *s = g_strndup((const char *)src, len);
-            const char *p = s;
-            GLuint sh = glCreateShader(type);
-            glShaderSource(sh, 1, &p, NULL);
-            glCompileShader(sh);
+            GLuint sh = snap_compile_shader(type, s, raw);
             g_hash_table_insert(*t, GUINT_TO_POINTER(guest), GUINT_TO_POINTER(sh));
             continue;
         }
@@ -1059,13 +1551,11 @@ static void snap_get_glsl(SnapR *r)
         uint32_t nsh = sr32(r);
         for (uint32_t k = 0; k < nsh && !r->bad; k++) {
             GLenum type = sr32(r);
+            bool raw = version >= 9 ? (sr32(r) != 0) : false;
             const uint8_t *src = srbytes(r, &len);
             if (!src) break;            /* truncated: r->bad, and no NULL source reaches GL */
             g_autofree char *s = g_strndup((const char *)src, len);
-            const char *p = s;
-            GLuint sh = glCreateShader(type);
-            glShaderSource(sh, 1, &p, NULL);
-            glCompileShader(sh);
+            GLuint sh = snap_compile_shader(type, s, raw);
             glAttachShader(pr, sh);
             if (k < 16) shs[k] = sh;
         }
@@ -1078,12 +1568,7 @@ static void snap_get_glsl(SnapR *r)
             if (loc >= 0) glBindAttribLocation(pr, loc, name);
         }
         if (linked) {
-#ifdef GLES_HOST_ANGLE
-            gles_bind_layout_locations(pr);
-            gles_clip_link(pr);
-#else
             gles_link_program(pr);
-#endif
             gles_fetch_link(pr);
         }
         for (uint32_t k = 0; k < MIN(nsh, 16); k++) glDeleteShader(shs[k]);  /* freed with the program */
@@ -1108,7 +1593,17 @@ static void snap_get_glsl(SnapR *r)
             }
         }
     }
+#ifdef GLES_HOST_ANGLE
+    if (helper) {
+        CGLSetCurrentContext(orig);
+        CGLReleaseContext(helper);
+    }
+#endif
 }
+
+typedef struct {
+    size_t start, end;
+} SnapRange;
 
 /* All objects of the namespace current in the bound context. */
 static void snap_put_objects(SnapW *w)
@@ -1119,12 +1614,15 @@ static void snap_put_objects(SnapW *w)
     snap_put_glsl(w);
 }
 
-static void snap_get_objects(SnapR *r)
+static void snap_get_objects(SnapR *r, GLESHost *h, GLESCtxGL *s, uint32_t version,
+                             SnapRange *fbo_range)
 {
     snap_get_textures(r);
     snap_get_renderbuffers(r);
-    snap_get_framebuffers(r);
-    snap_get_glsl(r);
+    if (fbo_range) fbo_range->start = r->off;
+    snap_get_framebuffers(r, h, s, false);
+    if (fbo_range) fbo_range->end = r->off;
+    snap_get_glsl(r, version);
 }
 
 /* ---- GLESHost fields ------------------------------------------------------ */
@@ -1463,6 +1961,7 @@ static void snap_put_context(SnapW *w, uint32_t handle, GLESHost *h, bool object
     snap_capture_gl(&s);
     swbytes(w, &s, sizeof(s));
     if (objects) snap_put_objects(w);
+    else snap_put_framebuffers(w);   /* FBOs are per-context on ANGLE */
     snap_apply_gl(&s);               /* the object scan moved bindings */
 }
 
@@ -1491,6 +1990,7 @@ static GByteArray *gles_snapshot_save(void)
     SnapW w = { g_byte_array_new() };
     GLESHost *was = gh_current;
     GHashTable *done = g_hash_table_new(g_direct_hash, g_direct_equal);
+    GHashTable *emitted = g_hash_table_new(g_direct_hash, g_direct_equal);
     GHashTableIter it;
     gpointer k, v;
 
@@ -1511,13 +2011,24 @@ static GByteArray *gles_snapshot_save(void)
     }
     sw32(&w, g_hash_table_size(gles_contexts) + 1);
     snap_put_context(&w, 0, &gh_legacy, true);
-    g_hash_table_iter_init(&it, gles_contexts);
-    while (g_hash_table_iter_next(&it, &k, &v)) {
-        GLESHost *h = v;
-        bool objects = h->inited && !g_hash_table_contains(done, h->group);
-        if (objects) g_hash_table_add(done, h->group);
-        snap_put_context(&w, GPOINTER_TO_UINT(k), h, objects);
+    /* Emit each share group's object carrier before its siblings, preferring an
+     * ES 2.0 context so GLSL objects are read directly on ANGLE. */
+    for (int pass = 0; pass < 3; pass++) {
+        g_hash_table_iter_init(&it, gles_contexts);
+        while (g_hash_table_iter_next(&it, &k, &v)) {
+            GLESHost *h = v;
+            if (pass < 2) {
+                if (!h->inited || (h->group && g_hash_table_contains(done, h->group))) continue;
+                if (pass == 0 && h->api_version != 2) continue;
+                if (h->group) g_hash_table_add(done, h->group);
+                g_hash_table_add(emitted, h);
+                snap_put_context(&w, GPOINTER_TO_UINT(k), h, true);
+            } else if (!g_hash_table_contains(emitted, h)) {
+                snap_put_context(&w, GPOINTER_TO_UINT(k), h, false);
+            }
+        }
     }
+    g_hash_table_destroy(emitted);
     g_hash_table_destroy(done);
     gh_current = was;
     CGLSetCurrentContext(NULL);     /* the vCPU thread makes its own current */
@@ -1528,6 +2039,7 @@ static bool gles_snapshot_load(const uint8_t *p, size_t n)
 {
     SnapR r = { p, n, 0, false };
     uint32_t ngroups, ncontexts, version;
+    GHashTable *group_fbos = NULL;
 
     if (sr32(&r) != SNAP_MAGIC || ((version = sr32(&r)) < 3 || version > SNAP_VERSION) ||
         sr32(&r) != sizeof(GLESCtxGL)) {
@@ -1539,6 +2051,7 @@ static bool gles_snapshot_load(const uint8_t *p, size_t n)
         gles_contexts = g_hash_table_new(g_direct_hash, g_direct_equal);
         gles_groups = g_hash_table_new(g_direct_hash, g_direct_equal);
     }
+    group_fbos = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
     gles_handle = sr32(&r);
     ngroups = sr32(&r);
     if (ngroups > GLES_MAX_CONTEXTS) r.bad = true;
@@ -1616,12 +2129,33 @@ static bool gles_snapshot_load(const uint8_t *p, size_t n)
         gles_charge_drawable(h->drawable_width, h->drawable_height, NULL);
         h->iosurface = false;
         if (!handle) qatomic_inc(&gles_live_contexts);
-        if (objects) snap_get_objects(&r);
+        if (objects) {
+            SnapRange fbo_range = { 0, 0 };
+            snap_get_objects(&r, h, &s, version, &fbo_range);
+            if (version < 9 && h->group && fbo_range.end > fbo_range.start) {
+                SnapRange *saved = g_new(SnapRange, 1);
+                *saved = fbo_range;
+                g_hash_table_replace(group_fbos, h->group, saved);
+            }
+        } else if (version >= 9) {
+            snap_get_framebuffers(&r, h, &s, true);
+        } else if (h->group) {
+#ifdef GLES_HOST_ANGLE
+            /* Pre-v9 snapshots saved shared CGL FBOs only once per share group;
+             * replay them into sibling ANGLE contexts whose FBOs are per-context. */
+            SnapRange *saved = g_hash_table_lookup(group_fbos, h->group);
+            if (saved) {
+                SnapR fr = { p, saved->end, saved->start, false };
+                snap_get_framebuffers(&fr, h, &s, true);
+            }
+#endif
+        }
         s.program = gles_glsl_host(h->program);     /* the saved one is the name it had then */
         snap_apply_gl(&s);
         gles_es2_fetch_use(s.program);
         snap_restore_queries(h);
     }
+    g_hash_table_destroy(group_fbos);
     gh_current = &gh_legacy;
     CGLSetCurrentContext(NULL);
     if (r.bad) {

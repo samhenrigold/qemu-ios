@@ -11,7 +11,7 @@
  * SLICE include/hw/arm/guest-services/gles.h define GLES_SURFACE_
  * SLICE:surface hw/arm/gles-host.c range uint32_t base, stride, width, height, format, uv, uvstride; | #define GLES_SURFACE_SNAP_BYTES
  * SLICE hw/arm/gles-host.c fn gles_surface_420 gles_surface_bpp gles_glsl_table gles_uloc_table gles_uloc_map
- * SLICE hw/arm/gles-host-snapshot.c.inc fn snap_surface_ok snap_get_glsl
+ * SLICE hw/arm/gles-host-snapshot.c.inc fn snap_surface_ok snap_compile_shader snap_get_glsl
  * PKG glib-2.0
  */
 #include <assert.h>
@@ -28,8 +28,11 @@ typedef uint64_t ram_addr_t;
 #define GL_TEXTURE_2D 0x0DE1
 #define GL_TEXTURE_RECTANGLE_ARB 0x84F5
 
-typedef struct { GHashTable *glsl, *uloc; uint32_t glsl_next; } GLESGroup;
-static struct { GLESGroup *group; GHashTable *glsl, *uloc; uint32_t glsl_next; } gh;
+typedef struct { GHashTable *glsl, *glsl_src, *uloc; uint32_t glsl_next; } GLESGroup;
+static struct { GLESGroup *group; GHashTable *glsl, *glsl_src, *uloc; uint32_t glsl_next; } gh;
+static GHashTable **gles_glsl_src_table(void) { return gh.group ? &gh.group->glsl_src : &gh.glsl_src; }
+static void gles_glsl_src_set(GLuint host, const char *src) { (void)host; (void)src; }
+static char *gles_rewrite_glsl(GLenum type, const char *src) { (void)type; return g_strdup(src); }
 
 /* GL, as far as the load calls it: every string it is handed must be one. */
 static GLuint names;
@@ -62,13 +65,13 @@ static bool surface_ok(uint32_t format, uint32_t w, uint32_t h, uint32_t stride,
 }
 
 /* Loads a glsl table of these words, which end inside a run the last one says is 100 bytes long. */
-static void truncated(const uint32_t *words, size_t n)
+static void truncated(uint32_t version, const uint32_t *words, size_t n)
 {
     SnapR r = { (const uint8_t *)words, n * 4, 0, false };
-    snap_get_glsl(&r);
+    snap_get_glsl(&r, version);
     assert(r.bad);
 }
-#define TRUNCATED(...) truncated((const uint32_t[]){ __VA_ARGS__ }, sizeof((uint32_t[]){ __VA_ARGS__ }) / 4)
+#define TRUNCATED(v, ...) truncated((v), (const uint32_t[]){ __VA_ARGS__ }, sizeof((const uint32_t[]){ __VA_ARGS__ }) / 4)
 
 int main(void)
 {
@@ -83,10 +86,12 @@ int main(void)
     assert(surface_ok(GLES_SURFACE_ARGB1555, 64, 4, 128, false));
     assert(surface_ok(GLES_SURFACE_BGRA32, 320, 480, 1280, true));
 
-    /* next, count, then: guest, 0, type, source (a shader), or guest, 1, shaders, linked, attributes, uniforms */
-    TRUNCATED(1, 1, 5, 0, 0x8B31, 100);
-    TRUNCATED(1, 1, 6, 1, 1, 0x8B31, 100);
-    TRUNCATED(1, 1, 7, 1, 0, 0, 1, 100);
-    TRUNCATED(1, 1, 8, 1, 0, 1, 0, 1, 100);
+    /* next, count, then: guest, 0, type, [raw in v9,] source (a shader), or guest, 1, shaders, linked, attributes, uniforms */
+    TRUNCATED(8, 1, 1, 5, 0, 0x8B31, 100);
+    TRUNCATED(8, 1, 1, 6, 1, 1, 0x8B31, 100);
+    TRUNCATED(8, 1, 1, 7, 1, 0, 0, 1, 100);
+    TRUNCATED(8, 1, 1, 8, 1, 0, 1, 0, 1, 100);
+    TRUNCATED(9, 1, 1, 5, 0, 0x8B31, 1, 100);
+    TRUNCATED(9, 1, 1, 6, 1, 1, 0x8B31, 1, 100);
     return 0;
 }

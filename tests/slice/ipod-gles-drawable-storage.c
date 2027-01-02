@@ -2,6 +2,7 @@
  * against the GPU memory cap.
  *
  * SLICE hw/arm/gles-host.c define GLES_MAX_GPU_BYTES
+ * SLICE hw/arm/gles-host.c range /* The drawable's texels: | /* The physical LCD remains portrait.
  * SLICE hw/arm/gles-host.c range /* Bytes held by every buffer object | /*\n * Grow-and-keep
  * SLICE hw/arm/gles-host.c range /* ---------------------------------------------------------- GPU memory | /* ---------------------------------------------------------------- context
  * SLICE hw/arm/gles-host.c range #define GLES_PRIVATE_NAME | static bool gles_is_drawable(
