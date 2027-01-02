@@ -224,19 +224,10 @@ static void trigger_irq(void *opaque)
  * timeout and the download gets slower still. Whatever is slow, this is not
  * it.
  */
-/* The Broadcom driver shuts the card's interrupt out (bit 1 of the mask) while
- * it serves the card, and its handler leaves a masked bit in the status: with
- * the line up for one it would be called without end. The mask is not applied
- * to bit 0, nor for the Marvell, whose drivers were not looked at for it. */
-static void update_irq(IPodTouchSDIOState *s)
-{
-    qemu_set_irq(s->irq, (s->irq_reg & (s->mrvl ? ~0u : s->irq_mask | 0x1)) != 0);
-}
-
 static void raise_irq_soon(IPodTouchSDIOState *s, uint32_t bits)
 {
     s->irq_reg |= bits;
-    update_irq(s);
+    qemu_irq_raise(s->irq);
 }
 
 /* --- the SDIO device core's mailbox ------------------------------------- */
@@ -819,19 +810,14 @@ static void ipod_touch_sdio_write(void *opaque, hwaddr addr, uint64_t value, uns
             break;
         case SDIO_IRQ:
             /* The driver writes back the status word it just read, so this is
-             * write-one-to-clear. */
+             * write-one-to-clear. Only drop the line once nothing is left. */
             s->irq_reg &= ~(uint32_t)value;
-            update_irq(s);
+            if (!s->irq_reg) {
+                qemu_irq_lower(s->irq);
+            }
             break;
         case SDIO_IRQMASK:
             s->irq_mask = value;
-            /* The card holds its line for as long as it has something for the
-             * host. The driver takes a few frames at a time and waits to be
-             * told of the rest, which the card's next frame did otherwise. */
-            if ((value & 0x2) && ipod_touch_sdio_card_irq(s)) {
-                s->irq_reg |= 0x2;
-            }
-            update_irq(s);
             break;
         case SDIO_BADDR:
             s->baddr = value;
