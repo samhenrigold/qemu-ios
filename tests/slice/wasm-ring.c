@@ -1,6 +1,6 @@
 /* Once the modules are full, those that were not used since the last round go and those that were stay, whichever are older; a
  * sixteenth goes at a time, their blocks start to count anew, and there is a free place afterwards, also if all are in use.
- * SLICE tcg/wasm64.c fn full drop_module make_room
+ * SLICE tcg/wasm64.c fn full drop_module_count drop_module make_room
  * CFLAGS -Wall -Wextra -Werror -Wno-unused-parameter
  */
 #include <assert.h>
@@ -9,7 +9,7 @@
 #include <stdint.h>
 #include <string.h>
 
-enum { MODULES = 32, BLOCKS = 32 * 16 };
+enum { MODULES = 32, BLOCKS = 32 * 16, INSTANTIATE_NUM = 200 };
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 struct WasmTBHeader { uint32_t func, counter; void *cells; };
 static struct WasmModule { uint64_t cells[16][2]; struct WasmTBHeader *tbs[16]; int num; bool used; } modules[MODULES];
@@ -19,6 +19,7 @@ static void *current_cpu;
 static uintptr_t module_table_base(struct WasmModule *m) { return 0; }
 static void clear_table(uintptr_t first, int n) { }
 static void tcg_flush_jmp_cache(void *cpu) { flushes++; }
+static bool compact_small_modules(void) { return false; }
 #include "slice.h"
 
 static struct WasmTBHeader tbs[1000];
@@ -59,7 +60,7 @@ int main(void)
 
     make_one(8);                                    /* no place left */
     assert(modules_dropped == 2 && flushes == 1);
-    assert(!of_idle->counter && !of_idle->cells);   /* the oldest that was not used went, and is not hot any more */
+    assert(of_idle->counter == INSTANTIATE_NUM * 3 / 4 && !of_idle->cells);   /* the oldest that was not used went, keeping part of its count */
     for (int i = 0; i < 4; i++) {
         assert(old[i]->num == 16 && old[i]->tbs[0]->func && !old[i]->used); /* the older ones in use did not */
     }

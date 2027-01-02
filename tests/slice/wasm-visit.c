@@ -1,8 +1,8 @@
 /* The vCPU goes back to its event loop only for modules that were dropped: WebKit can keep it there for a second, and
  * until then there is nothing to free.
  * SLICE tcg/wasm64.c define MODULES_PER_VISIT
- * SLICE tcg/wasm64.c range static int modules_dropped; | static void drop_module
- * SLICE tcg/wasm64.c fn drop_module
+ * SLICE tcg/wasm64.c range static int modules_dropped; | static void drop_module_count
+ * SLICE tcg/wasm64.c fn drop_module_count drop_module
  * SLICE:made tcg/wasm64.c range     wasm_stats.modules++; |     wasm_stats.module_bytes
  */
 #include <assert.h>
