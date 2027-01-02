@@ -11,6 +11,9 @@
 #include <dlfcn.h>
 #endif
 #include "gles-host-angle-gl.h"
+#ifndef EGL_FEATURE_OVERRIDES_ENABLED_ANGLE
+#define EGL_FEATURE_OVERRIDES_ENABLED_ANGLE 0x3466
+#endif
 #ifndef EGL_PLATFORM_ANGLE_ANGLE
 #define EGL_PLATFORM_ANGLE_ANGLE 0x3202
 #endif
@@ -136,7 +139,7 @@ static bool gles_angle_load(void)
     return loaded;
 }
 
-static EGLDisplay gles_angle_open_display(PFNEGLGETPLATFORMDISPLAYEXTPROC get)
+static EGLDisplay gles_angle_open_display(PFNEGLGETPLATFORMDISPLAYPROC get)
 {
     static const EGLint backends[] = {
 #if defined(__APPLE__)
@@ -151,7 +154,17 @@ static EGLDisplay gles_angle_open_display(PFNEGLGETPLATFORMDISPLAYEXTPROC get)
         EGL_PLATFORM_ANGLE_TYPE_DEFAULT_ANGLE,
     };
     for (unsigned i = 0; i < G_N_ELEMENTS(backends); i++) {
-        EGLint attrs[] = { EGL_PLATFORM_ANGLE_TYPE_ANGLE, backends[i], EGL_NONE };
+        /* Read a frame back through a buffer the GPU copies it to: Metal's getBytes: untiles on the CPU row by row. */
+        static const char *const metal_on[] = { "copyTextureToBufferForReadOptimization", NULL };
+        EGLAttrib attrs[5];
+        unsigned n = 0;
+        attrs[n++] = EGL_PLATFORM_ANGLE_TYPE_ANGLE;
+        attrs[n++] = backends[i];
+        if (backends[i] == EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE) {
+            attrs[n++] = EGL_FEATURE_OVERRIDES_ENABLED_ANGLE;
+            attrs[n++] = (EGLAttrib)metal_on;
+        }
+        attrs[n] = EGL_NONE;
         EGLDisplay d = get(EGL_PLATFORM_ANGLE_ANGLE, NULL, attrs);
         if (d != EGL_NO_DISPLAY && eglInitialize(d, NULL, NULL)) return d;
     }
@@ -162,7 +175,7 @@ static bool gles_angle_create(CGLContextObj share, bool es2, CGLContextObj *out)
 {
     if (!gles_angle_load()) return false;
     if (angle_display == EGL_NO_DISPLAY) {
-        PFNEGLGETPLATFORMDISPLAYEXTPROC get = (void *)eglGetProcAddress("eglGetPlatformDisplayEXT");
+        PFNEGLGETPLATFORMDISPLAYPROC get = (void *)eglGetProcAddress("eglGetPlatformDisplay");
         EGLint ca[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES_BIT | EGL_OPENGL_ES2_BIT,
                        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE};
         EGLint count;
@@ -199,6 +212,60 @@ static bool gles_angle_create(CGLContextObj share, bool es2, CGLContextObj *out)
     *out = c;
     return true;
 }
+/* A context stays current on the vCPU thread that used it: releasing one commits its command buffer and waits for it
+ * to be scheduled (ContextMtl::onUnMakeCurrent), which cost most of a frame when every guest trap ended with it.
+ * EGL lets one thread at a time have a context, so another thread asks the holder to let go first. */
+#ifdef RUN_ON_CPU_NULL
+static CPUState *angle_holder;
+static bool angle_asked;
+
+static void gles_angle_let_go(CPUState *cpu, run_on_cpu_data data)
+{
+    if (!angle_current) {
+        return;
+    }
+    eglMakeCurrent(angle_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    angle_current = NULL;
+    angle_holder = NULL;
+    angle_asked = false;
+}
+
+/* Whether this thread may use a context now. A vCPU must not wait here for another's: that one may itself be waiting
+ * for every vCPU to stop (start_exclusive / async_safe_run_on_cpu). It is asked to let go, and this vCPU exits its
+ * loop so exclusive work can proceed and retakes the trap (qc_handle_gles). */
+static bool gles_angle_claim(void)
+{
+    if (angle_current || !angle_holder) {
+        return true;
+    }
+    if (!angle_asked) {
+        angle_asked = true;
+        async_run_on_cpu(angle_holder, gles_angle_let_go, RUN_ON_CPU_NULL);
+    }
+    return false;
+}
+
+static int CGLSetCurrentContext(CGLContextObj c)
+{
+    if (angle_current == c) {
+        return 0;
+    }
+    while (!angle_current && angle_holder) {
+        /* vCPUs claim before entering here (qc_handle_gles); only the main thread waits (snapshot, reset). */
+        g_assert(!current_cpu);
+        run_on_cpu(angle_holder, gles_angle_let_go, RUN_ON_CPU_NULL);
+    }
+    if (!eglMakeCurrent(angle_display, c ? c->surface : EGL_NO_SURFACE,
+                        c ? c->surface : EGL_NO_SURFACE, c ? c->context : EGL_NO_CONTEXT)) {
+        return -1;
+    }
+    angle_current = c;
+    angle_holder = c ? current_cpu : NULL;
+    angle_asked = false;
+    return 0;
+}
+#else
+static bool gles_angle_claim(void) { return true; }
 static int CGLSetCurrentContext(CGLContextObj c)
 {
     if (angle_current == c) return 0;
@@ -207,6 +274,7 @@ static int CGLSetCurrentContext(CGLContextObj c)
     angle_current = c;
     return 0;
 }
+#endif
 static CGLContextObj CGLRetainContext(CGLContextObj c) { c->refs++; return c; }
 static void CGLReleaseContext(CGLContextObj c)
 {

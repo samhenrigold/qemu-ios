@@ -14,6 +14,7 @@
 #include "accel/tcg/probe.h"
 #include "accel/tcg/cpu-mmu-index.h"
 #include "exec/target_page.h"
+#include "exec/cpu-common.h"
 #include "exec/tlb-flags.h"
 #include "hw/arm/guest-services/general.h"
 
@@ -35,6 +36,7 @@ static void gles_execution_enter(void)
         gles_execution_initialized = true;
     }
     while (gles_execution_busy) {
+        gles_host_leave();      /* its owner may be waiting for this thread's context */
         qemu_cond_wait_bql(&gles_execution_cond);
     }
     gles_execution_busy = gles_execution_owner = true;
@@ -43,7 +45,6 @@ static void gles_execution_enter(void)
 static void gles_execution_leave(void)
 {
     assert(bql_locked() && gles_execution_owner);
-    gles_host_leave();
     gles_execution_busy = gles_execution_owner = false;
     qemu_cond_broadcast(&gles_execution_cond);
 }
@@ -280,6 +281,12 @@ static int64_t gles_handle_call(CPUState *cpu, qc_gles_args_t *a)
 int64_t qc_handle_gles(CPUState *cpu, qc_gles_args_t *a)
 {
     gles_execution_enter();
+    if (!gles_host_claim()) {
+        gles_execution_leave();
+        /* Exit cpu_exec so exclusive work on the holder can proceed, then retake the trap. */
+        cpu_exit(cpu);
+        cpu_loop_exit_noexc(cpu);
+    }
     gf.armed = gf.pending = false;
     int64_t result = gles_handle_call(cpu, a);
     gles_execution_leave();

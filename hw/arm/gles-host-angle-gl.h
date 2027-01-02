@@ -63,6 +63,7 @@
     F(glDisableVertexAttribArray) \
     F(glDrawArrays) \
     F(glDrawElements) \
+    F(glDrawTexfOES) \
     F(glEnable) \
     F(glEnableClientState) \
     F(glEnableVertexAttribArray) \
@@ -276,6 +277,7 @@ GLES_ANGLE_FUNCTIONS(GLES_ANGLE_DECLARE)
 #define glDisableVertexAttribArray (*gles_angle_fn_glDisableVertexAttribArray)
 #define glDrawArrays (*gles_angle_fn_glDrawArrays)
 #define glDrawElements (*gles_angle_fn_glDrawElements)
+#define glDrawTexfOES (*gles_angle_fn_glDrawTexfOES)
 #define glEnable (*gles_angle_fn_glEnable)
 #define glEnableClientState (*gles_angle_fn_glEnableClientState)
 #define glEnableVertexAttribArray (*gles_angle_fn_glEnableVertexAttribArray)

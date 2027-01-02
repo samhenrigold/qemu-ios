@@ -40,12 +40,16 @@
 #define TARGET_OS_IPHONE 0
 #endif
 
-/* A texture's level as a hash table's key. Four bits up, a name from GLES_PRIVATE_NAME (bit 30) on would lose that bit and
- * be a guest's: its deletion took the guest's texture out of the next saved state. Those go to the end of 32 bits. */
+/* A texture's level as a hash table's key. On 64-bit hosts the full 32-bit name and 4-bit level fit with no collisions
+ * across guest or private (0x40000000+) names; 32-bit builds pack private names into the high 32-bit range. */
 static gpointer gles_level_key(uint32_t name, unsigned level)
 {
+#if UINTPTR_MAX > UINT32_MAX
+    return (gpointer)(uintptr_t)(((uint64_t)name << 4) | (level & 0xfu));
+#else
     uint32_t key = name >> 30 ? (name & 0x3fffffff) + 0x0f000000 : name;
-    return GUINT_TO_POINTER(key << 4 | level);
+    return GUINT_TO_POINTER((key << 4) | (level & 0xfu));
+#endif
 }
 
 #if TARGET_OS_IPHONE || defined(GLES_HOST_ANGLE)
@@ -175,6 +179,13 @@ void gles_eagl_iosurface_unlock(void);
  * queries and switches the bridge's own checks use are errors in a programmable one. */
 #ifndef gles_fixed_host
 #define gles_fixed_host() true
+#endif
+
+/* The drawable's texels: a present reads them back as BGRA, which ANGLE converts from RGBA one pixel at a time. */
+#ifdef GLES_HOST_ANGLE
+#define GLES_DRAWABLE_FORMAT GL_BGRA
+#else
+#define GLES_DRAWABLE_FORMAT GL_RGBA
 #endif
 
 /* The physical LCD remains portrait. Individual CA drawables can be landscape
@@ -590,6 +601,7 @@ typedef struct {
 #if defined(GLES_HOST_WITH_ANGLE) && !defined(GLES_HOST_ANGLE)
 static bool gles_on_angle;
 int64_t gles_angle_host_call(CPUState *cpu, uint32_t slot, uint32_t ctx, uint32_t argc, const uint32_t *args);
+bool gles_angle_host_claim(void);
 void gles_angle_host_leave(void);
 void gles_angle_host_set_allowed(bool allowed);
 void gles_angle_host_reset(void);
@@ -1062,7 +1074,7 @@ static bool gles_host_init(void)
     gh.iosurface = gles_platform_attach_iosurface();
     if (!gh.iosurface) {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, GLES_FB_WIDTH, GLES_FB_HEIGHT,
-                     0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+                     0, GLES_DRAWABLE_FORMAT, GL_UNSIGNED_BYTE, NULL);
     }
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -1081,7 +1093,7 @@ static bool gles_host_init(void)
         gh.iosurface = false;
         glBindTexture(GL_TEXTURE_2D, gh.tex);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, GLES_FB_WIDTH, GLES_FB_HEIGHT,
-                     0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+                     0, GLES_DRAWABLE_FORMAT, GL_UNSIGNED_BYTE, NULL);
         glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT,
                                   GL_TEXTURE_2D, gh.tex, 0);
     }
@@ -1543,6 +1555,27 @@ static void gles_draw_tex(float x, float y, float z, float w, float h)
     glPopMatrix();
     glMatrixMode(mode);
     glPopAttrib();
+#elif defined(GLES_HOST_ANGLE)
+    GLint active = GL_TEXTURE0, units = 0;
+    if (w == 0 || h == 0 || !gles_fixed_host() || !angle_current) {
+        return;
+    }
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+    glGetIntegerv(GL_MAX_TEXTURE_UNITS, &units);
+    for (GLint u = 0; u < units; u++) {
+        GLint bound = 0;
+        glActiveTexture(GL_TEXTURE0 + u);
+        if (!glIsEnabled(GL_TEXTURE_2D)) {
+            continue;
+        }
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+        const GLint *rect = gh.crop ? g_hash_table_lookup(gh.crop, GUINT_TO_POINTER((guint)bound)) : NULL;
+        GLESAngleTexMeta *m = g_hash_table_lookup(angle_current->tex_meta, gles_level_key(bound, 0));
+        const GLint whole[4] = { 0, 0, m ? m->w : 0, m ? m->h : 0 };
+        glTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_CROP_RECT_OES, rect ? rect : whole);
+    }
+    glActiveTexture(active);
+    glDrawTexfOES(x, y, z, w, h);
 #else
     (void)x; (void)y; (void)z; (void)w; (void)h;
 #endif
@@ -3948,7 +3981,7 @@ static int64_t gles_drawable_storage(uint32_t width, uint32_t height, bool rgb)
     color = gles_private_name(glIsTexture);
     glBindTexture(GL_TEXTURE_2D, color);
     glTexImage2D(GL_TEXTURE_2D, 0, rgb ? GL_RGB : GL_RGBA, width, height,
-                 0, rgb ? GL_RGB : GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+                 0, rgb ? GL_RGB : GLES_DRAWABLE_FORMAT, GL_UNSIGNED_BYTE, NULL);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     fbo = gles_private_name(glIsFramebufferEXT);
@@ -4776,11 +4809,59 @@ static void gles_surface_forget(GLenum target)
 /* Texture `from` (a detached copy of the surface) into `to`, bound at `target`, on the host GPU. */
 static bool gles_surface_copy(GLuint from, const GLESSurface *src, GLuint to, GLenum target)
 {
-#ifdef GLES_HOST_EAGL
-    return false;       /* ponytail: no blit on the ES 2.0 host; it re-reads */
+#if defined(GLES_HOST_EAGL) && !defined(GLES_HOST_ANGLE)
+    return false;       /* EAGL ES 1.1: no blit; it re-reads */
 #else
+#ifdef GLES_HOST_ANGLE
+    if (gles_fixed_host()) {
+        return false;   /* ES 1.1 has no glBlitFramebuffer; it re-reads */
+    }
+    switch (src->format) {
+    case GLES_SURFACE_A8:
+    case GLES_SURFACE_L8:
+    case GLES_SURFACE_LA88:
+    case GLES_SURFACE_LA88_IOS7:
+    case GLES_SURFACE_LA8_IOS10:
+        return false;   /* not color-renderable in ES; re-read keeps the texture's format */
+    default:
+        break;
+    }
+#endif
     GLint read_fb = 0, draw_fb = 0;
     GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST), mask[4];
+    GLint ifmt = gles_surface_internal_format(src->format);
+    GLenum fmt = GL_BGRA, type = GL_UNSIGNED_BYTE;
+#ifdef GLES_HOST_ANGLE
+    switch (src->format) {
+    case GLES_SURFACE_RGBA16F:
+        fmt = GL_RGBA;
+        type = GL_HALF_FLOAT_ARB;
+        break;
+    case GLES_SURFACE_ARGB64:
+    case GLES_SURFACE_AG32:
+        fmt = GL_RGBA;
+        type = GL_UNSIGNED_SHORT;
+        break;
+    case GLES_SURFACE_RGB565:
+        ifmt = GL_RGB;
+        fmt = GL_RGB;
+        type = GL_UNSIGNED_SHORT_5_6_5;
+        break;
+    case GLES_SURFACE_RGBA4444:
+        fmt = GL_RGBA;
+        type = GL_UNSIGNED_SHORT_4_4_4_4;
+        break;
+    case GLES_SURFACE_RGBA5551:
+        fmt = GL_RGBA;
+        type = GL_UNSIGNED_SHORT_5_5_5_1;
+        break;
+    case GLES_SURFACE_RGBA32:
+        fmt = GL_RGBA;
+        break;
+    default:
+        break;
+    }
+#endif
 
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING_EXT, &read_fb);
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING_EXT, &draw_fb);
@@ -4788,8 +4869,7 @@ static bool gles_surface_copy(GLuint from, const GLESSurface *src, GLuint to, GL
     if (!gles_charge_texture(target, 0, (uint64_t)src->width * src->height * gles_surface_host_bpp(src->format))) return false;
     gles_tex_charge.table = NULL;   /* kept whatever the copy does: the storage is made */
     gles_texture_begin();
-    glTexImage2D(target, 0, gles_surface_internal_format(src->format),
-                 src->width, src->height, 0, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
+    glTexImage2D(target, 0, ifmt, src->width, src->height, 0, fmt, type, NULL);
     /* the writeback's scratch framebuffer reads, a second one draws (bound first, so it is in use) */
     if (!gh.sync_fbo) gh.sync_fbo = gles_private_name(glIsFramebufferEXT);
     glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, gh.sync_fbo);
@@ -4797,17 +4877,22 @@ static bool gles_surface_copy(GLuint from, const GLESSurface *src, GLuint to, GL
     glFramebufferTexture2DEXT(GL_READ_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, src->target, from, 0);
     glBindFramebufferEXT(GL_DRAW_FRAMEBUFFER_EXT, gh.copy_fbo);
     glFramebufferTexture2DEXT(GL_DRAW_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, target, to, 0);
-    glDisable(GL_SCISSOR_TEST);
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    glBlitFramebufferEXT(0, 0, src->width, src->height, 0, 0, src->width, src->height,
-                         GL_COLOR_BUFFER_BIT, GL_NEAREST);
-    glColorMask(mask[0], mask[1], mask[2], mask[3]);
-    if (scissor) glEnable(GL_SCISSOR_TEST);
+    bool ok = glCheckFramebufferStatusEXT(GL_READ_FRAMEBUFFER_EXT) == GL_FRAMEBUFFER_COMPLETE_EXT &&
+              glCheckFramebufferStatusEXT(GL_DRAW_FRAMEBUFFER_EXT) == GL_FRAMEBUFFER_COMPLETE_EXT;
+    if (ok) {
+        glDisable(GL_SCISSOR_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glBlitFramebufferEXT(0, 0, src->width, src->height, 0, 0, src->width, src->height,
+                             GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glColorMask(mask[0], mask[1], mask[2], mask[3]);
+        if (scissor) glEnable(GL_SCISSOR_TEST);
+        ok = glGetError() == GL_NO_ERROR;
+    }
     glFramebufferTexture2DEXT(GL_DRAW_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, target, 0, 0);
     glFramebufferTexture2DEXT(GL_READ_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, src->target, 0, 0);
     glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, read_fb);
     glBindFramebufferEXT(GL_DRAW_FRAMEBUFFER_EXT, draw_fb);
-    return glGetError() == GL_NO_ERROR;
+    return ok;
 #endif
 }
 
@@ -6394,12 +6479,20 @@ static bool gles_fbo_color_size(uint32_t guest_fbo, GLint *w, GLint *h)
         *h = gh.drawable_height;
         return *w > 0 && *h > 0;
     }
+    GLenum fb_target = GL_READ_FRAMEBUFFER_EXT;
+    GLenum fb_binding = GL_READ_FRAMEBUFFER_BINDING_EXT;
+#ifdef GLES_HOST_ANGLE
+    if (gles_fixed_host()) {
+        fb_target = GL_FRAMEBUFFER_EXT;
+        fb_binding = GL_FRAMEBUFFER_BINDING_EXT;
+    }
+#endif
     GLint prev_read = 0, type = GL_NONE, name = 0;
-    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING_EXT, &prev_read);
-    glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, gles_host_fbo(guest_fbo));
-    glGetFramebufferAttachmentParameterivEXT(GL_READ_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT,
+    glGetIntegerv(fb_binding, &prev_read);
+    glBindFramebufferEXT(fb_target, gles_host_fbo(guest_fbo));
+    glGetFramebufferAttachmentParameterivEXT(fb_target, GL_COLOR_ATTACHMENT0_EXT,
                                              GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE_EXT, &type);
-    glGetFramebufferAttachmentParameterivEXT(GL_READ_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT,
+    glGetFramebufferAttachmentParameterivEXT(fb_target, GL_COLOR_ATTACHMENT0_EXT,
                                              GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME_EXT, &name);
     if (type == GL_RENDERBUFFER_EXT && name) {
         GLint prev_rb = 0;
@@ -6410,7 +6503,7 @@ static bool gles_fbo_color_size(uint32_t guest_fbo, GLint *w, GLint *h)
         glBindRenderbufferEXT(GL_RENDERBUFFER_EXT, prev_rb);
     } else if (type == GL_TEXTURE && name) {
         GLint level = 0;
-        glGetFramebufferAttachmentParameterivEXT(GL_READ_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT,
+        glGetFramebufferAttachmentParameterivEXT(fb_target, GL_COLOR_ATTACHMENT0_EXT,
                                                  GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL_EXT, &level);
 #ifdef GLES_HOST_ANGLE
         GLESAngleTexMeta *m = angle_current
@@ -6429,23 +6522,154 @@ static bool gles_fbo_color_size(uint32_t guest_fbo, GLint *w, GLint *h)
         glBindTexture(GL_TEXTURE_2D, prev_tex);
 #endif
     }
-    glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, prev_read);
+    glBindFramebufferEXT(fb_target, prev_read);
     return *w > 0 && *h > 0;
+}
+#endif
+
+#ifdef GLES_HOST_ANGLE
+/* ES 1.1 has no glBlitFramebuffer: copy read_fbo into a private RGBA texture and draw it into draw_fbo with
+ * glDrawTexfOES, preserving the guest's fixed-function and raster state. */
+static GLenum gles_resolve_multisample_es1(GLuint read_fbo, GLuint draw_fbo,
+                                           GLint src_w, GLint src_h, GLint dst_w, GLint dst_h)
+{
+    static const GLenum disable_caps[] = {
+        GL_SCISSOR_TEST, GL_BLEND, GL_DEPTH_TEST, GL_STENCIL_TEST,
+        GL_ALPHA_TEST, GL_FOG, GL_CULL_FACE, GL_COLOR_LOGIC_OP,
+        GL_DITHER, GL_SAMPLE_ALPHA_TO_COVERAGE, GL_SAMPLE_COVERAGE,
+    };
+    GLboolean saved_caps[ARRAY_SIZE(disable_caps)];
+    GLboolean unit_2d[GLES_MAX_TEXUNITS] = { 0 };
+    GLboolean unit_cube[GLES_MAX_TEXUNITS] = { 0 };
+    GLboolean color_mask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
+    GLboolean depth_mask = GL_TRUE;
+    GLint vp[4] = { 0, 0, 0, 0 };
+    GLint prev_fb = 0, prev_active = GL_TEXTURE0, prev_tex0 = 0, env_mode0 = GL_MODULATE;
+    GLint units = 1;
+    const GLint crop[4] = { 0, 0, src_w, src_h };
+    uint64_t bytes = (uint64_t)src_w * src_h * 4;
+
+    if (!angle_current) {
+        return GL_INVALID_OPERATION;
+    }
+    if (!bytes || bytes > GLES_MAX_TEX_BYTES ||
+        !gles_charge(gles_charge_table(true),
+                     gles_charge_key(GLES_CHARGE_FEEDBACK, 0, 0, 0), bytes, NULL)) {
+        return GL_OUT_OF_MEMORY;
+    }
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING_EXT, &prev_fb);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_active);
+    glGetIntegerv(GL_MAX_TEXTURE_UNITS, &units);
+    if (units > (GLint)GLES_MAX_TEXUNITS) {
+        units = (GLint)GLES_MAX_TEXUNITS;
+    }
+    glGetIntegerv(GL_VIEWPORT, vp);
+    glGetBooleanv(GL_COLOR_WRITEMASK, color_mask);
+    glGetBooleanv(GL_DEPTH_WRITEMASK, &depth_mask);
+    for (unsigned i = 0; i < ARRAY_SIZE(disable_caps); i++) {
+        saved_caps[i] = glIsEnabled(disable_caps[i]);
+    }
+    for (GLint u = 0; u < units; u++) {
+        glActiveTexture(GL_TEXTURE0 + u);
+        unit_2d[u] = glIsEnabled(GL_TEXTURE_2D);
+        unit_cube[u] = glIsEnabled(GL_TEXTURE_CUBE_MAP);
+        if (u == 0) {
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex0);
+            glGetTexEnviv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, &env_mode0);
+        }
+    }
+
+    if (!gh.feedback_tex) {
+        gh.feedback_tex = gles_private_name(glIsTexture);
+    }
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, gh.feedback_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_CROP_RECT_OES, crop);
+
+    gles_texture_begin();
+    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, read_fbo);
+    GLESAngleTexMeta *fm = g_hash_table_lookup(angle_current->tex_meta, gles_level_key(gh.feedback_tex, 0));
+    if (fm && fm->w == src_w && fm->h == src_h && fm->ifmt == GL_RGBA) {
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, src_w, src_h);
+    } else {
+        glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, src_w, src_h, 0);
+    }
+    GLenum err = glGetError();
+    if (err == GL_NO_ERROR) {
+        glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, draw_fbo);
+        glViewport(0, 0, dst_w, dst_h);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glDepthMask(GL_FALSE);
+        for (unsigned i = 0; i < ARRAY_SIZE(disable_caps); i++) {
+            if (saved_caps[i]) {
+                glDisable(disable_caps[i]);
+            }
+        }
+        for (GLint u = 0; u < units; u++) {
+            glActiveTexture(GL_TEXTURE0 + u);
+            if (u == 0) {
+                if (!unit_2d[0]) {
+                    glEnable(GL_TEXTURE_2D);
+                }
+                if (unit_cube[0]) {
+                    glDisable(GL_TEXTURE_CUBE_MAP);
+                }
+                glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+            } else {
+                if (unit_2d[u]) {
+                    glDisable(GL_TEXTURE_2D);
+                }
+                if (unit_cube[u]) {
+                    glDisable(GL_TEXTURE_CUBE_MAP);
+                }
+            }
+        }
+        glDrawTexfOES(0.0f, 0.0f, 0.0f, (GLfloat)dst_w, (GLfloat)dst_h);
+        err = glGetError();
+    }
+
+    for (unsigned i = 0; i < ARRAY_SIZE(disable_caps); i++) {
+        if (saved_caps[i]) {
+            glEnable(disable_caps[i]);
+        }
+    }
+    for (GLint u = 0; u < units; u++) {
+        glActiveTexture(GL_TEXTURE0 + u);
+        if (u == 0) {
+            glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, env_mode0);
+            glBindTexture(GL_TEXTURE_2D, prev_tex0);
+        }
+        if (unit_2d[u]) {
+            glEnable(GL_TEXTURE_2D);
+        } else {
+            glDisable(GL_TEXTURE_2D);
+        }
+        if (unit_cube[u]) {
+            glEnable(GL_TEXTURE_CUBE_MAP);
+        } else {
+            glDisable(GL_TEXTURE_CUBE_MAP);
+        }
+    }
+    glColorMask(color_mask[0], color_mask[1], color_mask[2], color_mask[3]);
+    glDepthMask(depth_mask);
+    glViewport(vp[0], vp[1], vp[2], vp[3]);
+    glActiveTexture(prev_active);
+    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, prev_fb);
+    return err;
 }
 #endif
 
 /* APPLE_framebuffer_multisample (slot 847): resolve color from the bound
  * READ_FRAMEBUFFER_APPLE into DRAW_FRAMEBUFFER_APPLE. With 1x fallback storage
- * this is a direct color blit on desktop GL and ANGLE ES 3.0 (and a clean
- * no-op on EAGL or ES 1.1 where glBlitFramebuffer is absent). */
+ * this is a direct color blit on desktop GL and ANGLE ES 3.0, and a copy
+ * through a texture on ANGLE ES 1.1 where glBlitFramebuffer is absent. */
 static int64_t gles_resolve_multisample(CPUState *cpu)
 {
 #if !defined(GLES_HOST_EAGL) || defined(GLES_HOST_ANGLE)
-#ifdef GLES_HOST_ANGLE
-    if (gles_fixed_host()) {
-        return 0;
-    }
-#endif
     GLuint read_fbo = gles_host_fbo(gh.bound_read_framebuffer);
     GLuint draw_fbo = gles_host_fbo(gh.bound_framebuffer);
     if (read_fbo == draw_fbo) {
@@ -6456,17 +6680,25 @@ static int64_t gles_resolve_multisample(CPUState *cpu)
         !gles_fbo_color_size(gh.bound_framebuffer, &dst_w, &dst_h)) {
         return 0;
     }
-    GLint prev_read = 0, prev_draw = 0;
-    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING_EXT, &prev_read);
-    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING_EXT, &prev_draw);
-    glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, read_fbo);
-    glBindFramebufferEXT(GL_DRAW_FRAMEBUFFER_EXT, draw_fbo);
-    gles_texture_begin();
-    glBlitFramebufferEXT(0, 0, src_w, src_h, 0, 0, dst_w, dst_h,
-                         GL_COLOR_BUFFER_BIT, GL_NEAREST);
-    GLenum err = glGetError();
-    glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, prev_read);
-    glBindFramebufferEXT(GL_DRAW_FRAMEBUFFER_EXT, prev_draw);
+    GLenum err;
+#ifdef GLES_HOST_ANGLE
+    if (gles_fixed_host()) {
+        err = gles_resolve_multisample_es1(read_fbo, draw_fbo, src_w, src_h, dst_w, dst_h);
+    } else
+#endif
+    {
+        GLint prev_read = 0, prev_draw = 0;
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING_EXT, &prev_read);
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING_EXT, &prev_draw);
+        glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, read_fbo);
+        glBindFramebufferEXT(GL_DRAW_FRAMEBUFFER_EXT, draw_fbo);
+        gles_texture_begin();
+        glBlitFramebufferEXT(0, 0, src_w, src_h, 0, 0, dst_w, dst_h,
+                             GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        err = glGetError();
+        glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, prev_read);
+        glBindFramebufferEXT(GL_DRAW_FRAMEBUFFER_EXT, prev_draw);
+    }
     if (err) {
         return gles_reject(err);
     }
@@ -9415,6 +9647,16 @@ int64_t gles_host_call(CPUState *cpu, uint32_t slot, uint32_t ctx,
         }
     }
     return r;
+}
+
+bool gles_host_claim(void)
+{
+    GLES_ON_ANGLE(gles_angle_host_claim());
+#ifdef GLES_HOST_ANGLE
+    return gles_angle_claim();
+#else
+    return true;
+#endif
 }
 
 void gles_host_leave(void)

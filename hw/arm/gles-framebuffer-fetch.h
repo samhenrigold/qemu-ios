@@ -346,6 +346,7 @@ static bool gles_fetch_copy(GLESFetchProgram *program)
     GLenum error = glGetError();
     glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, read_fb);
     if (error != GL_NO_ERROR) {
+        gles_refuse("fetch:copy:0x%x", error);
         gles_reject(error);
         return false;
     }
